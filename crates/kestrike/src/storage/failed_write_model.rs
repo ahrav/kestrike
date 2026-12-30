@@ -24,6 +24,7 @@ macro_rules! unit_test {
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize as StdUsize, Ordering as StdOrdering};
 
+use loom::sync::Mutex;
 use loom::sync::atomic::{AtomicU64, Ordering};
 use loom::thread;
 
@@ -58,6 +59,22 @@ impl Writer {
         match self {
             Self::Production | Self::ReleaseFirst => WRITE_FAILED,
             Self::Dropped | Self::DropBehindRelease => WRITE_MARKS,
+        }
+    }
+
+    fn end(self, slot_word: &AtomicU64) {
+        match self {
+            Self::Production => write_ended(slot_word, WRITE_FAILED, true),
+            Self::ReleaseFirst => {
+                slot_word.fetch_sub(REF, Ordering::Release);
+                slot_word.fetch_or(WRITE_FAILED, Ordering::Relaxed);
+            }
+            Self::Dropped => write_ended(slot_word, WRITE_MARKS, true),
+            Self::DropBehindRelease => {
+                slot_word.fetch_or(WRITE_FAILED, Ordering::Relaxed);
+                slot_word.fetch_sub(REF, Ordering::Release);
+                slot_word.fetch_or(RANGE_DROPPED, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -101,19 +118,7 @@ fn mark_model(writer: Writer) {
         ));
         let ending = {
             let slot_word = Arc::clone(&slot_word);
-            thread::spawn(move || match writer {
-                Writer::Production => write_ended(&*slot_word, WRITE_FAILED, true),
-                Writer::ReleaseFirst => {
-                    slot_word.fetch_sub(REF, Ordering::Release);
-                    slot_word.fetch_or(WRITE_FAILED, Ordering::Relaxed);
-                }
-                Writer::Dropped => write_ended(&*slot_word, WRITE_MARKS, true),
-                Writer::DropBehindRelease => {
-                    slot_word.fetch_or(WRITE_FAILED, Ordering::Relaxed);
-                    slot_word.fetch_sub(REF, Ordering::Release);
-                    slot_word.fetch_or(RANGE_DROPPED, Ordering::Relaxed);
-                }
-            })
+            thread::spawn(move || writer.end(&slot_word))
         };
         let beside = visit(&slot_word, writer.holds());
         ending.join().unwrap();
@@ -171,4 +176,91 @@ fn a_service_return_at_a_zero_count_reads_the_dropped_range_bit_with_the_mark_an
 fn negative_control_a_dropped_range_bit_behind_the_release_frees_the_extent_and_lands_on_a_free_word()
  {
     mark_model(Writer::DropBehindRelease);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    Kept,
+    Freed,
+}
+
+struct Gated {
+    free: bool,
+    returned: bool,
+    taken: bool,
+}
+
+fn full_visit(slot_word: &AtomicU64, gate: &Mutex<Gated>, kept: &AtomicU64, refused: Refused) {
+    let mut pool = gate.lock().unwrap();
+    if pool.returned {
+        return;
+    }
+    let Some(fate) = visit(slot_word, WRITE_FAILED) else {
+        return;
+    };
+    pool.returned = true;
+    match (fate, refused) {
+        (Fate::Held, Refused::Kept) => kept.store(1, Ordering::Relaxed),
+        (Fate::Held, Refused::Freed) | (Fate::Freed, _) => pool.free = true,
+    }
+}
+
+fn claim(gate: &Mutex<Gated>, kept: &AtomicU64) -> bool {
+    let mut pool = gate.lock().unwrap();
+    if kept.load(Ordering::Relaxed) != 0 {
+        return false;
+    }
+    pool.taken |= std::mem::take(&mut pool.free);
+    true
+}
+
+fn full_hold_set_model(writer: Writer, refused: Refused) {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = None;
+    builder.check(move || {
+        let slot_word = Arc::new(AtomicU64::new(
+            INCARNATION | ABANDONED | SlotState::Filling.bits() | REF,
+        ));
+        let gate = Arc::new(Mutex::new(Gated {
+            free: false,
+            returned: false,
+            taken: false,
+        }));
+        let kept = Arc::new(AtomicU64::new(0));
+        let ending = {
+            let slot_word = Arc::clone(&slot_word);
+            thread::spawn(move || writer.end(&slot_word))
+        };
+        let claiming = {
+            let (gate, kept) = (Arc::clone(&gate), Arc::clone(&kept));
+            thread::spawn(move || claim(&gate, &kept))
+        };
+        full_visit(&slot_word, &gate, &kept, refused);
+        ending.join().unwrap();
+        claiming.join().unwrap();
+        full_visit(&slot_word, &gate, &kept, refused);
+        let granted = claim(&gate, &kept);
+        let pool = gate.lock().unwrap();
+        assert!(pool.returned, "service returned the slot");
+        assert!(!pool.taken, "a claim took the place of a failed write");
+        assert!(!granted, "a claim behind the return was not refused");
+    });
+}
+
+#[test]
+fn a_full_hold_set_keeps_the_extent_from_every_claim_beside_the_return_and_behind_it() {
+    full_hold_set_model(Writer::Production, Refused::Kept);
+}
+
+#[test]
+#[should_panic(expected = "a claim took the place of a failed write")]
+fn negative_control_a_return_that_frees_a_refused_extent_hands_it_to_a_claim() {
+    full_hold_set_model(Writer::Production, Refused::Freed);
+}
+
+#[test]
+#[should_panic(expected = "a claim took the place of a failed write")]
+fn negative_control_a_release_ahead_of_the_mark_hands_the_extent_to_a_claim_behind_a_full_hold_set()
+{
+    full_hold_set_model(Writer::ReleaseFirst, Refused::Kept);
 }

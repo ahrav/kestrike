@@ -1,0 +1,12 @@
+diff --git a/crates/kestrike/src/storage/volume/helpers.rs b/crates/kestrike/src/storage/volume/helpers.rs
+index 58a5859d40..1f936052c8 100644
+--- a/crates/kestrike/src/storage/volume/helpers.rs
++++ b/crates/kestrike/src/storage/volume/helpers.rs
+@@ -423,7 +423,6 @@ impl Helpers {
+             return;
+         }
+         self.end_queue();
+-        self.tag = self.tag.wrapping_add(1);
+         let (_, charge) = std::mem::take(&mut self.reserved);
+         self.held.input -= charge.input;
+         self.held.output -= charge.output;

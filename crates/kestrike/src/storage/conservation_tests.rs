@@ -104,6 +104,32 @@ fn a_clean_snapshot_and_an_abandoned_resident_pass() {
     assert_eq!(judged(|holdings, _| holdings.words[0] |= ABANDONED), Ok(()));
 }
 
+#[test]
+fn unheld_units_outside_the_free_runs_pass_exactly_as_the_count_of_kept_units() {
+    // The clean snapshot leaves units 3..8 and 9..13 unheld.
+    type Runs = &'static [(u64, u64)];
+    let rows: [(Runs, u64, bool); 9] = [
+        (&[(3, 4), (9, 4)], 1, true),
+        (&[(4, 4), (9, 4)], 1, true),
+        (&[(3, 2), (6, 2), (9, 4)], 1, true),
+        (&[(3, 5)], 4, true),
+        (&[(3, 4), (9, 4)], 0, false),
+        (&[(3, 4), (9, 4)], 2, false),
+        (&[(3, 5), (9, 4)], 1, false),
+        (&[(3, 2), (5, 2), (9, 4)], 1, false),
+        (&[(3, 4), (8, 5)], 1, false),
+    ];
+    for (runs, kept, passes) in rows {
+        let judgment = judged(|holdings, _| {
+            holdings.free_runs = runs.to_vec();
+            holdings.kept_units = kept;
+            holdings.raw.free = (9 - kept.min(4) as usize) * super::IO_UNIT;
+        });
+        let expected = if passes { Ok(()) } else { Err(Fault::FreeRuns) };
+        assert_eq!(judgment, expected, "{runs:?} with {kept} kept units");
+    }
+}
+
 /// Each edited snapshot fails by its own fault, with every check before it
 /// passing.
 #[test]

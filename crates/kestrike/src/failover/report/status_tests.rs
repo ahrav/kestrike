@@ -596,15 +596,24 @@ fn a_schema_11_reader_refuses_the_status_by_schema_and_a_schema_12_reader_reads_
     clear[hold] = 0;
     let read = StatusReader::default().accept(&retagged(clear), key_of);
     assert_eq!(read.unwrap().zones[0].gate_hold_alarm, HoldAlarm::Clear);
-    for (state, reason) in [(5, 33), (6, 0), (3, 0), (0, 0)] {
+    for (state, reason, taken) in [
+        (1, 2, false),
+        (5, 33, false),
+        (6, 0, false),
+        (0, 0, false),
+        (2, 0, true),
+        (3, 0, true),
+        (3, 9, true),
+    ] {
         let mut beside = bytes.clone();
         (beside[hold - 2], beside[hold - 1]) = (state, reason);
-        let refused = StatusReader::default().accept(&retagged(beside), key_of);
-        assert_eq!(
-            refused,
-            Err(ReportError::Field),
-            "raised beside state {state}"
-        );
+        let read = StatusReader::default().accept(&retagged(beside), key_of);
+        let raised = read.map(|status| status.zones[0].gate_hold_alarm);
+        let wanted = match taken {
+            true => Ok(HoldAlarm::Raised),
+            false => Err(ReportError::Field),
+        };
+        assert_eq!(raised, wanted, "raised beside state {state}");
     }
     let mut past = bytes.clone();
     past[hold] = 2;
@@ -1813,6 +1822,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         R::ProgressUnverified,
         R::ResumedTwice,
         R::Halted,
+        R::OwnerEnded,
     ];
     let beside = |state, reasons: &[R]| -> Vec<(Option<State>, Option<R>)> {
         let pairs = reasons.iter().map(|&reason| (Some(state), Some(reason)));
@@ -1827,7 +1837,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
     published.extend(beside(State::Verifying, &waits));
     published.extend(beside(State::Held, &holds));
     published.extend(beside(State::Halted, &halts));
-    assert_eq!(published.len(), 44, "the pairs a gate tick publishes");
+    assert_eq!(published.len(), 45, "the pairs a gate tick publishes");
     let states = std::iter::once(None).chain(State::ALL.map(Some));
     let mut sealed = 0;
     for state in states {
@@ -1846,12 +1856,12 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
             }
         }
     }
-    assert_eq!(sealed, 45, "the 44 pairs and the closed phase");
+    assert_eq!(sealed, 46, "the 45 pairs and the closed phase");
 }
 
 const TABLES: (u16, &str) = (
     12,
-    "a306ea95ef78245ebc0718b27851553cc71e4ec1a8e7df0f6a70549448b438e5",
+    "a4190a1eaecc1124b7330d8b7767393754e114442eb47220a79cb8a4560abdd1",
 );
 
 #[test]

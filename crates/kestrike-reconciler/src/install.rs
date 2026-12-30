@@ -393,7 +393,8 @@ pub fn install(order: &Order<'_>, placing: &mut impl Placing) -> Result<Installe
         Held::Failed(error) => Err(FileError::Io(io::Error::other(error.to_string()))),
     };
     let first = matches!(standing, Held::Absent);
-    let prior = check::prior(order.words).map_err(refused)?;
+    let prior =
+        check::prior(&target, order.words, &standing, crate::run::wall_us()).map_err(refused)?;
     let checked = check::judge(&target, &bytes, standing, prior, order.words).map_err(refused)?;
     let unplaced = |step, error: String, kept: Option<&Kept>| Stopped::Unplaced {
         configured: configured.clone(),

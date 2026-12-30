@@ -74,7 +74,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 30] = [
+const WRITERS: [Writer; 31] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -955,6 +955,49 @@ const WRITERS: [Writer; 30] = [
                 "module preserveCase {\n  import preserve(BOUND = 5).* from \"./preserve\"\n",
                 "  action recipe = any {\n    all { Set(0).contains(turn), fill(0) },\n",
                 "    all { Set(1, 2, 3, 4).contains(turn), capture },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "displaced_fixtures",
+        style: Style::Record,
+        count: 14,
+        recipes: &[
+            "room-at-the-late-success",
+            "resend-beside-its-first-attempt",
+            "no-resend-behind-a-made-up-end",
+            "slot-behind-a-bad-end",
+            "slot-behind-an-unanswered-publication",
+            "slot-behind-the-write-that-settles",
+            "slot-of-a-publication-that-can-land-no-more",
+            "writes-with-no-answer-settle-nothing",
+            "granted-room-behind-the-bad-end-of-an-earlier-block",
+            "granted-room-behind-the-bad-end-of-a-slot",
+            "granted-room-over-an-earlier-tenure-s-place",
+            "bound-and-roll",
+            "hole-ahead-of-a-whole-block",
+            "hole-at-the-tail",
+        ],
+        model: "displaced",
+        fixtures: "crates/kestrike/src/storage/displaced_replay_fixtures",
+        directed: (
+            "no-resend-behind-a-made-up-end",
+            concat!(
+                "module displacedCase {\n  import displaced(END_SELF = false, END_FOREIGN = true, DETACH = true, DISABLE = true, STAYS_LANDED = true, ROADS = Set(\"restart\", \"takeover\", \"attached\"), ",
+                "TENURES = 2, BLOCKS = 4, FILLS = 2, STAGES = 3, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 0, QUEUE = 2, RETRIES = 1, SPLIT = false, HOLDS_GRANTED = true, EARLY_CUTS = false, COUNTED = true).* from \"./displaced\"\n",
+                "  action recipe = any {\n",
+                "    all { Set(0).contains(turn), startFill(1, 1, 1) },\n",
+                "    all { Set(1, 4).contains(turn), succeeds(\"payload\", 1) },\n",
+                "    all { Set(2, 5).contains(turn), insert },\n",
+                "    all { Set(3).contains(turn), startFill(2, 2, 1) },\n",
+                "    all { Set(6).contains(turn), fails(\"block\", 1, \"made up\", true) },\n",
+                "    all { Set(7).contains(turn), lands(\"block\", 0, 1) },\n",
+                "    all { Set(8).contains(turn), ends },\n",
+                "    all { Set(9).contains(turn), starts(\"restart\") },\n",
+                "  }\n}\n",
             ),
         ),
         seeded: None,

@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 243] = [
+const CITED: [(&str, &str, &str); 330] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -937,6 +937,11 @@ const CITED: [(&str, &str, &str); 243] = [
         "violation NoEpochReuse",
     ),
     (
+        "tenure-no-epoch-reuse-model",
+        "tenure-run-againRefusesBesideAPausedTwin-goes-on-by-a-read",
+        "violation NoEpochReuse",
+    ),
+    (
         "binding-end-model",
         "endbind-mutant-end-drops-the-binding",
         "violation EndBinds",
@@ -1183,72 +1188,77 @@ const CITED: [(&str, &str, &str); 243] = [
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-eviction-queued-and-checksum-unasked",
+        "payload-control-fill-ahead-of-the-closed-end",
         "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-eviction-in-the-drive-s-cache-and-checksum-unasked",
+        "payload-control-own-suffix-asked-and-not-answered",
         "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-eviction-queued-under-a-body-made-to-match",
+        "payload-control-own-suffix-ahead-of-the-raised-end",
         "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-piece-ahead-over-an-uncertified-eviction",
-        "violation UncheckedOverNoNamed",
+        "payload-control-closed-suffix-read-past-its-end",
+        "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-uncertified-eviction-s-object-served",
+        "payload-control-empty-index-taken-for-a-closed-log",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-misread-row-behind-the-own-suffix-alone",
         "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-Publish-asked-and-not-answered",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-Publish-that-still-names-the-object",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-eviction-freed-at-its-flush",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-REPLACE-s-old-half-freed-at-its-flush",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-removal-with-no-record-freed-at-once",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-entry-that-a-load-omits-freed-at-once",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-removal-that-the-start-misread-counted",
+        "violation HandedOutIsUnnamed",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-end-raised-by-an-unanswered-write",
-        "violation UncheckedOverNoNamed",
+        "violation HandedOutIsUnnamed",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-damage-below-the-end-read-as-the-tail",
-        "violation HitReturnsItsOwnBytes",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-debt-cleared-by-a-failed-fill",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-REPLACE-s-old-half-uncertified",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-piece-ahead-under-another-tenure-s-record",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-omitted-entry-served-over-a-piece-ahead",
-        "violation HitReturnsItsOwnBytes",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-empty-index-taken-for-a-cleared-record",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-reach-ended-by-the-first-Publish-alone",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-omitted-entry-read-with-checksum-unasked",
         "violation HitReturnsItsOwnBytes",
     ),
     (
@@ -1340,6 +1350,41 @@ const CITED: [(&str, &str, &str); 243] = [
         "suffix-handoff-cut-model",
         "suffix-mutant-standing-leaves-pass",
         "violation TransferNamesOwnCheckpoint",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-moves-cut",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-moves-cut-at-transfer",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-checkpoint",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-checkpoint-at-transfer",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-lowers-standing-cut",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-chain",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-certify-moves-sealed-cut",
+        "violation TransferKeepsRecord",
     ),
     (
         "suffix-closed-admission-model",
@@ -1658,6 +1703,16 @@ const CITED: [(&str, &str, &str); 243] = [
     ),
     (
         "displaced-owner-late-write-model",
+        "displaced-mutant-settled-by-a-write-with-no-answer",
+        "violation NamedSlotIsNotWritten",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-settled-to-the-other-slot",
+        "violation NamedSlotIsNotWritten",
+    ),
+    (
+        "displaced-owner-late-write-model",
         "displaced-mutant-room-behind-the-bad-end-of-another-block",
         "violation SecondUseIsGated",
     ),
@@ -1795,6 +1850,386 @@ const CITED: [(&str, &str, &str); 243] = [
         "displaced-owner-late-write-model",
         "displaced-mutant-publication-below-an-inherited-end",
         "violation PublicationDropsEarlier",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-source-read-in-part",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-buffer-back-ahead-of-the-terminal",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrite-takes-an-identity-of-its-own",
+        "violation RewriteNamesNothingAnew",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrite-journals-its-record-anew",
+        "violation RewriteNamesNothingAnew",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-freed-at-an-INVALIDATE",
+        "violation OpenPlaceGoesToNobody",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-freed-at-an-eviction",
+        "violation OpenPlaceGoesToNobody",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-freed-at-a-loss-of-the-authority",
+        "violation OpenPlaceGoesToNobody",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-failed-record-stays-listed",
+        "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-failed-record-leaves-the-index-alone",
+        "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-short-end-taken-for-a-success",
+        "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-failed-place-given-out-again",
+        "violation FailedPlaceStaysHeld",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-failed-rewrite-lands-over-a-successor",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-failed-record-decided-again",
+        "violation FailedRecordIsNoSource",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-late-completion-removes-the-successor",
+        "violation SuccessorIsUntouched",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-deadline-taken-for-an-end",
+        "violation DeadlineIsNoEnd",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-buffer-back-at-the-deadline",
+        "violation DeadlineIsNoEnd",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-decided-ahead-of-the-slot",
+        "violation NoHitWaitsForASlot",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-give-up-keeps-its-slot",
+        "violation SlotGoesBack",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-given-up-behind-the-submit",
+        "violation RewriteIsAlone",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-decided-again-while-a-hit-waits",
+        "violation HitWaitsForOneRewrite",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-hits-wait-from-the-submit-on",
+        "violation NoReadStartsBehindTheDecision",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-ahead-of-an-open-read-s-end",
+        "violation RewriteIsAlone",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-hit-reads-beside-the-rewrite",
+        "violation RewriteIsAlone",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-asks-no-close",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-asks-no-grant",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrite-lands-over-a-successor",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-held-hit-asks-no-close",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-held-hit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-held-hit-asks-no-grant",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-held-hit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrites-past-their-limit",
+        "violation RewritesAreFew",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrite-ahead-of-a-waiting-fill",
+        "violation RewriteYieldsToFills",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-record-s-identity-unasked",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-block-s-checksum-unasked",
+        "violation RestartServesWholeOrMisses",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-writes-outlive-the-next-connect",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-drive-tears-a-block",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-drive-updates-two-places-as-one",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-most-read-object-is-never-written-again",
+        "violation progress",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-no-count-ends-the-hold",
+        "violation holdEnds",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-replaced-owner-s-units-back-at-the-append",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-later-version-counted-on-the-earlier-one-s-page",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-two-versions-on-one-page-counted-once",
+        "violation PoolIsFree",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-version-that-a-later-one-supersedes-not-held",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-INVALIDATE-covers-the-installed-version-alone",
+        "violation CoveredIsNotServed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-bit-cleared-at-the-Publish-s-submit",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-pass-ahead-of-the-Publish-s-answer",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-pass-behind-a-Publish-that-keeps-an-earlier-suffix",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-bit-left-out-beside-an-installed-owner",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-bit-on-every-unit-behind-a-damaged-checkpoint-unit",
+        "violation PoolIsFree",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-bit-stays-on-a-page-that-came-back",
+        "violation PoolIsFree",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-unit-freed-at-the-first-member-s-removal",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-unit-freed-at-the-last-removal-s-flush",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-page-count-from-the-installed-owners-alone",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-last-owner-s-wait-taken-for-every-owner",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-owner-of-a-misread-INSERT-forgotten",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-fill-ahead-of-the-Publish-behind-a-damaged-checkpoint-unit",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-header-s-name-not-compared",
+        "violation HitServesItsOwnBytes",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-row-s-allocation-word-not-compared",
+        "violation HitServesItsOwnBytes",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-early-publication-behind-the-first-page-alone",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-early-publication-behind-the-tail-page-alone",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-ended-fill-published",
+        "violation EndedFillIsUnlisted",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-failed-tail-page-given-back",
+        "violation FailedPageIsKept",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-failed-tail-page-s-first-pages-given-back",
+        "violation FailedPageIsKept",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-ended-fill-s-first-page-back-ahead-of-its-terminal",
+        "violation UnitWaitsForItsWrites",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-row-added-behind-the-seal",
+        "violation TailIsWrittenOnce",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-tail-page-written-again-for-an-owner-that-left",
+        "violation TailIsWrittenOnce",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-lost-page-s-first-pages-handed-out",
+        "violation LostPageIsHeld",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-lost-page-takes-another-page-s-owners",
+        "violation LostPageLosesItsOwnersAlone",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-lost-page-s-owners-stay-listed",
+        "violation LostPageLosesItsOwnersAlone",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-removal-takes-the-page-s-other-owners",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-page-waits-as-long-as-the-device-is-busy",
+        "violation PageWaitsOneTurnAtMost",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-units-back-under-an-open-hit",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-page-waits-for-a-second-fill",
+        "violation progress",
+    ),
+    (
+        "b-shell-protocol-ends-every-request",
+        "shell-mutant-stop-skips-the-waiters",
+        "violation noWaiterAfterStop",
     ),
 ];
 

@@ -764,6 +764,7 @@ fn status(status: DeviceStatus) -> Value {
     match status {
         DeviceStatus::Nvme(raw) => json!({ "nvme": raw }),
         DeviceStatus::Kernel(result) => json!({ "kernel": result }),
+        DeviceStatus::Unsent => json!({ "unsent": true }),
     }
 }
 
@@ -2502,6 +2503,10 @@ impl<D: Disk> HoldAt<D> {
 unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
+    }
+
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
     }
 
     unsafe fn submit_read(

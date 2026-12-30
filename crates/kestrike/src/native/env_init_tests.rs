@@ -57,6 +57,7 @@ struct Script {
     pinned: usize,
     /// The page hold the pin refused, as it reads behind the init.
     unpinned: Option<PinError>,
+    log: &'static str,
 }
 
 impl Script {
@@ -76,6 +77,7 @@ impl Script {
             pin: Ok(false),
             pinned: 0,
             unpinned: None,
+            log: "probe report\n",
         }
     }
 
@@ -150,7 +152,7 @@ impl EnvSteps for Script {
             }
         };
         self.options = Some(options);
-        (self.init, "probe report\n".into())
+        (self.init, self.log.into())
     }
 
     fn captures(&mut self) -> bool {
@@ -219,7 +221,7 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
     let steps = std::mem::take(&mut script.steps);
     // A refusal counts as probed exactly where the steps reached the native initialization.
     if let Err(refused) = &result {
-        let reached = steps.contains(&Step::Init);
+        let reached = steps.contains(&Step::Init) && !matches!(refused, EnvError::Unprobed { .. });
         assert_eq!(refused.probed(), reached, "{refused:?} behind {steps:?}");
     }
     Observed {
@@ -284,7 +286,10 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "environment init failure",
-            script: with(|s| s.init = -libc::ENODEV),
+            script: with(|s| {
+                s.init = -libc::ENODEV;
+                s.log = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0001:06:02.1 (socket 0)\n";
+            }),
             result: Err(EnvError::Init(-libc::ENODEV)),
             steps: &[Step::PreInit, Step::Init],
         },
@@ -413,7 +418,7 @@ fn options(allowed: &[PciAddress]) -> Options {
         shm_id: -1,
         single_segments: false,
         hugedir: POOL.into(),
-        env_context: "--log-level=pmd.net.ena.driver:info".into(),
+        env_context: "--log-level=pmd.net.ena.driver:info --log-level=bus.pci:info".into(),
         no_pci: allowed.is_empty(),
         allowed: allowed
             .iter()
@@ -860,6 +865,7 @@ fn logged(line: &CStr) {
 ///
 /// The caller must meet the contract of `Hold::begin`.
 pub(crate) unsafe fn held_start(
+    files: Option<&crate::bind::HeldStart>,
     kept: &mut String,
     mut at_init: impl FnMut() + 'static,
 ) -> Result<(), EnvError> {
@@ -882,7 +888,7 @@ pub(crate) unsafe fn held_start(
     let latch = Arc::clone(&script.latch);
     let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
     // SAFETY: `held_start`'s caller meets the contract of `Hold::begin`.
-    unsafe { Environment::held_with(&config(&[]), script, reservation, kept) }.map(drop)
+    unsafe { Environment::held_with(&config(&[]), files, script, reservation, kept) }.map(drop)
 }
 
 const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted";
@@ -890,12 +896,18 @@ const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_ho
 #[test]
 fn a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted() {
     crate::exact_child::run(UNWOUND, std::time::Duration::from_secs(120), || {
+        let scratch = crate::bind::ScratchStart::new("env-held-log");
+        let files = scratch.lock.held_start(scratch.pool()).unwrap();
         let mut kept = String::new();
         let start = std::panic::AssertUnwindSafe(|| {
             // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
-            unsafe { held_start(&mut kept, || panic!("inside the init")) }
+            unsafe { held_start(Some(&files), &mut kept, || panic!("inside the init")) }
         });
         assert!(std::panic::catch_unwind(start).is_err());
+        assert!(
+            files.made().is_some(),
+            "the library was given the start's directory"
+        );
         logged(c"EAL: behind the unwind\n");
         let mut left = String::new();
         super::held(&mut left);
@@ -1051,4 +1063,37 @@ fn a_start_that_holds_nothing_reaches_no_step_in_a_held_start_s_directory_and_is
         pool.to_str().map(str::to_owned),
         "the steps are handed the resolved path"
     );
+}
+
+/// DPDK's own lines on a host whose pool holds fewer free pages than the library asks: it ends ahead of its bus.
+const NO_PAGES: &str = "EAL: Detected CPU lcores: 32\n\
+                        EAL: No free 2048 kB hugepages reported on node 0\n\
+                        EAL: FATAL: Cannot get hugepage information.\n\
+                        EAL: Cannot get hugepage information.\n";
+
+#[test]
+fn an_initialization_that_failed_ahead_of_the_bus_probed_no_device_and_gives_the_library_s_words() {
+    let started = |log, unpinned| {
+        let mut script = Script::healthy(CORE);
+        script.init = -libc::EACCES;
+        script.log = log;
+        script.unpinned = unpinned;
+        let ended = Environment::initialize_with(&config(&ALLOWED), &mut script, None, None);
+        ended.map(|_| ()).expect_err("the initialization failed")
+    };
+    let refused = started(NO_PAGES, None);
+    assert!(!refused.probed(), "{refused:?}");
+    let words = format!("{refused:?}");
+    let named = "EAL: No free 2048 kB hugepages reported on node 0 | EAL: FATAL: Cannot get hugepage information.";
+    assert!(words.contains(named) && words.contains("-13"), "{words}");
+
+    let page = PinError {
+        step: PinStep::Page,
+        code: libc::ENOMEM,
+    };
+    let called = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:1f:00.0 (socket 0)\n";
+    for (log, unpinned) in [("", None), (called, None), (NO_PAGES, Some(page))] {
+        let refused = started(log, unpinned);
+        assert!(refused.probed(), "{refused:?} behind {log:?}");
+    }
 }

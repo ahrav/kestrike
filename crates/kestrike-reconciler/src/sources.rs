@@ -24,7 +24,9 @@ use kestrike::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{Item, Key, Version, Watermark, WatermarkLog, Write};
+use kestrike::storage::store::{
+    Ask, CallTimes, Item, Key, Pace, Version, Watermark, WatermarkLog, Write,
+};
 
 /// The report source that answers `Unreachable` for every host.
 #[derive(Debug, Clone, Copy, Default)]
@@ -314,6 +316,18 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
 
     fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
         self.exchange.write_all(writes)
+    }
+
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        _ask: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        (self.write_all(writes), Pace::Slow)
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        self.exchange.call_times()
     }
 
     fn pause(&mut self, us: u64) -> Option<u64> {

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::super::cell::binding::{Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
+pub(crate) use super::super::cell::commands::usage;
 use super::super::cell::commands::{
     self, Hand, Kind, Owner, Put, Var, held_last, open_published, own_euid, refusal, relinquished,
     taken, told,
@@ -31,6 +32,7 @@ use super::super::cell::rules::Composition;
 use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Hold, Systemd, Units, named as shown, prefix, unit_name};
+pub(crate) use super::authority::demanded;
 use super::clock::{self, Provider};
 use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
@@ -58,11 +60,6 @@ const VERSION_BYTES: usize = 8;
 const BYTES: &str = "BYTES";
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
-
-pub(crate) fn usage(why: &str) -> i32 {
-    told(format_args!("{}", commands::closed(why, USAGE)));
-    2
-}
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash and of the
 /// endings record, which the start hands its owner's unit.
@@ -234,12 +231,6 @@ pub(crate) fn worded<B: Cast + 'static>(
 /// The part of a start's limit its reading takes: a quarter, of which the reading waits seven eighths for the
 /// kernel node's reads and one eighth for its thread's answer behind the stop.
 const READING_SHARE: u32 = 4;
-
-/// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
-/// as: the gate fixture's own pair.
-pub(crate) fn demanded() -> Pair {
-    crate::storage::gate_fixture::own()
-}
 
 impl<B: Cast> Reads for Cased<B> {
     fn host(&self) -> &Host {
@@ -687,8 +678,9 @@ fn shaped(
 
 /// `carried` returns the tenure's pattern and its PUT width once the sizing and the storage carry both and the
 /// tenure's arena holds the storage's fills. The pattern is the workload's acts and, beside `streaming`, the
-/// stream's refills that `crash` counts. The width is the count of PUTs that the directory's cut record states
-/// where one stands, and otherwise the concurrency that the workload's admitted bytes state. The exercise's shape
+/// stream's refills that `crash` counts. The width is the PUTs in flight that the sizing plans
+/// ([`sizing::puts_in_flight`]) for the count of PUTs that the directory's cut record states where one stands,
+/// and otherwise for the concurrency that the workload's admitted bytes state. The exercise's shape
 /// keeps its own concurrency, and the sizing reads the width beside it. The tenure places the arena of that
 /// shape's pool plan ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on
 /// the plan, a width that the tenure's own check would refuse behind its bind.
@@ -698,7 +690,8 @@ pub(crate) fn carried(
     crash: &Given,
     cpus: Option<Cpus>,
 ) -> Result<(Pattern, u32), String> {
-    carrying(exercise, workload_sha256, crash, cpus).map(|(carried, _)| carried)
+    let ((pattern, puts), _) = carrying(exercise, workload_sha256, crash, cpus)?;
+    Ok((pattern, puts))
 }
 
 /// `carrying` returns the pattern and the PUT width of [`carried`], along with the shape used to size both.
@@ -720,6 +713,13 @@ fn carrying(
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
         .map(|width| cut.map_or(width, |(puts, _)| puts))
         .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
+    let puts = sizing::puts_in_flight(width).map_err(|why| {
+        format!(
+            "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \
+             binds no device",
+            Reader::name("WORKLOAD")
+        )
+    })?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
@@ -731,7 +731,7 @@ fn carrying(
         .ok_or("the sizing: the stream's refills pass u64")?;
     let wide = Wide {
         shape: &shape,
-        width,
+        width: puts,
         cut: cut.map(|(_, fills)| fills),
     };
     let sized = sizing::sized(&wide, pattern, &wide.bounds())
@@ -746,7 +746,7 @@ fn carrying(
             Reader::name("WORKLOAD")
         )
     })?;
-    Ok(((pattern, width), shape))
+    Ok(((pattern, puts), shape))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -1043,6 +1043,9 @@ pub(crate) fn served(
         Ok(watch) => watch,
         Err(why) => return usage(&why),
     };
+    if let Err(why) = clock::ahead(clock.source()) {
+        return usage(&why);
+    }
     if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
         return usage(&why);
     }
@@ -1491,6 +1494,7 @@ pub(super) fn connecting(
             "write_join": values.write_join,
         },
         "sizing": "carried",
+        "fills_in_flight": sizing::put_cap(shape),
         "log_blocks": sized.map(|sized| delta_blocks(&sized.layout)),
     });
     Some(line.to_string())

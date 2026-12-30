@@ -1,5 +1,5 @@
 use super::Plan;
-use super::tests::{configured, cpus};
+use super::tests::{configured, cpus, shared_by};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::identity::Split;
@@ -20,7 +20,7 @@ fn entry(kind: DeviceKind, name: &str, capacity: u64) -> NvmeBinding {
 
 fn ranged(name: &str, count: u8, index: u8) -> Plan {
     let entry = entry(DeviceKind::Nvme, name, CAPACITY);
-    let plan = Plan::of_range(&configured(), cpus(), &entry).expect("the range plans");
+    let plan = Plan::of_range(&shared_by(count), cpus(), &entry).expect("the range plans");
     assert_eq!(plan.range(), Split::new(count, index), "{name}");
     plan
 }
@@ -49,7 +49,8 @@ fn vetted(plan: &Plan, name: &str) -> Result<(), String> {
 }
 
 #[test]
-fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_changes_nothing_else_of_the_plan() {
+fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_holds_a_third_of_the_drive_s_get_bytes()
+{
     let plan = ranged("vol-0123456789abcde32", 3, 2);
     let slice = Slice {
         base: 3_749_506_449_408,
@@ -63,6 +64,11 @@ fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_changes_nothing_else
         length: 2_812_129_837_056,
     };
     assert_eq!(first.spdk().slice, Some(half));
+    assert_eq!(
+        first.spdk().timeout_io_us,
+        None,
+        "a shipped owner's polls read no clock and no command for a report that nothing reads"
+    );
     let drive = whole(DeviceKind::Nvme, "vol-0123456789abcde32");
     let rest = |plan: &Plan| {
         let spdk = plan.spdk();
@@ -75,12 +81,20 @@ fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_changes_nothing_else
         (
             plan.layout(),
             plan.depth(),
-            plan.shaped(),
+            crate::storage::Shaped {
+                get_bytes: None,
+                ..plan.shaped()
+            },
             plan.budgets(),
             driver,
         )
     };
     assert_eq!(rest(&plan), rest(&drive));
+    let bytes = |plan: &Plan| plan.shaped().get_bytes;
+    assert_eq!(
+        (bytes(&plan), bytes(&drive)),
+        (Some(2_433_333), Some(7_300_000))
+    );
 }
 
 #[test]
@@ -109,7 +123,7 @@ fn a_plan_refuses_a_range_that_its_entry_does_not_name_and_a_volume_longer_than_
             .map(drop)
             .map_err(|refused| refused.keys)
     };
-    let config = configured();
+    let config = shared_by(2);
     let none: &[&str] = &[];
     let unnamed = [
         (DeviceKind::Nvme, "vol-0123456789abcde"),
@@ -136,7 +150,7 @@ fn a_plan_refuses_a_range_that_its_entry_does_not_name_and_a_volume_longer_than_
     );
     let longer = Config {
         volume_bytes: (1 << 30) + 4096,
-        ..configured()
+        ..shared_by(2)
     };
     assert_eq!(
         refused(DeviceKind::Nvme, name, 2 << 30, &longer),

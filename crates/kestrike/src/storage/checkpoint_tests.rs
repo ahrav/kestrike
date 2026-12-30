@@ -287,7 +287,7 @@ fn set(named: Option<NamedCheckpoint>) -> PossiblyNamed {
 
 /// A stage of `ck` holding the reservation for its slot, with every unit read back, for tests of the set's and the
 /// Publish's arithmetic.
-fn staged(possible: &mut PossiblyNamed, ck: NamedCheckpoint) -> StagedCheckpoint {
+pub(crate) fn staged(possible: &mut PossiblyNamed, ck: NamedCheckpoint) -> StagedCheckpoint {
     let checkpoint = Checkpoint {
         shard: shard(),
         session: ck.session,
