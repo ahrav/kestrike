@@ -2037,6 +2037,7 @@ const WIDER: OwnerConfig = OwnerConfig { batch: 16, ..THREE };
 
 const SIXTEEN: OwnerConfig = OwnerConfig {
     batch: 32,
+    held_uploads: 4,
     caps: super::session::Caps {
         window: 16,
         ..THREE.caps

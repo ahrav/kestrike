@@ -1006,6 +1006,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
         maintain_work: 0,
         caller_maintains: false,
         maintain_by_marks: false,
+        held_uploads: 0,
         put: PutConfig {
             puts: 0,
             peer_puts: 0,
@@ -1607,6 +1608,7 @@ impl Plan {
         })?;
         let mut caps = OwnerConfig {
             maintain_by_marks: AttachShape::facts(kind).maintain_by_marks,
+            held_uploads: AttachShape::facts(kind).held_uploads,
             ..owner(config.endpoint, &requests, AttachShape::batch(kind))
         };
         let facts = AttachShape::facts(kind);
