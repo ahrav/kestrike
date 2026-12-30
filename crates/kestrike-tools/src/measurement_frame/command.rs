@@ -165,9 +165,10 @@ fn usage(help: &str) -> &str {
 /// limit of the `Sources`, and [`report`] and [`prior_log`] start Git there with no time limit, for
 /// each record `report` reads at a campaign's commit, for its check that the commit of a campaign's
 /// baseline resolves to itself, and for the log at `check`'s `--base`. Each Git child starts
-/// without the variables that point Git at another repository, work tree, index or object store
-/// and without the caller's trace settings, so it reads the repository Git finds from that
-/// checkout, and a trace writes nothing on the standard error the frame reads. `report` and `ticket`
+/// without the variables that point Git at another repository, work tree, index or object store,
+/// without the caller's trace settings and with Git's search ended at that checkout's top, so it
+/// reads the repository whose top the checkout is and none above it, and a trace writes nothing
+/// on the standard error the frame reads. `report` and `ticket`
 /// therefore judge a revision contrast against the commits that checkout holds: in a clone that
 /// lacks the baseline's commit, as a shallow clone of the candidate does, `report` gives the
 /// receipt of a contrast judged under the records' policy the baseline's reason and the bound

@@ -2923,3 +2923,126 @@ fn a_fault_quotes_at_most_1024_bytes_of_a_reply_and_the_count_of_the_bytes_left_
         )
     );
 }
+
+/// A root with no Git directory of its own, below another repository's checkout, reads no commit
+/// and no index of that repository. The outer checkout tracks a file below `inner/plain`, a plain
+/// directory. The fixture's own Git, started there, finds the outer repository: it resolves the
+/// outer commit and lists the tracked file. With the directory above the plain one as the ceiling
+/// of its search, the same Git ends each start with a failure. Over a `Sources` whose root is
+/// the plain directory, `own_commit` and `held_show` at the outer commit's id return the fault
+/// with that status and those words, and `tracked` the refusal with those of the listing. A
+/// linked worktree of the outer checkout, below the same directory, reads its own commit and
+/// lists its files. A checkout below a directory whose name holds a colon cannot be bounded:
+/// each read is the fault that `bounded` words, the listing its refusal, and no Git starts.
+/// That rejects a Git child that searches above its root, which passes a commit of the outer
+/// repository as the root's own, and a bound that keeps a linked worktree from its repository.
+#[test]
+fn a_root_below_another_repository_s_checkout_reads_no_commit_and_no_index_of_that_repository() {
+    let files: [(&str, &[u8]); 2] = [("outer.py", b"outer\n"), ("inner/plain/held.py", b"held\n")];
+    let scratch = repository("outer-checkout", &files);
+    let outer = &scratch.0;
+    let id = Text::from(commit(outer, "Hold the outer files"));
+    let plain = outer.join("inner/plain");
+    let lookup = format!("{id}^{{commit}}");
+    let looked = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        lookup.as_str(),
+    ];
+    let found = output(&plain, &environ(), &looked);
+    assert_eq!(
+        String::from_utf8_lossy(&found.stdout).trim(),
+        id.to_string(),
+        "Git, started in the plain directory, resolves the outer commit: {found:?}"
+    );
+    let listed = output(&plain, &environ(), &["ls-files", "-z"]);
+    assert_eq!(listed.stdout, b"held.py\0", "{listed:?}");
+    let above = plain
+        .parent()
+        .expect("the plain directory has a parent")
+        .canonicalize()
+        .expect("the parent resolves");
+    let mut bounded = environ();
+    crate::environ::set(&mut bounded, "GIT_CEILING_DIRECTORIES", above.into());
+    let ended = |args: &[&str]| {
+        let done = output(&plain, &bounded, args);
+        assert!(
+            !done.status.success() && reported(&done.stderr).is_some(),
+            "Git finds no repository below the ceiling: {done:?}"
+        );
+        format!(
+            "exited {}: {}",
+            returncode(done.status),
+            String::from_utf8_lossy(&done.stderr).trim()
+        )
+    };
+    let fault = (
+        Kind::Fault,
+        format!("git rev-parse of '{lookup}' {}", ended(&looked)),
+    );
+    let held = Text::from("held.py");
+    let mut reader = sources(&plain);
+    assert_eq!(refused(own_commit(&reader, &id)), fault);
+    assert_eq!(refused(held_show(&reader, &id, &held)), fault);
+    assert_eq!(
+        refused(tracked(&mut reader)),
+        (
+            Kind::Refused,
+            format!(
+                "the tracked files cannot be listed: git ls-files {}",
+                ended(&["ls-files", "-z"])
+            )
+        )
+    );
+    let linked = outer.join("inner/linked");
+    let place = linked.to_str().expect("the scratch path is UTF-8");
+    git(outer, &["worktree", "add", "--quiet", "--detach", place]);
+    let mut reader = sources(&linked);
+    assert_eq!(own_commit(&reader, &id), Ok(()));
+    assert_eq!(
+        held_show(&reader, &id, &Text::from("outer.py")),
+        Ok(Some(b"outer\n".to_vec()))
+    );
+    let listed = tracked(&mut reader).expect("the linked worktree's index is listed");
+    assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("outer.py")]));
+    assert_eq!(
+        names(&listed, "inner/plain"),
+        BTreeSet::from([held.clone()])
+    );
+    let parent = Scratch::new("colon-parent");
+    let named = parent.0.join("a:b");
+    let root = named.join("checkout");
+    written(&root, "one.py", b"one\n");
+    tracked_tree(&root);
+    let own = Text::from(commit(&root, "Hold one file"));
+    let bin = Scratch::new("colon-parent-bin");
+    let log = bin.0.join("git.log");
+    let mut reader = Sources::new(root.clone(), root.clone(), git_stand_in(&bin.0, &log, ""));
+    let reason = format!(
+        "{} holds a colon, so GIT_CEILING_DIRECTORIES cannot end Git's search at {}",
+        named.canonicalize().expect("the parent resolves").display(),
+        root.display()
+    );
+    assert_eq!(
+        refused(own_commit(&reader, &own)),
+        (Kind::Fault, reason.clone())
+    );
+    assert_eq!(
+        refused(git_show(
+            &reader,
+            &Text::from("HEAD"),
+            &Text::from("one.py")
+        )),
+        (Kind::Fault, reason.clone())
+    );
+    assert_eq!(
+        refused(tracked(&mut reader)),
+        (
+            Kind::Refused,
+            format!("the tracked files cannot be listed: {reason}")
+        )
+    );
+    assert_eq!(logged(&log), Vec::<String>::new());
+}

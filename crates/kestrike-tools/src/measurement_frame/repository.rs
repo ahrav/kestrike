@@ -45,8 +45,9 @@ const QUOTED: usize = 1024;
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
 /// where Cargo and the lister start, the environment of each child, the Cargo command, the timeout
 /// that `with_limit` sets and the limit of a blob. Each Git child starts in the environment that
-/// `unredirected` makes of it, so Git reads the repository it finds from the root, whatever a
-/// variable of [`git::REPOSITORY_VARIABLES`] names; the lister child starts in it as it stands, and
+/// `unredirected` makes of it, so Git reads the repository whose top is the root, whatever a
+/// variable of [`git::REPOSITORY_VARIABLES`] names and whatever repository stands above the root;
+/// the lister child starts in it as it stands, and
 /// the Cargo child in it with `CARGO_ENCODED_RUSTFLAGS` set empty. [`tracked`] and
 /// `rust_declarations` cache in it the first successful listing of tracked files, the lister's path
 /// and the rows of each distinct source.
@@ -157,8 +158,9 @@ impl Sources {
 /// blob is then read by that id with `cat-file -t`, `-s` and `blob`, each status read before its
 /// output and before the next start, and its bytes are held to the size Git gave and to the id.
 /// Refusals name `revision` as the caller gave it, and so does each fault that carries an end or
-/// a reply of Git; the fault of a Git that does not start and of an environment Git cannot be
-/// given names what failed and no revision. A fault quotes at most [`QUOTED`] bytes of a reply or
+/// a reply of Git; the fault of a Git that does not start, of an environment Git cannot be given
+/// and of a ceiling that cannot be formed names what failed and no revision. A fault quotes at
+/// most [`QUOTED`] bytes of a reply or
 /// of Git's standard error, and behind a cut the count of the bytes it leaves out.
 ///
 /// The names `git_show` is held to are a commit's id, a branch, `HEAD`, a tag's name or id
@@ -186,8 +188,9 @@ impl Sources {
 /// 1, a signal among them, and each of the three beside whose exit 0 or exit 1 Git reports an
 /// error, each with the command, `<revision>:<path>` or the lookup, Git's status
 /// and its standard error; a Git that does not start, or whose output cannot be waited for; an
-/// environment of `sources`
-/// that holds a name Git cannot be given; a `revision` that cannot be encoded as an argument and,
+/// environment of `sources` that holds a name Git cannot be given; a root above which Git's
+/// search cannot be ended, as `unredirected` states; a `revision` that cannot be encoded as an
+/// argument and,
 /// behind the first lookup, a `path` that cannot, or of which a component is empty, `.` or `..`;
 /// a name with a colon for which Git prints, at its second start, a full object id of another
 /// width than at its first; a listing that is not one record of a mode and a kind that Git prints
@@ -209,7 +212,7 @@ pub fn git_show(
 /// `own_commit` passes where `id` resolves to itself as a commit: Git's lookup of `<id>^{commit}`
 /// exits 0 and prints `id`, byte for byte once the white space at both ends of the print is
 /// dropped. It makes that one lookup, with `--end-of-options` ahead of the name, in the repository
-/// Git finds from the root of `sources`; an `id` that holds a colon, which no object id does,
+/// whose top is the root of `sources`; an `id` that holds a colon, which no object id does,
 /// takes the two lookups of `resolved` and is refused, since no id Git prints for it equals it.
 ///
 /// Git peels the id of an annotated tag that ends at a commit, also through a tag of a tag, to
@@ -472,7 +475,7 @@ fn blob_at(
     spec.push(&asked);
     let listing = started(
         sources,
-        &git::without_pathspec_modes(unredirected(sources)),
+        &git::without_pathspec_modes(unredirected(sources).map_err(unbounded)?),
         &["ls-tree", "-z", "--full-tree"],
         &[commit.as_os_str(), OsStr::new("--"), spec.as_os_str()],
     )?;
@@ -608,7 +611,7 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// it on every later call. The listing is
 /// `git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks -C <root> ls-files -z`,
 /// run by [`command_within`] under the limit of `sources`, in the caller's working directory and in
-/// the environment of [`unredirected`], so it lists the index of the repository Git finds from the
+/// the environment of [`unredirected`], so it lists the index of the repository whose top is the
 /// root, a trace that the caller set writes nothing beside the listing, and Git writes the words
 /// `error:` and `fatal:` in English. The flag and [`STORED`]
 /// make Git read each object as the repository stores it, as the reads of a blob do. Until
@@ -619,6 +622,7 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// # Errors
 ///
 /// `tracked` refuses with `the tracked files cannot be listed: <reason>` a Git that does not start,
+/// a root for which [`unredirected`] forms no environment, with its reason,
 /// a listing for which [`command_within`] returns [`Ended::Passed`] (`git ls-files timed out after
 /// <limit> seconds`), a Git that exits other than 0, with at most [`QUOTED`] bytes of its standard
 /// error and the count of the bytes left out, a Git that exits 0 and wrote, on its
@@ -653,7 +657,7 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
     startable(OsStr::new("git"))?;
     let limit = sources.limit;
-    let environ = unredirected(sources);
+    let environ = unredirected(sources).map_err(|reason| unlisted(Text::from(reason)))?;
     let done = match command_within(&environ, &args, limit)? {
         Ended::Exited(done) => done,
         Ended::Unstarted(error) => return Err(unlisted(Text::from(error.to_string()))),
@@ -738,15 +742,26 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
 
 /// `unredirected` is the environment that each Git child of the frame starts from: that of
 /// `sources` without the variables of [`git::REPOSITORY_VARIABLES`] and without each variable whose
-/// name opens with `GIT_TRACE`, with the three targets of [`UNTRACED`] set to `0`, and with
-/// `LC_ALL=C`. A Git child that keeps a variable of the first list reads the repository, work
-/// tree, index or object store it names in place of the one it finds from its `-C` directory. A
+/// name opens with `GIT_TRACE`, with the three targets of [`UNTRACED`] set to `0`, with
+/// `LC_ALL=C`, and with the directory above the resolved root ahead of the entries of
+/// `GIT_CEILING_DIRECTORIES`, as `bounded` of [`crate::kani::top`] puts it. A Git child that
+/// keeps a variable of the first list reads the repository, work tree, index or object store it
+/// names in place of the one at its `-C` directory. A
 /// trace that the caller set writes on the child's standard error, where the name of a directory
 /// can put a line that opens with `error:`, and the frame reads that stream for Git's errors.
 /// Under `LC_ALL=C` Git writes the words `error:` and `fatal:` in English, which each read of
-/// that stream takes. The listing of a path's entry starts in this environment without the
+/// that stream takes. The ceiling ends Git's search for a repository at the root, so a root with
+/// no Git directory of its own, below another repository's checkout, reads no commit and no
+/// index of that repository: each Git child there ends as Git ends outside a repository. The
+/// listing of a path's entry starts in this environment without the
 /// variables of [`git::PATHSPEC_MODES`].
-fn unredirected(sources: &Sources) -> Environ {
+///
+/// # Errors
+///
+/// `unredirected` returns the reason of `bounded`, ahead of any start of Git: a root that does
+/// not resolve, and a root whose resolved parent's path holds a colon, by which the variable
+/// separates its entries.
+fn unredirected(sources: &Sources) -> Result<Environ, String> {
     let mut own = sources.environ.clone();
     for name in git::REPOSITORY_VARIABLES {
         environ::remove(&mut own, name);
@@ -756,13 +771,19 @@ fn unredirected(sources: &Sources) -> Environ {
         environ::set(&mut own, target, "0".into());
     }
     environ::set(&mut own, "LC_ALL", "C".into());
-    own
+    crate::kani::top::bounded(&sources.root, &own)
+}
+
+/// `unbounded` is the fault of a read whose root [`unredirected`] cannot bound, with its reason.
+fn unbounded(reason: String) -> Refusal {
+    Refusal::fault(Text::from(reason))
 }
 
 /// `shown` starts `git --no-replace-objects -c core.useReplaceRefs=false -C <root> <args> <last>`
 /// in the environment of [`unredirected`], as [`started`] starts it.
 fn shown(sources: &Sources, args: &[&str], last: &[&OsStr]) -> Result<Output, Refusal> {
-    started(sources, &unredirected(sources), args, last)
+    let environ = unredirected(sources).map_err(unbounded)?;
+    started(sources, &environ, args, last)
 }
 
 /// `started` starts `git --no-replace-objects -c core.useReplaceRefs=false -C <root> <args> <last>`
