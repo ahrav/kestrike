@@ -26,7 +26,7 @@ function at the recorded address to the mark that a record of mappings format
 5 states, and it is refused over a record of format 4, which states none. On
 one host of the kind `ebs` an owner of a lab build answered a client's
 requests this way, over first shard and volume records that a program outside
-this tree had made, since no program of this tree makes them. The takeover and
+this tree had made. The takeover and
 the volume replacement that this page describes run in the crate's test builds
 alone, and the reconciler service observes and plans with no store write and
 no mutating provider call ([the reconciler guide](agents/reconciler.md)).
