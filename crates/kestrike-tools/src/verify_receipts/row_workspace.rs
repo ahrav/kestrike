@@ -50,7 +50,8 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::Path;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
 
 use super::admit::{Checkout, INVENTORY, WORKFLOW};
 use super::command::judged;
@@ -62,7 +63,7 @@ use super::pointer::{self, WORKSPACE};
 use super::pointer_links::{Selection, record, text, texts};
 use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
-use super::row_receipt::{Outcome, absolute, refusal};
+use super::row_receipt::{Outcome, absolute, failed_write, refusal};
 use super::shared::dict_of;
 use super::starts::STARTUP_FILES;
 use super::unheld::LANE_SCRIPT;
@@ -263,12 +264,13 @@ fn settled(copy: &Scratch<'_>, name: &str, held: Held) -> Result<Ended, Fault> {
 /// its streams in the files
 /// `<name>.stdout` and `<name>.stderr` beside the worktree, and stops its group at a signal
 /// recorded for this process, one recorded ahead of its start among them. Each of the two
-/// files is made here and new: the supervisor truncates what stands at the name it is given,
-/// so a link or a second name that an earlier child left there would empty a file outside the
-/// copy. The temporary
+/// files is made here and new, and the supervisor, which truncates what stands at the path it
+/// is given, is given the path of this process's own descriptor of each: a link or a second name
+/// at either file's name, one that an earlier child left or one that is put there behind the
+/// making, would else empty a file outside the copy. The temporary
 /// directory is the copy's own, so what a child leaves there goes with the copy, and the
-/// lane's evidence lies beside it and not below it. Behind a child that ended, the copy's own
-/// names are held to its directories, by [`Scratch::stands`], ahead of every later step.
+/// lane's evidence lies beside it and not below it. Behind a child that ended the copy is asked
+/// whether it still stands as it was made, by [`Scratch::stands`], ahead of every later step.
 ///
 /// # Errors
 ///
@@ -282,11 +284,14 @@ fn child(
     environ: &Environ,
 ) -> Result<Ended, Fault> {
     let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
-    let [stdout, stderr] =
-        ["stdout", "stderr"].map(|stream| copy.beside(&format!("{name}.{stream}")));
-    for stream in [&stdout, &stderr] {
-        fs::File::create_new(stream).map_err(|error| Fault::system(stream, &error))?;
-    }
+    let made = |stream: &str| {
+        let path = copy.beside(&format!("{name}.{stream}"));
+        fs::File::create_new(&path).map_err(|error| Fault::system(&path, &error))
+    };
+    let streams = [made("stdout")?, made("stderr")?];
+    let [stdout, stderr] = streams
+        .each_ref()
+        .map(|file| PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())));
     let (tree, tmp) = (copy.tree(), copy.made("tmp")?);
     let mut environ = environ.clone();
     environ::set(&mut environ, "TMPDIR", tmp.into());
@@ -928,9 +933,10 @@ fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Envi
 
 /// `given` holds the two directories beside the worktree that [`children`] names to a child, the
 /// home and the build directory, each to a directory of the caller's alone, by
-/// [`Scratch::made`], which makes the build directory ahead of the first build: an
-/// earlier child of the copy can leave a link or another entry at either name, below which
-/// the next one would write outside the copy.
+/// [`Scratch::made`], which makes the build directory ahead of the first child that is given
+/// it: an earlier child of the copy can leave a link or another entry at either name, below which
+/// the next one would write outside the copy. The name alone is held: a link that a child leaves
+/// below one of the two directories is not looked for, and a later child writes through it.
 ///
 /// # Errors
 ///
@@ -950,10 +956,11 @@ fn given(copy: &Scratch<'_>) -> Result<(), Fault> {
 ///
 /// Cargo does not start, exits other than 0 or prints no JSON, and the faults of the read of
 /// what it printed, among them the crash of [`metadata`] for a parse that finds no room; and
-/// the refusals of [`workflow`] and of [`children`].
+/// the refusals of [`workflow`], of [`children`] and of [`given`].
 pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
     let argv = ["cargo", "metadata", "--format-version", "1", "--no-deps"].map(OsStr::new);
     let environ = children(run.environ, &workflow(run)?, copy)?;
+    given(copy)?;
     let status = match child(copy, "metadata", &argv, &environ)? {
         Ended::Signal(signal) => {
             let reading = "the reading of the package's targets";
@@ -1243,11 +1250,12 @@ fn halt(status: i32) -> Option<&'static str> {
 /// copy's worktree, its artifacts beside it in a directory that `step` makes and that takes no
 /// entry standing at its name: a mismatch where the test fails with the row's
 /// expected text in its stored output, and an incomplete run at an interruption or the
-/// reproducer's watchdog. The reproducer is asked for the workspace's selection, by
-/// [`SELECTION`]: it builds the target over the workspace's packages, as the lane's steps
-/// build their targets, and takes the test executable of the selected test's own package and
-/// target among those the build names, by the package's identity in Cargo's metadata of the
-/// copy. The reruns of one run share the copy's build directory, so a later rerun of a target
+/// reproducer's watchdog. The reproducer is asked for the build that `build` words. Under
+/// [`SELECTION`], the workspace arm's, it builds the target over the workspace's packages, as
+/// the lane's steps build their targets, and takes the test executable of the selected test's
+/// own package and target among those the build names, by the package's identity in Cargo's
+/// metadata of the copy; without it, it builds the test's package alone. The reruns of one run
+/// share the copy's build directory, so a later rerun of a target
 /// finds it built. The reproducer's exit for a failed attempt is taken as the selected
 /// test's failure only behind [`failed`], and the stored output is searched only behind that.
 /// A mismatch's detail is `<test id> FAILED: <mutant.expect>`, the row's expected text as the
@@ -1427,7 +1435,7 @@ fn selections(
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
 /// the reproducer, with a build directory and a home directory beside the copy's worktree,
 /// under the lane's
-/// compiler and profile and in the workspace's selection, by [`step`], and without the caller's
+/// compiler and profile and the build that `build` words, by [`step`], and without the caller's
 /// step files, start-up files, lock file's path, profile variables, run names and evidence. The
 /// mutant's text is a new file that takes the target's name and mode, by
 /// [`hit_gate::write_receipt`], and no write to the file that stands there: a child of the copy
@@ -1472,9 +1480,8 @@ pub(super) fn rerun(
     let mode = fs::metadata(&file).map_err(unread)?.permissions();
     let changed = run.mutant.applied(&before)?;
     hit_gate::write_receipt(&file, &changed).map_err(|refused| {
-        let from = format!("--output {}", Text::from_os(file.as_os_str()).repr());
-        let to = format!("the mutant's target {path} in the scratch copy");
-        refusal(refused.sentence().to_string().replacen(&from, &to, 1))
+        let target = format!("the mutant's target {path} in the scratch copy");
+        failed_write(&refused, &file, &target)
     })?;
     fs::set_permissions(&file, mode).map_err(unread)?;
     let alone = || {

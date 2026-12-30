@@ -5571,9 +5571,11 @@ directory that was moved, with a link left at its old name, takes no
 receipt. A receipt's `run` names the judged commit, says in `evidence`
 whether the judged lane run was `stored` or one from a `clean-tree`, and
 holds in `lane_receipt_sha256` the digest of the lane's saved receipt as the
-judgment read it, `null` where it read none. Its `key` holds none of the
-three, so two judgments of one stored lane run leave equal keys: two
-receipts with one such digest count as one lane run. `--mutant` first judges the same
+judgment read it, `null` where it read none. Its `key` has no member for the
+three, and its detail names the commit for a credited row and a surviving
+mutant alone, so two judgments of one stored lane run leave equal keys: two
+receipts with one such digest count as one lane run, two digests alone
+prove no two, and a reader compares the commits of the two `run` members. `--mutant` first judges the same
 evidence live, then applies the row's
 one-line mutant in a scratch copy and reruns the selection's tests through
 `reproduce-test`: exit 1 is then the row's own check rejecting the mutant
@@ -5642,13 +5644,19 @@ A run removes its
 scratch copies, but for four kinds, which it leaves whole and names as it
 ends at exit 2: one in which a child of the run was not seen to stop,
 one that holds a directory of another file system than its own, as a mount
-below it is, one at whose name, or at whose worktree's, another entry stands
+of one below it is, one at whose name, or at whose worktree's, another entry stands
 than the directory that the run made, as where a child moved it and left a
-link, and one that it cannot read to tell. A run the
+link, and one that it cannot read to tell. The last three hold as well of
+the directory that Git keeps for the copy's worktree in the checkout's own,
+which Git's removal empties too. A run the
 system kills leaves `verify-receipts-row-*` under `TMPDIR` as well.
 `git worktree remove --force --force <directory>/tree` and the directory's
-removal clear each of these copies, once no process writes there, no
-other file system is mounted there and that entry is moved away.
+removal clear each of these copies, and neither looks at what it takes: run
+them once no process writes there, nothing is mounted in the copy or in that
+directory of Git's, and the three directories are the ones that were made. The
+refusal names the first entry that it met, and there can be more. A bind
+mount of the copy's own file system is not seen: a run removes such a copy,
+with the files behind the mount.
 
 A row of the Loom lane names its module and selects one record of that
 module, or exact tests of the library that holds the module as
@@ -6621,7 +6629,7 @@ require:
   prints
   `pre-push-checks: cargo: the process PID has not ended 10 seconds after its SIGKILL`
   and
-  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once none does, remove it with git worktree remove --force --force -- PATH`,
+  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, and both are the directories that were made, remove it with git worktree remove --force --force -- PATH`,
   with the command's PATH written as one word of a POSIX shell, or, for a
   path that is no UTF-8, the command and the words
   `and the worktree's path as one argument` in its place. The tool
@@ -7869,15 +7877,23 @@ reader drains it.
 A removal that Git refuses prints the same line, the worktree stays
 registered, and the checks' results decide the exit. A worktree that holds
 a directory of another file system than its own, as a
-mount below it is, is not removed: it stays whole and registered, the tool
+mount of one below it is, is not removed: it stays whole and registered, the tool
 prints
-`pre-push: TIP: the worktree PATH stays, since ENTRY stands on another file system, whose files the removal would take; once no other file system is mounted there, remove it with git worktree remove --force --force -- PATH`,
-and the checks' results decide the exit here too. A worktree at whose name
+`pre-push: REV: the worktree PATH stays, since ENTRY stands on another file system, whose files the removal would take; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, and both are the directories that were made, remove it with git worktree remove --force --force -- PATH`,
+and the checks' results decide the exit here too. REV is the abbreviated id
+of the commit that the worktree holds, a tip or the base that a tip is
+compared with, and a PATH that is no UTF-8 stands as in the kept worktree's
+line above. A worktree at whose name
 another entry stands than the directory that the tool made, as where a check
 moved it and left a link, stays in the same way, and the line's reason reads
-`since another entry stands at its name than the directory that was made there, and the removal would take what that name leads to; once that entry is moved away`.
-So does one that the tool cannot read to tell, with the entry and the error in
-that place.
+`since another entry stands at ENTRY than the directory that was made there, and the removal would take what that name leads to`.
+So does one that the tool cannot read to tell, with
+`since ENTRY cannot be read: ERROR`, a directory that it may not list among
+them. The same three are asked of the directory that Git keeps for the
+worktree in the repository's own, which Git's removal empties too. The line
+names the first entry that the tool met, and there can be more. A bind mount
+of the worktree's own file system is not seen: such a worktree is removed,
+with the files behind the mount.
 A check, or `git worktree add` and what it starts, that
 reads the terminal or changes its modes stops by SIGTTIN or SIGTTOU in its
 background group, and the tool waits for it. SIGKILL cannot be caught: a

@@ -8,10 +8,10 @@
 //! keep the worktree: a `git worktree add` whose stop failed, which may still write it, and a check
 //! whose SIGKILL or the wait behind it failed, or whose `cargo` or compared command had not
 //! ended [`cancel::kept`]'s bound after its SIGKILL: a process of the check may still run in the worktree,
-//! so [`cleared`] runs neither removal and prints the worktree's path. A worktree that holds an entry
-//! of another device than its directory's, or at whose name another entry stands by then than the
-//! directory that was made there, stays as well, by
-//! [`removals`]. An add that ends
+//! so [`cleared`] runs neither removal and prints the worktree's path. A worktree that holds a
+//! directory of another file system than its own, at whose name another entry stands by then than the
+//! directory that was made there, or that cannot be read to tell, stays as well, by [`removals`]. An
+//! add that ends
 //! after registering a locked worktree whose directory lacks its `.git` file leaves that registration: the
 //! removal reads the directory as no working tree and fails, and the tool names the worktree it could not
 //! remove.
@@ -99,7 +99,7 @@ use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Lingering, Unwaited};
 use super::clock::{Monotonic, took};
-use super::devices::{Made, Stray, strayed};
+use super::devices::{Made, Stray, Worktree, strayed};
 use super::lock::{self, Held, Unheld};
 use super::piped::Piped;
 use super::place::{self, Place};
@@ -233,7 +233,8 @@ pub(super) enum Ended {
 /// not seen, 1 after a line that names a leader whose reap failed, 120 for a failed write to
 /// standard error, 2 for a parent directory that [`checked`] refuses and for a
 /// `git worktree add` that exits nonzero or writes output that is not UTF-8, and 1
-/// where the directory cannot be made or removed, if starting or waiting for a check or for
+/// where the directory cannot be made or removed, where the one that Git keeps for the worktree
+/// cannot be read behind the add, if starting or waiting for a check or for
 /// `git worktree add` fails, or if Git fails to start for `git worktree remove`.
 pub(super) fn run_checks(
     plan: &Plan,
@@ -247,9 +248,9 @@ pub(super) fn run_checks(
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
-    let cleanup = |tree: &Made, ran: Result<Ran, Ended>, end: &dyn Fn()| {
-        let (remove, clear) = removals(environ, tree, tip);
-        swept(ran, &tree.path, tip, say, remove, clear, end)
+    let cleanup = |added: &Worktree, ran: Result<Ran, Ended>, end: &dyn Fn()| {
+        let (remove, clear) = removals(environ, added, tip);
+        swept(ran, &added.tree.path, tip, say, remove, clear, end)
     };
     if !checks.iter().any(|check| placed(*check, linux)) {
         let parent = checks
@@ -258,7 +259,7 @@ pub(super) fn run_checks(
             .transpose()
             .map_err(refused)?;
         let tree = make_tree(parent.as_deref()).map_err(refused)?;
-        let ran = checks_in(plan, top, &tree.path, tip, checks, None);
+        let ran = checks_in(plan, top, &tree, tip, checks, None);
         return cleanup(&tree, ran, &|| ());
     }
     let parent = own(top).map_err(refused)?;
@@ -270,7 +271,7 @@ pub(super) fn run_checks(
         groups: Vec::new(),
     };
     let made = make_tree(Some(&parent)).map_err(refused).map(|tree| {
-        let ran = checks_in(plan, top, &tree.path, tip, checks, Some(&mut unit));
+        let ran = checks_in(plan, top, &tree, tip, checks, Some(&mut unit));
         (tree, ran)
     });
     let Unit {
@@ -455,19 +456,21 @@ struct Unit<'a> {
 /// `kept_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place, and the command
 /// that removes it, by [`stays_line`].
 pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
-    let since = "a process of the check may still run in it; once none does";
+    let since = "a process of the check may still run in it";
     stays_line(tree, tip, since)
 }
 
-/// `stays_line` names the worktree `tree` of `tip` that stays, why and until when, as `since`
-/// says it, and the command that removes it, with the path as one word of a POSIX shell. For a
-/// path that is no UTF-8 the line
-/// names the command without the path, which no text of the line can carry as it stands.
+/// `stays_line` names the worktree `tree` of `tip` that stays, why, as `since` says it, and the
+/// command that removes it, with the path as one word of a POSIX shell. Ahead of the command stands
+/// every condition under which it takes the worktree alone, since `since` names the first entry
+/// that was met and there can be more. For a path that is no UTF-8 the line names the command
+/// without the path, which no text of the line can carry as it stands.
 fn stays_line(tree: &Path, tip: &Text, since: &str) -> String {
     let path = shown(tree);
     let stays = format!(
-        "pre-push: {}: the worktree {path} stays, since {since}, remove it with git worktree \
-         remove --force --force",
+        "pre-push: {}: the worktree {path} stays, since {since}; once no process of a check runs in \
+         it, nothing is mounted in it or in the directory that Git keeps for it, and both are the \
+         directories that were made, remove it with git worktree remove --force --force",
         short(tip)
     );
     match tree.to_str() {
@@ -502,8 +505,9 @@ enum Removable {
 /// neither and writes the check's line and [`kept_line`] through `say`. It then returns the exit code
 /// of a signal recorded by then, else the code of a write that failed, else the code the checks ended
 /// with. [`Ended::Unadded`] ends the same way, with [`unadded_line`] in the place of [`kept_line`].
-/// `remove` returns whether Git started and the line of a removal that failed, or of one that
-/// [`removals`] left out. `cleared` calls `end`
+/// `remove` returns whether Git could be started and waited for, which also holds of a removal
+/// that [`removals`] left out with no Git started, and the line of a removal that failed or was
+/// left out; a `false` ends the push at 1. `cleared` calls `end`
 /// once both removals have returned, or first for a worktree it keeps, and writes each line after
 /// that call. `cleared` reads the signal record once both removals have returned, ahead of `end`,
 /// and attempts to write any removal warning. A recorded cancellation takes precedence over a
@@ -595,14 +599,15 @@ pub(super) fn swept(
 fn checks_in(
     plan: &Plan,
     top: &Path,
-    tree: &Path,
+    added: &Worktree,
     tip: &Text,
     checks: &[Check],
     mut unit: Option<&mut Unit<'_>>,
 ) -> Result<Ran, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
     let environ = plan.environ();
-    add(environ, tree, tip)?;
+    add(environ, added, tip)?;
+    let tree = &added.tree.path;
     let mut failures = Vec::new();
     let mut pending: Option<String> = None;
     for check in checks {
@@ -1015,9 +1020,9 @@ fn base_results(
         Err(reason) => return Ok(vec![reason]),
     }
     let made = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
-    let tree = &made.path;
+    let tree = &made.tree.path;
     let run = || {
-        match add(environ, tree, base) {
+        match add(environ, &made, base) {
             Err(Ended::Git(error)) => {
                 return Ok(vec![format!("checkout failed: {error}")]);
             }
@@ -1372,15 +1377,17 @@ type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
 /// `add` runs `git worktree add --quiet --detach <tree> <tip>`, reading its two output streams to their
 /// ends on threads of their own. The leader stays unreaped until it has ended and both streams have
 /// reached their ends, so a signal recorded while a process of the add's group holds a stream still stops
-/// that group. A successful add whose standard output is not UTF-8 is a refusal.
-fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
+/// that group. A successful add whose standard output is not UTF-8 is a refusal. Behind a successful
+/// add the directory that Git keeps for the worktree is read, by [`Worktree::registered`], ahead of the
+/// first check in it.
+fn add(environ: &Environ, added: &Worktree, tip: &Text) -> Result<(), Ended> {
     let tip = argument(tip);
     let args = [
         OsStr::new("worktree"),
         "add".as_ref(),
         "--quiet".as_ref(),
         "--detach".as_ref(),
-        tree.as_os_str(),
+        added.tree.path.as_os_str(),
         &tip,
     ];
     let started = git::git_spawned(environ, |git| {
@@ -1403,8 +1410,12 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
     let stdout = drained(stdout)?;
     let stderr = drained(stderr)?;
     if status.success() {
-        return String::from_utf8(stdout).map(drop).map_err(|error| {
+        String::from_utf8(stdout).map_err(|error| {
             Ended::Git(GitError::NotUtf8(format!("{}: {error}", git::label(&args))))
+        })?;
+        return added.registered().map_err(|unread| {
+            let (path, error) = (shown(unread.path()), unread.error());
+            Ended::Fault(format!("{path}: {error}"))
         });
     }
     Err(Ended::Git(git::failed(&args, &stderr)))
@@ -1496,47 +1507,50 @@ fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
     (started, Some(line))
 }
 
-/// `removals` returns the two removals of the worktree `made` of `tip` that [`cleared`] runs: Git's,
+/// `removals` returns the two removals of the worktree `added` of `tip` that [`cleared`] runs: Git's,
 /// by [`remove`], and the recursive one of the directory behind it. Neither asks what it takes, so the
-/// first asks [`strayed`] ahead of both.
-/// Where an entry stands on another device, as each entry of a file system that a check mounted
-/// there does, where another entry stands at the worktree's name than the directory that was made
-/// there, as where a check moved it and left a link through which Git's removal would go, and where
-/// a status cannot be read, neither removal runs. The worktree stays whole
+/// first asks [`strayed`] ahead of both, and the second runs only behind a first whose question
+/// passed. Where a directory of another device stands in the worktree, as one of a file system that a
+/// check mounted there does, or in the directory that Git keeps for it, where another entry stands at
+/// the name of either than the directory that
+/// was made there, as where a check moved it and left a link through which Git's removal would go, and
+/// where one of the two cannot be read to tell, neither removes a file. The worktree stays whole
 /// and registered, and the first returns [`stays_line`] with that entry as the line that
 /// `cleared` writes. A worktree that stays leaves the exit of the hook as it is: the results of
 /// the checks decide it.
 pub(super) fn removals<'a>(
     environ: &'a Environ,
-    made: &'a Made,
+    added: &'a Worktree,
     tip: &'a Text,
 ) -> (
     impl FnOnce() -> (bool, Option<String>),
     impl FnOnce() -> io::Result<()>,
 ) {
-    let tree = &made.path;
+    let tree = &added.tree.path;
     let passed = Rc::new(Cell::new(false));
     let asked = Rc::clone(&passed);
     let first = move || {
-        let since = match strayed(&[made]) {
+        let since = match strayed(None, added) {
             None => {
                 asked.set(true);
                 return remove(environ, tree);
             }
             Some(Stray::Crossed(entry)) => format!(
-                "{} stands on another file system, whose files the removal would take; once no \
-                 other file system is mounted there",
+                "{} stands on another file system, whose files the removal would take",
                 shown(&entry)
             ),
-            Some(Stray::Moved(_)) => "another entry stands at its name than the directory that \
-                 was made there, and the removal would take what that name leads to; once that \
-                 entry is moved away"
-                .to_owned(),
-            Some(Stray::Unread(unread)) => format!(
-                "the device of {} cannot be read: {}; once it can",
-                shown(unread.path()),
-                unread.error()
+            Some(Stray::Moved(entry)) => format!(
+                "another entry stands at {} than the directory that was made there, and the removal \
+                 would take what that name leads to",
+                shown(&entry)
             ),
+            Some(Stray::Unread(unread)) => {
+                format!(
+                    "{} cannot be read: {}",
+                    shown(unread.path()),
+                    unread.error()
+                )
+            }
         };
         (true, Some(stays_line(tree, tip, &since)))
     };
@@ -3447,7 +3461,8 @@ pub(crate) fn scratch_refusal(tmpdir: Option<OsString>, act: &str) -> Option<Str
     })
 }
 
-/// `make_tree` makes the worktree's directory and returns it as it was made.
+/// `make_tree` makes the worktree's directory and returns it as it was made. A directory whose
+/// status cannot be read is removed again, where that succeeds.
 ///
 /// # Errors
 ///
@@ -3455,7 +3470,7 @@ pub(crate) fn scratch_refusal(tmpdir: Option<OsString>, act: &str) -> Option<Str
 /// read, a `mkdir` fails with another error than a taken name, the status of the new directory
 /// cannot be read, or every name drawn is taken; the text
 /// names the path where a `mkdir` or that status failed.
-fn make_tree(own: Option<&Path>) -> Result<Made, Unusable> {
+fn make_tree(own: Option<&Path>) -> Result<Worktree, Unusable> {
     let parent = match own {
         Some(own) => own.to_path_buf(),
         None => parent()?,
@@ -3467,8 +3482,9 @@ fn make_tree(own: Option<&Path>) -> Result<Made, Unusable> {
         name.extend(letters(&mut source).map_err(random)?);
         let path = parent.join(OsStr::from_bytes(&name));
         let made = DirBuilder::new().mode(0o700).create(&path);
-        match made.and_then(|()| Made::at(path.clone())) {
-            Ok(made) => return Ok(made),
+        let read = || Made::at(path.clone()).inspect_err(|_| drop(fs::remove_dir(&path)));
+        match made.and_then(|()| read()) {
+            Ok(made) => return Ok(Worktree::new(made)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(Unusable::Fault(format!("{}: {error}", shown(&path)))),
         }

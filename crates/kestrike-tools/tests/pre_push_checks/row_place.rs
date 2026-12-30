@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN};
 use super::exits::WHERE;
-use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory};
+use super::push::{
+    Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable,
+};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
 
@@ -419,9 +421,33 @@ fn a_worktree_moved_behind_a_link_stays_whole_and_the_checks_decide_the_exit() {
     moved.retain(|name| name.ends_with("-aside"));
     let whole = |name: &String| own(&fx).join(name).join(VALIDATOR).is_file();
     assert_eq!(moved.iter().filter(|name| whole(name)).count(), 2);
-    let stay = run
-        .stderr
-        .matches(" stays, since another entry stands at its name ");
+    let stay = run.stderr.matches(" stays, since another entry stands at ");
+    assert_eq!((stay.count(), fx.worktrees()), (2, 3), "{}", run.stderr);
+}
+
+/// Git's removal of a worktree empties the directory that Git keeps for it in the repository's own
+/// as well, so both callers read that directory behind their add and ask of it too. The check that
+/// runs in both worktrees puts another directory in its place. Both worktrees stay whole and
+/// registered, one line for each names that directory, and the push passes as its checks do. The case
+/// refuses either caller that does not read the directory ahead of its first check.
+#[test]
+fn a_worktree_whose_directory_of_git_was_replaced_stays_and_the_checks_decide_the_exit() {
+    let fx = Fixture::checking();
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    let runner = fx.bin.join("check-runner");
+    let own = fs::read_to_string(&runner).expect("the stand-in reads");
+    let replacing = "#!/bin/sh\n\
+         kept=$(sed -n 's/^gitdir: //p' .git)\n\
+         aside=\"$STUB_LOG.kept-${kept##*/}\"\n\
+         mv \"$kept\" \"$aside\" && cp -R \"$aside\" \"$kept\" || exit 9\n";
+    executable(&runner, &own.replacen("#!/bin/sh\n", replacing, 1));
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
+    let stay = run.stderr.lines().filter(|line| {
+        let since = line.split_once(" stays, since another entry stands at ");
+        since.is_some_and(|(_, entry)| entry.contains("/worktrees/kestrike-pre-push-"))
+    });
     assert_eq!((stay.count(), fx.worktrees()), (2, 3), "{}", run.stderr);
 }
 

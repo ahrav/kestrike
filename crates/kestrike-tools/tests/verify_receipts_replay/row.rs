@@ -700,7 +700,8 @@ exec "$git" "$@"
 /// second package's integration test bears a name of its own, `guest_it`, and the first
 /// package builds its own under no feature. Under `spoil-target` the listing that the command
 /// asks with no dependencies adds a line to the target of the fixture's mutant, in the copy
-/// it runs in; the reproducer's own listing adds none. Under `link-target` that same listing
+/// it runs in; the reproducer's own listing adds none. In a scratch copy that listing fails where
+/// its build directory does not stand by then as one of the caller's alone. Under `link-target` that same listing
 /// makes the target a second name of the checkout's own file. Under four values that listing
 /// leaves an entry beside the copy's worktree, at a name that the command gives a later child:
 /// under `link-output` a link to the checkout's lane script at the standard output of the
@@ -708,7 +709,9 @@ exec "$git" "$@"
 /// of the first rerun, under `link-run` a link to the evidence at that rerun's directory, and
 /// under `link-build` a link to the caller's home directory at the build directory. Under
 /// `link-tree` the second such listing of a run, the one in the mutant's own copy, moves the
-/// worktree it runs in out of the copy and leaves a link to it at its name.
+/// worktree it runs in out of the copy and leaves a link to it at its name. Under
+/// `swap-registration` the first such listing moves the directory that Git keeps for its
+/// worktree out of the checkout's Git directory and leaves a copy of it at its name.
 /// A build is asked over the workspace's packages, with `--workspace` and no `-p`, and fails
 /// otherwise. It names two test executables of the target's kind and name, each by the
 /// identity of its package as the metadata states it: first that of a sibling package
@@ -811,6 +814,10 @@ case "$1" in
     esac ;;
   metadata)
     [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] || exit 9
+    case "$PWD: $* " in
+      */tmp/verify-receipts-row-*/tree:*" --no-deps "*)
+        [ "$(stat -c %a "${CARGO_TARGET_DIR-/none}")" = 700 ] || exit 9 ;;
+    esac
     case "${ROW_STANDIN-}:$PWD" in
       metadata-edit:*/tmp/verify-receipts-row-*/tree)
         grep -q 'a line that the reading of the targets left' crates/replay/src/lib.rs \
@@ -830,6 +837,10 @@ case "$1" in
         base="${PWD%/tmp/verify-receipts-row-*/tree}"
         mkdir "$base/listed" 2> /dev/null \
           || { mv "$PWD" "$base/moved" && ln -s "$base/moved" "$PWD"; } || exit 9 ;;
+      swap-registration:*" --no-deps "*)
+        kept="$(sed -n 's/^gitdir: //p' .git)"
+        aside="${PWD%/tmp/verify-receipts-row-*/tree}/registration"
+        mv "$kept" "$aside" && cp -R "$aside" "$kept" || exit 9 ;;
       link-build:*" --no-deps "*)
         rmdir ../target 2> /dev/null
         ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/home" ../target || exit 9 ;;
@@ -1984,10 +1995,21 @@ fn row_over(case: &Case, laid: &Laid) -> Ran {
         case.name
     );
     // Under `move-copy` and `link-tree` a child moved the copy's worktree out of the copy and
-    // left a link at its name. The run leaves both as they stand, with the files of the moved
+    // left a link at its name, and under `swap-registration` it replaced the directory that Git
+    // keeps for the worktree. The run leaves its one copy as it stands, with the files of the
     // worktree, and the case clears the copy as the run's refusal says.
-    if ["move-copy", "link-tree"].contains(&case.standin) {
-        let target = scratch.join("moved").join(TARGET);
+    if ["move-copy", "link-tree", "swap-registration"].contains(&case.standin) {
+        let listed = fs::read_dir(&tmp).expect("the temporary directory lists");
+        let left: Vec<PathBuf> = listed.map(|left| left.expect("it reads").path()).collect();
+        let [copy] = &left[..] else {
+            panic!("{}: one copy stays, not {left:?}", case.name);
+        };
+        let tree = copy.join("tree");
+        let moved = case.standin != "swap-registration";
+        let target = match moved {
+            true => scratch.join("moved").join(TARGET),
+            false => tree.join(TARGET),
+        };
         let held = fs::read_to_string(&target).ok();
         let committed = text(member(&recorded("checkout"), TARGET));
         assert_eq!(
@@ -1996,13 +2018,12 @@ fn row_over(case: &Case, laid: &Laid) -> Ran {
             "{}: the run took {target:?}",
             case.name
         );
-        let copy = fs::read_dir(&tmp).expect("the temporary directory lists");
-        let copy = copy.last().expect("the copy stays").expect("it reads");
-        let tree = copy.path().join("tree");
-        fs::remove_file(&tree).expect("the link is taken away");
+        if moved {
+            fs::remove_file(&tree).expect("the link is taken away");
+        }
         let remove = ["worktree", "remove", "--force", "--force", &path(&tree)];
         git(&top, &remove).expect("the copy leaves the list");
-        fs::remove_dir_all(copy.path()).expect("the copy's directory is removed");
+        fs::remove_dir_all(copy).expect("the copy's directory is removed");
     }
     let listed = git(&top, &["worktree", "list", "--porcelain"]).expect("the worktrees list");
     let worktrees = String::from_utf8_lossy(&listed)
@@ -2130,11 +2151,16 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
         let command = format!(r#"["scripts/tool.sh", "verify-receipts", "{words}"]"#);
         let tool = member(key, "tool");
         let run_of = member(&receipt, "run");
-        let identity = text(member(run_of, "lane_receipt_sha256"));
+        let identity = match run_of {
+            Value::Object(run) => run.get("lane_receipt_sha256"),
+            _ => None,
+        };
         let stopped = [" stopped the lane's run", " ended the lane's step "];
-        let identified = match stopped.iter().any(|stopped| case.said.contains(stopped)) {
-            true => identity == "null",
-            false => identity.len() == 64,
+        let stopped = stopped.iter().any(|stopped| case.said.contains(stopped));
+        let identified = match identity {
+            Some(Value::Null) => stopped,
+            Some(digest @ Value::String(_)) => !stopped && text(digest).len() == 64,
+            _ => false,
         };
         let mode = if case.mutated { "mutant" } else { "live" };
         holds &= named("outcome") == case.leaves
@@ -2798,9 +2824,12 @@ const CASES: &[Case] = &[
         standin: "modelled-untracked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
     Case { name: "a row of the workspace lane over such a catalog, at a commit that holds the Quint lane's declaration as a link",
-        shows: "one full commit: an admission that passes on a declaration behind a link: the row is held to the declaration as a regular file of the judged commit whatever its lane, ahead of the admission; the run is one from a clean tree, since the fixture's receipt step saves no receipt over such a commit, and the row two above, over the regular file, is its control; exit 2 ahead of the admission and of the lane's start, and no receipt",
+        shows: "one full commit: an admission that passes on a declaration behind a link: the row is held to the declaration as a regular file of the judged commit whatever its lane, ahead of the admission; the run is one from a clean tree, since the fixture's receipt step saves no receipt over such a commit, and the row below, over the regular file, is its control; exit 2 ahead of the admission and of the lane's start, and no receipt",
         stored: false, standin: "modelled-linked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a row of the workspace lane from a clean tree over such a catalog, at a commit that holds the declaration as a regular file",
+        shows: "the control of the row above: the same row, from a clean tree as well, over the same catalog, is credited; exit 0",
+        stored: false, standin: "modelled-catalog", said: CREDITED, ..GOOD },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "no credit without a judgment: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,
@@ -2929,6 +2958,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a child of the copy that moves the worktree and leaves a link at its name",
         shows: "the receipt is the one write: the mutant's text written outside the copy: a comparison with the judged commit passes through the link to any worktree that stands at the commit, so the command holds the worktree's name, behind each child, to the directory that it made; exit 2 ahead of the mutant's line, with the moved file as the commit has it, and no receipt",
         standin: "link-tree", said: "/tree is not the directory that the run made there", ..UNJUDGED },
+    Case { name: "a child of the copy that puts another directory in the place of the one that Git keeps for the worktree",
+        shows: "the receipt is the one write: files that Git's removal of the copy takes outside it: that removal empties the worktree's directory in the checkout's Git directory as well, so the command reads that directory behind the add and asks of it, behind each child, what it asks of the copy; exit 2 by that directory's name, with the copy left whole, and no receipt",
+        standin: "swap-registration", said: "/git/worktrees/tree is not the directory that the run made there", ..UNJUDGED },
     Case { name: "a child of the copy that leaves a link at the name of the build directory",
         shows: "the receipt is the one write: a build written into the caller's home directory through a link: the command holds the build directory beside the copy, as it holds the home directory there, to a directory of the caller's alone; exit 2 ahead of the next build",
         standin: "link-build", said: "the entry target of the scratch copy is no directory of the caller's alone", ..UNJUDGED },

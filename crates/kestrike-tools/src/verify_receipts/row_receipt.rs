@@ -9,9 +9,11 @@
 //! that the judgment read: two receipts with one such digest rest on one saved lane receipt,
 //! or on two that are equal byte for byte. Two digests are no proof of two lane runs: a saved
 //! receipt that is written again in another form, which the judgment takes as the same receipt,
-//! has another digest. The three stand in `run` and not in the `key`, which
-//! stays equal across two runs of one row at one commit; whoever takes two receipts as two
-//! runs compares the digests, and takes the lane runs themselves from their evidence. A receipt's place lies outside the checkout, its Git directories and the
+//! has another digest. The word and the digest stand in `run` and not in the `key`, which
+//! stays equal across two runs of one row at one commit with one outcome and detail; the commit
+//! has no member of its own there and stands in the detail of a credited row and of a surviving
+//! mutant alone. Whoever takes two receipts as two runs compares the commits and the digests of
+//! `run`, and takes the lane runs themselves from their evidence. A receipt's place lies outside the checkout, its Git directories and the
 //! lane's evidence, which the run tells by what they are beside the names that lead to them:
 //! no closed directory's resolved name opens the place's, and neither the place, its directory
 //! nor a directory above it up to the root has the device and
@@ -61,6 +63,14 @@ use crate::{hit_gate, judges};
 /// `refusal` is the fault of a request the command refuses, which leaves no receipt.
 pub(super) fn refusal(reason: impl Into<Text>) -> Fault {
     Fault::new("Refusal", reason)
+}
+
+/// `failed_write` is the refusal of [`hit_gate::write_receipt`] for the file at `path`, with
+/// `subject` in the place of the words `--output <path>`, by which that writer names the file: no
+/// caller of this command gave it such an option.
+pub(super) fn failed_write(refused: &hit_gate::Refusal, path: &Path, subject: &str) -> Fault {
+    let output = format!("--output {}", Text::from_os(path.as_os_str()).repr());
+    refusal(refused.sentence().to_string().replacen(&output, subject, 1))
 }
 
 /// What a run says of its row. Each outcome has one exit code and one word of a receipt.
@@ -474,9 +484,8 @@ pub(super) fn written(place: &Place, receipt: &Receipt<'_>) -> Result<(), Fault>
     let staged = stage.join(place.path.file_name().unwrap_or_default());
     let moved = hit_gate::write_receipt(&staged, &text)
         .map_err(|refused| {
-            let from = format!("--output {}", named(&staged));
-            let to = format!("--receipt {}", named(&place.path));
-            refusal(refused.sentence().to_string().replacen(&from, &to, 1))
+            let place = format!("--receipt {}", named(&place.path));
+            failed_write(&refused, &staged, &place)
         })
         .and_then(|()| {
             // The shared writer leaves the mode 0666 less the mask. A receipt keeps no write
