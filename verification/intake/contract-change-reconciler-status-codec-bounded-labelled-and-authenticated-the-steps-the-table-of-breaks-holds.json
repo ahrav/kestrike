@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-codec-bounded-labelled-and-authenticated-the-steps-the-table-of-breaks-holds",
+  "kind": "contract-change",
+  "changed": "The invariant's list of format steps ended at link version 12, report version 11 and frame version 4 and named no wave grade step. It now names the link steps from 12 to 13 and from 13 to 14, the report steps from 11 to 12 and from 12 to 13, the frame step from 4 to 5 and the wave grade steps from 1 to 2 and from 2 to 3.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-codec-bounded-labelled-and-authenticated",
+    "reason": "The table BREAKS of failover::rollout::tests::landed holds each of the seven steps, and its tests compare the table with the versions that the build writes. The clause states what the table holds. No behavior and no test changes."
+  }
+}

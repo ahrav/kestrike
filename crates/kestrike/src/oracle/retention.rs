@@ -345,8 +345,9 @@ const fn fail(op: OpId, rule: RuleText) -> Violation {
 /// with the same label to be refused. A cancelled or timed-out invalidation
 /// lands wherever no hit, expired lookup, restore, expiry or eviction of a
 /// label it would cover forces its omission, and where an acknowledged
-/// publication came from a fill its landing leaves unrevoked.
-fn segments(rows: &[&Row], row: &Row, log: &ActivationLog) -> Option<(Tenure, Tenure)> {
+/// publication came from a fill its landing leaves unrevoked. `rows` holds
+/// live rows alone.
+pub(super) fn segments(rows: &[&Row], row: &Row, log: &ActivationLog) -> Option<(Tenure, Tenure)> {
     if row.outcome == Some(Outcome::Acknowledged) {
         let own = log.domain(row);
         return Some((own, own));
@@ -1398,7 +1399,11 @@ fn owed(
 /// The publications of `named`'s key and label that may take hold, each
 /// with the segment it may take hold in. `named` is a captured entry, and
 /// `live` holds the rows [`owed`] reads.
-fn publications<'r>(live: &[&'r Row], log: &ActivationLog, named: &Row) -> Vec<(&'r Row, Tenure)> {
+pub(super) fn publications<'r>(
+    live: &[&'r Row],
+    log: &ActivationLog,
+    named: &Row,
+) -> Vec<(&'r Row, Tenure)> {
     live.iter()
         .copied()
         .filter(|row| {
@@ -1540,7 +1545,11 @@ pub(super) fn damages(
 }
 
 /// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
-fn captured_in<'r>(rows: &[&'r Row], activation: &Activation, cut: CutId) -> Vec<&'r Row> {
+pub(super) fn captured_in<'r>(
+    rows: &[&'r Row],
+    activation: &Activation,
+    cut: CutId,
+) -> Vec<&'r Row> {
     rows.iter()
         .copied()
         .filter(|row| {
@@ -3242,9 +3251,10 @@ fn classes<'r>(
     classes
 }
 
-/// The first labelled entry `activation`'s cut captured whose exclusion from
-/// `retained`, the retained set of `activation` over `rows`, rests on a
-/// publication, replacement or invalidation whose outcome is unknown. The
+/// The labelled entries `activation`'s cut captured, in capture order, whose
+/// exclusion from `retained`, the retained set of `activation` over `rows`,
+/// rests on a publication, replacement or invalidation whose outcome is
+/// unknown. The
 /// reduced rows leave out each such cancelled or timed-out row, except the
 /// publications and replacements of a captured key and label. On them the
 /// set keeps the entry, or the entry is live-only while the whole history
@@ -3265,11 +3275,14 @@ pub(super) fn excluded_by_unknown<'r>(
     activation: &Activation,
     retained: &[&'r Row],
     bound: &std::cell::Cell<Option<Inconclusive>>,
-) -> Option<&'r Row> {
+) -> Vec<&'r Row> {
+    let Some(cut) = activation.cut else {
+        return Vec::new();
+    };
     if !rows.iter().any(|row| row.pending_effect()) || dropped_by(rows, log, activation).is_some() {
-        return None;
+        return Vec::new();
     }
-    let captured = captured_in(rows, activation, activation.cut?);
+    let captured = captured_in(rows, activation, cut);
     let own = |row: &Row| {
         matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
             && captured
@@ -3287,21 +3300,11 @@ pub(super) fn excluded_by_unknown<'r>(
         .filter(|row| !row.pending_effect() || own(row))
         .collect();
     if known.len() == live.len() {
-        return None;
+        return Vec::new();
     }
-    let search: KeySearch<'_> = &mut per_key_search;
-    let mut read = |view: &[&Row], entry: &Row| {
-        let capture = Capture {
-            live: view,
-            whole: &live,
-            log,
-            activation,
-            captured: &captured,
-            entry,
-        };
-        owed(&capture, &mut *search, bound)
-    };
-    captured.iter().copied().find(|entry| {
+    let read =
+        |view: &[&Row], entry: &Row| owed_in(view, &live, log, activation, &captured, entry, bound);
+    let unknown = |entry: &&Row| {
         let excluded =
             entry.label.is_some() && !retained.iter().any(|kept| std::ptr::eq(*kept, *entry));
         excluded
@@ -3312,7 +3315,65 @@ pub(super) fn excluded_by_unknown<'r>(
                 // account reads this view behind a pass of `check`.
                 Owed::Nothing | Owed::Undecided | Owed::NoRestore => false,
             }
-    })
+    };
+    captured.iter().copied().filter(unknown).collect()
+}
+
+/// What `activation`'s tenure owes captured `entry` ([`owed`]) where `view`
+/// names the candidates and the removing effects and the key search orders
+/// `whole`, under the standing budget of one key. `captured` holds the
+/// entries of the activation's cut.
+fn owed_in(
+    view: &[&Row],
+    whole: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    captured: &[&Row],
+    entry: &Row,
+    bound: &std::cell::Cell<Option<Inconclusive>>,
+) -> Owed {
+    let capture = Capture {
+        live: view,
+        whole,
+        log,
+        activation,
+        captured,
+        entry,
+    };
+    owed(&capture, &mut per_key_search, bound)
+}
+
+/// Whether `activation`'s tenure must restore captured `entry`
+/// ([`Owed::Restore`]) once the rows of `without` are left out of the rows
+/// that name the candidates and the removing effects. The key search still
+/// orders the whole history, as it does for [`excluded_by_unknown`]: a row
+/// left out can be what explains a hit or carries a sample, and it makes no
+/// decided key undecided. An activation whose tenure dropped its cut
+/// ([`dropped_by`]) retains nothing. A search that leaves the entry's class
+/// open keeps its reason in `bound`.
+pub(super) fn retained_without(
+    rows: &[&Row],
+    without: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+    bound: &std::cell::Cell<Option<Inconclusive>>,
+) -> bool {
+    let Some(cut) = activation.cut else {
+        return false;
+    };
+    if entry.label.is_none() || dropped_by(rows, log, activation).is_some() {
+        return false;
+    }
+    let live: Vec<&Row> = rows
+        .iter()
+        .copied()
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
+    let left_out = |row: &&Row| without.iter().any(|out| std::ptr::eq(*out, *row));
+    let view: Vec<&Row> = live.iter().copied().filter(|row| !left_out(row)).collect();
+    let captured = captured_in(rows, activation, cut);
+    owed_in(&view, &live, log, activation, &captured, entry, bound) == Owed::Restore
 }
 
 pub(crate) fn judge_retention(

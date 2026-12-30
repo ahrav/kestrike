@@ -481,6 +481,17 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     }
 }
 
+/// What `path` names against `held`, a descriptor a case opened on the file it laid there and keeps open across
+/// the open it tests: whether the name links that file, by device and inode, and the file's link count. A file
+/// system can give a freed inode number to the next file made, so a case that compares a number it read
+/// earlier takes a file laid in the removed one's place for the one it laid; while the descriptor is open the
+/// laid file's number is given to no other file. `None` where the name links no entry or a look fails.
+fn laid(path: &Path, held: &fs::File) -> Option<(bool, u64)> {
+    let (named, held) = (fs::symlink_metadata(path).ok()?, held.metadata().ok()?);
+    let same = (named.dev(), named.ino()) == (held.dev(), held.ino());
+    Some((same, held.nlink()))
+}
+
 #[test]
 fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_watermark_lacks() {
     use std::os::unix::fs::OpenOptionsExt;
@@ -500,7 +511,9 @@ fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_wa
     };
     put("watermark.displaced");
     let displaced = path.join("watermark.displaced");
-    let stood = fs::metadata(&displaced).unwrap().ino();
+    // A descriptor of the laid file, held across the reloads: a file laid in a removed one's place can take
+    // the inode number a look ahead of them read, and cannot take the number of a file that stands open.
+    let held = fs::File::open(&displaced).unwrap();
     let opened = State::open(&path);
     let refusal = opened
         .as_ref()
@@ -519,15 +532,14 @@ fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_wa
         "beside an empty watermark"
     );
     let left = (
-        fs::read(&displaced).ok().map(|held| held == THIRD),
-        fs::metadata(&displaced)
-            .ok()
-            .map(|meta| meta.ino() == stood),
+        fs::read(&displaced).ok().map(|read| read == THIRD),
+        laid(&displaced, &held),
     );
     assert_eq!(
         left,
-        (Some(true), Some(true)),
-        "the displaced name's file behind the open: its bytes and its inode"
+        (Some(true), Some((true, 1))),
+        "the displaced name's file behind the open: its bytes, and whether its name links the file laid \
+         there with its one name"
     );
     drop(log);
 
@@ -538,9 +550,15 @@ fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_wa
                  changed nothing";
     assert!(text.starts_with(named), "{text}");
     drop(log);
-    assert!(
-        fs::read(&displaced).unwrap() == THIRD,
-        "the entry behind the refusals"
+    let left = (
+        fs::read(&displaced).ok().map(|read| read == THIRD),
+        laid(&displaced, &held),
+    );
+    assert_eq!(
+        left,
+        (Some(true), Some((true, 1))),
+        "the entry behind the refusals: its bytes, and whether its name links the file laid there with \
+         its one name"
     );
     fs::remove_file(path.join(WATERMARK)).unwrap();
     put(WATERMARK);
@@ -549,6 +567,99 @@ fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_wa
     assert_eq!(converted, Ok(()), "beside a watermark of the same marks");
     assert!(!displaced.exists(), "the reload removed its second copy");
     assert!(!path.join("watermark.tmp").exists());
+}
+
+/// An empty watermark under a header of format version 4, a version this build does not read.
+fn version_4_watermark() -> Vec<u8> {
+    // `sha256sum` prints this digest for the 32 header bytes of an empty watermark under version 4.
+    let digest = "23e922103897cf5e4d46eebadbbbb7305370013ddb553a9828dc9d6c4c8c15d6";
+    let mut later = Watermark::default().encode().unwrap();
+    later[5] = 4;
+    for (byte, pair) in later[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    }
+    later
+}
+
+/// A watermark of a format version this build does not read stands beside a whole watermark file of the
+/// service's user at `watermark.displaced`. The run's steps on the state directory, the open with its sweep,
+/// the log and the load, end at the version's line with exit 4. A reload, the one step that converts a
+/// watermark, refuses with the same line, so no conversion starts and none refuses over the entry. A watch on
+/// the displaced name's file, read ahead of the case's own read, shows that none of those steps opens it for
+/// data. Both files keep their bytes, each name links the file laid there, by a descriptor the case holds
+/// across the steps, with its one name, and the directory holds no third entry: this build cannot show what
+/// such a watermark holds, so the entry stays for the build that wrote it.
+#[test]
+fn a_watermark_of_an_unread_version_beside_an_entry_at_watermark_displaced_refuses_by_its_version_and_both_files_stand()
+ {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::file::tests::data_opened;
+    const THIRD: &[u8] =
+        include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
+    let scratch = Counted::new("unread-displaced");
+    let path = scratch.path().join("state");
+    State::create(&path).unwrap().init().unwrap();
+    let later = version_4_watermark();
+    fs::write(path.join(WATERMARK), &later).unwrap();
+    let displaced = path.join("watermark.displaced");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&displaced)
+        .and_then(|mut file| file.write_all(THIRD))
+        .unwrap();
+    let files = [(WATERMARK, &later[..]), ("watermark.displaced", THIRD)];
+    let held = files.map(|(name, _)| fs::File::open(path.join(name)).unwrap());
+    let exit = |error: StateError| {
+        let exit = crate::run::Exit::State(error);
+        (exit.to_string(), exit.code())
+    };
+    let mut ended = None;
+    let opened = data_opened(&displaced, || {
+        let loaded = State::open(&path)
+            .and_then(State::log)
+            .and_then(|log| log.load().map(drop).map_err(StateError::log))
+            .map_err(exit);
+        let reloaded = State::open(&path)
+            .and_then(State::log)
+            .and_then(|mut log| log.reload().map(drop).map_err(StateError::log))
+            .map_err(exit);
+        ended = Some((loaded, reloaded));
+    });
+    let version = "the file `watermark`: format version 4, this build reads versions 2 and 3; run the binary \
+                   that wrote it; the file stands as it was written";
+    let refused = Err((version.to_owned(), 4));
+    assert_eq!(
+        ended,
+        Some((refused.clone(), refused)),
+        "(the run's open and load, an open and a reload): the exit's line and its code"
+    );
+    let left = std::array::from_fn::<_, 2, _>(|at| {
+        let (name, bytes) = files[at];
+        let kept = fs::read(path.join(name)).ok().map(|kept| kept == bytes);
+        (kept, laid(&path.join(name), &held[at]))
+    });
+    assert_eq!(
+        left,
+        [(Some(true), Some((true, 1))); 2],
+        "the watermark and the displaced name's file: each one's bytes, and whether its name links the \
+         file laid there with its one name"
+    );
+    let control = data_opened(&displaced, || drop(fs::read(&displaced)));
+    assert_eq!(
+        (opened, control),
+        (false, true),
+        "(whether the opens, the load and the reload opened the displaced name's file for data, control: \
+         whether the watch reports a read of the file)"
+    );
+    let mut names: Vec<_> = fs::read_dir(&path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, [WATERMARK, "watermark.displaced"]);
 }
 
 /// A watermark that its load or its reload refuses names the file and the condition the read met: bytes that do
@@ -581,13 +692,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
         file("does not decode as a watermark"),
         "control: a watermark under one name that does not decode"
     );
-    // `sha256sum` prints this digest for the 32 header bytes of an empty watermark under version 4.
-    let digest = "23e922103897cf5e4d46eebadbbbb7305370013ddb553a9828dc9d6c4c8c15d6";
-    let mut later = Watermark::default().encode().unwrap();
-    later[5] = 4;
-    for (byte, pair) in later[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
-        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
-    }
+    let later = version_4_watermark();
     fs::write(path.join(WATERMARK), &later).unwrap();
     assert_eq!(
         text(log.reload().unwrap_err()),

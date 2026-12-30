@@ -30,8 +30,8 @@ use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::super::put::{PutConfig, PutReport};
 use super::super::upload::UploadOutcome;
 use super::{
-    Scene, error, escrow, prepare, publish_upload, ready_upload_at, request, scene_over,
-    three_extent_storage, three_extents,
+    Scene, error, escrow, prepare, publish_upload, request, scene_over, three_extent_storage,
+    three_extents,
 };
 use crate::failover::records::{Suffix, delta_blocks};
 use crate::index::ShardIndex;
@@ -56,7 +56,7 @@ const SPAN: u64 = 5;
 /// Limits no case reaches by itself: the open block is sealed by the case alone, the queue and the uncertified
 /// allowance hold more blocks than the region, and no block stalls.
 const LIMITS: SuffixLimits = SuffixLimits {
-    flush_ns: 1 << 40,
+    flush_ns: u32::MAX,
     queue_blocks: 64,
     oldest_ns: 1 << 50,
     uncertified: 64,
@@ -800,15 +800,20 @@ fn a_placement_of_several_extents_is_refused_ahead_of_its_shard_hold() {
 
 /// The control of the guard at publication. A PUT is granted while the journal holds room for its record: six
 /// blocks stand reserved past the head. Behind the reservation other records spend those six blocks, so the log
-/// can no longer take the PUT's record when its payload is written: the publication refuses it, and the upload
-/// ends `ObjectPressure` with its payload written and nothing published.
+/// can no longer take the PUT's record when its payload is written: the fill waits for room with its body written, and
+/// at the PUT's deadline the upload ends `ObjectPressure` with nothing published.
 #[test]
 fn a_log_that_fills_behind_the_reservation_still_refuses_the_publication_with_object_pressure() {
     log_scene(|mut scene| {
         let object = payload(1_000, 38);
         open(&scene, LIMITS, (0, SPAN + 1), 0);
         let at = request(1, 1);
-        let serial = ready_upload_at(&mut scene, at, 21, &object);
+        let begin = scene.frame(1, Kind::PutBegin, at, 21, |header| {
+            header.remaining_ms = 20;
+        });
+        let serial = scene.one(1, &begin).allocation;
+        let header = scene.frame(1, Kind::PutPrepare, at, 21, prepare(serial, 1_000, 60_000));
+        assert_eq!(scene.one(1, &header).kind, Kind::PutReady);
         assert_eq!(spend(&mut scene, SPAN + 1), SPAN + 1);
         let before = (
             scene.owner.put_report(),
@@ -817,6 +822,17 @@ fn a_log_that_fills_behind_the_reservation_still_refuses_the_publication_with_ob
         let (header, body) = scene.fragment_from(1, at, serial, 21, &object, 0);
         scene.inject_edited(1, &header, &body, |_| {});
         scene.turns(20);
+        assert_eq!(
+            (
+                (replies(&mut scene).iter())
+                    .filter(|(_, status)| status.is_some())
+                    .count(),
+                scene.owner.put_report().record_waiters
+            ),
+            (0, 1),
+            "the fill waits for its record's room"
+        );
+        scene.turns(200);
         let errors: Vec<_> = (replies(&mut scene).into_iter())
             .filter_map(|(_, status)| status)
             .collect();
@@ -848,38 +864,156 @@ fn upload_under_a_held_mutex(scene: &mut Scene<'_, '_>, object: &[u8]) -> Upload
     })
 }
 
-/// A reservation whose try of the capture mutex is lost reads no log and proves no end: under a required and
-/// unopened log the PUT is granted, the pool counts the one lost try of the owner's thread, and the fill stays
-/// with the publication's guard, which refuses it `ObjectPressure` behind its payload write.
+/// The status of the PUT ERROR that ends an upload whose PREPARE lost its one try of the capture mutex. That
+/// reservation reads no log and proves no end: the PUT is granted, the pool counts the one lost try of the owner's
+/// thread, and the fill stays with the publication's guard, which refuses it behind its payload write, counted as
+/// one refused publication and no refused reservation.
+fn refused_at_its_publication(scene: &mut Scene<'_, '_>, object: &[u8]) -> Option<Status> {
+    let lost = scene.storage.capture_lost();
+    let before = scene.owner.put_report();
+    let upload = upload_under_a_held_mutex(scene, object);
+    let after = scene.owner.put_report();
+    assert_eq!(
+        (
+            upload.prepared.as_slice(),
+            scene.storage.capture_lost() - lost
+        ),
+        (&[(Kind::PutReady, None)][..], 1),
+        "premise: the PUT is granted behind one lost try: {upload:?}"
+    );
+    assert_eq!(
+        (
+            after.reserve_refused - before.reserve_refused,
+            after.failed_publish - before.failed_publish,
+            after.published - before.published,
+            upload.writes > 0
+        ),
+        (0, 1, 0, true),
+        "the publication refuses the fill behind its payload write: {after:?}"
+    );
+    match upload.sent.last() {
+        Some((Kind::PutError, status)) => *status,
+        last => panic!("the refused publication ends the upload with a PUT ERROR: {last:?}"),
+    }
+}
+
+/// A publication refused under a required log that never opened reads the status the reservation gives that state.
+/// The PUT reaches its publication under such a log behind a PREPARE that lost its try of the capture mutex, and
+/// the client reads `Contended`, as a PUT that the reservation turns back under the same log does: the log's open
+/// clears the state, so the status names a refusal a later put can pass, whichever of the two places found the log
+/// unopened.
 #[test]
-fn a_reservation_that_loses_its_try_of_the_capture_mutex_leaves_the_put_to_the_publication() {
+fn a_publication_under_a_required_log_that_never_opened_ends_contended_as_the_reservation_does() {
     log_scene(|mut scene| {
         (scene.storage.with_suffix(|log| log.require())).expect("premise: a free capture mutex");
-        let lost = scene.storage.capture_lost();
-        let before = scene.owner.put_report();
-        let upload = upload_under_a_held_mutex(&mut scene, &payload(1_000, 39));
-        let after = scene.owner.put_report();
         assert_eq!(
-            (
-                upload.prepared.as_slice(),
-                upload.sent.last(),
-                scene.storage.capture_lost() - lost
-            ),
-            (
-                &[(Kind::PutReady, None)][..],
-                Some(&(Kind::PutError, Some(Status::ObjectPressure))),
-                1
-            ),
-            "the PUT is granted behind one lost try and refused at its publication: {upload:?}"
+            refused_at_its_publication(&mut scene, &payload(1_000, 39)),
+            Some(Status::Contended),
+            "the log never opened, and the client reads the reservation's status of that state"
         );
+    });
+}
+
+/// The other side of the publication's status: a log that is full keeps `ObjectPressure`. The log stands at its
+/// tenure's bound, the full cause of the reservation, and the PUT reaches its publication behind the same lost try
+/// of the capture mutex, so the two cases differ in the log's state alone and the status follows that state and
+/// not the road the PUT took.
+#[test]
+fn a_publication_under_a_log_at_its_bound_ends_object_pressure_behind_a_lost_try() {
+    log_scene(|mut scene| {
+        open(&scene, LIMITS, (0, REGION), 0);
+        assert_eq!(spend(&mut scene, REGION), REGION);
         assert_eq!(
+            refused_at_its_publication(&mut scene, &payload(1_000, 42)),
+            Some(Status::ObjectPressure),
+            "the log is full, and no open clears its bound"
+        );
+    });
+}
+
+/// The statuses a PUT and a GET that joined its fill read where the publication refuses the fill, the PUT's first.
+/// The PUT is granted behind a lost try of the capture mutex, a GET of its key from the other peer parks on the
+/// upload, and the publication's refusal answers both. Each link of that road is read: the READY behind the one
+/// lost try, the GET parked with no ERROR ahead of the fragments, the payload written, one refused publication and
+/// no refused reservation, and the GET answered.
+fn refused_with_a_joined_get(
+    scene: &mut Scene<'_, '_>,
+    object: &[u8],
+) -> (Vec<Status>, Vec<Option<Status>>) {
+    let storage = scene.storage;
+    let lost = storage.capture_lost();
+    let before = (
+        scene.owner.put_report(),
+        scene.owner.volume_report().writes_submitted,
+    );
+    let prepare = send_prepare(scene, 1, 21, object);
+    (storage.with_suffix(|_| scene.turns(4))).expect("premise: a free capture mutex");
+    assert_eq!(
+        (replies(scene).as_slice(), storage.capture_lost() - lost),
+        (&[(Kind::PutReady, None)][..], 1),
+        "premise: the PUT is granted behind its one lost try"
+    );
+    let get = scene.get(0, request(1, 1), 21);
+    scene.inject(0, &get);
+    scene.turns(4);
+    let early = scene.sent(0);
+    assert!(
+        scene.owner.parked_count() == 1 && early.iter().all(|reply| reply.kind != Kind::Error),
+        "premise: the GET joins the granted fill and waits for it: {early:?}"
+    );
+    let put: Vec<_> = (supply(scene, prepare, object).into_iter())
+        .filter_map(|(_, status)| status)
+        .collect();
+    let got: Vec<_> = (scene.sent(0).iter())
+        .filter(|reply| reply.kind == Kind::Error)
+        .map(|reply| Status::from_wire(reply.status))
+        .collect();
+    let after = scene.owner.put_report();
+    assert_eq!(
+        (
+            after.reserve_refused - before.0.reserve_refused,
+            after.failed_publish - before.0.failed_publish,
+            after.published - before.0.published,
+            scene.owner.volume_report().writes_submitted > before.1,
+            scene.owner.parked_count()
+        ),
+        (0, 1, 0, true, 0),
+        "the publication refuses the fill behind its payload write and the GET is answered: {after:?}"
+    );
+    (put, got)
+}
+
+/// A GET that joined the granted fill reads the status its PUT reads. The PUT is granted behind a lost try of the
+/// capture mutex under a required log that never opened, a GET of its key from the other peer parks on the
+/// upload, and the publication's refusal answers both: the PUT ERROR and the GET's ERROR carry `Contended`.
+#[test]
+fn a_get_joined_to_a_put_refused_under_a_log_that_never_opened_reads_contended_as_the_put_does() {
+    log_scene(|mut scene| {
+        (scene.storage.with_suffix(|log| log.require())).expect("premise: a free capture mutex");
+        assert_eq!(
+            refused_with_a_joined_get(&mut scene, &payload(1_000, 43)),
+            (vec![Status::Contended], vec![Some(Status::Contended)]),
+            "the PUT and the GET that joined its fill read one status"
+        );
+    });
+}
+
+/// The other side of the follower's status: under a log that is full the GET that joined the fill reads
+/// `ObjectPressure` as its PUT does. The log stands at its tenure's bound, nine spent blocks from its start, and
+/// the road is the one of the case above, so the two differ in the log's state alone. A follower's terminal that
+/// read `Contended` for every refusal of the log would pass that case and fail this one on the GET's ERROR.
+#[test]
+fn a_get_joined_to_a_put_refused_under_a_log_at_its_bound_reads_object_pressure_as_the_put_does() {
+    log_scene(|mut scene| {
+        open(&scene, LIMITS, (0, REGION), 0);
+        assert_eq!(spend(&mut scene, REGION), REGION);
+        assert_eq!(
+            refused_with_a_joined_get(&mut scene, &payload(1_000, 44)),
             (
-                after.reserve_refused - before.reserve_refused,
-                after.failed_publish - before.failed_publish,
-                upload.writes > 0
+                vec![Status::ObjectPressure],
+                vec![Some(Status::ObjectPressure)]
             ),
-            (0, 1, true),
-            "{after:?}"
+            "the log is full, and the PUT and the GET that joined its fill read one status"
         );
     });
 }
@@ -973,49 +1107,74 @@ fn a_prepare_the_claim_would_refuse_ends_under_the_journal_s_cause_at_a_required
     });
 }
 
-/// A volume that refuses fills by its own word is not asked for its log's bound. At the bound of an ended ring
-/// ([`end_ring_at_its_bound`]), where the plan of a PUT's record refuses it and the journal is short of room, a
-/// PREPARE on a withdrawn volume draws no reply and waits for the room, which no step raises. At the end of its run
-/// wait, twenty turns, it ends `ObjectPressure` with no payload written, counted for want of the journal's room and
-/// under neither cause of the log.
+/// Volume withdrawal takes precedence over log refusal and journal room shortage at the ring bound.
 #[test]
-fn a_put_on_a_withdrawn_volume_waits_at_the_bound_of_an_ended_ring_and_counts_no_cause_of_the_log()
-{
-    /// Microseconds a claim waits before its PUT ends, twenty of the scene's turns.
-    const SPAN_US: u64 = 2_000;
-    let config = OwnerConfig {
-        put: PutConfig {
-            run_wait_us: SPAN_US,
-            ..OWNER.put
-        },
-        ..OWNER
-    };
-    let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
-    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+fn a_put_on_a_withdrawn_volume_ends_closed_at_the_bound_of_an_ended_ring() {
+    log_scene(|mut scene| {
         end_ring_at_its_bound(&mut scene);
         assert_eq!(scene.storage.withdraw(), Readiness::Withheld);
         let writes = scene.owner.volume_report().writes_submitted;
         send_prepare(&mut scene, 1, 20, &payload(1_000, 41));
-        scene.turns(4);
-        assert_eq!(
-            (replies(&mut scene), scene.owner.put_report().run_waiters),
-            (Vec::new(), 1),
-            "the log's bound refuses no PREPARE of a withdrawn volume"
-        );
-        scene.turns(SPAN_US / 100);
+        scene.polls(1);
         let report = scene.owner.put_report();
         assert_eq!(
             (
                 replies(&mut scene),
                 journal_counts(&report),
+                report.run_waiters,
                 scene.owner.volume_report().writes_submitted - writes
             ),
             (
-                vec![(Kind::PutError, Some(Status::ObjectPressure))],
-                (1, 1, (0, 0), 1, (0, 0)),
+                vec![(Kind::PutError, Some(Status::Closed))],
+                (1, 0, (0, 0), 0, (0, 0)),
+                0,
                 0
             ),
-            "{report:?}"
+            "the volume's own cause ends the PUT in the poll that takes its PREPARE: {report:?}"
+        );
+    });
+}
+
+/// Volume withdrawal takes precedence over an existing wait for journal room.
+#[test]
+fn a_put_that_waits_for_the_journal_s_room_ends_closed_in_the_poll_behind_a_withdrawal() {
+    log_scene(|mut scene| {
+        open(&scene, LIMITS, (0, SPAN), 0);
+        assert_eq!(
+            scene.storage.admits_prepare(1, 1),
+            Ok(Err(SuffixShort::Room)),
+            "premise: the journal is short of room and the log refuses nothing"
+        );
+        let writes = scene.owner.volume_report().writes_submitted;
+        send_prepare(&mut scene, 1, 20, &payload(1_000, 43));
+        scene.turns(8);
+        let waiting = scene.owner.put_report();
+        assert_eq!(
+            (
+                replies(&mut scene),
+                journal_counts(&waiting),
+                waiting.run_waiters
+            ),
+            (Vec::new(), (0, 0, (0, 0), 1, (0, 0)), 1),
+            "a volume that takes fills keeps the PUT waiting for the journal's room: {waiting:?}"
+        );
+        assert_eq!(scene.storage.withdraw(), Readiness::Withheld);
+        scene.polls(1);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                replies(&mut scene),
+                journal_counts(&report),
+                report.run_waiters,
+                scene.owner.volume_report().writes_submitted - writes
+            ),
+            (
+                vec![(Kind::PutError, Some(Status::Closed))],
+                (1, 0, (0, 0), 1, (0, 0)),
+                0,
+                0
+            ),
+            "the claim of the poll behind the withdrawal ends the PUT under the volume's own cause: {report:?}"
         );
     });
 }

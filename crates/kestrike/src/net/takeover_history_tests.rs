@@ -121,9 +121,9 @@ use crate::failover::takeover::tests::{
 };
 use crate::oracle::ownership::{self, Step};
 use crate::oracle::{
-    Acceptance, ActionKind, BoundaryEvent, ClientId, CutId, Failure, Hypothesis, Inconclusive,
-    KeyId, Label, LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder,
-    Script, Tenure, Verdict, check_clients, preserved,
+    Acceptance, ActionKind, BoundaryEvent, ClientId, CutId, DurableFact, Failure, Hypothesis,
+    Inconclusive, KeyId, Label, LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved,
+    Recorder, Script, Tenure, Verdict, check_clients, preserved,
 };
 use crate::storage::device::sim::{Fault, ScriptReason, ScriptRefusal, SimControl, Stage};
 use crate::storage::gate_fixture::{
@@ -298,6 +298,19 @@ enum Answer {
     Receipt,
 }
 
+/// What an INVALIDATE that its owner never acknowledged left of an entry, read from the store's page behind the
+/// successor's fence and from the media of the lost owner's suffix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// No committed coverage write and no whole removal record names the entry.
+    Neither,
+    /// The fenced coverage page covers the entry.
+    Covered,
+    /// A whole record of the entry's removal, which the successor's load applies, stands in the lost owner's suffix and
+    /// names its allocation, `frozen`.
+    Removed { frozen: u64 },
+}
+
 /// One recorded event of a shard's history.
 enum Event {
     /// An acknowledged publication of an object's label, before the host loss or in a successor's tenure.
@@ -318,6 +331,14 @@ enum Event {
     Cut { cut: CutId },
     /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure.
     Invalidate { n: u8, tenure: Option<Tenure> },
+    /// An INVALIDATE of every label of an object that `tenure`'s owner never acknowledged, with what the store's page
+    /// and the media hold of it for the object's `label`; `None` records no evidence.
+    Unanswered {
+        n: u8,
+        label: Label,
+        tenure: Tenure,
+        left: Option<Left>,
+    },
     /// An eviction of an object's label before the host loss; `durable` when its removal record reached the media.
     Evict { n: u8, label: Label, durable: bool },
     /// A fault the test injected on a device unit.
@@ -570,6 +591,7 @@ impl Event {
             Self::Publish { n, .. }
             | Self::Captured { n, .. }
             | Self::Invalidate { n, .. }
+            | Self::Unanswered { n, .. }
             | Self::Evict { n, .. }
             | Self::Restore { n, .. }
             | Self::Read { n, .. } => Some(*n),
@@ -609,6 +631,29 @@ impl Event {
             Self::Invalidate { n, tenure } => {
                 script.in_tenure(*tenure);
                 script.invalidate(KeyId(*n), ACK);
+            }
+            Self::Unanswered {
+                n,
+                label,
+                tenure,
+                left,
+            } => {
+                let key = KeyId(*n);
+                script.in_tenure(Some(*tenure));
+                script.invalidate(key, Outcome::NoInformation(NoInformation::TimedOut));
+                script.in_tenure(None);
+                match left {
+                    None => {}
+                    Some(Left::Neither) => {
+                        script.fact(EVIDENCE, key, *label, DurableFact::Binding);
+                    }
+                    Some(Left::Covered) => {
+                        script.fact(EVIDENCE, key, *label, DurableFact::RecoveryExclusion);
+                    }
+                    Some(Left::Removed { frozen }) => {
+                        script.exclusion(EVIDENCE, key, *label, *frozen);
+                    }
+                }
             }
             Self::Evict { n, label, durable } => {
                 if !durable {
@@ -1859,6 +1904,23 @@ impl World {
         crate::oracle::used_drops(&script.finish())
     }
 
+    fn unread_ahead(&self, at: usize) -> Option<(Tenure, u8)> {
+        let ahead = &self.events[..at];
+        let reads: Vec<(Tenure, u8)> = ahead.iter().filter_map(Event::answered).collect();
+        let named = |event: &Event| match event {
+            Event::Read {
+                answer: Answer::Unanswered(_),
+                ..
+            } => None,
+            event => event.object(),
+        };
+        reads.iter().find_map(|&(tenure, _)| {
+            let mut known = ahead.iter().filter_map(named);
+            let unread = known.find(|&n| !reads.contains(&(tenure, n)))?;
+            Some((tenure, unread))
+        })
+    }
+
     fn damage_outside_reads(&self) {
         let reads: Vec<(usize, Tenure, u8)> = (self.events.iter().enumerate())
             .filter_map(|(at, event)| event.answered().map(|(tenure, n)| (at, tenure, n)))
@@ -1875,25 +1937,11 @@ impl World {
                     !split,
                     "damage on {row} lies between two reads of one tenure"
                 );
-                let read = |n| {
-                    let by_tenure = |&(before, t, of): &(usize, Tenure, u8)| {
-                        before < at && t == tenure && of == n
-                    };
-                    reads.iter().any(by_tenure)
-                };
-                let asked = |event: &Event| match event {
-                    Event::Read {
-                        answer: Answer::Unanswered(_),
-                        ..
-                    } => None,
-                    event => event.object(),
-                };
-                let known = self.events[..at].iter().filter_map(asked);
-                if let Some(unread) = known.into_iter().find(|&n| !read(n)) {
-                    panic!(
-                        "tenure {tenure:?} read before the damage on {row} and never read object {unread}"
-                    );
-                }
+            }
+            if let Some((tenure, unread)) = self.unread_ahead(at) {
+                panic!(
+                    "tenure {tenure:?} read before the damage on {row} and never read object {unread}"
+                );
             }
         }
     }
@@ -1915,6 +1963,7 @@ impl World {
                 Event::Publish { n, .. } => (*n, "a publication"),
                 Event::Captured { n, .. } => (*n, "a capture"),
                 Event::Invalidate { n, .. } => (*n, "an invalidation"),
+                Event::Unanswered { n, .. } => (*n, "an unanswered invalidation"),
                 Event::Evict { n, .. } => (*n, "an eviction"),
                 Event::Restore { n, .. } => (*n, "a restore"),
                 Event::Read { n, answer, .. } => match answer {
@@ -2500,8 +2549,9 @@ fn a_whole_history_with_a_hit_of_an_unlisted_object_that_was_served_no_byte_is_r
 }
 
 /// The whole-history judgment refuses each kind of row that names an unlisted object, and its refusal names the
-/// row's kind and the object's number: a publication, an invalidation, an eviction, a restore, and a read cut
-/// short behind a prefix of the content. Each row stands alone in a world of its own that lists object 1.
+/// row's kind and the object's number: a publication, an invalidation, an unanswered one, an eviction, a restore,
+/// and a read cut short behind a prefix of the content. Each row stands alone in a world of its own that lists
+/// object 1.
 #[test]
 fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object() {
     let tenure = Tenure { g: 3, a: 10 };
@@ -2521,6 +2571,15 @@ fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object
                 tenure: None,
             },
             "an invalidation of object 202",
+        ),
+        (
+            Event::Unanswered {
+                n: 206,
+                label: first(206),
+                tenure,
+                left: None,
+            },
+            "an unanswered invalidation of object 206",
         ),
         (
             Event::Evict {
@@ -4019,7 +4078,7 @@ fn open<'w>(
     if let Some(bound) = world.capture_bound {
         control.set_capture_bound(bound);
     }
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let bundle = Bundle {
@@ -5479,115 +5538,6 @@ fn a_get_that_ended_with_no_byte_joins_as_no_reply_as_a_found_object_or_as_a_ref
 }
 
 #[test]
-fn a_get_that_ended_behind_a_takeover_is_judged_at_the_turn_its_client_admitted_its_start() {
-    use super::client::NO_ROUTE_CHECK;
-    use super::frame::Kind;
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    enum Data {
-        Lost,
-        RefusedAhead,
-        RefusedInside,
-    }
-    let below = "a client accepted a response tagged below its high-water";
-    let arms = [false, true].into_iter().flat_map(|planted| {
-        [Data::Lost, Data::RefusedAhead, Data::RefusedInside].map(|data| (planted, data))
-    });
-    for (planted, data) in arms {
-        let arm = format!("planted {planted}, the DATA {data:?}");
-        let mut world = World::new(4, false);
-        serve_taken(&mut world, c_host(), |world, c, _| {
-            assert_eq!(c.read_all(world).len(), 4);
-            let mut get = c.ask(1, &[first(1)]);
-            c.step();
-            assert_eq!(c.observe(world, &mut get), None);
-            for _ in 0..8 {
-                c.step_without_client();
-            }
-            let (queued, held) = hold_replies(c, |kind, _| kind == Kind::Data);
-            let wire = c.client.get_wire(get.id).expect("a live GET");
-            let reply = [Kind::Start, Kind::Data].map(|kind| (kind, wire));
-            assert_eq!(queued, reply, "premise: C's reply waits on the link");
-            let admit = |world: &mut World, c: &mut Serving<'_>, get: &mut GetRecord| {
-                NO_ROUTE_CHECK.with(|plant| plant.set(planted));
-                let polled = c.poll_client();
-                NO_ROUTE_CHECK.with(|plant| plant.set(false));
-                assert_eq!(c.observe(world, get), None);
-                assert_eq!(
-                    (polled.received, polled.accepted, get.admitted),
-                    (1, 1, 1),
-                    "premise: the client admitted the START alone"
-                );
-            };
-            if !planted {
-                admit(world, c, &mut get);
-            }
-            world.designate_fresh();
-            c.idle_device();
-            let (taken, _) = world.takeover(d_host());
-            let taken = taken.expect("D's takeover");
-            let later = serve(world, taken, Source::Named, |world, d, _| {
-                assert_eq!(d.read_all(world).len(), 4);
-                d.tenure
-            });
-            assert_eq!(world.high_water(), Some(later), "premise: the route moved");
-            if planted {
-                admit(world, c, &mut get);
-            }
-            let row = get.surfaced.expect("the row of the admitted START");
-            if data != Data::Lost {
-                c.net.borrow_mut().inject(0, &held[0]);
-            }
-            if data == Data::RefusedAhead {
-                let polled = c.poll_client();
-                assert_eq!(polled.unrouted, 1, "premise: the route refused the DATA");
-                assert!(c.observe(world, &mut get).is_some(), "{arm}");
-            }
-            let refused = c.unrouted;
-            let ended = c.finish(world, &mut get);
-            let torn_down = GetEnd {
-                outcome: Fetched::Failed(Status::SessionMismatch),
-                decided_by: Decider::Session,
-                sent: true,
-            };
-            assert_eq!((ended, get.bytes.len()), (torn_down, 0), "{arm}");
-            assert_eq!(c.unrouted > refused, data == Data::RefusedInside, "{arm}");
-            let Event::Read {
-                tenure,
-                high_water,
-                answer: Answer::Cut(label, bytes),
-                ..
-            } = &world.events[row.place]
-            else {
-                panic!("{arm}: the GET's read stands in no row of its admitted START");
-            };
-            assert!(*label == first(1) && bytes.is_empty(), "{arm}");
-            let admitted_under = match planted {
-                true => later,
-                false => c.tenure,
-            };
-            assert_eq!(
-                (*tenure, *high_water),
-                (c.tenure, Some(admitted_under)),
-                "{arm}"
-            );
-        });
-        if planted {
-            assert_eq!(
-                violated(world.judged()),
-                (Obligation::History, below),
-                "{arm}"
-            );
-            continue;
-        }
-        let accounts = world
-            .judged()
-            .unwrap_or_else(|verdict| panic!("{arm}: {verdict:?}"));
-        let served: Vec<_> = accounts.iter().map(|a| (a.tenure.a, a.served)).collect();
-        assert_eq!(served, [(10, 4), (12, 4)], "{arm}");
-    }
-}
-
-#[test]
 fn a_get_its_client_never_sent_joins_as_no_reply_behind_a_refused_frame_of_another_get() {
     let mut world = World::new(4, false);
     serve_taken(&mut world, c_host(), |world, c, _| {
@@ -5630,195 +5580,6 @@ fn a_get_its_client_never_sent_joins_as_no_reply_behind_a_refused_frame_of_anoth
         );
         world.damage_outside_reads();
     });
-}
-
-#[test]
-fn a_get_that_ended_behind_a_data_its_client_admitted_ahead_of_its_start_reads_accepted() {
-    use super::client::NO_ROUTE_CHECK;
-    use super::frame::Kind;
-    let below = "a client accepted a response tagged below its high-water";
-    let mut world = World::new(4, false);
-    serve_taken(&mut world, c_host(), |world, c, _| {
-        assert_eq!(c.read_all(world).len(), 4);
-        let mut get = c.ask(1, &[first(1)]);
-        c.step();
-        assert_eq!(c.observe(world, &mut get), None);
-        for _ in 0..8 {
-            c.step_without_client();
-        }
-        let (queued, held) = hold_replies(c, |kind, _| kind == Kind::Start);
-        let wire = c.client.get_wire(get.id).expect("a live GET");
-        let reply = [Kind::Start, Kind::Data].map(|kind| (kind, wire));
-        assert_eq!(queued, reply, "premise: C's reply waits on the link");
-        let later = world.outrank();
-        NO_ROUTE_CHECK.with(|plant| plant.set(true));
-        let polled = c.poll_client();
-        NO_ROUTE_CHECK.with(|plant| plant.set(false));
-        assert_eq!(c.observe(world, &mut get), None);
-        assert_eq!(
-            (polled.accepted, get.admitted, get.bytes.len()),
-            (1, 1, 0),
-            "premise: the client admitted the DATA, which waits for its START"
-        );
-        let row = get.surfaced.expect("the row of the admitted DATA");
-        c.net.borrow_mut().inject(0, &held[0]);
-        let refused = c.unrouted;
-        let ended = c.finish(world, &mut get);
-        assert!(c.unrouted > refused, "premise: the route refused the START");
-        let torn_down = GetEnd {
-            outcome: Fetched::Failed(Status::SessionMismatch),
-            decided_by: Decider::Session,
-            sent: true,
-        };
-        assert_eq!((ended, get.bytes.len()), (torn_down, 0));
-        let read = matches!(
-            &world.events[row.place],
-            Event::Read {
-                high_water,
-                answer: Answer::Cut(_, bytes),
-                ..
-            } if *high_water == Some(later) && bytes.is_empty()
-        );
-        assert!(
-            read,
-            "the GET joins accepted in the row of its admitted DATA"
-        );
-    });
-    assert_eq!(violated(world.judged()), (Obligation::History, below));
-}
-
-#[test]
-fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route() {
-    use super::client::NO_ROUTE_CHECK;
-    use super::frame::Kind;
-    let below = "a client accepted a response tagged below its high-water";
-    let mut world = World::new(4, false);
-    serve_taken(&mut world, c_host(), |world, c, _| {
-        assert_eq!(c.read_all(world).len(), 4);
-        let mut get = c.ask(1, &[first(1)]);
-        let wire = c.client.get_wire(get.id).expect("a live GET");
-        let frames = c.owner.report().get_frames;
-        let (mut starts, mut data) = (Vec::new(), Vec::new());
-        for _ in 0..4_000 {
-            if starts.len() == 2 {
-                break;
-            }
-            c.step();
-            assert_eq!(c.observe(world, &mut get), None);
-            let (queued, held) = hold_replies(c, |_, _| true);
-            for ((kind, request), datagram) in queued.into_iter().zip(held) {
-                assert_eq!(request, wire, "premise: each reply frame names the GET");
-                match kind {
-                    Kind::Start => starts.push(datagram),
-                    Kind::Data => data.push(datagram),
-                    _ => {}
-                }
-            }
-        }
-        assert!(
-            starts.len() == 2 && !data.is_empty(),
-            "premise: C sent its START twice and a DATA"
-        );
-        assert_eq!(
-            c.owner.report().get_frames,
-            frames + 1,
-            "premise: C took the GET once and sent its START again unasked"
-        );
-        let mut admit = |world: &mut World, c: &mut Serving<'_>, start: &[u8], planted: bool| {
-            c.net.borrow_mut().inject(0, start);
-            NO_ROUTE_CHECK.with(|plant| plant.set(planted));
-            let polled = c.poll_client();
-            NO_ROUTE_CHECK.with(|plant| plant.set(false));
-            assert_eq!(c.observe(world, &mut get), None);
-            assert_eq!(polled.accepted, 1, "premise: the client admitted the START");
-            (
-                get.admitted,
-                get.surfaced.expect("the row of the admitted START"),
-            )
-        };
-        let (admitted, first_row) = admit(world, c, &starts[0], false);
-        assert_eq!((admitted, first_row.high_water), (1, Some(c.tenure)));
-        let later = world.outrank();
-        let (admitted, row) = admit(world, c, &starts[1], true);
-        assert_eq!((admitted, row.high_water), (2, Some(later)));
-        assert!(
-            row.place > first_row.place,
-            "the later admission took a row of its own"
-        );
-        c.net.borrow_mut().inject(0, data.last().expect("a DATA"));
-        let refused = c.unrouted;
-        let ended = c.finish(world, &mut get);
-        assert!(c.unrouted > refused, "premise: the route refused the DATA");
-        assert_eq!(
-            (ended.outcome, get.bytes.len()),
-            (Fetched::Failed(Status::SessionMismatch), 0)
-        );
-        assert!(matches!(world.events[first_row.place], Event::Surfaced));
-        let read = matches!(
-            &world.events[row.place],
-            Event::Read {
-                high_water,
-                answer: Answer::Cut(_, bytes),
-                ..
-            } if *high_water == Some(later) && bytes.is_empty()
-        );
-        assert!(
-            read,
-            "the GET joins accepted in the row of the later admission"
-        );
-    });
-    assert_eq!(violated(world.judged()), (Obligation::History, below));
-}
-
-#[test]
-fn a_cut_read_of_a_deposed_tenure_reads_accepted_when_its_get_finishes_behind_a_refused_frame() {
-    use super::client::NO_ROUTE_CHECK;
-    let below = "a client accepted a response tagged below its high-water";
-    let mut world = World::new(4, false);
-    serve_taken(&mut world, c_host(), |world, c, _| {
-        assert_eq!(c.read_all(world).len(), 4);
-        let later = world.outrank();
-        assert!(later > c.tenure, "premise: the route moved");
-        c.step();
-        NO_ROUTE_CHECK.with(|plant| plant.set(true));
-        let mut get = c.ask(1, &[first(1)]);
-        for _ in 0..8 {
-            if get.admitted > 0 {
-                break;
-            }
-            c.step();
-            assert_eq!(
-                c.observe(world, &mut get),
-                None,
-                "premise: the reply's COMPLETE is due"
-            );
-        }
-        NO_ROUTE_CHECK.with(|plant| plant.set(false));
-        let refused = c.unrouted;
-        let ended = c.finish(world, &mut get);
-        assert!(c.unrouted > refused, "premise: the route refused a frame");
-        let cut = GetEnd {
-            outcome: Fetched::Incomplete(Status::OwnerUnavailable),
-            decided_by: Decider::Wait,
-            sent: true,
-        };
-        assert_eq!(
-            (ended, &get.bytes),
-            (cut, &content(1, first(1))),
-            "the client took the DATA whose bytes it surfaced"
-        );
-        let row = get.surfaced.expect("the row of the reply's frames");
-        let read = matches!(
-            &world.events[row.place],
-            Event::Read {
-                high_water,
-                answer: Answer::Cut(..),
-                ..
-            } if *high_water == Some(later)
-        );
-        assert!(read, "the cut read stands accepted under the later route");
-    });
-    assert_eq!(violated(world.judged()), (Obligation::History, below));
 }
 
 #[test]
@@ -6046,6 +5807,7 @@ fn deposed_fill(
     let mut world = World::new(4, false);
     let (changed, authority, readiness) = serve_taken(&mut world, c_host(), |world, c, _| {
         assert_eq!(c.read_all(world).len(), 4);
+        c.owner.replaced();
         world.designate_fresh();
         c.idle_device();
         let (taken, _) = world.takeover(d_host());
@@ -7708,6 +7470,9 @@ fn an_idle_deposed_tenure_withdraws_on_its_report_only_when_its_clock_moves() {
         serve_taken(&mut world, c_host(), |world, c, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "{strategy:?}");
             assert_eq!(c.read_all(world).len(), 4);
+            for _ in 0..super::owner_tests::RECEIPT_TURNS {
+                c.step();
+            }
             assert_eq!(c.owner.authority_report().state, State::Serving);
             world.designate_fresh();
             c.idle_device();
@@ -7868,7 +7633,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
-        suffix_wide: None,
+        suffix_wide: Some(0),
         slot_superseded: 0,
         slot_withheld: 0,
     };

@@ -79,7 +79,7 @@ fn serve(reach: Reach) -> Seen {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 12, [Faults::default(); 2]);
     let (resident, stranger) = (key(RESIDENT), key(STRANGER));
     let mut device = Device::new(&storage, &buffers);
     publish(&storage, &mut device, &resident, 0, &object);

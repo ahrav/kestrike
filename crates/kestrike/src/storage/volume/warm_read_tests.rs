@@ -41,8 +41,8 @@ use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with as storage_with;
 use super::super::report::WarmReport;
 use super::tests::{
-    Edit, decoded_from, live, read_or_miss, relaunch_in, resident, root_probes, served, settle,
-    units, writes,
+    Edit, decoded_from, first_publish, live, read_or_miss, relaunch_in, replayed, resident,
+    root_probes, served, settle, units, writes,
 };
 use super::{WarmSource, read_len};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
@@ -2543,9 +2543,9 @@ fn a_covered_key_in_the_sources_coverage_is_omitted_and_an_invalidation_after_th
             assert_eq!(volume.recovery_report().warm.omitted, 1);
             assert_eq!(resident(storage), 2);
             assert_eq!(
-                units(storage).0,
-                writer.0 + units_of(2),
-                "the covered entry's units are free"
+                (units(storage).0, first_publish(storage, volume)),
+                (writer.0, units_of(2)),
+                "the covered entry keeps its units until the first Publish returns them"
             );
             let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
             // The warm load requires the tenure's suffix, so the invalidation is recorded once the log opens.
@@ -2763,7 +2763,12 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         let (held, budget, control) = attach(&spare, expected - 1);
         let mut volume =
             held.expect("a budget one byte short of the warm plan holds the cold plan");
-        let reads = super::super::metadata::cells(spare.metadata_commands, None);
+        let survey = super::super::metadata::survey_reads(
+            spare.read_commands,
+            spare.metadata_commands,
+            pool,
+        );
+        let reads = super::super::metadata::cells(spare.metadata_commands, survey, None);
         assert_eq!(
             (
                 budget.used(),
@@ -2791,7 +2796,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         let mut volume = attached.expect("the exact budget attaches");
         assert_eq!(
             volume.metadata.commands.len(),
-            super::super::metadata::READS + 1 + cells,
+            (super::super::metadata::READS + 1 + cells).max(super::super::metadata::UNITS[1] + 1),
             "command cells over a pool of {pool} buffers"
         );
         assert_eq!(budget.used(), expected);

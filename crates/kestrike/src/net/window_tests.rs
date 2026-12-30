@@ -397,10 +397,10 @@ fn every_barrier_kind_leaves_the_gets_around_it_to_the_receiving_poll() {
                 scene
                     .sent(1)
                     .into_iter()
-                    .find(|frame| frame.kind == Kind::Start)
-                    .expect("the earlier read's START")
+                    .find(|frame| frame.kind == Kind::Data)
+                    .expect("the earlier read's first fragment")
             } else {
-                super::serve::header(Kind::Start, 0, [0; 32])
+                super::serve::header(Kind::Data, 0, [0; 32])
             };
             let before = submitted(&scene.control);
             let lookups = scene.owner.lookups();
@@ -461,7 +461,7 @@ fn every_barrier_kind_leaves_the_gets_around_it_to_the_receiving_poll() {
             let replies: Vec<Kind> = sent
                 .iter()
                 .map(|frame| frame.kind)
-                .filter(|kind| *kind != Kind::Start && *kind != Kind::Data)
+                .filter(|kind| *kind != Kind::Data)
                 .collect();
             assert_eq!(
                 replies,

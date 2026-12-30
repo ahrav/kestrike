@@ -503,7 +503,7 @@ fn drive_under<'a>(
     drive_with(rig, dir, tenure, (seed, &shape().classes), requests)
 }
 
-fn drive_with<'a>(
+pub(super) fn drive_with<'a>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
     tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
@@ -710,6 +710,31 @@ fn a_clean_stop_stages_its_checkpoint_under_the_shard_of_the_attach() {
         (second.open, second.reason_code.as_str(), second.fallback),
         (Opened::Warm, "Open", false)
     );
+    let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
+    assert!(
+        hits.iter().all(|&outcome| outcome == Outcome::Hit),
+        "{hits:?}"
+    );
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_warm_open_behind_a_clean_stop_reads_the_index_key_pair_that_the_stop_s_cut_stated() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let stated = tenure.volume().storage().index_key_pair();
+    assert!(stated.is_some(), "premise: the tenure's index holds a pair");
+    clean_stop(&mut rig, tenure).unwrap();
+
+    let storages = Storages::default();
+    let (second, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(second.open, Opened::Warm);
+    assert_eq!(tenure.volume().storage().index_key_pair(), stated);
     let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
     assert!(
         hits.iter().all(|&outcome| outcome == Outcome::Hit),
@@ -2581,7 +2606,7 @@ fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
     assert!(state::read(dir, state::OWNER).unwrap().is_some());
 }
 
-/// A fallback cold open, `zero`, `clean_stop` after read-only warm access, and a warm `Fill` each unlink the owner file once. At each unlink, the medium still matches its starting bytes; each operation changes the medium afterward. Warm `Get` requests leave the owner file in place.
+/// A fallback cold open, `zero`, `clean_stop` after read-only warm access, and a warm `Fill` each unlink the owner file once. At each unlink, the medium still matches its starting bytes. Each operation but the fill changes the medium afterward: a warm tenure refuses its fill ahead of the payload write until its log opens. Warm `Get` requests leave the owner file in place.
 #[test]
 fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     let scratch = Scratch::new();
@@ -2618,7 +2643,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     let (refused, views, changed) =
         unlink_views(&media, || drive(&mut rig, dir, &mut tenure, &fill));
     assert_eq!(refused, [Outcome::Refused]);
-    assert_eq!((views, changed), (vec![true, true], true));
+    assert_eq!((views, changed), (vec![true, true], false));
     stop(&mut rig, tenure).unwrap();
 
     let (zeroed, views, changed) = unlink_views(&media, || zero(&mut rig, dir, &shape()));
@@ -4572,7 +4597,7 @@ fn standing_warm<'s, 'a>(
     tenure
 }
 
-/// A fallback cold open and a zeroing acquire the driver only after the final directory sync of the owner file's removal. A clean stop after warm reads and a warm tenure's first fill increase the accepted-write count only after that sync. If the sync fails, the open and the zeroing acquire no driver, and the clean stop and the fill preserve the count. The zeroing returns the driver while the soak store exists, before the store's record steps.
+/// A fallback cold open and a zeroing acquire the driver only after the final directory sync of the owner file's removal. A clean stop after warm reads increases the accepted-write count only after that sync, and a warm tenure's first fill, refused ahead of its payload write until the log opens, leaves the count as it was. If the sync fails, the open and the zeroing acquire no driver, and the clean stop preserves the count. The zeroing returns the driver while the soak store exists, before the store's record steps.
 #[test]
 fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
     let scratch = Scratch::new();
@@ -4648,8 +4673,7 @@ fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
             Outcome::Refused
         };
         assert_eq!(ended, [ended_as]);
-        assert_eq!(accepted(&rig) > before, !failing);
-        assert_eq!(accepted(&rig) == before, failing);
+        assert_eq!(accepted(&rig), before);
         stop(&mut rig, tenure).unwrap();
     }
 
@@ -8973,7 +8997,7 @@ fn a_reading_whose_grants_merged_at_its_get_reads_ahead_behind_later_deliveries(
     stop(&mut rig, tenure).unwrap();
 }
 
-/// With one read operation and `read_ahead = 0`, `settle` reports `Error` in the corrupt get's `Done` turn, which frees the read record. The next get submits its first command during `start` and hits.
+/// The next get submits its first command during `start` and hits.
 #[test]
 fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -9008,6 +9032,8 @@ fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
         }
         ops.step(&mut ended);
     }
+    assert_eq!((ended.len(), ops.in_flight()), (0, 1));
+    read_twice(&mut ops, &control, 0, &mut ended);
     assert_eq!(control.pending(), 0, "no command is held");
     assert_eq!(
         (ended.as_slice(), ops.in_flight()),
@@ -9133,7 +9159,19 @@ fn mismatches<'a>(ops: &Local<'_, '_, 'a, Sim<'a>>) -> u64 {
     report.header_mismatch + report.chunk_mismatch
 }
 
-/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release. With `read_ahead = 0`, `settle` reports `Error` in the `Done` turn.
+fn read_twice<'a>(
+    ops: &mut Local<'_, '_, 'a, Sim<'a>>,
+    control: &crate::storage::device::sim::SimControl,
+    held: usize,
+    ended: &mut Vec<(u64, Outcome)>,
+) {
+    let out = "the failed command is out once more";
+    assert_eq!(control.pending(), held + 1, "{out}");
+    ops.step(ended);
+    assert_eq!(control.pending(), held, "the second command ended");
+}
+
+/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release.
 #[test]
 fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -9171,12 +9209,14 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             decided + 1,
             "the read's `Done` is decided"
         );
+        assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
+        assert_eq!((ended.len(), ops.in_flight()), (0, 1), "at {ahead}");
+        read_twice(&mut ops, &control, usize::from(ahead), &mut ended);
         for turn in 0..64 * usize::from(ahead) {
             let read = (ended.len(), ops.in_flight(), control.pending());
             assert_eq!(read, (0, 1, 1), "held at turn {turn}");
             ops.step(&mut ended);
         }
-        assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
         if let Some(&held) = commands.get(1) {
             assert_eq!(
                 (ended.len(), ops.in_flight()),
@@ -9190,10 +9230,7 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             (ended.as_slice(), ops.in_flight()),
             (&[(0, Outcome::Error)][..], 0)
         );
-        let read = Drained {
-            hit: 0,
-            other: u64::from(ahead),
-        };
+        let read = Drained { hit: 0, other: 1 };
         assert_eq!(ops.drained(), read, "at {ahead}");
         drop(ops);
         stop(&mut rig, tenure).unwrap();
@@ -9425,6 +9462,7 @@ fn two_gets_that_end_in_error_are_each_reported_in_the_turn_their_own_read_drain
             decided + 1,
             "the read's `Done` is decided"
         );
+        read_twice(&mut ops, &control, held.len(), &mut ended);
     }
     for turn in 0..64 {
         let read = (ended.len(), ops.in_flight(), control.pending());
@@ -9544,6 +9582,7 @@ fn a_get_through_a_new_local_reads_refused_while_a_dropped_locals_read_drains() 
         decided + 1,
         "the read's `Done` is decided"
     );
+    read_twice(&mut ops, &control, 1, &mut ended);
     let read = (ended.len(), ops.in_flight(), control.pending());
     assert_eq!(read, (0, 1, 1), "the get drains");
     drop(ops);
@@ -12353,11 +12392,7 @@ fn the_authorization_s_revocation_is_synced_ahead_of_the_cold_attach_and_the_fir
         let ahead = |mark: &Mark| matches!(mark, Mark::Step(_, seen) if *seen == Some(before));
         assert!(marks[..end].iter().all(ahead), "{marks:?}");
         assert_eq!(unlinks(&marks), 2, "{marks:?}");
-        assert_eq!(
-            accepted(&rig) > before,
-            mutation.op == Op::Fill,
-            "{mutation:?}"
-        );
+        assert_eq!(accepted(&rig), before, "{mutation:?} reaches no write");
         assert_eq!(state::read(&device, &name).unwrap(), None);
         stop(&mut rig, tenure).unwrap();
     }
@@ -13621,15 +13656,17 @@ fn the_seam_s_work_follows_the_volume_s_counters_through_failed_writes_and_count
 }
 
 #[test]
-fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_the_kind_nvme_alone()
+fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_nvme_and_hdd_alone()
  {
+    let _memory = crate::host::plan::tests::holding_mib(1_620);
     use super::owner::ENGINE_BUDGET;
     use super::shape::{Arena, Dry, REFUSED, charged, dry_checked};
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
     let nvme = super::binding::attach_budget("nvme");
     assert_eq!(nvme, if head { 1 << 30 } else { ENGINE_BUDGET });
-    let others = ["ebs", "hdd", "io2"].map(super::binding::attach_budget);
-    assert_eq!(others, [ENGINE_BUDGET; 3]);
+    assert_eq!(super::binding::attach_budget("hdd"), nvme);
+    let others = ["ebs", "io2"].map(super::binding::attach_budget);
+    assert_eq!(others, [ENGINE_BUDGET; 2]);
     if !head {
         return;
     }
@@ -14115,4 +14152,27 @@ fn one_seed_chooses_the_same_gets_for_the_whole_compare_twice_and_another_seed_o
     assert_ne!(chosen(&first), chosen(&other));
     let share = chosen(&first).len();
     assert!((800..1200).contains(&share), "{share} of 64000");
+}
+
+/// A start that reads the thread's CPUs and leaves its memory policy as it found it reads `MPOL_DEFAULT` behind the call.
+#[test]
+fn the_cell_s_start_puts_its_thread_under_the_local_memory_policy_and_keeps_its_cpus() {
+    use crate::storage::volume::cpus_tests::policy;
+    let seen = std::thread::spawn(|| {
+        let ahead = (policy(), crate::storage::CpuSet::current().ok());
+        let read = super::owner::cpus().map(|_| ());
+        (
+            ahead,
+            read,
+            (policy(), crate::storage::CpuSet::current().ok()),
+        )
+    });
+    let ((fresh, allowed), read, (seated, kept)) = seen.join().expect("the case's thread");
+    assert_eq!(fresh, Ok(libc::MPOL_DEFAULT), "premise: a fresh thread");
+    assert_eq!(read, Ok(()), "premise: the thread may use two CPUs or more");
+    assert_eq!(seated, Ok(libc::MPOL_LOCAL));
+    assert!(
+        allowed.is_some() && kept == allowed,
+        "the thread's CPUs stand"
+    );
 }

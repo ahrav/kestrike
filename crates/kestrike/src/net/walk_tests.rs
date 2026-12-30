@@ -14,7 +14,7 @@ const OP: ReadOp = ReadOp {
     generation: 7,
 };
 
-fn payload(len: usize, seed: u64) -> Vec<u8> {
+pub(super) fn payload(len: usize, seed: u64) -> Vec<u8> {
     let mut stream = SplitMix64::new(seed);
     let mut bytes = vec![0_u8; len];
     for chunk in bytes.chunks_mut(8) {
@@ -24,7 +24,7 @@ fn payload(len: usize, seed: u64) -> Vec<u8> {
     bytes
 }
 
-fn chunks(len: u64, header: u64, windows: Range<u64>) -> Vec<Range<u64>> {
+pub(super) fn chunks(len: u64, header: u64, windows: Range<u64>) -> Vec<Range<u64>> {
     windows
         .map(|window| {
             (window * CHUNK).saturating_sub(header)..((window + 1) * CHUNK - header).min(len)
@@ -66,7 +66,7 @@ fn keyed(
     }
 }
 
-fn expected(bytes: &[u8], range: &Range<u64>, upto: u64) -> Vec<u32> {
+pub(super) fn expected(bytes: &[u8], range: &Range<u64>, upto: u64) -> Vec<u32> {
     let crc = Crc32c::detect();
     (range.start / FRAGMENT..upto.div_ceil(FRAGMENT))
         .map(|index| {
@@ -190,9 +190,9 @@ fn a_walk_that_begins_inside_a_chunk_or_passes_its_row_hands_nothing_and_folds_e
     assert_eq!(narrow.take(OP, &(0..len), None).body_crcs, &[] as &[u32]);
 }
 
-const SESSION: Session = (PeerId(0), ([1; 16], [2; 16]));
+pub(super) const SESSION: Session = (PeerId(0), ([1; 16], [2; 16]));
 
-fn digests(hash: &DataHash, bytes: &[u8], fragments: Range<u64>) -> Vec<[u8; 16]> {
+pub(super) fn digests(hash: &DataHash, bytes: &[u8], fragments: Range<u64>) -> Vec<[u8; 16]> {
     fragments
         .map(|index| {
             let start = (index * FRAGMENT) as usize;

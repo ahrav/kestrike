@@ -24,8 +24,8 @@ struct Timed<'a> {
 }
 
 impl ReportSource for Timed<'_> {
-    fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        self.world.latest(host)
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        self.world.latest(hosts)
     }
 }
 

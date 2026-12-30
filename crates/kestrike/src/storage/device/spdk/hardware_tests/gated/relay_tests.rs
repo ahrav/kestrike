@@ -35,6 +35,29 @@ fn relayed() -> (Relayed<SimDisk>, SimControl) {
 }
 
 #[test]
+fn a_ring_through_the_relay_the_sampling_wrapper_and_the_cap_polls_the_driver_s_pair() {
+    use super::super::super::disk_tests::{Call, Kind, calls};
+    use super::super::super::pairs_tests::{driver, limits_of, named_from, submit_at};
+    let mut pages = vec![0u8; 4 * BLOCK as usize];
+    let mut disk = driver("scripted:ring-relayed", limits_of(8, 10, 2), 2, &mut pages);
+    assert_eq!(
+        submit_at(&mut disk, Kind::Write, (0, 3), &mut pages),
+        Ok(())
+    );
+    let cap = disk.geometry().capacity;
+    let capped = Capped::new(disk, cap)
+        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+    let mut relayed = Relayed::over(capped);
+    let mark = calls().len();
+    assert_eq!(relayed.ring(), 1);
+    assert_eq!(
+        named_from(Call::Poll, mark),
+        [0],
+        "the driver polls the pair that took the write"
+    );
+}
+
+#[test]
 fn the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word() {
     reports::<Sampled<SimDisk>>(|| {
         let (disk, control) = simulated();
@@ -66,6 +89,42 @@ fn a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss
 fn pick(disk: &mut Relayed<SimDisk>) {
     let mut scratch = Vec::with_capacity(1);
     disk.pick_completions(&mut CompletionSink::new(&mut scratch, 1));
+}
+
+#[test]
+fn the_relay_forwards_a_write_list_to_its_driver_and_samples_the_loss_once_behind_it() {
+    let wide = SimConfig {
+        max_transfer: 2 * BLOCK,
+        ..config(Mode::Direct)
+    };
+    let (disk, control) = sim(wide);
+    let capped = Capped::new(disk, 32 * u64::from(BLOCK))
+        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+    let mut disk = Relayed::over(capped);
+    let arena = crate::storage::gate_fixture::arena();
+    let filled = |byte: u8| {
+        let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        buffer.bytes_mut().fill(byte);
+        buffer
+    };
+    let (first, second) = (filled(0xA1), filled(0xB2));
+    let pieces = [first.range(BLOCK).unwrap(), second.range(BLOCK).unwrap()];
+    let device = DeviceRange::new(u64::from(BLOCK), 2 * BLOCK).unwrap();
+    let queries = control.loss_queries();
+    // SAFETY: The simulated device accesses `first` and `second` only during driver and control calls on this thread. Both buffers remain live and unchanged during those calls.
+    let submitted = unsafe { disk.submit_write_list(CommandToken::from_raw(1), device, &pieces) };
+    assert_eq!(
+        (submitted, control.loss_queries() - queries),
+        (Ok(()), 1),
+        "the simulated device took the list, and the call sampled the loss once"
+    );
+    control.tick(64);
+    pick(&mut disk);
+    let expected = [[0xA1; BLOCK as usize], [0xB2; BLOCK as usize]].concat();
+    assert!(
+        control.device(BLOCK as usize, 2 * BLOCK as usize) == expected,
+        "the device holds the first piece, then the second"
+    );
 }
 
 #[test]

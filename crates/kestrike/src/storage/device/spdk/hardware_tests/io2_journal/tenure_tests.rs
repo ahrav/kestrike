@@ -1256,12 +1256,12 @@ fn a_read_failure_latched_on_a_unit_commands_last_poll_ends_the_opening_with_it(
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// A unit command of the log's opening waits behind a journal cell that is busy. The gate's reading ahead of the first unit sets the word that tells the volume's writer to look at the log now, which holds the journal cell from a unit command until the writer has looked. The write of the opening's first unit finds the cell busy and is left for the next step: the opening returns `Ok` with the log open, in more polls than an opening whose gate sets nothing.
+/// When the gate asks the journal writer to inspect the log, the opening stages its first unit write and returns `Ok` with the log open in the baseline poll count.
 #[test]
-fn a_unit_command_of_the_opening_waits_behind_a_busy_journal_cell() {
+fn a_unit_command_of_the_opening_goes_out_beside_a_journal_writer_asked_to_look() {
     let plan = plan(RECORDS);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
-    // One opening of the log, whose gate holds the journal cell busy at its second reading where `busy`: what the opening returned, the gate's readings and the polls the opening took.
+    // When `busy` is true on the gate's second reading, the gate asks the journal writer to inspect the log.
     let opening = |busy: bool| {
         let dir = Dir::new();
         let mut sim = Sim::new(&arena, plan.shape.bytes);
@@ -1288,7 +1288,7 @@ fn a_unit_command_of_the_opening_waits_behind_a_busy_journal_cell() {
     assert_eq!((opened, readings >= 2), (Ok(()), true), "{readings}");
     let (opened, again, waited) = opening(true);
     assert_eq!((opened, again), (Ok(()), readings));
-    assert!(waited > polls, "{waited} polls for {polls}");
+    assert_eq!(waited, polls, "{waited} polls for {polls}");
 }
 
 /// A read failure that the rig latches on the poll that delivers the end of the last read-back of the log's first checkpoint ends the opening with that failure, ahead of the Publish: the record the tenure keeps names no checkpoint and no suffix. A first opening, with no failure, counts the polls up to that end, which is its last poll; a second, over a rig and a tenure of its own, latches the failure on that poll.

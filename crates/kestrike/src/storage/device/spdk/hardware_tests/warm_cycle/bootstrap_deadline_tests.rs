@@ -1198,7 +1198,8 @@ fn the_share_is_the_one_the_host_s_plan_states() {
         .unwrap()
         .split_whitespace()
         .collect();
-    assert_eq!(stated, "bytes:share,interval:1_000_000,owners:1,");
+    let of_owners = "bytes:share.saturating_mul(u64::from(owners)),interval:1_000_000,owners:u32::from(owners),";
+    assert_eq!(stated, of_owners);
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
         let (paced, _) = crate::storage::AttachShape::pass_share(kind);
         assert_eq!(paced, SHARE.bytes, "{kind}");
@@ -1330,6 +1331,53 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
     let (first, second) = (polled(), polled());
     assert_eq!((first.delivered, first.drained), (1, false));
     assert_eq!((second.delivered, second.drained), (1, true));
+}
+
+#[test]
+fn the_timing_driver_times_a_write_list_as_one_write_and_counts_no_failure_for_a_driver_that_takes_none()
+ {
+    use crate::storage::device::sim::Mode;
+    use crate::storage::{Refusal, RefusalReason};
+    let arena = volume_fixture::arena();
+    let modeled = Mode::Modeled {
+        backing_len: arena.backing().extent(),
+    };
+    let listed = |mode: Mode| {
+        let (disk, control) = sim(SimConfig {
+            mode,
+            ..config_for(7)
+        });
+        let timing = Timing::over(disk, None, DRAIN);
+        let span = Rc::clone(&timing.span);
+        let mut budget = EngineBudget::new(usize::MAX);
+        let mut table = CommandTable::new(timing, &arena, 2, &mut budget)
+            .ok()
+            .unwrap();
+        let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let piece = packet.source(IO_UNIT..2 * IO_UNIT).unwrap();
+        let mut holds = crate::storage::device::ListRun::with_capacity(1);
+        assert!(table.list(&mut holds, piece.hold().unwrap()).is_ok());
+        let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let two = DeviceRange::new(0, 2 * IO_UNIT as u32).unwrap();
+        let sent = table
+            .submit_write_list(lead, IO_UNIT as u32, &mut holds, 0..0, two)
+            .map(|_| ())
+            .map_err(|rejected| rejected.refusal);
+        control.tick(64);
+        table.poll(&mut Vec::with_capacity(2));
+        let span = span.borrow();
+        (sent, span.commands, span.returned, span.failed)
+    };
+    assert_eq!(listed(Mode::Direct), (Ok(()), 1, 1, 0));
+    let unsupported = Refusal::Device(SubmitRefusal {
+        reason: RefusalReason::Unsupported,
+        code: None,
+    });
+    assert_eq!(
+        listed(modeled),
+        (Err(unsupported), 0, 0, 0),
+        "the caller sends the list's bytes as one write, which is the timed command"
+    );
 }
 
 #[test]

@@ -309,6 +309,10 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.disk.geometry()
     }
 
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
+    }
+
     unsafe fn submit_read(
         &mut self,
         token: CommandToken,
@@ -332,6 +336,22 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         let (len, at) = (device.byte_len(), (self.now)());
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         let sent = unsafe { self.disk.submit_write(token, device, memory) };
+        self.answered((token, Operation::Write, len), at, sent)
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        self.callers(token)?;
+        let (len, at) = (device.byte_len(), (self.now)());
+        // SAFETY: The caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+        let sent = unsafe { self.disk.submit_write_list(token, device, pieces) };
+        if sent.is_err_and(|refusal| refusal.reason == RefusalReason::Unsupported) {
+            return sent;
+        }
         self.answered((token, Operation::Write, len), at, sent)
     }
 
@@ -418,8 +438,16 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.disk.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
+
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }
 

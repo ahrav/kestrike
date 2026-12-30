@@ -148,30 +148,21 @@ fn pass_with(keeps: Keeps) -> Waits {
     })
 }
 
-/// Records that arrive in every block window keep a sealed block of the suffix ahead of the pass's unit command,
-/// which the journal cell then refuses `Busy`. The same records from the turn that write is outstanding keep its
-/// read-back. Either pass publishes once the records stop. The same records ahead of the pass leave it the cell at
-/// once: it publishes with the count at zero. A write the pass keeps because the capture mutex is held, with the
-/// cell free, counts none.
+/// Records that arrive in every block window leave the unit cell to the pass's write and to its read-back: each
+/// pass publishes with the count at zero. A write the pass keeps because the capture mutex is held counts none.
 #[test]
-fn a_pass_behind_the_suffix_s_blocks_counts_its_waiting_turns_and_one_that_gets_its_turn_counts_none()
- {
+fn a_pass_beside_the_suffix_s_blocks_is_refused_by_no_cell_and_publishes() {
     let write = pass_with(Keeps::Write);
-    assert!(
-        (1..=2).contains(&write.kept.0)
-            && write.kept.1 <= 2
-            && write.busy == write.kept.0 + write.kept.1,
-        "the cell is refused behind one block and then left for the command: {write:?}"
+    assert_eq!(
+        (write.busy, write.published),
+        (0, 1),
+        "the unit cell refuses no write beside the suffix's blocks: {write:?}"
     );
-    assert!(write.behind && write.published == 1, "{write:?}");
     let read_back = pass_with(Keeps::ReadBack);
-    assert!(
-        read_back.kept.1 >= 1 && read_back.busy == read_back.kept.0 + read_back.kept.1,
-        "the count reads the turns the read-back was kept: {read_back:?}"
-    );
-    assert!(
-        read_back.behind && read_back.published == 1,
-        "{read_back:?}"
+    assert_eq!(
+        (read_back.busy, read_back.published),
+        (0, 1),
+        "the unit cell refuses no read-back beside the suffix's blocks: {read_back:?}"
     );
     // `behind` reads the suffix only on a turn the count rose, and in these two arms no turn can raise it.
     let got = pass_with(Keeps::Nothing);
@@ -406,6 +397,53 @@ fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within
     );
 }
 
+/// Runs a tenure of two passes under a policy that spreads a pass, and returns the turns on which each had units
+/// left. The first pass publishes the tenure's first checkpoint, and nothing waits for the second.
+fn turns_of_two_spread_passes() -> [u64; 2] {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let policy = policy_every(NEVER).spreading(INTERVALS.0);
+        let mut duties = step_duties_on(&stage, stage.store.clone(), Some(policy), 2 * ROUND_US);
+        duties.period_only = true;
+        let storage = stage.storage;
+        let mut turns = [0_u64; 2];
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let opened = duties.open == Open::Opened;
+                let capture = duties.capture.as_mut().unwrap();
+                assert_eq!(capture.abandoned, 0);
+                let pass = capture.published as usize;
+                if pass == 2 {
+                    ended.set(true);
+                } else if staging(&capture.pass).is_some() {
+                    turns[pass] += 1;
+                } else if opened && matches!(capture.pass, Pass::Idle) {
+                    let appended = storage.probe_append(now * 1_000);
+                    assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+                    capture.policy.changed_bytes(u64::MAX);
+                }
+                tick_fills(storage, now + ROUND_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        turns
+    })
+}
+
+#[test]
+fn a_pass_spreads_over_its_long_interval_unless_the_first_publication_waits_for_it() {
+    let [first, second] = turns_of_two_spread_passes();
+    assert!(first < 20, "the first publication: {first}");
+    assert!(second >= 40, "nothing waits: {second}");
+}
+
 /// The time ceiling of the capture policy an owner's plan builds, on the turn clock.
 const CEILING_US: u64 = 60_000_000;
 /// What the turn clock advances on each turn of the span in which records arrive and keep the pass's first unit
@@ -603,6 +641,60 @@ fn a_pass_starved_behind_idle_ceilings_fires_checkpoint_stale_once() {
     let aged = aged(true, false);
     assert_eq!(aged.fired, (0, 1), "{aged:?}");
     assert!(aged.bounded, "{aged:?}");
-    assert!(aged.busy.is_some_and(|busy| busy > 0), "{aged:?}");
+    assert_eq!(aged.busy, Some(0), "{aged:?}");
     assert_eq!(aged.published, 2, "{aged:?}");
+}
+
+/// The case reads each pass's first and last turn off the pass itself: the turn it leaves [`Pass::Idle`] and the turn
+/// it returns there.
+#[test]
+fn the_tenure_counts_each_pass_it_begins_and_ends_and_times_the_last_one_by_the_turn_clock() {
+    let policy = super::policy_paced(NEVER, (1 << 12, 1 << 12), 1 << 12, 9 * ROUND_US * 1_000);
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_on(&stage, stage.store.clone(), Some(policy), 2 * ROUND_US);
+        duties.period_only = true;
+        let storage = stage.storage;
+        let (mut from, mut spans) = (None, Vec::new());
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let counted = duties.passes();
+                assert_eq!(
+                    (counted.begun, counted.ended),
+                    (begun(from, &spans), spans.len() as u64)
+                );
+                assert_eq!(counted.last_us, spans.last().copied().unwrap_or(0));
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_mut().unwrap();
+                match (matches!(capture.pass, Pass::Idle), from) {
+                    (false, None) => from = Some(now),
+                    (true, Some(began)) => {
+                        spans.push(now - began);
+                        from = None;
+                    }
+                    _ => {}
+                }
+                if duties.open == Open::Opened && from.is_none() && spans.len() < 2 {
+                    let appended = storage.probe_append(now * 1_000);
+                    assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+                    let capture = duties.capture.as_mut().unwrap();
+                    capture.policy.changed_bytes(u64::MAX);
+                }
+                ended.set(spans.len() == 2);
+                tick_fills(storage, now + ROUND_US);
+                exit
+            },
+        );
+        assert_eq!((served.exit, published(&duties)), (Exit::Stopped, 2));
+        assert!(spans.iter().all(|&span| span >= 9 * ROUND_US), "{spans:?}");
+    });
+}
+
+fn begun(from: Option<u64>, spans: &[u64]) -> u64 {
+    spans.len() as u64 + u64::from(from.is_some())
 }

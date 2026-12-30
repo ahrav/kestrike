@@ -405,6 +405,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     load.suffix.wide = 20;
     load.suffix.first_missed = Some(19);
     (load.slot_superseded, load.slot_withheld) = (9, 10);
+    load.version = Some(21);
     load.suffix.disputed = vec![0; 2];
     load.disputed_units = 17;
     load.second_reads = 18;
@@ -465,6 +466,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 suffix_overlong: 8,
                 slot_superseded: 9,
                 slot_withheld: 10,
+                slot_version: Some(21),
                 omitted: 11,
                 expired: 18,
                 installed: 12,

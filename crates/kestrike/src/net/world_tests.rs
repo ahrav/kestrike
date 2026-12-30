@@ -3754,8 +3754,8 @@ fn refused_frame(bytes: &[u8], toward_owner: bool) -> Option<super::frame::Frame
 fn the_in_flight_observer_reads_a_packed_datagram_frame_by_frame() {
     use super::frame::FrameError;
     let faults = [Faults::default(); 2];
-    let (_near0, _far0, first) = super::link::network(8, 8384, 41, faults);
-    let (_near1, _far1, second) = super::link::network(8, 8384, 42, faults);
+    let (_near0, _far0, first) = super::link::network(8, 8400, 41, faults);
+    let (_near1, _far1, second) = super::link::network(8, 8400, 42, faults);
     let nets = [first, second];
     assert_eq!(
         in_flight(&nets),
@@ -3788,21 +3788,24 @@ fn the_in_flight_observer_reads_a_packed_datagram_frame_by_frame() {
         .unwrap()
         .header();
     let (data, _) = super::frame_tests::put_frame(Kind::PutData, &base);
+    let body = [0x3C; 192 - super::datagram::HEADER_TAG_LEN];
     let data = super::frame::Header {
-        total: 192,
-        body_len: 192,
-        datagram_len: 192,
+        total: body.len() as u64,
+        body_len: body.len() as u32,
+        datagram_len: body.len() as u32,
         ..data
     };
     let mut whole = vec![0u8; 192];
     super::frame::encode(
         crate::storage::Crc32c::detect(),
         &data,
-        [&[0x3C; 192], &[]],
+        [&body, &[]],
         (&mut whole[..]).try_into().unwrap(),
     )
     .unwrap();
-    whole.extend_from_slice(&[0x3C; 192]);
+    whole.extend_from_slice(&[0; super::datagram::HEADER_TAG_LEN]);
+    whole.extend_from_slice(&body);
+    assert_eq!(whole.len(), 384);
     nets[0].borrow_mut().inject(1, &whole);
     nets[1].borrow_mut().inject(1, &[]);
     let (parsed, errors) = in_flight(&nets);

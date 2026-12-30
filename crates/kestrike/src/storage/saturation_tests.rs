@@ -663,12 +663,12 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
         &mut stage,
     )
     .unwrap();
-    drop(s.pool().capture_lock().unwrap().finish());
+    s.pool().capture_lock().unwrap().finish();
     // The proof made the tenure's history required, so the log opens and the clock reads before the removals below
     // record in it.
     s.platform.ticks(&[Some(1)]);
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 4,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,
@@ -709,8 +709,14 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
         Err(CaptureError::Abandoned),
         "an abandoned pass mints no proof, so no Publish names its cut"
     );
-    let saved = s.pool().capture_lock().unwrap().finish();
-    assert_eq!(saved.len(), 1, "the side list never passed its cap");
+    let mut capture = s.pool().capture_lock().unwrap();
+    capture.finish();
+    assert_eq!(
+        capture.side_kept().len(),
+        1,
+        "the side list never passed its cap"
+    );
+    drop(capture);
     assert_eq!(possible.slots(), [named.slot]);
     assert!(possible.quarantined().is_empty());
     assert!(possible.free_slot().is_some(), "no stage took a slot");
@@ -1018,7 +1024,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
 #[test]
 fn a_record_spilling_past_the_open_block_counts_against_the_queue_bound() {
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 2,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,

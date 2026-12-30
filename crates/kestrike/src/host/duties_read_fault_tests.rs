@@ -230,6 +230,9 @@ enum One {
 enum Gets {
     Plain,
     Settled,
+    /// `Asked` follows `Settled` scheduling. On even turns during replacement, `Asked` cycles through matching keys
+    /// in `keys` order if any match; otherwise, `Asked` uses `keys[turn / 2]`.
+    Asked(u64),
     Cut(Option<u8>),
     Refill(u8, Option<u8>),
     Owed(u64),
@@ -276,6 +279,7 @@ struct Ran {
     entries: Vec<VolumeEntry>,
     warm: Option<RecoveryReport>,
     log: Option<(u64, u64)>,
+    turns: bool,
     last: Option<u8>,
     early: Vec<(u8, Got)>,
     cut: Option<(bool, Option<bool>)>,
@@ -391,6 +395,8 @@ impl<'w> Mutations<'w> {
         (n, payload): (u8, &[u8]),
     ) -> Option<Result<(), String>> {
         match fill(owner, storage, &mut self.filling, (n, payload)) {
+            // A fill refused for room while a retired slot awaits its return waits for the next round.
+            None if self.filling.is_none() && storage.awaits_certified() => None,
             None if self.filling.is_none() => Some(Err("fill begin or reservation".to_owned())),
             None => {
                 let failed = (self.filling.as_ref())
@@ -502,13 +508,17 @@ fn live<'w>(
     let (mut served, mut odd) = (Served::new(), Vec::new());
     let mut pending: Asked = None;
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
-    let waits = Cell::new(matches!(plan.gets, Gets::Settled | Gets::Owed(_)));
+    let waits = Cell::new(matches!(
+        plan.gets,
+        Gets::Settled | Gets::Asked(_) | Gets::Owed(_)
+    ));
     let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
     let cut = Cell::new(None);
     let (mut refill, mut refilling, mut owed) = (None, None, 0_u64);
     let probing: Cell<bool> = Cell::new(false);
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
+    let mut turns = false;
     let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
@@ -528,14 +538,21 @@ fn live<'w>(
             } else if waits.get() || asked.is_some() {
                 if waits.get() && active && asked.is_none() {
                     let turn = early.len() % keys.len();
+                    let named: Vec<u8> = match plan.gets {
+                        Gets::Asked(mask) => (keys.iter().copied())
+                            .filter(|n| mask >> n & 1 == 1)
+                            .collect(),
+                        _ => Vec::new(),
+                    };
                     let n = match turn % 2 {
+                        0 if !named.is_empty() => named[turn / 2 % named.len()],
                         0 => keys[turn / 2],
                         _ => keys[keys.len() - 1 - turn / 2],
                     };
                     asked = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = asked.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     if waits.get() {
                         early.push((*n, got(outcome, bytes)));
@@ -548,7 +565,7 @@ fn live<'w>(
                     pending = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = pending.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     match got(outcome, bytes) {
                         Ok(bytes) => _ = served.insert(*n, bytes),
@@ -574,7 +591,10 @@ fn live<'w>(
             warm.get_or_insert_with(|| owner.recovery_report());
             let log = storage.with_suffix(|log| (log.head(), log.durable(), log.idle()));
             log_end = log.as_ref().ok().map(|log| (log.0, log.1));
-            if matches!(plan.gets, Gets::Settled | Gets::Owed(_)) {
+            turns = storage
+                .with_suffix(|log| log.turning().is_some())
+                .unwrap_or(turns);
+            if matches!(plan.gets, Gets::Settled | Gets::Asked(_) | Gets::Owed(_)) {
                 waits.set(owner.replacing());
             }
             if let Gets::Owed(turns) = plan.gets
@@ -668,7 +688,7 @@ fn live<'w>(
             exit
         },
     );
-    let sweeps = matches!(plan.gets, Gets::Plain | Gets::Settled);
+    let sweeps = matches!(plan.gets, Gets::Plain | Gets::Settled | Gets::Asked(_));
     assert!(
         checks_done.get() || !sweeps,
         "the tenure ended {:?} ahead of its GET sweep, with {} of {} keys answered",
@@ -688,6 +708,7 @@ fn live<'w>(
         entries,
         warm,
         log: log_end,
+        turns,
         last: mutations.last,
         early,
         cut: cut.get(),
@@ -802,6 +823,7 @@ impl World {
         let volume = (self.volume.0.clone(), self.volume.1.clone());
         let (registry, store) = (self.registry.clone(), self.volume.0.clone());
         let ledger = (&mut self.held, &mut self.choices);
+        let _reserve = (plan.keys == *KEYS.end()).then(super::step_tests::plan_reserve_in_small);
         let opened = tapped(&tap, || {
             inline(|| {
                 staged_unsettled_as(identity, (volume, registry), link, |staged| match staged {
@@ -1225,7 +1247,7 @@ fn refusal_of(inc: &Inc) -> &RecoveryReport {
 const BY_NEED: Plan = Plan {
     periodic: false,
     step: 16,
-    ..BUILD
+    ..Plan::of(3_000, 30)
 };
 
 const NEED_SEEDS: [u64; 3] = [1, 5, 6];
@@ -1822,6 +1844,47 @@ fn a_live_owner_beside_reads_that_all_fail_answers_the_hit_read_ahead_and_a_miss
         "the first entry sealed behind the last answer reads serving and live, and the case's stop ends the \
          tenure"
     );
+}
+
+fn beside_two_keys(firsts: usize, seconds: usize) -> Beside {
+    let world = World::seeded(1);
+    let mut later = vec![1_u8; firsts];
+    later.extend(std::iter::repeat_n(2_u8, seconds));
+    beside_failing_reads(&world, 1, &later)
+}
+
+#[test]
+fn a_second_key_s_failed_reads_behind_254_raise_the_wide_count_and_fire_read_failed_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let (one, two) = (beside_two_keys(260, 0), beside_two_keys(260, 40));
+    assert_eq!(
+        (one.failed, two.failed),
+        (260, 300),
+        "the device failed one read for each GET behind the first"
+    );
+    let bytes = [one.entry.read_errors, two.entry.read_errors];
+    assert_eq!(bytes, [Some(254), Some(254)]);
+    let wide = [one.entry.read_failed, two.entry.read_failed];
+    assert_eq!(wide, [Some(260), Some(300)]);
+    assert_eq!(
+        fired_on_entries("read-failed", &[one.entry, two.entry]),
+        1,
+        "the 40 failed reads of the second key are one rise"
+    );
+    assert_eq!(fired_on_entries("read-failed", &[one.entry, one.entry]), 0);
+}
+
+#[test]
+fn a_second_key_s_failed_reads_below_254_raise_both_counts_and_fire_read_failed_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let (one, two) = (beside_two_keys(100, 0), beside_two_keys(100, 40));
+    assert_eq!((one.failed, two.failed), (100, 140));
+    let bytes = [one.entry.read_errors, two.entry.read_errors];
+    assert_eq!(bytes, [Some(100), Some(140)]);
+    let wide = [one.entry.read_failed, two.entry.read_failed];
+    assert_eq!(wide, [Some(100), Some(140)]);
+    assert_eq!(fired_on_entries("read-failed", &[one.entry, two.entry]), 1);
+    assert_eq!(fired_on_entries("read-failed", &[one.entry, one.entry]), 0);
 }
 
 #[path = "duties_read_span_tests.rs"]

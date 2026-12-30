@@ -1,4 +1,4 @@
-//! Every outcome consumes the fill. Before binding the record or taking the shard gate, publication refuses in this order: `ForeignVolume` for another storage's volume, `Lost` for a lost volume, `Closed` when the volume's serving token is absent or of another lineage than the fill's, or refuses fills at the owner's latest deadline sample, and `Incomplete` for a record not ready on the volume, with a write outstanding, failed or never submitted. A lost volume therefore returns `Lost` for a ready record and for an unready one. These four refusals leave the index unchanged; consuming the fill then disposes of its extent, which can try the pool gate. A serving window or cutoff that closes after the precheck, or a device loss the volume first reads after it, refuses `Closed` inside the visibility bracket, under the shard gate. Completion binds the block's resident record, separating allocator residency from index visibility.
+//! `WritableFill::publish` consumes the fill on every outcome. Before binding the record or taking the shard gate, publication refuses in this order: `ForeignVolume` for another storage's volume, `Lost` for a lost volume, `Closed` when the volume's serving token is absent or of another lineage than the fill's, or refuses fills at the owner's latest deadline sample, and `Incomplete` for a record not ready on the volume, with a write outstanding, failed or never submitted. A lost volume therefore returns `Lost` for a ready record and for an unready one. These four refusals leave the index unchanged; consuming the fill then disposes of its extent, which can try the pool gate. A serving window or cutoff that closes after the precheck, or a device loss the volume first reads after it, refuses `Closed` inside the visibility bracket, under the shard gate. Completion binds the block's resident record, separating allocator residency from index visibility.
 //! Publication spends the claims its reservation took: the index place its record's place word names and the two `Shared` lease credits the fill transfers, the publisher's and its terminal read right's.
 //! The observer count of the record's row, read under the shard hold that joins also take, decides whether the row retains a right: with a follower joined, the anchor's install counts the row's right beside the publisher's and the terminal credit stays with the row; with none, the terminal credit returns once custody names the claims.
 //! Every outcome except an expiry or a supersession records the producer's terminal in the row before the record departs: the published deadline and whether the right was retained, or the typed failure a refusal names; those two leave the upload-granted terminal, which followers report as missing.
@@ -19,18 +19,19 @@ use super::capture::PoisonOnUnwind;
 use super::completed::{CompleteError, Completed};
 use super::device::Disk;
 use super::fill;
-use super::gate::GateGuard;
+use super::gate::{GateError, GateGuard};
 use super::image::{FillCustody, NO_RECORD};
 use super::lease::{Credit, ExtentLease, Preowned};
 use super::os::Platform;
 use super::owner::Storage;
-use super::place_claim::{self, Claimed, FILL_CREDITS, return_credits, return_fill_credits};
+use super::place_claim::{self, Claimed, FILL_CREDITS, return_credits};
 use super::probe::{self, Event, Primitive};
 use super::publish::{
     Mode, PublishError, Refusal, Retirement, Tables, attempts, commit, fail_closed, prepare, store,
     take_gate,
 };
 use super::recovery::delta::{Cause, Identity};
+use super::recovery::suffix::{SuffixLog, SuffixShort};
 use super::row::FillFailure;
 use super::slot::expired;
 use super::tables::Naming;
@@ -68,8 +69,11 @@ pub enum FillPublishError {
     /// The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its
     /// reserved end, not yet open or closed, or the record's entry could not be built, or the suffix's bound on the
     /// set a replay could rebuild after the publication lies past the layout's entry cap
-    /// (`SuffixLog::past_entry_cap`); nothing was recorded or published.
-    History,
+    /// (`SuffixLog::past_entry_cap`); nothing was recorded or published. A refusal by the log carries how the log
+    /// stood as `SuffixLog::shortage` reads it: `Unopened` under a required log that never opened, which the log's open
+    /// clears, and `Room` otherwise. An entry that could not be built for want of memory carries `Room` under every
+    /// state of the log: memory is no state of the log, and opening the log supplies none.
+    History(SuffixShort),
 }
 
 impl From<CompleteError> for FillPublishError {
@@ -131,13 +135,19 @@ impl From<FillReserveError> for FillPublishError {
             FillReserveError::Corrupt => Self::Corrupt,
             FillReserveError::IndexFull => Self::IndexFull,
             // The suffix log's answers to a PUT's reservation: a publication's own refusal by the log is `History`.
-            FillReserveError::HistoryUnready | FillReserveError::HistoryFull => Self::History,
+            // The revalidation that converts here yields neither, as `check` of `writable.rs` shows, which returns
+            // `Closed`, `Bootstrapping`, `BudgetExhausted`, `Corrupt` and `Superseded` alone, so this `Room` reads
+            // no log.
+            FillReserveError::HistoryUnready | FillReserveError::HistoryFull => {
+                Self::History(SuffixShort::Room)
+            }
             FillReserveError::TornDown
             | FillReserveError::Layout(_)
             | FillReserveError::ObjectSlotsFull
             | FillReserveError::PayloadFull
             | FillReserveError::CleanReserve
             | FillReserveError::RetiredPressure
+            | FillReserveError::WritesFailed
             | FillReserveError::LeaseLimit
             | FillReserveError::Superseded => Self::Superseded,
         }
@@ -274,7 +284,7 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static AFTER_BIND: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+    pub(crate) static AFTER_BIND: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -305,6 +315,30 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
+        let mut kept = Kept::Nothing;
+        let published =
+            self.publish_keeping(volume, (expires_at_ticks, None), tries, budget, &mut kept);
+        if let Kept::Fill(fill) = kept {
+            let _ = fill.refuse(FillPublishError::Contended);
+        }
+        published
+    }
+
+    /// If the pool gate, shard gate, or capture mutex stays busy through all attempts, `publish_keeping` returns `Contended` and leaves the fill in `kept` for retry.
+    ///
+    /// `publish_keeping` uses `turn` to check the age of the volume's provider reading. With `turn` at `None`, the call samples the monotonic clock for that check. It checks the fill's expiry with a separate sample inside the visibility bracket.
+    ///
+    /// # Errors
+    ///
+    /// As [`publish`](Self::publish).
+    pub fn publish_keeping<D: Disk>(
+        self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        (expires_at_ticks, turn): (u64, Option<u64>),
+        tries: usize,
+        budget: &mut WorkBudget,
+        kept: &mut Kept<'s, 'a, P>,
+    ) -> Result<ExtentLease<'s, P>, FillPublishError> {
         // The bind stores the slot's record, policy link, naming and deadline lines under the pool gate. The record's writes and their terminals ran since the claim hinted those lines, so they are requested again before the first check and arrive while the checks, the expiry's clock samples and the routing run. A refusal below leaves the hints without effect: only addresses are formed.
         if let Some((pool, _)) = self.storage().live() {
             let slot = self.id().slot().0;
@@ -322,59 +356,141 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             return Err(self.refuse(FillPublishError::Closed));
         }
         if !self.is_ready(volume) {
+            if self.bound != 0 {
+                return self.publish_bound(volume, tries, budget, kept);
+            }
             return Err(self.refuse(FillPublishError::Incomplete));
         }
         let authority = volume.serving_token();
         let storage = self.storage();
-        let expiry = volume.portable_expiry(expires_at_ticks);
-        let (reservation, record) = self.into_parts(volume);
+        let expiry = volume.portable_expiry(expires_at_ticks, turn);
+        let naming = Naming {
+            session: volume.session(),
+            version: self.record().version.0,
+        };
+        if let Err(error) = self.bind(expires_at_ticks, expiry, naming, budget) {
+            return Err(self.unbound(volume, error, kept));
+        }
+        let (id, tail) = (self.id(), self.kept());
+        let mut this = ManuallyDrop::new(self);
+        this.end_writes(volume);
         // The reservation's credits: returned by any refusal before custody
         // names them, an unwind included.
-        let owed = Owed { storage };
-        let completed = match reservation.complete_routed(
-            record.key,
-            record.fingerprint,
-            expires_at_ticks,
-            expiry,
-            Naming {
-                session: volume.session(),
-                version: record.version.0,
-            },
-            budget,
-        ) {
-            Ok(completed) => completed,
-            Err((reservation, error)) => {
-                let disposed = reservation.abandon();
-                let error = refused(&record, error.into());
-                // An abandonment whose park found the slot word malformed or naming another incarnation left the slot to no one, so the record stays occupied.
-                if disposed {
-                    record.depart();
-                }
-                drop(owed);
-                return Err(error);
-            }
+        let owed = Owed {
+            storage,
+            count: FILL_CREDITS,
         };
-        let mut completed = ManuallyDrop::new(completed);
+        if let (Some(bytes), Some(pool)) = (tail.bytes(), storage.live_pool()) {
+            pool.kept().store(id, bytes);
+        }
         #[cfg(test)]
         if let Some(hook) = AFTER_BIND.with(|h| h.borrow_mut().take()) {
             hook();
         }
+        Self::install_bound(this, volume, authority, owed, tries, budget, kept)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn unbound<D: Disk>(
+        self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        error: CompleteError,
+        kept: &mut Kept<'s, 'a, P>,
+    ) -> FillPublishError {
+        if error == CompleteError::Gate(GateError::Contended) {
+            let mut fill = self;
+            fill.busy = true;
+            *kept = Kept::Fill(fill);
+            return FillPublishError::Contended;
+        }
+        let storage = self.storage();
+        let (reservation, record) = self.into_parts(volume);
+        let owed = Owed {
+            storage,
+            count: FILL_CREDITS,
+        };
+        let disposed = reservation.abandon();
+        let error = refused(&record, error.into());
+        // An abandonment whose park found the slot word malformed or naming another incarnation left the slot to no one, so the record stays occupied.
+        if disposed {
+            record.depart();
+        }
+        drop(owed);
+        error
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn publish_bound<D: Disk>(
+        self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        tries: usize,
+        budget: &mut WorkBudget,
+        kept: &mut Kept<'s, 'a, P>,
+    ) -> Result<ExtentLease<'s, P>, FillPublishError> {
+        let authority = volume.serving_token();
+        let owed = Owed {
+            storage: self.storage(),
+            count: usize::from(self.bound),
+        };
+        let this = ManuallyDrop::new(self);
+        Self::install_bound(this, volume, authority, owed, tries, budget, kept)
+    }
+
+    #[inline(always)]
+    fn install_bound<D: Disk>(
+        mut this: ManuallyDrop<Self>,
+        volume: &mut Volume<'s, 'a, P, D>,
+        authority: Option<crate::failover::serving::Token>,
+        owed: Owed<'s, P>,
+        tries: usize,
+        budget: &mut WorkBudget,
+        kept: &mut Kept<'s, 'a, P>,
+    ) -> Result<ExtentLease<'s, P>, FillPublishError> {
+        let storage = this.storage();
+        let id = this.id();
+        #[cfg(not(test))]
+        let completed = Completed::new(storage, id);
+        #[cfg(test)]
+        let completed = Completed::new(storage, id, this.record().key);
+        let mut completed = ManuallyDrop::new(completed);
         let candidate = Candidate {
             completed: &mut completed,
-            record: &record,
+            record: this.record(),
         };
-        install(storage, candidate, owed, tries, budget, || {
+        let mut busy = 0;
+        let installed = install(storage, candidate, owed, tries, budget, &mut busy, || {
             volume
                 .admit_authority(crate::failover::serving::Operation::Fill, authority)
                 .is_ok()
                 && !volume.is_lost()
-        })
+        });
+        match busy {
+            0 => {}
+            FOLLOWED => *kept = Kept::Followed,
+            credits => {
+                this.bound = credits;
+                this.busy = true;
+                *kept = Kept::Fill(ManuallyDrop::into_inner(this));
+            }
+        }
+        installed
     }
 }
 
-// Forced inline into `publish`, its one caller: across a call the candidate
-// travels through memory, and the wide reload of the record's key at entry
-// waits on the store buffer.
+const FOLLOWED: u8 = u8::MAX;
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the caller moves the fill from this place into its own record without an allocation"
+)]
+pub enum Kept<'s, 'a, P: Platform> {
+    Nothing,
+    Fill(WritableFill<'s, 'a, P>),
+    Followed,
+}
+
 #[inline(always)]
 fn install<'s, P: Platform>(
     storage: &'s Storage<P>,
@@ -382,6 +498,7 @@ fn install<'s, P: Platform>(
     owed: Owed<'s, P>,
     tries: usize,
     budget: &mut WorkBudget,
+    busy: &mut u8,
     authorized: impl Fn() -> bool,
 ) -> Result<ExtentLease<'s, P>, FillPublishError> {
     let record = candidate.record;
@@ -424,9 +541,15 @@ fn install<'s, P: Platform>(
     let (gate, control) = unsafe { (shard.gate(&index.mapping), shard.control(&index.mapping)) };
     cut(Cut::BeforeGate);
     // Every completed or refused hold below ends the guard through `release` or `poison`, so only a panic inside the hold drops it. That drop poisons the gate even when a destructor of a thread that already unwinds made the take, with the custody record still naming the claims.
-    let guard = take_gate(gate, control, tries, budget)
-        .map_err(|error| refuse(error.into()))?
-        .poison_on_unwind();
+    let guard = match take_gate(gate, control, tries, budget) {
+        Ok(guard) => guard.poison_on_unwind(),
+        Err(Refusal::Contended) => {
+            *busy = owed.count as u8;
+            std::mem::forget((candidate, owed));
+            return Err(FillPublishError::Contended);
+        }
+        Err(error) => return Err(refuse(error.into())),
+    };
     probe::note(Primitive::GateTaken);
     // Hinting the word's line once the gate is held overlaps its fetch with the revalidation and the walk that precede the anchor's install.
     // On AMD Zen 4 a locked instruction waits for older software prefetches, so the hint comes after the gate exchange.
@@ -452,6 +575,10 @@ fn install<'s, P: Platform>(
     // every follower detaches after the read, the row retains an unused
     // right, which the next service pass returns with its credit.
     let retained = fills.view.rows[position].observers() != 0;
+    if usize::from(retained) >= owed.count {
+        *busy = FOLLOWED;
+        return Err(refuse(released(guard, FillPublishError::Contended)));
+    }
     let mode = Mode::Lease { retained };
     // Custody names the candidate before the first step under the gate, so an unwind at any later cut leaves the claims discoverable rather than guessed.
     let custody = Custody {
@@ -463,10 +590,11 @@ fn install<'s, P: Platform>(
     // success hands them to the lease and the row. With no follower joined
     // the terminal read right's credit is unused and returns now, so no
     // later cut holds it.
+    let credits = owed.count;
     std::mem::forget(owed);
     // The publisher's credit, and the row's when a follower is joined.
     let held = 1 + usize::from(retained);
-    return_credits(storage, FILL_CREDITS - held);
+    return_credits(storage, credits - held);
     let mut tables = Tables {
         shard,
         hold,
@@ -504,11 +632,10 @@ fn install<'s, P: Platform>(
     }
     // Membership changes serialize against capture start and progress on this mutex. The hold starts after the index walk and lasts through the commit, so a pass cuts at one publication step while the walk leaves the pool-wide mutex free. The mutex and the pool gate get the same `tries` paid attempts as the shard gate.
     let mut capture_membership = || {
-        let capture = attempts(|| pool.capture_membership_guard(), tries, budget)
-            .0
-            .map_err(FillPublishError::from)?;
+        let capture = (attempts(|| pool.capture_membership_guard(), tries, budget).0)
+            .map_err(lock_refusal)?;
         if pool.insert_step.load(Ordering::Relaxed) == u64::MAX {
-            return Err(FillPublishError::Closed);
+            return Err(Some(FillPublishError::Closed));
         }
         // Gate contention refuses publication when capture.needs_save selects the incumbent for snapshot capture, or a required suffix needs the publication's record.
         let incumbent = placement.incumbent;
@@ -539,12 +666,11 @@ fn install<'s, P: Platform>(
         };
         let slots = pool.descriptor().slot_count;
         if recording && capture.suffix.past_entry_cap(rows(), slots) {
-            return Err(FillPublishError::History);
+            return Err(Some(unrecorded(&capture.suffix)));
         }
         // The copies and the record's refusal end the pool hold through `release`, so its drop is a panic of either copy. That drop poisons the gate, and the walk guard the capture, also when a thread that was already unwinding took them.
-        let mut access = attempts(|| pool.try_lock_quiet(), tries, budget)
-            .0
-            .map_err(FillPublishError::from)?
+        let mut access = (attempts(|| pool.try_lock_quiet(), tries, budget).0)
+            .map_err(lock_refusal)?
             .poison_on_unwind();
         let mut capture = capture;
         let walk = PoisonOnUnwind(&mut capture);
@@ -564,18 +690,30 @@ fn install<'s, P: Platform>(
         };
         walk.returned();
         access.release();
-        let replaced = replaced.map_err(|_| FillPublishError::History)?;
+        // The copy fails for want of memory alone, which is no state of the log, so its refusal reads `Room`
+        // under every state.
+        let replaced = replaced.map_err(|_| Some(FillPublishError::History(SuffixShort::Room)))?;
         let change = match replaced {
             Some(replaced) => {
                 let frame = (pool.capture_frame(&mut capture, evicting(&replaced)))
-                    .map_err(|_| FillPublishError::History)?;
+                    .map_err(|_| Some(unrecorded(&capture.suffix)))?;
                 Some((replaced, frame))
             }
             None => None,
         };
         Ok((capture, saved, change))
     };
-    let membership = capture_membership();
+    let membership = match capture_membership() {
+        Ok(taken) => Ok(taken),
+        Err(Some(error)) => Err(error),
+        Err(None) => {
+            slot_word.fetch_sub(mode.rights() as u64 * word::REF, Ordering::Release);
+            custody.release();
+            guard.release();
+            *busy = held as u8;
+            return Err(FillPublishError::Contended);
+        }
+    };
     let busy = Busy::begin(&control.sequence, placement.stable);
     custody.advance(phase::INHIBITED);
     probe::event(Event::Inhibit {
@@ -610,7 +748,7 @@ fn install<'s, P: Platform>(
             if let Some((replaced, frame)) = change {
                 let now = sample.ok_or(FillPublishError::ClockUnavailable)?;
                 (pool.capture_record(&mut capture, now, evicting(&replaced), Some(frame)))
-                    .map_err(|_| FillPublishError::History)?;
+                    .map_err(|_| unrecorded(&capture.suffix))?;
             }
             Ok((capture, saved, recorded))
         });
@@ -685,34 +823,47 @@ fn install<'s, P: Platform>(
     }
 }
 
-/// The two `Shared` credits a publication holds before custody names them, which its drop returns.
+/// `Owed` holds the publication's `Shared` credits before custody names them and returns them on drop.
 struct Owed<'s, P: Platform> {
     storage: &'s Storage<P>,
+    count: usize,
 }
 
 impl<P: Platform> Drop for Owed<'_, P> {
     fn drop(&mut self) {
-        return_fill_credits(self.storage);
+        return_credits(self.storage, self.count);
     }
+}
+
+fn lock_refusal(refusal: Refusal) -> Option<FillPublishError> {
+    (refusal != Refusal::Contended).then(|| refusal.into())
 }
 
 fn evicting(replaced: &Option<Identity>) -> Option<(&Identity, Cause)> {
     replaced.as_ref().map(|old| (old, Cause::Evict))
 }
 
-/// The terminal a refused publication leaves its followers: none, so they report the key missing, for an expiry or a supersession, and otherwise the failure the refusal names.
+/// The refusal of a publication whose record the tenure's suffix log refused, with how `log` stands as
+/// `SuffixLog::shortage` reads it under the capture guard the refusal was decided under. A copy of the candidate's
+/// extents that found no memory is not this refusal: it reads `Room` under every state of the log, since memory is
+/// no state of the log and opening the log supplies none.
+fn unrecorded(log: &SuffixLog) -> FillPublishError {
+    FillPublishError::History(log.shortage())
+}
+
+/// The terminal a refused publication leaves its followers: none, so they report the key missing, for an expiry or a supersession, and otherwise the failure the refusal names. A record the suffix log refused while it was required and never opened names the failure a busy gate names, and every other `History` the one a full index names, so a follower reads the status the producer's upload ends with.
 fn failure(error: FillPublishError) -> Option<FillFailure> {
     match error {
         FillPublishError::Expired | FillPublishError::Superseded => None,
         FillPublishError::Closed => Some(FillFailure::Closed),
         FillPublishError::ClockUnavailable => Some(FillFailure::ClockUnavailable),
         FillPublishError::Incomplete => Some(FillFailure::DeviceError),
-        FillPublishError::IndexFull | FillPublishError::History => {
+        FillPublishError::IndexFull | FillPublishError::History(SuffixShort::Room) => {
             Some(FillFailure::ObjectPressure)
         }
-        FillPublishError::Contended | FillPublishError::BudgetExhausted => {
-            Some(FillFailure::Contended)
-        }
+        FillPublishError::Contended
+        | FillPublishError::BudgetExhausted
+        | FillPublishError::History(SuffixShort::Unopened) => Some(FillFailure::Contended),
         FillPublishError::ForeignVolume | FillPublishError::Lost | FillPublishError::Corrupt => {
             Some(FillFailure::OwnerUnavailable)
         }

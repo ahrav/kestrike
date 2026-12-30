@@ -72,6 +72,12 @@ path = "src/bin/kestrike-measure.rs"
 required-features = ["measure"]
 test = false
 
+# The end-to-end benchmark's program. Its root stands with its files outside
+# `src`, and `bash scripts/tool.sh end-to-end-inputs check` holds its inputs.
+[[bin]]
+name = "kestrike-end-to-end"
+path = "benches/end_to_end/kestrike-end-to-end.rs"
+
 # The simulation worker: the crate's module tree under `cfg(test)` without the
 # test harness, so it runs on one thread and speaks libtest itself.
 [[test]]

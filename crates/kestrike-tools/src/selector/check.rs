@@ -2668,7 +2668,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 39] = [
+const STORAGE_LIBRARY: [(&str, &str); 41] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -2691,6 +2691,10 @@ const STORAGE_LIBRARY: [(&str, &str); 39] = [
     (
         "device/spdk/statistics/statistics_model.rs",
         "storage::device::spdk::statistics::statistics_model::",
+    ),
+    (
+        "displaced_replay_tests.rs",
+        "storage::displaced_replay_tests::",
     ),
     ("durable_prefix_model.rs", "storage::durable_prefix_model::"),
     ("escrow_model.rs", "storage::escrow_model::"),
@@ -2723,6 +2727,10 @@ const STORAGE_LIBRARY: [(&str, &str); 39] = [
     (
         "volume/helpers_model.rs",
         "storage::volume::helpers_model::",
+    ),
+    (
+        "volume/hit_checks_model.rs",
+        "storage::volume::hit_checks_model::",
     ),
     (
         "volume/lifecycle_tests.rs",
@@ -2770,7 +2778,7 @@ const HOST: Split = Split {
     commands: false,
 };
 
-const STORAGE_LOOM: [&str; 15] = [
+const STORAGE_LOOM: [&str; 16] = [
     "credit_model.rs",
     "device/spdk/statistics/statistics_model.rs",
     "durable_prefix_model.rs",
@@ -2784,6 +2792,7 @@ const STORAGE_LOOM: [&str; 15] = [
     "publication_model.rs",
     "readiness.rs",
     "volume/helpers_model.rs",
+    "volume/hit_checks_model.rs",
     "volume/warm_model.rs",
     "writable_model.rs",
 ];

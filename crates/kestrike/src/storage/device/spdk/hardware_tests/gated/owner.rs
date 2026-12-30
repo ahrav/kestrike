@@ -112,7 +112,7 @@ use crate::storage::{
     SpdkAttachError, Storage,
 };
 
-const START_FORM: u64 = 1;
+const START_FORM: u64 = 2;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
@@ -266,9 +266,11 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     }
 }
 
-/// The device rig's adapter hands the rig's capped driver to the cache unchanged.
+/// The device rig's adapter hands the rig's capped driver to the cache unchanged. `spare` is the count of queue
+/// slots its driver starts with beside the rig's table depth, for commands that the cache's table does not issue.
 pub(crate) struct Direct {
     limits: ReservationLimits,
+    spare: u16,
 }
 
 pub(crate) enum Attacher {
@@ -293,7 +295,11 @@ pub(crate) type Stored = Storage<TestPlatform>;
 
 impl Direct {
     pub(crate) fn new(limits: ReservationLimits) -> Self {
-        Self { limits }
+        Self::sparing(limits, 0)
+    }
+
+    pub(crate) fn sparing(limits: ReservationLimits, spare: u16) -> Self {
+        Self { limits, spare }
     }
 }
 
@@ -314,7 +320,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     }
 
     fn gated(&mut self, rig: &mut Spdk<'a, 'l>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        rig.start_gated()
+        let depth = rig.depth;
+        rig.depth = depth.saturating_add(self.spare);
+        let started = rig.start_gated();
+        rig.depth = depth;
+        started
     }
 
     /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name
@@ -1441,7 +1451,7 @@ fn pooled(
 /// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
 /// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
 /// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
-/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// places, less the ones that a takeover's disk borrows. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
 /// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
 /// width that the plan still holds.
 ///
@@ -1763,16 +1773,17 @@ pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> O
     let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
     let puts = sizing::put_cap(shape);
     let slots = puts.saturating_add(backed);
+    let share = |count: u32| count / super::cut::peers();
     let mut config = crate::net::owner_tests::OWNER;
-    (config.request_slots, config.peer_requests) = (slots, slots);
-    (config.get_reserve, config.peer_get_reserve) = (backed, backed);
-    (config.caps.slots, config.serve.slots) = (slots, slots);
+    (config.request_slots, config.peer_requests) = (slots, share(slots));
+    (config.get_reserve, config.peer_get_reserve) = (backed, share(backed));
+    (config.caps.slots, config.serve.slots) = (share(slots), slots);
     config.serve.replies = config.serve.replies.max(slots);
     (
         config.put.puts,
         config.put.peer_puts,
         config.put.run_waiters,
-    ) = (puts, puts, puts);
+    ) = (puts, share(puts), puts);
     config
 }
 
@@ -1820,7 +1831,7 @@ where
         (STORE_DEADLINE_US, LISTING_DEADLINE_US),
     )
     .map_err(|error| bounded(&error))?;
-    let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
+    let sized = sizing::sized(gated.shape, gated.pattern, &gated.shape.bounds())
         .map_err(Ending::named("sizing-pattern"))?;
     if crate::storage::contain(gated.ticks_ns)
         .unwrap_or(None)
@@ -1850,6 +1861,7 @@ where
     let receive = PacketPool::new(&packets, PoolKind::PacketReceive, RECEIVE_RESERVE)
         .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     inside.laid(&sized_on.1);
+    super::cut::laid(sized_on.1.units.saturating_mul(IO_UNIT as u64));
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook();
@@ -1879,8 +1891,9 @@ where
     let entries = crate::net::owner_tests::entries();
     let memory = Memory::new().map_err(Ending::named("wire"))?;
     let pool = memory.pool().map_err(Ending::named("wire"))?;
-    let (near, owner_end, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
-    let principals = &crate::net::owner_tests::PRINCIPALS[..1];
+    let (near, owner_end, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
+    let carried = super::cut::carried(owner_end).map_err(Ending::named("wire"))?;
+    let principals = &crate::net::owner_tests::PRINCIPALS[..super::cut::peers() as usize];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
@@ -2036,12 +2049,13 @@ where
         config,
         keys: Keys {
             principals,
-            entries: &entries[..1],
+            entries: &entries[..principals.len()],
             epoch: 1,
             put: principals,
         },
-        transport: owner_end,
+        transport: carried,
         receive: &receive,
+        body_check_cpus: Vec::new(),
     };
     let link = Rc::new(crate::host::link::Link::default());
     if let Some(taking) = gated.successor {
@@ -2081,6 +2095,7 @@ where
         instance: &unbound,
         execution: Execution::new([0; EXECUTION]),
         client,
+        state: local.lock.state_dir(),
         local: &mut local,
         plane: &mut plane,
         refusals: &mut refusals,
@@ -2103,12 +2118,18 @@ where
         budget: &mut budget,
         serving: incarnation::Serving {
             plane: None,
-            bounds: BOUNDS,
+            bounds: gated.shape.bounds(),
             periods,
             capture: Some((
                 captured,
                 EngineBudget::unlimited(),
-                (1, crate::failover::records::UNIT_ENTRIES as u32, 0),
+                incarnation::PassShape {
+                    run_units: 1,
+                    walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
+                    defer_blocks: 0,
+                    stated_blocks: 0,
+                    spread_unit_ns: 0,
+                },
             )),
             roll: None,
             spaced: false,
@@ -2252,10 +2273,13 @@ where
             // A custody whose release unwound was dropped in the frame that unwound, the driver with it: no
             // stop of it is proven, whatever the transport that is left.
             Held::Unwound(_) => Err(Cut::unproven("release unwound")),
-            // An end that parks with no disk hands over its transport alone. The gated transport is the
-            // in-memory link, which holds no device. This stop answers where the connect left a driver's start
-            // with its stop unproven or unfinished: that verdict stands for this stop too.
-            Held::Transport(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
+            // An end whose connect never ran and that parks hands over its transport alone. The gated transport
+            // is the in-memory link, which holds no device, and no connect kept one.
+            Held::Transport(_) => Ok(()),
+            // The custody says that the connect ran and refused. What the gated connect kept is a driver's
+            // start that it refused, whose stop the rig ran and the connect recorded: this stop answers with
+            // that verdict, so a start whose stop stayed unproven or unfinished is followed by no park.
+            Held::Refused(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
                 Some(Stopped::Unproven(what)) => Err(Cut::unproven(what.clone())),
                 Some(Stopped::Unfinished(what)) => Err(Cut::new(what.clone())),
                 _ => Ok(()),
@@ -2370,8 +2394,11 @@ where
             started
         };
         let gates = (&gate, StandbyGate::qualified());
-        let starts = (vet, lane, opened);
+        // The gated owner runs under no supervisor that keeps a restart's request to retire: its intake refuses,
+        // and the request comes back in the incarnation's end.
+        let starts = (vet, lane, opened, |_: incarnation::Retiring| false);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+        let open_writes = super::cut::armed_here().map(|armed| armed.open_writes);
         let incarnated = incarnate(
             gates,
             incarnation,
@@ -2379,10 +2406,14 @@ where
             starts,
             |owner, duties, now| {
                 dutied.set(true);
+                if let Some(most) = open_writes {
+                    owner.bound_open_writes(most);
+                }
                 if let Some(status) = link.status.take() {
                     latest.set(Some(status));
                     let _ = state.send(status);
                 }
+                super::takeover::turned();
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
@@ -2504,6 +2535,7 @@ where
         stopped: released,
         client,
         refusal: class,
+        unreceived: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),

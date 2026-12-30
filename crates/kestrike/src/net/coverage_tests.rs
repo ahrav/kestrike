@@ -620,7 +620,10 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             read_ahead: derived.read_ahead as u8,
             metadata_commands: METADATA_COMMANDS as u32,
             write_join: 0,
+            write_cut: 0,
             payload_parts: 1,
+            best_fit: false,
+            hold_full: false,
             metadata_retries: 2,
             clock: crate::storage::TEST_CLOCK,
             feed: crate::storage::TEST_FEED,
@@ -629,6 +632,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             },
             nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
             block_roots: 0,
+            kept_tails: 0,
             reserve_units: derived.reserve,
             maintenance: Some(VolumeWatermarks {
                 low_units: derived.low_units,
@@ -677,6 +681,7 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,
+            ahead: 0,
         },
         ..OWNER
     }
@@ -768,9 +773,9 @@ fn start(derived: &Derived) -> Result<Served, String> {
         put: &PRINCIPALS[peers - 1..peers],
     };
     let (faults, corrupt) = profile_faults(derived.profile);
-    let (client_end, first_end, net) = network(64, 8384, 1, [faults; 2]);
+    let (client_end, first_end, net) = network(64, 8400, 1, [faults; 2]);
     let mut ends = vec![first_end];
-    ends.extend((1..peers).map(|peer| network(4, 8384, peer as u64 + 1, [Faults::default(); 2]).1));
+    ends.extend((1..peers).map(|peer| network(4, 8400, peer as u64 + 1, [Faults::default(); 2]).1));
     let receive = pool();
     let config = owner_config(derived, storage.maintain_minimum());
     let bundle = Bundle {

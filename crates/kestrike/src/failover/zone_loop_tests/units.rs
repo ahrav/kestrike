@@ -22,6 +22,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::records::{ERA, EventKind, Host, RecordedPair, VolumeId, attachment_key};
 use crate::failover::report::Gauge;
 use crate::failover::retire::Target;
+use crate::failover::sim::on_threads;
 use crate::failover::standbys::{Census, Need};
 use crate::failover::zone_loop::actuate::Verdict;
 use crate::failover::zone_loop::plan::{ShardPlan, Step, Survey, Unit};
@@ -503,12 +504,10 @@ fn no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit() 
     let holds = |history: &&Vec<Event>| history.contains(&Event::Holds);
     assert!(all.iter().filter(restarts).count() > 1000);
     assert!(all.iter().filter(holds).count() > 1000);
-    let mut broken = Vec::new();
-    for history in &all {
-        if let Err(first) = run(history) {
-            broken.push((history.clone(), first));
-        }
-    }
+    let runs = on_threads(all.len(), |at| run(&all[at]).err());
+    let broken: Vec<_> = (all.iter().zip(runs))
+        .filter_map(|(history, first)| Some((history.clone(), first?)))
+        .collect();
     let shown = &broken[..broken.len().min(12)];
     assert!(
         broken.is_empty(),

@@ -214,7 +214,7 @@ fn first_start(exits: Exits) -> Volume {
             assert_eq!(exits, Exits::Writing(Written::Outstanding));
             drop(stop(table, &control));
         }
-        Release::Unconnected => panic!("the first start connected"),
+        Release::Unconnected | Release::Refused => panic!("the first start connected"),
     }
     assert_eq!(
         (
@@ -612,6 +612,7 @@ struct Later {
     sent: Vec<&'static str>,
     /// What the link's cell held at each call of the park.
     took: Vec<Option<Status>>,
+    opened: String,
 }
 
 /// One incarnation of the host over `volume` through [`incarnate`], as the start of a process behind the first
@@ -648,6 +649,7 @@ fn later_start_on(
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
     let stop = AtomicBool::new(false);
     let took = RefCell::new(Vec::new());
+    let mut opened = Vec::new();
     let ending = inline(|| {
         incarnate(
             (&HostGate::qualified(), StandbyGate::qualified()),
@@ -665,6 +667,7 @@ fn later_start_on(
                 execution: Execution::new([0; EXECUTION]),
                 client: client(&volume.store),
                 local: &mut owner_records(&volume.setup),
+                state: &volume.setup.state,
                 plane,
                 refusals: &mut Refusals::default(),
                 device: Device {
@@ -696,7 +699,7 @@ fn later_start_on(
                 attached: &mut || panic!("a restart role asks for no device reading"),
                 record: &mut std::io::sink(),
                 sink: &mut std::io::sink(),
-                opens: &mut std::io::sink(),
+                opens: &mut opened,
                 patience_us: u64::MAX,
                 time: &Source::INITIAL,
             },
@@ -705,6 +708,7 @@ fn later_start_on(
                 |_, _, _, _| Ok(()),
                 |client| Ok(Lane::inline(client.take().expect("the client"), &storage)),
                 |_| {},
+                |_| false,
             ),
             |_, _, _| Some(Exit::Fault("the later start served".to_owned())),
             |held| match held {
@@ -719,70 +723,58 @@ fn later_start_on(
             },
         )
     });
-    assert!(
-        matches!(ending.stopped, Stopped::Custody(Ok(()))),
-        "the caller's stop takes the driver the later start connected"
+    let kept_from_its_record = matches!(
+        ending.open,
+        Opening::Refused(super::cause::Cause::Fresh(fresh::Check::Persist(_)))
     );
+    match ending.stopped {
+        Stopped::Custody(taken) => assert_eq!(
+            taken,
+            Ok(()),
+            "the caller's stop takes the driver the later start connected"
+        ),
+        Stopped::Nothing(_) => assert!(
+            kept_from_its_record,
+            "only a start kept from its local record connects no driver"
+        ),
+    }
     Later {
         exit: ending.exit,
         left: ending.left,
         open: ending.open,
         sent: commands(&volume.registry).split_off(first),
         took: took.into_inner(),
+        opened: String::from_utf8(opened).expect("the open's line"),
     }
 }
 
-/// The parked status the agent's cases write out for a restart that refused `unheld`
-/// ([`unheld_parked`](super::agent::tests::unheld_parked)), for `holder`'s volume and the run `run`.
-fn unheld_parked(holder: &Holder, run: Run) -> Status {
-    let written = super::agent::tests::unheld_parked(shard().get());
-    let entry = written.entry.map(|entry| VolumeEntry {
-        volume: holder.volume,
-        ..entry
-    });
-    Status {
-        volume: holder.volume,
-        pid: run.0,
-        incarnation: run.1,
-        entry,
-        ..written
-    }
-}
-
-/// NO-HOLDER-HOLD at the host: a first start that exits behind the commit of its bump and ahead of its Acquire
-/// leaves `E = 1`, no reservation and no retention marker, with the own pair registered behind an exit ahead of
-/// the Acquire alone. A later start of the host reads the restart role, sends its first Report and no other
-/// reservation command, refuses `unheld` and parks: the caller's stop takes its driver, the park publishes the
-/// refusal's parked status ahead of each view period and stays until its stop request, and the shard record, the
-/// volume record, the reservation, the medium and the local record stay as the first start left them.
 #[test]
-fn a_start_behind_a_first_start_that_exited_between_its_bump_and_its_acquire_parks_unheld_and_sends_no_register_or_acquire()
- {
+fn a_start_behind_a_first_start_that_exited_between_its_bump_and_its_acquire_is_resumed_and_serves()
+{
     let (own, holder) = (fresh_tests::own(), fresh_tests::holder());
-    for (exits, registered) in [
-        (Exits::AheadOfRegister, Vec::new()),
-        (Exits::AheadOfAcquire, vec![registrant(own, 1, false)]),
+    for (exits, registered, resumed) in [
+        (
+            Exits::AheadOfRegister,
+            Vec::new(),
+            &["report", "report", "register", "acquire", "report"][..],
+        ),
+        (
+            Exits::AheadOfAcquire,
+            vec![registrant(own, 1, false)],
+            &["report", "report", "acquire", "report"][..],
+        ),
     ] {
         let volume = first_start(exits);
-        let reservation = || {
+        {
             let table = volume.registry.borrow();
-            (table.rtype, table.entries.clone(), table.medium)
-        };
-        let records = || {
-            let volume_record = client(&volume.store)
-                .read::<VolumeRecord>(Key::Volume(holder.volume))
-                .expect("the volume record")
-                .into_value();
-            (fresh_tests::shard_now(&volume.store), volume_record)
-        };
-        let unheld = (0, registered, 0);
-        assert_eq!(
-            reservation(),
-            unheld,
-            "{exits:?}: the first start leaves no reservation and no medium command"
-        );
-        let left = records();
-        assert_eq!(left.0, fresh_tests::shard_record(1), "{exits:?}");
+            assert_eq!(
+                (table.rtype, &table.entries, table.medium),
+                (0, &registered, 0),
+                "{exits:?}: the first start leaves no reservation and no medium command"
+            );
+        }
+        let left = fresh_tests::shard_now(&volume.store);
+        assert_eq!(left, fresh_tests::shard_record(1), "{exits:?}");
         assert_eq!(
             role(&mut client(&volume.store), shard(), &holder),
             Ok(Role::Restart),
@@ -790,37 +782,20 @@ fn a_start_behind_a_first_start_that_exited_between_its_bump_and_its_acquire_par
         );
         let later = later_start(&volume);
         assert_eq!(
-            later.sent,
-            ["report"],
-            "{exits:?}: the later start sends its first Report and no Register, Acquire or preempt"
+            later.sent[..resumed.len()],
+            *resumed,
+            "{exits:?}: the restart's Report, then the resume's Report, Acquire and fresh Report"
         );
-        let check = restart::Check::Unheld;
         assert_eq!(
             (later.exit, later.left),
-            (
-                Exit::Refused(Refusal::Restart(check.clone())),
-                Some(Exit::Stopped)
-            ),
-            "{exits:?}: the refusal parks, and the park stays until its stop request"
-        );
-        assert_eq!(
-            later.open,
-            Opening::Refused(Cause::Restart(check)),
+            (Exit::Fault("the later start served".to_owned()), None),
             "{exits:?}"
         );
+        assert!(later.took.is_empty(), "{exits:?}: no park");
         assert_eq!(
-            later.took,
-            [Some(unheld_parked(&holder, run(2))); PARK_PERIODS],
-            "{exits:?}: the park publishes the refusal's parked status ahead of each view period"
-        );
-        assert_eq!(
-            (records(), reservation()),
-            (left, unheld),
-            "{exits:?}: no bump, no record write, no reservation change and no medium command"
-        );
-        assert!(
-            volume.media.borrow().iter().all(|byte| *byte == 0),
-            "{exits:?}: the medium stays blank"
+            fresh_tests::shard_now(&volume.store),
+            fresh_tests::shard_record(2),
+            "{exits:?}: the resume's own bump"
         );
         let record = fresh_tests::local_record();
         assert_eq!(

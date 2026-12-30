@@ -57,6 +57,7 @@ struct Script {
     pinned: usize,
     /// The page hold the pin refused, as it reads behind the init.
     unpinned: Option<PinError>,
+    log: &'static str,
 }
 
 impl Script {
@@ -76,6 +77,7 @@ impl Script {
             pin: Ok(false),
             pinned: 0,
             unpinned: None,
+            log: "probe report\n",
         }
     }
 
@@ -150,7 +152,7 @@ impl EnvSteps for Script {
             }
         };
         self.options = Some(options);
-        (self.init, "probe report\n".into())
+        (self.init, self.log.into())
     }
 
     fn captures(&mut self) -> bool {
@@ -192,10 +194,13 @@ const ALLOWED: [PciAddress; 2] = [
     },
 ];
 
+/// Tests that compare `Options::hugedir` with `POOL` require `POOL` to resolve to itself.
+pub(crate) const POOL: &str = "/dev";
+
 fn config(allowed: &[PciAddress]) -> EnvConfig<'_> {
     EnvConfig {
         core: CORE,
-        hugepage_dir: Path::new("/dev/hugepages"),
+        hugepage_dir: Path::new(POOL),
         allowed,
     }
 }
@@ -216,7 +221,7 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
     let steps = std::mem::take(&mut script.steps);
     // A refusal counts as probed exactly where the steps reached the native initialization.
     if let Err(refused) = &result {
-        let reached = steps.contains(&Step::Init);
+        let reached = steps.contains(&Step::Init) && !matches!(refused, EnvError::Unprobed { .. });
         assert_eq!(refused.probed(), reached, "{refused:?} behind {steps:?}");
     }
     Observed {
@@ -281,7 +286,10 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "environment init failure",
-            script: with(|s| s.init = -libc::ENODEV),
+            script: with(|s| {
+                s.init = -libc::ENODEV;
+                s.log = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0001:06:02.1 (socket 0)\n";
+            }),
             result: Err(EnvError::Init(-libc::ENODEV)),
             steps: &[Step::PreInit, Step::Init],
         },
@@ -409,8 +417,8 @@ fn options(allowed: &[PciAddress]) -> Options {
         main_core: i32::try_from(CORE).unwrap(),
         shm_id: -1,
         single_segments: false,
-        hugedir: "/dev/hugepages".into(),
-        env_context: "--log-level=pmd.net.ena.driver:info".into(),
+        hugedir: POOL.into(),
+        env_context: "--log-level=pmd.net.ena.driver:info --log-level=bus.pci:info".into(),
         no_pci: allowed.is_empty(),
         allowed: allowed
             .iter()
@@ -534,18 +542,13 @@ fn a_hold_refused_inside_an_init_that_returned_0_leaves_the_environment_live_for
     let mut script = Script::healthy(CORE);
     (script.posture, script.pin, script.unpinned) = (Some(true), Ok(true), Some(FULL));
     let config = config(&ALLOWED);
-    let env = Environment::initialize_files(&config, &mut script, None, None, Files::Unlinked);
+    let env = Environment::initialize_files(&config, None, &mut script, None, None);
     let env = env.expect("the environment comes back live");
     assert_eq!(env.unheld(), Some(FULL));
     assert_eq!(script.steps, [Step::PreInit, Step::Init]);
     assert_eq!(finalizers(env), [Finalizer::Environment, Finalizer::Ring]);
-    let ready = Environment::initialize_files(
-        &config,
-        &mut Script::healthy(CORE),
-        None,
-        None,
-        Files::Unlinked,
-    );
+    let ready =
+        Environment::initialize_files(&config, None, &mut Script::healthy(CORE), None, None);
     assert_eq!(ready.expect("a ready environment").unheld(), None);
 }
 
@@ -862,6 +865,7 @@ fn logged(line: &CStr) {
 ///
 /// The caller must meet the contract of `Hold::begin`.
 pub(crate) unsafe fn held_start(
+    files: Option<&crate::bind::HeldStart>,
     kept: &mut String,
     mut at_init: impl FnMut() + 'static,
 ) -> Result<(), EnvError> {
@@ -884,7 +888,7 @@ pub(crate) unsafe fn held_start(
     let latch = Arc::clone(&script.latch);
     let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
     // SAFETY: `held_start`'s caller meets the contract of `Hold::begin`.
-    unsafe { Environment::held_with(&config(&[]), script, reservation, kept) }.map(drop)
+    unsafe { Environment::held_with(&config(&[]), files, script, reservation, kept) }.map(drop)
 }
 
 const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted";
@@ -892,12 +896,18 @@ const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_ho
 #[test]
 fn a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted() {
     crate::exact_child::run(UNWOUND, std::time::Duration::from_secs(120), || {
+        let scratch = crate::bind::ScratchStart::new("env-held-log");
+        let files = scratch.lock.held_start(scratch.pool()).unwrap();
         let mut kept = String::new();
         let start = std::panic::AssertUnwindSafe(|| {
             // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
-            unsafe { held_start(&mut kept, || panic!("inside the init")) }
+            unsafe { held_start(Some(&files), &mut kept, || panic!("inside the init")) }
         });
         assert!(std::panic::catch_unwind(start).is_err());
+        assert!(
+            files.made().is_some(),
+            "the library was given the start's directory"
+        );
         logged(c"EAL: behind the unwind\n");
         let mut left = String::new();
         super::held(&mut left);
@@ -920,13 +930,15 @@ fn a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_coun
 
 #[test]
 fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_no_shared_id() {
-    let held = Path::new("/dev/hugepages/kestrike-held-1-2/0");
-    let config = EnvConfig {
-        hugepage_dir: held,
+    let scratch = crate::bind::ScratchStart::new("env-named");
+    let pool = EnvConfig {
+        hugepage_dir: scratch.pool(),
         ..config(&ALLOWED)
     };
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
     let mut script = Script::healthy(CORE);
-    Environment::initialize_files(&config, &mut script, None, None, Files::Named).unwrap();
+    Environment::initialize_files(&pool, Some(&start), &mut script, None, None).unwrap();
+    let held = start.made().expect("the start made its directory").path();
     let named = Options {
         hugedir: held.to_str().unwrap().to_owned(),
         single_segments: true,
@@ -934,14 +946,14 @@ fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_n
     };
     assert_eq!(script.options, Some(named));
 
+    let config = EnvConfig {
+        hugepage_dir: held,
+        ..config(&ALLOWED)
+    };
     let unheld = placed(&config, None);
     assert!(matches!(unheld, Err(EnvError::Directory(_))), "{unheld:?}");
     let mut script = Script::healthy(CORE);
-    let pool = EnvConfig {
-        hugepage_dir: Path::new("/dev/hugepages"),
-        ..config
-    };
-    Environment::initialize_files(&pool, &mut script, None, None, Files::Unlinked).unwrap();
+    Environment::initialize_files(&pool, None, &mut script, None, None).unwrap();
     let unlinked = script.options.unwrap();
     assert!(!unlinked.single_segments && unlinked.shm_id == -1);
 }
@@ -1022,4 +1034,66 @@ fn a_start_that_holds_nothing_is_refused_the_directory_of_a_held_start_and_admit
         (Some(held), 0),
         "a held start in a held directory gets an empty one two levels below"
     );
+}
+
+/// Rejects an initialization that hands the native steps the directory its configuration names where the start holds nothing: every such entry reaches the steps through this one function.
+#[test]
+fn a_start_that_holds_nothing_reaches_no_step_in_a_held_start_s_directory_and_is_handed_the_resolved_pool()
+ {
+    let scratch = crate::bind::ScratchStart::new("env-entries");
+    let link = scratch.pool().join("link");
+    std::os::unix::fs::symlink(scratch.pool(), &link).unwrap();
+    let at = |directory| EnvConfig {
+        hugepage_dir: directory,
+        ..config(&ALLOWED)
+    };
+    let latch = Arc::new(AtomicBool::new(false));
+    let mut script = Script::healthy(CORE);
+    let refused = attempt(&at(scratch.held.path()), &latch, &mut script);
+    assert!(
+        matches!(refused.result, Err(EnvError::Directory(_))),
+        "{refused:?}"
+    );
+    assert!(refused.steps.is_empty() && !refused.latched, "{refused:?}");
+    let admitted = attempt(&at(&link), &latch, &mut script);
+    let pool = scratch.pool().canonicalize().unwrap();
+    assert_eq!(admitted.result, Ok(()));
+    assert_eq!(
+        admitted.options.map(|options| options.hugedir),
+        pool.to_str().map(str::to_owned),
+        "the steps are handed the resolved path"
+    );
+}
+
+/// DPDK's own lines on a host whose pool holds fewer free pages than the library asks: it ends ahead of its bus.
+const NO_PAGES: &str = "EAL: Detected CPU lcores: 32\n\
+                        EAL: No free 2048 kB hugepages reported on node 0\n\
+                        EAL: FATAL: Cannot get hugepage information.\n\
+                        EAL: Cannot get hugepage information.\n";
+
+#[test]
+fn an_initialization_that_failed_ahead_of_the_bus_probed_no_device_and_gives_the_library_s_words() {
+    let started = |log, unpinned| {
+        let mut script = Script::healthy(CORE);
+        script.init = -libc::EACCES;
+        script.log = log;
+        script.unpinned = unpinned;
+        let ended = Environment::initialize_with(&config(&ALLOWED), &mut script, None, None);
+        ended.map(|_| ()).expect_err("the initialization failed")
+    };
+    let refused = started(NO_PAGES, None);
+    assert!(!refused.probed(), "{refused:?}");
+    let words = format!("{refused:?}");
+    let named = "EAL: No free 2048 kB hugepages reported on node 0 | EAL: FATAL: Cannot get hugepage information.";
+    assert!(words.contains(named) && words.contains("-13"), "{words}");
+
+    let page = PinError {
+        step: PinStep::Page,
+        code: libc::ENOMEM,
+    };
+    let called = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:1f:00.0 (socket 0)\n";
+    for (log, unpinned) in [("", None), (called, None), (NO_PAGES, Some(page))] {
+        let refused = started(log, unpinned);
+        assert!(refused.probed(), "{refused:?} behind {log:?}");
+    }
 }

@@ -3564,7 +3564,7 @@ fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_fli
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
     assert!(listed(&cell, lost.active).is_empty());
-    let unread = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    let unread = condition(ListedVolumeState::Available, VolumeStatus::InsufficientData);
     cell.fixture.world.volume(lost.active, unread);
     let from = cell.fixture.world.events().len();
     let turns = turns_to_flip(&mut cell, &lost);
@@ -3598,7 +3598,7 @@ fn a_lost_spare_behind_the_loop_s_own_detach_waits_under_fence_with_no_loss_read
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
-    let unread = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    let unread = condition(ListedVolumeState::Available, VolumeStatus::InsufficientData);
     cell.fixture.world.volume(lost.active, unread);
     let spare = cell.shard(1).spare.expect("a named spare").0;
     cell.fixture.world.volume(spare, error());

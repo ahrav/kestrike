@@ -683,13 +683,13 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
         .stage_unit_write(&possible, &mut stage, 2)
         .unwrap();
     for _ in 0..1000 {
-        if dev.volume.metadata.unit.is_some() {
+        if dev.volume.metadata.unit.iter().any(Option::is_some) {
             break;
         }
         step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
     }
     assert!(
-        dev.volume.metadata.unit.is_some(),
+        dev.volume.metadata.unit.iter().any(Option::is_some),
         "the third unit write ends"
     );
     assert_eq!(
@@ -1690,7 +1690,6 @@ fn a_read_back_that_moves_no_bytes_leaves_its_unit_unverified() {
 fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
     use super::super::checkpoint::PossiblyNamed;
     use super::super::volume_fixture::Device;
-    use super::checkpoint::Leftovers;
     use crate::instrument::deallocated_bytes;
 
     let leftovers = || {
@@ -1702,10 +1701,7 @@ fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
         let mut stage = staged_capture(&mut possible, 2, &fifty()).unwrap();
         let units = stage.take_units();
         stage.abandon(&mut possible);
-        Leftovers {
-            saved: fifty(),
-            units,
-        }
+        units
     };
     let unit_bytes = 3 * super::super::IO_UNIT;
 
@@ -1713,7 +1709,7 @@ fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     let held = leftovers();
-    assert_eq!(held.units.len() * super::super::IO_UNIT, unit_bytes);
+    assert_eq!(held.len() * super::super::IO_UNIT, unit_bytes);
     let before = deallocated_bytes();
     let accepted = dev.volume.discard(held);
     let here = deallocated_bytes().wrapping_sub(before);
@@ -1731,7 +1727,7 @@ fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
     // The next discard adopts the first one's terminal, which the test pool waits for.
     dev.volume.discard(leftovers());
     assert_eq!(live(&dev), 1);
-    assert!(!dev.volume.discard(Leftovers::default()));
+    assert!(!dev.volume.discard(Vec::new()));
     assert_eq!(live(&dev), 1, "an empty discard dispatches nothing");
     assert!(dev.volume.discarded(), "the accepted discards completed");
     assert_eq!(live(&dev), 0, "their terminals released their jobs");

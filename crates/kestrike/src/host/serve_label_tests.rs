@@ -2648,7 +2648,7 @@ fn an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_commit
     let client_wire = Wire::new();
     let client_pool = client_wire.pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let client = RefCell::new(sourced_client(
         0,
         &client_pool,

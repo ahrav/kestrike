@@ -524,7 +524,14 @@ record still drains frees its wire slot this way, and a published PUT's
 record is released as its RESULT is queued; the model's `Unbind` applies to
 an ended PUT of either terminal, more PUT terminals than the owner unbinds,
 and leaves out the owner's raise of the watermark to a generation refused
-while the binding was held (the registry's `Unbind` row). Session replacement clears a peer's
+while the binding was held (the registry's `Unbind` row). A client holds one
+live request on a wire slot and raises the slot's generation with each
+request, so a GET or a PUT BEGIN of a generation above the watermark of a
+slot that binds a GET shows that its client left that GET: `Supersede` ends
+the GET with no row and no RESULT and frees the slot while its record
+drains, marked unbound, and the fresh generation then meets admission on a
+free binding. The action reads the route alone and compares no generation
+of the bound record, and a bound PUT keeps its binding. Session replacement clears a peer's
 watermarks and rows and keeps its live bindings until they drain. The client's upload decides `Published` only from a RESULT of its exact
 peer, wire slot, generation and epoch, and a RESULT resolves `Unknown` while
 the client holds the upload, after an abandon as well; the upload keeps one
@@ -550,7 +557,7 @@ stutter.
 
 | Invariant | Guarantee |
 |---|---|
-| `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out and the slot was freed, marked unbound, never both, and a marked record has ended. |
+| `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out or a later request superseded it and the slot was freed, marked unbound, never both, and a marked record has ended. |
 | `OneAdmission` | Each wire identity admits at most once per session. |
 | `Capacity` | GET and PUT share the table and each peer's share. |
 | `PutCaps` | PUT records, ended ones included, stay within the global cap `PutCap` and the per-peer cap `PeerPutCap` until `Release` frees them. |
@@ -570,10 +577,11 @@ after expiry, an `Unknown` resolved by a RESULT, a retained `Unknown`, shared
 pressure between a GET and a PUT, a draining binding after replacement,
 dropped stale DATA, a release naming a stale table generation, an unbound
 GET record, an unbound PUT record, a successor bound beside an unbound
-record, an orphan and a lease returned under an earlier core. Each control removes one identity
+record, a superseded GET whose freed slot holds its generation and no row
+(`IdNoSuperseded`), an orphan and a lease returned under an earlier core. Each control removes one identity
 check and must violate its invariant: admission without the wire generation
 or onto a busy slot, over the share or over the global or the per-peer PUT
-cap, a release
+cap, a supersession that keeps the binding of the GET it ends, a release
 without the table generation or without the handle, a replay after expiry,
 across operations, of a generation other than the watermark's or of an
 earlier session's retry, a RESULT for a request whose session was replaced,
@@ -734,7 +742,7 @@ write, so late work keeps its identity).
 | `ProtectedUntilObserved` | An excluded root keeps its record until its acknowledgment is observed; protection holds the extent and only the observation releases it. |
 
 `Recovery.cfg` checks `TypeOK` and then `Safety`, which conjoins them and the
-four of [the reopen mode](#reopening-one-device). The
+six of [the reopen mode](#reopening-one-device). The
 default configuration runs one key with two labels over two extents, three
 generations and a feed holding one invalidation, and
 `recovery-two-invalidations` widens the feed to two, with deadlock checking
@@ -826,11 +834,35 @@ fresh on each start.
 
 An unanswered conditional write can take effect, leave the old value, or
 settle later. The old value covers a request that did not land and one that
-was never sent. One outstanding late request can commit only at its original
-version. A late bump can invalidate a new start's read, or a newer successful
+was never sent. A late request can commit only at its original version. A late bump can invalidate a new start's read, or a newer successful
 write can make the late bump stale. `ReopenNoLateCommit` and
 `ReopenNoLateRefusal` witness both orders. `ReopenNoThreeStops` witnesses
 three stops followed by cold Live at the epoch bound.
+
+An attempt can send several asks of one conditional write on one basis. A
+throttled reply (`ThrottleWrite`) and a silent ask (`SilentWrite`) leave the
+doubt of an unanswered write: the ask left the old value, committed, or can
+settle later. The attempt then sends the same write again and reads nothing
+between the two. It goes on where the store acknowledges an ask, and a
+throttled ask can stand before that one (`ReopenNoAckBehindDoubt`). A failed
+condition tells the caller that the record moved at the first ask alone. Behind
+an uncertain ask it ends the attempt as unknown, since the record may hold the
+attempt's own write. One ask follows a silent one, and its throttled reply ends
+the attempt. Two copies of one basis can settle later, and the first to land
+voids the other (`ReopenNoSecondCopy`). The number of asks behind throttled
+replies has no bound in the model. A caller that asks fewer times, or that a
+deadline ends, takes `LoseReply`, so its runs are runs of the model.
+
+`AsksHoldOneWrite` checks that each uncertain ask of a basis carried the bytes
+that the attempt still sends, one ID standing for the bytes.
+`OneAskBehindSilence` checks that at most one ask follows a silent one.
+`MovedByAnother` checks that a caller told that the record moved has no commit
+of its own on that basis. `GoesOnByOwnWrite` checks that an attempt passes a
+write only in the step that commits it on its basis. The first two restate the
+guard of the step they read, so their controls are reachable counterexamples to
+the weakened guards. This mode runs one process at a time and names no
+session, so the reuse of an epoch behind a throttled bump is a case of
+[the tenure model](../quint/README.md#a-further-ask-of-a-throttled-bump).
 
 `Reopens` requires every reachable non-Live configuration to reach Live
 under `FairSpec`. `AdmissionPath` checks entry to Live: a warm entry had a
@@ -905,8 +937,8 @@ stop, both read-back outcomes and a later start's cold Open.
 
 | Case | Outcome or broken rule |
 |---|---|
-| `reopen-live` | Joint safety and liveness, 278,856 distinct configurations |
-| `reopen-safety` | Joint safety with the reread's fault and a held name, 282,280 distinct configurations |
+| `reopen-live` | Joint safety and liveness, 730,402 distinct configurations |
+| `reopen-safety` | Joint safety with the reread's fault and a held name, 742,978 distinct configurations |
 | `reopen-held-name-stays` | The unmutated model with a held name. Repeated starts meet the same refusal and never reach Live. |
 | `reopen-hold-until-named` | A stop leaves a named checkpoint under the hold. The restart parks as unconfirmed. |
 | `reopen-names-under-hold` | With the same late release, the first checkpoint is named while the hold stands. |
@@ -915,13 +947,22 @@ stop, both read-back outcomes and a later start's cold Open.
 | `reopen-drops-verifying-name` | A verifying name takes the fallback, which clears it. |
 | `reopen-skips-label-commit` | A first format reaches Live with its label pending and names a checkpoint. The next start parks. |
 | `reopen-confirm-reread-parks` | An acknowledged bump, a lost confirm reply and an unavailable reread park the child. It stays parked when the store heals. |
+| `reopen-later-refusal-reads-moved` | A later ask's failed condition tells the caller that the record moved, behind a throttled ask of the same attempt that committed. |
+| `reopen-third-ask-behind-silence` | The ask behind a silent one is answered throttled, and a third ask goes out. |
+| `reopen-later-ask-encoded-anew` | The ask behind an uncertain one carries other bytes on the same basis. |
+| `reopen-goes-on-by-a-read-between-asks` | The attempt reads the moved record between two asks and goes on with no acknowledged write. |
 | `cold-reset`, `cold-reset-live` | Cold-only safety and liveness, 5,780 distinct configurations each |
 | `cold-reset-verify-fault` | Cold-only safety with a forced verification read failure, 2,255 distinct configurations |
 | `cold-reset-skips-verification`, `cold-reset-skips-failing-verification` | The last clear enters RESET without a clean initial survey. In the forced case, the unchanged verification would end with a failed read. |
 | `cold-reset-overruns-clear` | A clear starting at the last journal unit includes its neighbor. |
 | `cold-reset-opens-after-one-root` | The cold volume opens with only the first slot acknowledged. |
 
-The joint cases check three stops and one late store write. The cold-only
+The joint cases check three stops and the late copies of one write, two at most.
+In `reopen-safety`, 282,280 of the configurations are those of the model with no
+further ask. Of the others, 169,874 have an uncertain ask of the attempt's basis
+out, 233,166 owe two copies behind an attempt that ended or went on, 53,134
+stand behind such an attempt with one void copy owed or none, and in 4,524 the
+caller was told that the record moved. The cold-only
 cases check one stop and no store faults, from both first-format and RESET
 entries. Each has one survey fault and one clear fault available. The
 epoch is exact below four. Its final value represents four or more with a

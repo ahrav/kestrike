@@ -177,6 +177,10 @@ fn checkpoint() -> NamedCheckpoint {
 /// A store whose shard record names the tenure `SESSION` (`E = 1`) and the checkpoint [`checkpoint`], so a Confirm commits
 /// and an Open reserves the tenure's suffix.
 fn tenured() -> Locked {
+    Locked::of(&tenured_store())
+}
+
+fn tenured_store() -> Shared {
     let store = Shared::new();
     let tenure = ShardRecord {
         attempts: 1,
@@ -184,8 +188,10 @@ fn tenured() -> Locked {
         ..record()
     };
     client(&store).create_shard(tenure).unwrap();
-    Locked::of(&store)
+    store
 }
+
+const HOLDS: (u64, u64) = (1_000, 4_000);
 
 pub(crate) fn bounds() -> SuffixBounds {
     SuffixBounds {
@@ -231,6 +237,7 @@ fn confirm(store: &Locked) -> Job {
         possible: set(),
         read,
         own,
+        holds: HOLDS,
     }
 }
 
@@ -243,6 +250,7 @@ fn open(store: &Locked) -> Job {
         own,
         ends: raised_none(2),
         bounds: bounds(),
+        holds: HOLDS,
     }
 }
 
@@ -294,6 +302,7 @@ fn named(done: &Done) -> &'static str {
         Done::Listing { .. } => "listing",
         Done::Page { .. } => "page",
         Done::Step { .. } => "step",
+        Done::PageStep { .. } => "page-step",
         Done::Publish { .. } => "publish",
         Done::Certify { .. } => "certify",
         Done::Drop { .. } => "drop",
@@ -385,6 +394,7 @@ fn each_job_kind_runs_on_the_lane_thread_and_completes_once() {
             possible,
             read,
             own,
+            holds: HOLDS,
         })
         .unwrap();
         let Some(Done::Confirm {
@@ -401,6 +411,7 @@ fn each_job_kind_runs_on_the_lane_thread_and_completes_once() {
             own,
             ends: raised_none(SESSION),
             bounds: bounds(),
+            holds: HOLDS,
         })
         .unwrap();
         let Some(Done::Open {
@@ -751,6 +762,7 @@ fn closing_a_lane_drops_its_queued_jobs_unrun() {
                 possible,
                 read,
                 own,
+                holds: HOLDS,
             })
             .unwrap();
             lane.submit(view()).unwrap();
@@ -989,6 +1001,8 @@ fn a_threaded_lane_reads_the_monitors_its_adopted_completion_carried() {
             Monitors {
                 outcomes: client.outcomes(),
                 alarm: client.alarm(),
+                silent: client.silent(),
+                calls: client.call_times(),
             },
             "the copy is the client's state after the job"
         );
@@ -1731,3 +1745,5 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
         );
     }
 }
+#[path = "lane_throttle_tests.rs"]
+mod throttle_tests;

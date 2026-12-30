@@ -7,11 +7,12 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::CoveragePage;
 use crate::failover::report::{RecoveryCheck, RecoveryNext};
 use crate::failover::restart::Local;
+use crate::host::Rerun;
 use crate::storage::store::sim::{Arm, MemLog, Point, hooked};
-use crate::storage::store::{Client, Item, StoreError};
+use crate::storage::store::{Client, Item};
 
 const AHEAD_OF_THE_BUMP: usize = 5;
-const UNDISTURBED: u64 = 11;
+const UNDISTURBED: u64 = 12;
 
 fn awaiting() -> Volume {
     Volume {
@@ -124,7 +125,7 @@ struct Left {
     asked: u64,
 }
 
-fn refused_behind(first: Arm, twin: bool) -> Left {
+fn ended_behind(first: Arm, twin: bool) -> Left {
     let volume = awaiting();
     let before = volume.store.0.borrow().asked();
     read_first(&volume, &[first]);
@@ -166,14 +167,12 @@ fn refused_behind(first: Arm, twin: bool) -> Left {
     let Recovery::Ended(ended) = recovery else {
         panic!("{first:?}, twin {twin}: the start took a session");
     };
-    let read = Target::of(&fresh_tests::shard_record(0));
-    let unknown = Check::Bump(StoreError::Unknown);
     assert_eq!(
         (ended.exit, ended.cause, class_of(ended.refusal)),
         (
-            Exit::Retire(read),
-            Some(Cause::Fresh(unknown)),
-            Some((RecoveryCheck::Bump, RecoveryNext::Flip)),
+            Exit::Rerun(Rerun::Records),
+            Some(Cause::Fresh(Check::Restart)),
+            Some((RecoveryCheck::Restart, RecoveryNext::Restart)),
         ),
         "{first:?}, twin {twin}"
     );
@@ -190,19 +189,17 @@ fn refused_behind(first: Arm, twin: bool) -> Left {
     }
 }
 
-/// A paused incarnation of the same host leaves the same records, local record and marker as this start's own
-/// committed bump, so a settling read at `E = 1` is consistent with either writer and the refusal stands.
 #[test]
-fn a_first_bump_that_committed_behind_a_lost_reply_keeps_its_refusal_as_a_paused_twin_leaves_the_same_records()
+fn a_first_bump_that_committed_behind_a_lost_reply_ends_for_the_restart_as_a_paused_twin_leaves_the_same_records()
  {
-    let own = refused_behind(Arm::Timeout { commit: true }, false);
-    let twins = refused_behind(Arm::Timeout { commit: false }, true);
+    let own = ended_behind(Arm::Timeout { commit: true }, false);
+    let twins = ended_behind(Arm::Timeout { commit: false }, true);
     assert_eq!(own, twins);
     assert_eq!(
         (own.marker, own.local, own.commands, own.asked),
         (
-            true,
-            Err(Local::Retained),
+            false,
+            Ok(fresh_tests::local_record()),
             Vec::new(),
             AHEAD_OF_THE_BUMP as u64 + 3
         )
