@@ -111,12 +111,12 @@
 //!   request is answered. The ask holds its reading to three seconds from its request and ends at two
 //!   seconds behind the deadline, so a request that the owner takes later than four seconds behind the
 //!   word's start has less than three seconds, and where its answer has not left by then it ends there
-//!   with none. The hardware cases' cell gives the time in which a volume ends a page, 990 ms on an `io2`
-//!   volume and 1,000 ms on an `st1` volume, each read on one volume, at the later of the ask and that
-//!   time behind the last page's end. The three seconds allow for two such holds, one for a command of the
-//!   owner's that was out at the request and one for the ask's own, and for a third second that no run
-//!   has shown: no case runs an owner on a device. A page's line states the clock at which the ask read
-//!   the page, and the word prints it up to one of its looks later.
+//!   with none. The hardware cases' cell states that an `io2` volume ends a page at the later of its ask
+//!   and 990 ms behind the last page's end and that an `st1` volume ends one in 1,000 ms, each read on one
+//!   volume. The three seconds allow for two such holds, one for a command of the owner's that was out at
+//!   the request and one for the ask's own, and for a third second that no run has shown: no case runs an
+//!   owner on a device. A page's line states the clock at which the ask read the page, and the word prints
+//!   it up to one of its looks later.
 //!   The word looks for the answer each 10 ms until two seconds behind the deadline, prints it on standard
 //!   output and removes it, and withdraws its own request at its end. An answer is the raw volume case's
 //!   lines of one reading and nothing else: the three lines of a page, or the one line
