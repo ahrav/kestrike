@@ -829,7 +829,7 @@ fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_
     assert_eq!(twelve.len() + 25 + 38 + 86, sealed.len());
     assert_eq!(decode(&twelve), Ok(Message::Status(Box::new(status))));
     let last = sealed.len() - 8;
-    let mut seventeen = [&sealed[..last], &[255; 4], &sealed[last..]].concat();
+    let mut seventeen = [&sealed[..last], &[255; 28], &sealed[last..]].concat();
     seventeen[..2].copy_from_slice(&17_u16.to_be_bytes());
     assert_eq!(seventeen.len(), super::STATUS_MOST);
     assert_eq!(decode(&seventeen), Ok(Message::Status(Box::new(status))));
