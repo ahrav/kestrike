@@ -677,6 +677,17 @@ pub(crate) fn sweep_owed(storage: &Storage<TestPlatform>) -> usize {
     owed.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+pub(crate) fn sweep_from_a_resident(storage: &Storage<TestPlatform>) {
+    let live = storage.live_pool().unwrap();
+    let resident = live.records().iter().position(|record| {
+        let ident = record.ident.load(std::sync::atomic::Ordering::Relaxed);
+        super::word::state(ident) == SlotState::Resident
+    });
+    let mut access = live.lock().unwrap();
+    access.tables().state.cursor_expiry = resident.expect("a resident");
+    access.release();
+}
+
 /// Holds shard 0's gate until the guard drops, so its next try refuses `Contended`.
 pub(crate) fn hold_shard(storage: &Storage<TestPlatform>) -> impl Drop + '_ {
     super::attempt_tests::gate(storage).try_lock().unwrap()

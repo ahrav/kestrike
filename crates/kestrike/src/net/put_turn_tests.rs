@@ -30,7 +30,7 @@ use crate::storage::device::sim::Event;
 use crate::storage::maintain_tests::start_at_headroom;
 use crate::storage::owner_fixture::{
     Shape, TestPlatform, ask_sweep, sequence_storage_for_puts, sequence_storage_retiring,
-    set_clock, storage_filling_allowed, storage_filling_watched, sweep_owed,
+    set_clock, storage_filling_allowed, storage_filling_watched, sweep_from_a_resident, sweep_owed,
 };
 use crate::storage::seeded::SplitMix64;
 
@@ -3566,8 +3566,14 @@ fn the_turn_behind_a_full_volume_s_call_that_removed_an_expired_object_or_left_i
             }
         };
         full_over(storage, config, behind, |mut scene| {
+            for first in 11..=13 {
+                let named = super::owner_tests::key(first);
+                let budget = &mut WorkBudget::new(1 << 12);
+                assert!(scene.storage.invalidate(&named, 4, budget).is_ok());
+            }
             let seconds = if sweep == Sweep::Removes { 92 } else { 62 };
             set_clock(scene.storage, &[Some(seconds * SECOND)]);
+            sweep_from_a_resident(scene.storage);
             if sweep != Sweep::NotAsked {
                 ask_sweep(scene.storage);
             }
