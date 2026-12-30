@@ -260,6 +260,17 @@ maintenance call that gives an evicted object's slot back took 0.9 to 1.0 us at
 600,000, 38,400,000 and 85,721,088 objects, in pages of 2 MiB and with four times
 the least work a turn; it was not read at 9,600,000.
 
+A checkpoint pass takes longer the more slots the owner holds, and uploads can
+stand at its end. On one local drive, on 30 December 2026, an owner alone took
+uploads of 1,000 bytes as fast as it could, each of which evicted one object.
+Over 1.1 million slots it published 4,000,000 of them in 13.0 s, a pass took
+2.0 s, and the longest upload took 22 ms. Over 15.1 million slots it took 15.7
+and 15.8 s and a pass took 11.5 to 14.9 s. In the two seconds in which one pass
+ended, each upload under way stood for 1.5 and 1.8 s, and its client sent it
+again. The owner's thread found no work in that time and no upload waited for a
+place. At half that rate no upload stood. Two builds read alike, one run each.
+The cause is not named.
+
 An owner on `hdd` that starts on an empty disk can stay in a worse state than
 one whose volume was filled in the order its keys were first written. The
 case is a list of the newest keys that holds more than half as many objects
