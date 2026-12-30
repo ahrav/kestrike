@@ -17,9 +17,11 @@
 //! Both of those attach under the pair of the local record, which each takes at its start through
 //! [`recorded_pair`] and from nowhere else. Each takes its owner lock, runs that check under the lock and starts
 //! its environment only behind what the check admitted ([`start_behind`]): a record that the owner lock's
-//! restart admission does not pair with the host's present mappings ends the case there, with no environment
+//! restart admission does not pair with the host's present mappings, or that the state directory's signed
+//! assignment does not own, ends the case there, with no environment
 //! started, ahead of its side's record and of any attach. The check hands the case the record it admitted,
-//! and the case attaches under the pair of that. The restart's case enrolls the admitted record
+//! and the case attaches under the pair of that. It does not tell two attachments of one volume to one
+//! instance apart, as [`recorded_pair`] states. The restart's case enrolls the admitted record
 //! in its successor's fixture inside the same check, so a pair that fixture cannot enroll ends the case there
 //! too, ahead of the earlier incarnation's first write.
 
@@ -37,9 +39,11 @@ use super::record::standard_output;
 use super::reserve::Steps;
 use super::session::{Inputs, Side, holding, limits, pair, settle};
 use super::stamp::Form;
-use crate::bind::{Host, OwnerLock};
+use crate::bind::{Host, MappingsError, OwnerLock};
+use crate::failover::admission::validate_record;
 use crate::failover::evidence::Pair;
-use crate::failover::record::LocalRecord;
+use crate::failover::identity::Key;
+use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
@@ -51,8 +55,38 @@ mod restart_form;
 pub(super) use own_key::own_key;
 pub(super) use restart_form::{ended, last_stop, restart, tapped};
 
-/// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
-const DEPTH: u32 = 64;
+/// The variable that names the stamped writes a writer keeps in flight.
+const DEPTH_VARIABLE: &str = "KESTRIKE_FENCE_DEPTH";
+/// The most stamped writes the variable names.
+const DEPTH_MOST: u32 = 1024;
+
+/// The stamped writes a writer keeps in flight, where its region and its attach grant as many: the count
+/// `value` holds, the value of [`DEPTH_VARIABLE`], or 64 where the variable is unset.
+///
+/// # Errors
+///
+/// In words that name the variable: a value that is no whole number from 1 to [`DEPTH_MOST`], text that is no
+/// UTF-8 among it.
+pub(in super::super) fn depth_of(value: Option<std::ffi::OsString>) -> Result<u32, String> {
+    let Some(value) = value else {
+        return Ok(64);
+    };
+    let count = value.to_str().and_then(|text| text.parse::<u32>().ok());
+    count
+        .filter(|count| (1..=DEPTH_MOST).contains(count))
+        .ok_or(format!(
+            "{DEPTH_VARIABLE} is a whole number from 1 to {DEPTH_MOST}"
+        ))
+}
+
+/// [`depth_of`] the environment's [`DEPTH_VARIABLE`]. Each case reads it ahead of its attach.
+///
+/// # Panics
+///
+/// With the refusal of [`depth_of`], which names the variable.
+fn depth() -> u32 {
+    depth_of(std::env::var_os(DEPTH_VARIABLE)).unwrap_or_else(|refusal| panic!("{refusal}"))
+}
 const POLICY: DmaPolicy = DmaPolicy {
     allow_no_iommu: true,
 };
@@ -100,7 +134,7 @@ fn open<'p>(
 /// # Errors
 ///
 /// The refusal of `check`, with `start` not called.
-pub(super) fn start_behind<A, E>(
+pub(in super::super) fn start_behind<A, E>(
     check: impl FnOnce() -> Result<A, String>,
     start: impl FnOnce() -> E,
 ) -> Result<(A, E), String> {
@@ -110,34 +144,83 @@ pub(super) fn start_behind<A, E>(
 
 /// What a case attaches under where it attaches under the recorded pair: the local record that a production
 /// attach wrote, with its pair, taken only from the authority that the owner lock's restart admission gives for
-/// that record. The admission holds the record, under the
-/// same `lock`, against the instance and boot `host`
-/// shows and against the locked mappings file, and neither connects nor runs a restart. The own key's case and
+/// that record, and only where the state directory's signed assignment owns the record. The admission holds
+/// the record, under the same `lock`, against the instance and boot `host`
+/// shows and against the locked mappings file, and neither connects nor runs a restart. Behind it the record
+/// is held to the assignment that verifies under the directory's host key, by the record rule of the attach
+/// admission (`failover::admission::validate_record`): the record names the assignment's instance, volume and
+/// attachment, and its key carries the assignment's incarnation. The production attach case's own attach
+/// admits the record under that rule, so where that case attaches from this directory, it attaches under this
+/// record. The own
+/// key's case and
 /// the restart's case each call this once, at their start, through [`start_behind`] and so ahead of their
 /// environment, of their side's record and of their bring-up,
 /// and attach under no other pair: the restart's earlier incarnations attach under the pair their side holds.
+/// The standing restart case of `hardware_tests` starts the same way: it calls this once, through
+/// [`start_behind`] and ahead of its environment's start, and restarts under the record this hands it.
+///
+/// It hands on the record alone: the device entry the admission paired it with is the entry of the locked
+/// mappings file, which the environment's start took from the read of `locked` and each connect reads again,
+/// under the one owner lock, under which the binder refuses a bind and a release.
+///
+/// The check does not tell two attachments of one volume to one instance apart. The record and the assignment
+/// name an instance, a volume, an attachment and a key incarnation, and hold no boot, no time and nothing of
+/// the device; the production attach case writes them only where the directory holds none, with the volume's
+/// ID as the attachment. A directory that a run under an earlier attachment filled so passes under the present
+/// one, with the host identifier that run drew, and the case sets that identifier on the controller. What the
+/// volume holds is read behind the attach: a trial opens behind a Report that shows the recorded pair as the
+/// one holder, and a pair that the Report does not show holding fails the trial with no write and no fence.
+/// The standing restart case has no such step of its own: its restart sequence refuses at its own Reports.
 ///
 /// # Errors
 ///
-/// In words, with nothing attached: a local record that does not read; a mappings file that does not read; and
-/// a record the admission refuses, since the host shows no instance and boot, the file names another instance
-/// or boot, the record names another instance, or the file holds no device entry of the record's volume.
-pub(super) fn recorded_pair(lock: &OwnerLock, host: &Host) -> Result<LocalRecord, String> {
+/// In words, with nothing attached: a local record that does not read; a mappings file that does not read, or
+/// that names another instance or another boot; a record the admission refuses, since the host shows no
+/// instance and boot, the record names another instance, or the file holds no device entry of the record's
+/// volume; a state directory whose host key or signed assignment does not read, or whose assignment does not
+/// verify under that key; and a record the assignment does not own, since it names another instance, volume
+/// or attachment (`Binding`) or its key carries another incarnation (`Key`).
+pub(in super::super) fn recorded_pair(
+    lock: &OwnerLock,
+    host: &Host,
+) -> Result<LocalRecord, String> {
     let record = lock.local().map_err(|unread| {
         format!("the local record does not read: {unread:?}; nothing is attached")
     })?;
-    match lock.restart_authority(host, record) {
+    let admitted = match lock.restart_authority(host, record) {
         Ok(Ok(authority)) => Ok(authority.into_record()),
         Ok(Err(refused)) => Err(format!(
             "the host's mappings do not admit the local record: {refused:?}; nothing is attached"
         )),
+        Err(stale @ (MappingsError::Instance | MappingsError::Boot)) => Err(format!(
+            "the owner lock's mappings file is another instance's or another boot's: {stale:?}; nothing is \
+             attached"
+        )),
         Err(unread) => Err(format!(
             "the owner lock's mappings file does not read: {unread:?}; nothing is attached"
         )),
-    }
+    }?;
+    let assignment = lock.verified_assignment().map_err(|unread| {
+        format!(
+            "the state directory's signed assignment does not read or verify: {unread:?}; nothing is attached"
+        )
+    })?;
+    let signed = assignment.fields();
+    let binding = Binding {
+        instance: signed.instance.clone(),
+        volume: signed.volume.clone(),
+        attachment: signed.attachment.clone(),
+    };
+    let key = Key::attachment(signed.incarnation);
+    validate_record(&binding, key, Some(Ok(admitted))).map_err(|refused| {
+        format!(
+            "the state directory's signed assignment does not own the local record: {refused:?}; nothing is \
+             attached"
+        )
+    })
 }
 
-/// A writer's driver under `own`, in a table as deep as the attach grants up to [`DEPTH`] writes beside the
+/// A writer's driver under `own`, in a table as deep as the attach grants up to [`depth`] writes beside the
 /// reservation commands, and the count of writes the table keeps in flight.
 ///
 /// # Errors
@@ -155,7 +238,7 @@ fn writing<'a, 'l>(
     (own, limits): (Pair, ReservationLimits),
 ) -> Result<(ArenaRegistration<'a>, CommandTable<'a, SpdkDisk<'l>>, usize), String> {
     let config = SpdkConfig {
-        queue_depth: DEPTH.saturating_add(limits.commands()),
+        queue_depth: depth().saturating_add(limits.commands()),
         ..CONFIG
     };
     let refused = Refused::Stops(STOP);
@@ -201,9 +284,11 @@ pub(super) fn tabled<'a, 'l, N: Native>(
 }
 
 /// Finishes the environment behind the case's last proven stop, under `watchdog`, and fails the case unless
-/// its side ended clean. The holder's and the issuer's case hand in the watchdog their one stop returned armed,
-/// whose deadline covers the environment's finish as the stop states: the finish then runs under the teardown's
-/// own watchdog, which parks where it expires, and under no second one armed behind it. The finish's result is
+/// its side ended clean. The holder's, the issuer's and the own key's case hand in the watchdog their one stop
+/// returned armed, and the restart's form the one its last stop returned, which is its stop's own wherever its
+/// end holds a stop. A stop's deadline covers the environment's finish as the stop states: the finish then runs
+/// under the teardown's own watchdog, which parks where it expires, and under no second one armed behind it.
+/// The finish's result is
 /// kept, with the abort guard, across the watchdog's drop, which joins the watchdog's supervisor: where the
 /// watchdog expired, that drop waits for the supervisor's containment, which for a stop's watchdog is a park,
 /// so an expired finish ends the case parked, and the refusal unwinds under the guard only behind a
@@ -292,7 +377,7 @@ pub(super) fn holder() {
     let (pace, own, issuer) = (Wall(Instant::now()), pair(1), pair(2));
     let pairs = [("holder", own), ("issuer", issuer)];
     let mut side = open((Form::OtherKeys, "holder"), (own, limits()), &pace, &pairs);
-    let arena = arena_on(TestPlatform::linux(), 16, DEPTH);
+    let arena = arena_on(TestPlatform::linux(), 16, depth());
     let written = writing((&lock, &env, &arena), (own, limits()));
     let (registration, mut table, in_flight) = written.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.

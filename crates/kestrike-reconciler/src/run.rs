@@ -44,9 +44,10 @@ use kestrike::failover::records::Namespace;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
+use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::RefusedReports;
+use kestrike::failover::zone_loop::observe::{RefusedReports, Source};
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::Client;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
@@ -131,7 +132,7 @@ pub fn wall_us() -> u64 {
         .map_or(0, micros)
 }
 
-fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, check::Unread> {
+fn read_directory(path: &Path, zone: Zone) -> (Option<String>, Result<Keyed, check::Unread>) {
     check::read(path, zone)
 }
 
@@ -159,6 +160,32 @@ fn name_admitted(
             *held = Some((next.clone(), keys));
         }
     }
+}
+
+fn name_cap(
+    held: &mut Option<CapBelowShards>,
+    next: Option<CapBelowShards>,
+    capped: bool,
+    tick: u64,
+) {
+    if *held == next {
+        return;
+    }
+    match next {
+        Some(CapBelowShards { cap, shards }) if capped => cli::report(format_args!(
+            "tick {tick}: the directory lists {shards} shards, above the configuration's `population_cap` of {cap}: \
+             the census adds no shard once it lists {cap}"
+        )),
+        Some(CapBelowShards { cap, shards }) => cli::report(format_args!(
+            "tick {tick}: the directory lists {shards} shards and the census cap stays {cap}, the shard count of the \
+             directory this run loaded at its start: the configuration holds no `population_cap`, and the next \
+             start takes the directory's count"
+        )),
+        None => cli::report(format_args!(
+            "tick {tick}: the directory's shard count is at or below the census cap again"
+        )),
+    }
+    *held = next;
 }
 
 /// `READ_US` bounds the deadline, in microseconds, for a single zone listing or store read within a tick.
@@ -310,6 +337,7 @@ where
         Err(error) => return Exit::Open(format!("the status writer's nonce draw: {error:?}")),
     };
     let mut announced = false;
+    let mut foreign = false;
     let directory_path = config.directory.clone();
     let facts = status::Run::of(config, std::env::var_os(status::INVOCATION).as_deref());
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), service.bounds.clone());
@@ -319,12 +347,15 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
+    let mut held: Option<status::Held> = None;
+    let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
     cli::report(format_args!(
-        "store table {:?} at {}: opened, TableId {}",
+        "store table {:?} at {}: opened, TableId {}, state {}",
         service.table,
         service.dynamodb.host(),
-        table_id(instance)
+        table_id(instance),
+        service.state.display()
     ));
     let (last_us, mut unstamped) =
         match status::sealed_stamp(state, service.writer, service.status_key) {
@@ -357,11 +388,23 @@ where
             ));
         }
         let wall_us = wall();
-        let (read, keys, rejected) = match read_directory(&directory_path, zone) {
+        let (read_sha256, read) = read_directory(&directory_path, zone);
+        let (read, keys, rejected) = match read {
             Ok((directory, keys)) => (Ok(directory), Some(keys), None),
             Err(unread) => (Err(Unreachable), None, Some(unread)),
         };
+        let version = read.as_ref().ok().map(Directory::version);
         let tick = zone_loop.tick(read, sources, now_us);
+        // The loop admits the directory before reading the stores, so a store read failure still updates `held`
+        // with the admitted directory's version and SHA-256.
+        let unadmitted = matches!(
+            tick.survey.observation().zone,
+            Err(Source::Directory | Source::Succession(_))
+        );
+        if let (false, Some(version), Some(sha256)) = (unadmitted, version, &read_sha256) {
+            let sha256 = sha256.clone();
+            held = Some(status::Held { version, sha256 });
+        }
         let (failed, lost) = (sources.failures.take(), faults());
         let spans = marks.spans();
         let directory_read = match &rejected {
@@ -385,9 +428,6 @@ where
                     )),
                     None => cli::report(format_args!("tick {number}: {failed}")),
                 }
-            }
-            if let Some(lost) = lost {
-                cli::report(format_args!("tick {number}: {lost}"));
             }
         };
         let report_refused = || {
@@ -429,6 +469,8 @@ where
             alarm: tick.part.store.alarm,
             run: &facts,
             read: &directory_read,
+            read_sha256: read_sha256.as_deref(),
+            held: held.as_ref(),
             now_us,
             ended_us,
             tick_us,
@@ -477,6 +519,24 @@ where
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
         }
+        let warming = tick.survey.status().holds.warm_up;
+        if !foreign && warming && tick.survey.observation().records_foreign() == Some(true) {
+            foreign = true;
+            cli::report(format_args!(
+                "tick {}: no live attach entry in store table {:?} names an instance of directory file {}, so the \
+                 loop holds every step",
+                tick.survey.status().tick,
+                service.table,
+                directory_path.display()
+            ));
+        }
+        let cap_below = tick.survey.status().cap_below;
+        name_cap(
+            &mut below,
+            cap_below,
+            service.capped,
+            tick.survey.status().tick,
+        );
         for change in refused.changes(tick.survey.observation()) {
             cli::report(format_args!("tick {}: {change}", tick.survey.status().tick));
         }
@@ -486,7 +546,7 @@ where
         if context.overran() {
             cli::report(format_args!(
                 "tick {} took {} us, longer than tick_us ({tick_us} us): instances {} us, volumes {} us, store {} us in \
-                 {} reads, watermark {} us in {} raises{}",
+                 {} reads, watermark {} us in {} raises{}, store calls: {}",
                 tick.survey.status().tick,
                 context.duration_us(),
                 spans.instances_us,
@@ -495,7 +555,8 @@ where
                 spans.store_reads,
                 spans.watermark_us,
                 spans.watermark_raises,
-                SecondSends(tick.resent)
+                SecondSends(tick.resent),
+                spans.store_calls
             ));
         }
         let number = tick.survey.status().tick;

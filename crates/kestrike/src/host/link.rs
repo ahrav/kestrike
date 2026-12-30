@@ -22,8 +22,7 @@
 //!
 //! Invariants:
 //!
-//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. [`decode`] accepts exactly the
-//!   encodings [`encode`] and [`encode_status`] write, so a decoded message re-encodes to the bytes it came from. A
+//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. A
 //!   short, long or wrong-version encoding, an unknown kind or label byte and a field outside its type each return
 //!   a typed [`LinkError`].
 //! - BOUNDED: every message has a fixed length or a length bounded by [`REQUEST_MAX`]. The inbox holds at most
@@ -49,21 +48,22 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use super::agent::Agent;
 use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENDINGS_6, ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry,
+    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_LEN, Ended, Phase, ReportError, Tables,
+    VolumeEntry, tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 12;
-const _: () = assert!(crate::failover::report::SCHEMA == 11 && ENTRY_LEN == 548 && VERSION == 12);
+pub const VERSION: u16 = 15;
+const _: () = assert!(crate::failover::report::SCHEMA == 14 && ENTRY_LEN == 611 && VERSION == 15);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -78,15 +78,21 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (10, 12);
+pub const READS: (u16, u16) = (10, 15);
+pub const STATUS_MOST: usize = status_len(READS.1);
 
-type EntryDecoder = fn(&mut In<'_>, bool) -> Result<Option<VolumeEntry>, LinkError>;
+/// Reads a status's entry under the label tables of the report schema that the status's version carries.
+type EntryDecoder =
+    fn(&mut In<'_>, bool, &'static Tables) -> Result<Option<VolumeEntry>, LinkError>;
 
-const fn status_form(version: u16) -> Option<(usize, usize, EntryDecoder, bool)> {
+const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
     match version {
-        10 => Some((ENTRY_9, ENDINGS_6, entry::<ENTRY_9>, false)),
-        11 => Some((ENTRY_10, ENDINGS.len(), entry::<ENTRY_10>, false)),
-        12 => Some((ENTRY_11, ENDINGS.len(), entry::<ENTRY_11>, true)),
+        10 => Some((ENTRY_9, 9, entry::<ENTRY_9>, false)),
+        11 => Some((ENTRY_10, 10, entry::<ENTRY_10>, false)),
+        12 => Some((ENTRY_11, 11, entry::<ENTRY_11>, true)),
+        13 => Some((ENTRY_12, 12, entry::<ENTRY_12>, true)),
+        14 => Some((ENTRY_13, 13, entry::<ENTRY_13>, true)),
+        15 => Some((ENTRY_13, 14, entry::<ENTRY_13>, true)),
         _ => None,
     }
 }
@@ -175,17 +181,24 @@ const fn ended_code(ended: Option<Ended>) -> u8 {
     }
 }
 
-// Decode reads a label at its code minus one in `PHASES` or `ENDINGS`, so each table entry encodes to its place
-// plus one.
+// The decoder uses one-based wire codes to index `held.phases` and `held.endings`, so `PHASES` and `ENDINGS` must
+// match their respective report tables in wire-code order.
 const _: () = {
+    let Some((_, schema, ..)) = status_form(VERSION) else {
+        panic!("the version the link writes has a form");
+    };
+    let held = tables(schema);
+    assert!(held.phases.len() == PHASES.len() && held.endings.len() == ENDINGS.len());
     let mut i = 0;
     while i < PHASES.len() {
         assert!(phase_code(PHASES[i]) as usize == i + 1);
+        assert!(phase_code(held.phases[i]) as usize == i + 1);
         i += 1;
     }
     let mut i = 0;
     while i < ENDINGS.len() {
         assert!(ended_code(Some(ENDINGS[i])) as usize == i + 1);
+        assert!(ended_code(Some(held.endings[i])) as usize == i + 1);
         i += 1;
     }
 };
@@ -633,11 +646,11 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
 }
 
 fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
-    let (_, endings, entry, counts_frames) = status_form(version).ok_or(LinkError::Version)?;
-    let endings = &ENDINGS[..endings];
+    let (_, schema, entry, counts_frames) = status_form(version).ok_or(LinkError::Version)?;
+    let held = tables(schema);
     let phase = usize::from(body.u8())
         .checked_sub(1)
-        .and_then(|i| PHASES.get(i))
+        .and_then(|i| held.phases.get(i))
         .copied()
         .ok_or(LinkError::Field)?;
     let presence = body.u8();
@@ -646,7 +659,7 @@ fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
     }
     let ended = match usize::from(body.u8()) {
         0 => None,
-        code => Some(*endings.get(code - 1).ok_or(LinkError::Field)?),
+        code => Some(*held.endings.get(code - 1).ok_or(LinkError::Field)?),
     };
     let shard = Shard::new(body.u32()).ok_or(LinkError::Field)?;
     let pid = body.u32();
@@ -666,7 +679,7 @@ fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
     let sampled_us = body.optional(presence & SAMPLED != 0)?;
-    let entry = entry(body, presence & ENTRY != 0)?;
+    let entry = entry(body, presence & ENTRY != 0, held)?;
     let other_version_frames = match counts_frames {
         true => body.u64(),
         false => 0,
@@ -694,11 +707,12 @@ fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
 fn entry<const N: usize>(
     body: &mut In<'_>,
     present: bool,
+    held: &'static Tables,
 ) -> Result<Option<VolumeEntry>, LinkError> {
     let bytes: [u8; N] = body.take();
     match present {
         true => {
-            let entry = VolumeEntry::decode_as(&bytes).map_err(LinkError::Entry)?;
+            let entry = VolumeEntry::decode_in(&bytes, held).map_err(LinkError::Entry)?;
             match entry.ended_exit {
                 None => Ok(Some(entry)),
                 Some(_) => Err(LinkError::Field),
@@ -719,18 +733,23 @@ fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 }
 
 /// The owner's untaken statuses: the owner thread writes them and the link side takes them. The cell holds two
-/// slots under one lock. The final status of a bring-up held on a warm load that ended `collided` or
-/// `metadata-failed`, which the agent gives no status row ([`Agent::unrefused_hold`]), waits in the second, so its
-/// publication replaces no untaken status of the first, where every other status waits and a publication replaces
-/// an untaken one. A take gives the first slot's status ahead of the second's, so two takes in one turn give the
-/// agent a status of the incarnation and then its final status. A publication into the first slot discards a
-/// final status of an earlier incarnation that waits in the second, as it replaced that status in a cell of one
-/// slot: the agent would drop it behind the later status (INCARNATION-ORDER in [`agent`](super::agent)).
+/// slots under one lock. A final status that follows its incarnation's statuses ([`Agent::follows`]) waits in the
+/// second: that of a restart refused at a named check or in its lineage arm, and that of a bring-up held on a warm
+/// load that ended `collided` or `metadata-failed`. Publishing to the second slot preserves any untaken status in
+/// the first slot. Every other status waits in the first slot, where a publication replaces an untaken one. A take
+/// gives the first slot's status ahead of the second's, so two takes in one turn give the agent a status of the
+/// incarnation and then its final status. Publishing to the first slot discards an earlier incarnation's pending
+/// final status from the second slot because the agent drops that final status if it arrives after the later
+/// status (INCARNATION-ORDER in [`agent`](super::agent)).
+#[derive(Debug, Default, Clone)]
+pub struct StatusCell(Arc<Slots>);
+
 #[derive(Debug, Default)]
-pub struct StatusCell {
+struct Slots {
     /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
     full: AtomicBool,
     slots: Mutex<[Option<Status>; 2]>,
+    other_version: AtomicU64,
 }
 
 impl StatusCell {
@@ -738,8 +757,8 @@ impl StatusCell {
     /// untaken status of its slot, and returns `true`. The slot is chosen ahead of the lock, so the lock is held
     /// for one copy of a status.
     pub fn publish(&self, status: Status) -> bool {
-        let last = Agent::unrefused_hold(&status);
-        let Some(mut slots) = try_hold(&self.slots) else {
+        let last = Agent::follows(&status);
+        let Some(mut slots) = try_hold(&self.0.slots) else {
             return false;
         };
         let [first, second] = &mut *slots;
@@ -749,7 +768,7 @@ impl StatusCell {
             second.take_if(|waiting| waiting.incarnation < status.incarnation);
             *first = Some(status);
         }
-        self.full.store(true, Ordering::Relaxed);
+        self.0.full.store(true, Ordering::Relaxed);
         true
     }
 
@@ -757,7 +776,18 @@ impl StatusCell {
     /// publication, `false` shows that the agent's caller has taken that status; the agent receives it at the start of
     /// the turn it was taken for, before that turn seals a report.
     pub fn waiting(&self) -> bool {
-        self.full.load(Ordering::Relaxed)
+        self.0.full.load(Ordering::Relaxed)
+    }
+
+    /// Each call records one other-version status frame in the cell's count, which saturates at `u64::MAX`.
+    pub fn count_other_version(&self) {
+        let add = |count: u64| Some(count.saturating_add(1));
+        let _ = (self.0.other_version).try_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+
+    /// Each take returns the other-version frame count accumulated since the previous take.
+    pub fn take_other_version(&self) -> u64 {
+        self.0.other_version.swap(0, Ordering::Relaxed)
     }
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of
@@ -767,13 +797,13 @@ impl StatusCell {
     /// caller that takes once passes the final status at its next take, unless a successor's publication discards
     /// it first.
     pub fn take(&self) -> Option<Status> {
-        if !self.full.load(Ordering::Relaxed) {
+        if !self.0.full.load(Ordering::Relaxed) {
             return None;
         }
-        let mut slots = try_hold(&self.slots)?;
+        let mut slots = try_hold(&self.0.slots)?;
         let [status, last] = &mut *slots;
         let taken = status.take().or_else(|| last.take());
-        self.full.store(last.is_some(), Ordering::Relaxed);
+        self.0.full.store(last.is_some(), Ordering::Relaxed);
         taken
     }
 
@@ -788,7 +818,7 @@ impl StatusCell {
                 &self.0[usize::from(self.0[0].is_none())]
             }
         }
-        Held(self.slots.lock().unwrap())
+        Held(self.0.slots.lock().unwrap())
     }
 }
 

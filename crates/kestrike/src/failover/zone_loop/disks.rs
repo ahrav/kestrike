@@ -5,28 +5,45 @@
 //!   with no record whose units hold the layout and which `takes` admits.
 //! - UNREAD-DISK: an `Issued` receipt's create may have written an unread record, so an unread record at `Issued`
 //!   yields [`NoDisk::Unread`] before a disk with no record is considered.
+//! - DISK-PASS: on surveys whose census read answered, the pass retains a listed disk's record, absence, or codec
+//!   error for reuse across surveys. A read error other than a codec error ends the survey's disk reads. The next
+//!   survey starts after that volume in directory order and wraps around. A survey starts a pass when it first
+//!   observes a single-reach shard's active volume or observes a change to that volume.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::loss::{Phase, Receipt};
 use crate::failover::records::{
-    Host, Layout, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Host, Layout, Reach, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::directory::{Directory, DiskEntry, ReconcilerProjection};
+use crate::failover::zone_loop::directory::DiskEntry;
 use crate::failover::zone_loop::observe::{Source, ZoneView, present};
 use crate::failover::zone_loop::plan::pending;
+use crate::failover::zone_loop::sources::VolumeSource;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::Shard;
 use crate::storage::PAYLOAD_UNIT_MIN;
-use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{AT_ONCE, Key, Store, StoreError, WatermarkLog};
 
 /// `Ok(None)` marks a disk with no record.
 pub type DiskRecords = BTreeMap<VolumeId, Result<Option<VolumeRecord>, Source>>;
 
+/// The state of DISK-PASS between surveys.
+#[derive(Debug, Default)]
+pub(super) struct Sweep {
+    /// `kept` retains each disk's record, absence, or codec error across surveys.
+    kept: DiskRecords,
+    /// `ended` names the disk whose read error ended the last survey's disk reads.
+    ended: Option<VolumeId>,
+    /// `actives` maps each single-reach shard to the active volume the pass's surveys last read.
+    actives: BTreeMap<Shard, VolumeId>,
+    /// `whole` is true once a pass ends under `actives`.
+    whole: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoDisk {
-    /// The first unread disk in the order of DISK-PICK.
     Unread(VolumeId),
     Unfit {
         /// The fewest units of a disk that holds the receipt's layout.
@@ -130,19 +147,74 @@ pub fn pick(
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// `disk_records` issues one volume-record read per listed disk and continues after each read error.
-    pub fn disk_records(&mut self, directory: &Directory<ReconcilerProjection>) -> DiskRecords {
-        let mut records = DiskRecords::new();
-        for disk in directory.disks() {
-            let read = self.read::<VolumeRecord>(Key::Volume(disk.volume));
-            records.insert(disk.volume, present(read));
+    fn read_disks(
+        &mut self,
+        listed: &[DiskEntry],
+        pass: &mut Sweep,
+        sources: &mut impl VolumeSource,
+    ) {
+        let ended = pass.ended.take();
+        let behind = ended.map_or(0, |ended| {
+            listed.partition_point(|disk| disk.volume <= ended)
+        });
+        let (ahead, from) = listed.split_at(behind);
+        let unread: Vec<VolumeId> = (from.iter().chain(ahead))
+            .map(|disk| disk.volume)
+            .filter(|volume| !pass.kept.contains_key(volume))
+            .collect();
+        let width = self.reconciler.width(VOLUME_MAX).min(AT_ONCE);
+        for group in unread.chunks(width) {
+            let keys: Vec<Key> = group.iter().map(|&volume| Key::Volume(volume)).collect();
+            let read = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
+            for (&volume, read) in group.iter().zip(read) {
+                let read = present(read);
+                match read {
+                    Ok(_) | Err(Source::Store(StoreError::Codec(_))) => {
+                        pass.kept.insert(volume, read);
+                    }
+                    Err(_) => {
+                        pass.ended = Some(volume);
+                        return;
+                    }
+                }
+            }
         }
-        records
     }
 
-    pub(super) fn sweep(&mut self, view: &ZoneView, actives: BTreeMap<Shard, VolumeId>) {
-        let mut swept = true;
-        for (&volume, read) in &view.disks {
+    /// One survey's part of DISK-PASS. `actives` holds the active volume of each single-reach shard the survey
+    /// read, and `fresh` indicates that a replacement stands at `Open` or `Issued`. The survey's answers go to
+    /// `view.disks`.
+    pub(super) fn sweep(
+        &mut self,
+        view: &mut ZoneView,
+        actives: BTreeMap<Shard, VolumeId>,
+        fresh: bool,
+        sources: &mut impl VolumeSource,
+    ) {
+        let mut pass = self.swept.take().unwrap_or_default();
+        let held = |(shard, active): (&Shard, &VolumeId)| pass.actives.get(shard) == Some(active);
+        let same = actives.iter().all(held);
+        pass.whole &= same;
+        if fresh || !same {
+            pass.kept.clear();
+        }
+        pass.actives.extend(actives);
+        if fresh || !pass.whole {
+            self.read_disks(view.directory.disks(), &mut pass, sources);
+            view.disks.clone_from(&pass.kept);
+            let judged = self.displace(view, &mut pass.kept);
+            let answered = |disk: &DiskEntry| pass.kept.contains_key(&disk.volume);
+            pass.whole |= judged && view.directory.disks().iter().all(answered);
+        }
+        if pass.whole {
+            pass.kept.clear();
+        }
+        self.swept = Some(pass);
+    }
+
+    fn displace(&mut self, view: &ZoneView, read: &mut DiskRecords) -> bool {
+        let (mut swept, mut queued) = (true, Vec::new());
+        for (&volume, read) in read.iter() {
             let held = match read {
                 Ok(Some(held)) if held.state < VolumeState::Retired => held,
                 Ok(_) | Err(Source::Store(StoreError::Codec(_))) => continue,
@@ -172,10 +244,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             if records.record.active != volume && !taken {
                 self.displaced.entry((shard, volume)).or_insert(None);
+                queued.push(volume);
             }
         }
-        if swept {
-            self.swept.get_or_insert_default().extend(actives);
+        for volume in queued {
+            read.remove(&volume);
         }
+        swept
     }
 }

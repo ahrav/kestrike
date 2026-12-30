@@ -9,18 +9,20 @@ use serde_json::json;
 
 use super::super::super::super::gated::authority::{based, prepare_single_command as lay};
 use super::super::super::super::gated::commands::{
-    Cased, Cast, crash_alone, owner_of, start_with, usage, worded,
+    Cased, Cast, crash_alone, once, owner_of, start_with, usage, worded,
 };
 use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
 use super::super::super::super::gated::instants::{Given, line, recorded};
 use super::super::super::super::gated::owner::RESTART_PLAYED;
+use super::super::super::super::gated::root::{Node, Nodes, Step, stepped_by};
+use super::super::super::super::gated::zone::{Disks, Seams, looped_by};
 use super::super::super::commands::{self, Owner, Var, own_euid};
 use super::super::super::device::no_iommu_allowed;
 use super::super::super::exercise::{
     end_status, held, identity_serial, last_start, opening, record_name,
 };
 use super::super::super::inputs::{Base, Reader};
-use super::super::super::measure::{Steps, clock_us, tagged};
+use super::super::super::measure::{Reads, Steps, clock_us, tagged};
 use super::super::super::owner::{FORM, Opened};
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
@@ -394,6 +396,7 @@ pub(super) fn kind_stated(var: Var<'_>) -> Result<(), String> {
 }
 
 pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>, Reach) -> i32) -> i32 {
+    let var: Var<'_> = &once(var, Reader::name(KIND));
     let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {
         Ok(stated) => stated,
         Err(why) => return usage(&why),
@@ -446,6 +449,7 @@ pub(super) fn started(
     word: Option<&str>,
     crash: Given,
 ) -> Result<Box<dyn Owner>, String> {
+    let var: Var<'_> = &once(var, Reader::name(KIND));
     kind_stated(var)?;
     crash_alone(var)?;
     let word = word.ok_or("the workload's kind word")?;
@@ -520,6 +524,7 @@ pub(super) fn exit_of(noted: &Noted, exit: i32) -> i32 {
 }
 
 pub(super) fn held_to_cycle(var: Var<'_>, base: &Base, binder: Binder) -> Result<(), String> {
+    let var: Var<'_> = &once(var, Reader::name(KIND));
     kind_stated(var)?;
     let local = Local::of(var, binder)?;
     if identity_serial(local.state_dir(), base)? != local.stated.serial {
@@ -568,6 +573,77 @@ pub(super) fn reuse_command(var: Var<'_>) -> i32 {
 
 pub(super) fn check_command(var: Var<'_>) -> i32 {
     held_first(var, crash::check_command)
+}
+
+fn on_disk(var: Var<'_>, act: impl FnOnce(Var<'_>, &Disks<'_>) -> i32) -> i32 {
+    let host = Host::system();
+    let stated = match kind_stated(var).and_then(|()| Stated::read(var, &host)) {
+        Ok(stated) => stated,
+        Err(why) => return usage(&why),
+    };
+    let volume = Reader::name(VOLUME);
+    let normal = |name: &str| match name == volume {
+        true => Some(stated.volume.clone().into()),
+        false => var(name),
+    };
+    let located = |volume: &str, serial: &str| {
+        let words = [(VOLUME, volume), (SERIAL, serial)].map(|(n, word)| (Reader::name(n), word));
+        let other = |name: &str| match words.iter().find(|(own, _)| own == name) {
+            Some((_, word)) => var(name).map(|_| (*word).into()),
+            None => var(name),
+        };
+        let binder = Binder::new(Host::system(), Path::new("/").to_path_buf());
+        Local::of(&other, binder)?.resolved(serial)
+    };
+    let disks = Disks {
+        reach: identity_reach(stated.kind, stated.pci),
+        serial: stated.serial.clone(),
+        located: &located,
+    };
+    act(&normal, &disks)
+}
+
+fn ticks_us(clock: libc::clockid_t) -> Option<u64> {
+    crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000)
+}
+
+pub(super) fn loop_command(var: Var<'_>) -> i32 {
+    on_disk(var, |var, disks| {
+        let host = Host::system();
+        let nodes = Nodes::system(&host);
+        let seams = Seams {
+            identity: host.instance_and_boot(),
+            root: &|node, serial, limit| nodes.root(node, serial, limit),
+            clock: &|| ticks_us(libc::CLOCK_BOOTTIME),
+            wall: &|| ticks_us(libc::CLOCK_REALTIME),
+            wait: &|us| std::thread::sleep(Duration::from_micros(us)),
+        };
+        let units = |base: &Base| Systemd::new(base.limit_s);
+        let caller = (0, (own_euid(), &host));
+        looped_by(var, caller, units, disks, &seams, &mut Printed)
+    })
+}
+
+fn root_command(step: Step, var: Var<'_>) -> i32 {
+    on_disk(var, |var, disks| {
+        let host = Host::system();
+        let nodes = Nodes::system(&host);
+        let node = Node {
+            identity: host.instance_and_boot(),
+            nodes: &nodes,
+        };
+        let units = |base: &Base| Systemd::new(base.limit_s);
+        let caller = (0, (own_euid(), &host));
+        stepped_by(step, var, caller, units, (disks, &node), &mut Printed)
+    })
+}
+
+pub(super) fn blank_command(var: Var<'_>) -> i32 {
+    root_command(Step::Blank, var)
+}
+
+pub(super) fn return_command(var: Var<'_>) -> i32 {
+    root_command(Step::Return, var)
 }
 
 pub(super) const OTHER_CAUSE: i32 = 3;

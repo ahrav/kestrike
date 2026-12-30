@@ -85,7 +85,7 @@ the cache's own owner.
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
   preflight and is refused `local` without it; this case lays that record for the cycle's first volume, and
   `replace` lays it again for a spare.
-  Both starts of a cycle run with one list of words, so the writer is a step of its own. Its inputs:
+  Both starts of a cycle with no `replace` run with one list of words, so the writer is a step of its own. Its inputs:
 
   | Variable | Value |
   | --- | --- |
@@ -115,20 +115,24 @@ the cache's own owner.
   open by its owner and mode: a directory that passes both, and that the path came to name between the rule's
   read and their open, takes their records.
 
-  It lays once: beside an `authority` entry that stands when it looks, readable or not, it leaves that entry as
-  it stood and exits 1. The second `start` of a cycle so meets the record the first met, and a record lost
-  between the two starts stays lost: the second open is refused `local`. Both hold for a cycle that runs its
-  steps in the order above, among commands that take the owner lock. The case cannot tell a wiped directory
-  from one whose record the cache removed, and its write replaces an entry that a writer outside the lock
-  places between its look and its write.
+  It lays once. Beside an `authority` entry that stands when it looks, readable or not, it leaves that entry
+  as it stood and exits 1. Beside one that stands at its publish, having taken the name behind the look, it
+  exits 1 as well and neither replaces the entry nor writes its bytes. An entry that takes the name behind
+  the look and leaves it ahead of the publish refuses nothing. Its publish is a rename that replaces no
+  entry, so the rule rests on that rename, whoever else writes the state directory. The second `start` of a
+  cycle so meets the record the first met, where no other writer changed the directory between, and a
+  record lost between the two starts stays lost: the second open is refused `local`. Both hold for a cycle
+  that runs its steps in the order above. The case cannot tell a wiped directory from one whose record the
+  cache removed.
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
   directory, where its look cannot tell whether an entry stands, where the write returns an error, where the
   record does not read back and where its line does not print. A standard output that is closed is no such
   case: a write to it returns no error, so the case exits 0 there with the record laid and no line. Exit 1
-  rolls nothing back. Behind a line that does not print the record is laid; behind a record that does not
-  read back, and behind a write error, the
-  entry may stand. A second `prepare` then exits 1 beside that entry until `wipe` runs. On an exit of 1 the
+  rolls nothing back. A line that does not print undoes no record: behind it the record that was read back
+  is laid; behind a record that does not read back, and behind a write error, the entry may stand. A second
+  `prepare` then exits 1 beside that entry until `wipe` runs, where no other writer changed the directory
+  between. On an exit of 1 the
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
   with 0 or by a directory that holds no mappings record; a custody mark of this boot is no wipe's to clear,
@@ -169,13 +173,28 @@ the cache's own owner.
   `verification/measurement/targets/workload-ebs.json` and 32 keys, a build that sized every tenure for 2 PUTs
   seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
-  refused.
+  refused. The seeding tenure reads the volume record again behind its seed, and is refused as well where
+  another writer replaced the record and a read returns a difference that it compares. The first read is the
+  one that its write of the host's instance into the seeded attach is conditioned on: a record that names
+  another shard or holds other attachment events than the tenure seeded ends the tenure `store`, with no
+  write. The second is the preparation's survey, behind that write: where it reads the tenure's role as the
+  shard's owner, a record of another layout than the one the tenure sized, a larger prefix included, ends the
+  tenure `sizing-carried`, ahead of every write of the cache's fresh sequence, since the tenure built its
+  storage and checked its pool for the sized layout alone. A layout that the incarnation's role read, behind
+  the survey, returns otherwise than the survey read it ends a tenure of an unchanged owner role `sizing`,
+  ahead of the same writes, and none of the three checks reads a volume record that changes behind that read.
+  A refusal restores nothing: the replacing volume record stays in the store beside the other records the
+  tenure seeded, and the next start builds its storage from that record's layout only where its own sizing
+  carries it.
   The seeding start binds its instance on the volume record's first attach entry by one write of its own,
   behind the seed. A start that ends between its seed and that write leaves the entry with no instance. A
   later start makes the write ahead of its sequence where a start record of an earlier ordinal of its run
   and cycle, `cell-gated.<ordinal>`, reads, it reads the fresh owner's role at generation 1, and the first
   attach entry is its own host's and names no instance. A cycle's first start leaves the entry of a store
-  that stands as it finds it.
+  that stands as it finds it. The later start's write stands behind its survey and is held to the volume
+  record that survey read, as the seeding start's is held to the record it seeded: where the read that the
+  write is conditioned on returns a record that names another shard or holds other attachment events, the
+  later start ends `store` as well, with no write.
 - **`fill`**, the cell's case of that name, prints one line behind its last act, `FILLED` and a JSON object of
   `acts`, the count of the pattern's acts it wrote, and `session`, the session of the tenure that answered
   them, and exits 0. A fill that ends with another status prints no such line.
@@ -187,6 +206,25 @@ the cache's own owner.
   and the step that `check` runs under this event.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
+- A clean stop of the cell's own owner that is cut with `owner-authorization AlreadyExists`,
+  `owner-scope AlreadyExists` or `owner-file AlreadyExists` was refused by an entry at the name or at the
+  staging name of one of that owner's three custody records. Behind a refusal at the staging name the line
+  carries a colon and the writer's text behind the kind, and that text names the staging entry: for an entry
+  that stood ahead of the write it reads
+  `owner-scope AlreadyExists: the staging name "cell-owner-scope.tmp" in <directory> holds an entry this write did not make: <cause>; the write leaves that entry and the record as they stand`.
+  For the two records of the state directory, `<directory>` reads as a descriptor's path, as
+  `/proc/thread-self/fd/<n>/.`, since the owner writes them through the state directory it holds open.
+  Behind a refusal at the record's own name the line ends at the kind.
+  The names are `<SHA-256 of the device's serial>` in the device directory (`/var/lib/kestrike-cell`) and
+  `cell-owner-scope` and `cell-owner` in the state directory, each with `.tmp` behind it as its staging name;
+  `owner-file` covers the retirement of the device directory's record as well as `cell-owner`. With no unit
+  and no command of any cycle on the volume running, the operator reads both names of each record with
+  `stat`, which follows no link. A stop that was killed between its link and its rename leaves, at the
+  staging name, a regular file of the cell's user with one name that holds one whole line of the record; the
+  record at the name without `.tmp` can be absent or older then, and neither forbids the removal. The
+  operator removes that staging file alone and syncs its directory. An entry of another type, user or
+  content at either name stays as it stands, with the cycle cut, until its origin is known: a record that
+  another writer or a person put there reads like a cut write's.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill`,
   `reuse` and `check`. The workload file gives the pattern's classes and weights and no key count. Unset, the
   count is 2048, which a gated `start` refuses with 2.
@@ -293,7 +331,7 @@ ledger row.
 
 | Variable | Value |
 | --- | --- |
-| `KESTRIKE_CELL_CLOCK` | unset, or `scripted`: the owner's volume reads the cases' clock, which reports each reading trusted, under the sizing's clock contract. `segment`: the owner opens the shipped clock provider over `/var/run/clockbound/shm0` and `/dev/vmclock0` with the soak's arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its volume takes the soak's clock contract (10 ms, 200 ppm). Another word, an empty one included, exits 2 at the `start` and at the owner ahead of every write, with the gated module's text of the word ahead of the cell's usage text. |
+| `KESTRIKE_CELL_CLOCK` | unset, or `scripted`: the owner's volume reads the cases' clock, which reports each reading trusted, under the sizing's clock contract. `segment`: the owner opens the shipped clock provider over the clock segment (`/run/kestrike-clock/shm0` on AArch64, `/var/run/clockbound/shm0` elsewhere) and `/dev/vmclock0` with the soak's arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its volume takes the soak's clock contract (10 ms, 200 ppm). Another word, an empty one included, exits 2 at the `start` and at the owner ahead of every write, with the gated module's text of the word ahead of the cell's usage text. |
 
 The `start` and the owner read the word. `start` hands its owner's unit the word `segment` and no other, and
 the unit unsets the variable where `start` hands it none. `fill`, `stop` and `check` read no word: they take
@@ -369,8 +407,38 @@ under the name of one of these records that only its owner writes, each behind t
 `cell-open`, `cell-ready`, `cell-took`, `cell-end` or `cell-endings`. Such an entry counts by its presence
 alone, a cut or empty one as well, and its absence shows nothing. The list is not every record an owner
 alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
-list for its admission of an owner, which holds the first four. The reading holds a record's writer and the
-starts between the writer and itself by the same records. A wipe begins a cycle. The
+list for its admission of an owner, which holds the same five. The cell's own readers count each of the five
+by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
+open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
+the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
+lists the cycle's interrupted starts (`Interrupted::all` of `gated/crash.rs`); and its
+refusal of a record above the last start. That refusal is read by `start` for its history; by each command
+that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
+`reuse`, the gated steps `mark`, `refused` and `probe`, the gated check of a covered fill (`covered_as` of
+`gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
+the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
+gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the three
+readers named below. The
+admission counts an entry of any type at the name and follows no link. The search and the refusal list each
+kind's names: a listing that holds a malformed name under the kind's prefix (one with no ordinal that is
+neither a staging name nor a removal name of an open, ready or took record), or an entry at a record's name
+that is no regular file, is refused, so they neither count such an entry nor read it as absent. The
+reading holds a record's writer and the
+starts between the writer and itself by the same records. Three more readers read these names. The
+owner's entry reads the refusal of a record above its own start, under the owner lock and ahead of its
+tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
+ahead of its launch and an owner ahead of its tenure, refuses a `cell-endings` entry of an earlier start
+that holds no `cell-open`, unless the accepted open of a later start answers it: only the owner of an
+accepted open writes that entry, and the record the lookup would answer with is gone. The lookup lists
+the endings entries and the open records. Where a start's open record is missing and no endings entry
+stands for it, the lookup passes the start over, also where a gated ready entry shows that its open was
+accepted. A start that left a tenure, took or end entry and no open is passed over as one whose owner
+ended ahead of an accepted open. A ready entry is evidence that the open was accepted, since a gated
+owner writes it behind its accepted open alone, and not that a request was served. It is the lookup's
+open point: the crash cases' fixture lays a ready record ahead of an open, and three of those cases hold
+the lookup to pass it. And a successor's
+restart refuses an entry at one of the names for a start between it and its takeover, as "The successor's
+cases" states. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot
@@ -1416,7 +1484,7 @@ refused open, whatever the owner's exit.
 | Case | Exit 0 | Exit 1 | Exit 2 | Exit 3 |
 | --- | --- | --- | --- | --- |
 | `returned_owner` | its record passes and its own parting handed the device back | every other end | a refused input | the device served the write, or the write's outcome is unknown |
-| `returned_start` | the record of the start it launched reads whole and passes | that start entered no tenure, or its record fails | a refused input, as `start` | that record states a served or an unsettled write, or the start's tenure entered and left no record or one that does not read |
+| `returned_start` | the record of the start it launched reads whole and passes | that start entered no tenure, or its record fails | a refused input, as `start` | that record states a served or an unsettled write, or the start's tenure entered and left no record, one that does not read, or one of another run, cycle or start |
 | `returned_read` | the record passes beside the peer's two records | the record fails | a refused input | the record states a served or an unsettled write |
 
 A write is served where it ended with a status of success. It is unsettled where it is outstanding or ended
@@ -1430,7 +1498,8 @@ launch, and exits 1 where another start stands last behind the launch.
 `returned_read` reads three variables and no other: `KESTRIKE_CELL_RETURNED`, the path of a record;
 `KESTRIKE_CELL_PEER_OPEN`, the path of the peer's open record of its takeover start; and
 `KESTRIKE_CELL_PEER_SUCCESSOR`, the path of the peer's record `cell-successor.<ordinal>`. It exits 2 for a
-record that is not canonical, that lacks or adds a member, or whose stated rows differ from its Report's
+record that is not canonical, that lacks or adds a member, whose write states another outcome than the
+three or a status beside `refused` or `outstanding`, or whose stated rows differ from its Report's
 bytes. A record that states a served or an unsettled write exits 3 ahead of the read of the peer's two
 records. It exits 2 for a peer's open record that is refused or names another run or cycle; and for a
 successor's record that is absent, names another run or cycle, states no takeover or a refused open, states
@@ -1492,7 +1561,7 @@ through its group, at which the kernel clears bus mastering; it reads the comman
 decoding set and bus mastering clear; it reads the controller's capabilities, configuration and status; where
 the enable bit reads set it waits for ready, writes the bit clear and reads the status until ready reads
 clear; it reads the configuration and the status again as a proven disable, unchanged, and then the command
-register with bus mastering still clear; and it closes every descriptor of the function. That proof alone
+register with bus mastering still clear, and behind it the function's Transactions Pending clear; and it closes every descriptor of the function. That proof alone
 removes the mark, by its bytes: no word of this guide, no variable and no option does. Each of the two waits
 is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter.
 
@@ -1673,7 +1742,7 @@ power cut.
 ## The cases on a disk that one host reaches
 
 The gated owner and the crash exercise's commands also run on a local NVMe disk (kind `nvme`) and on an `st1`
-volume (kind `hdd`). Their seven
+volume (kind `hdd`). Seven of their
 cases stand in `storage::device::spdk::hardware_tests::cell::binding::kinds`: `gated_prepare`, `gated_start`,
 `gated_owner`, `gated_fill`, `gated_kill`, `gated_reuse` and `gated_check`. A cell starts each as it starts the gated cases above, with
 the same variables and the three of the kind's own entries:
@@ -1700,17 +1769,30 @@ lays three files in the state directory, each of mode 0600 and of the directory'
 and the key incarnation of the record's pair, 1. Its issuer, shard, owner, partition and color hold the word
 `cell`: the cache's admission compares none of the five. For an `st1` volume the assignment states that the
 volume is kept at its instance's end, which the admission asks of a volume that one instance at a time
-attaches. The case reads no attachment for that statement: the cell sets the volume to outlast its instance
-ahead of the run. For a local NVMe disk the assignment states nothing of the volume's end, and the admission
+attaches. The case reads no attachment for that statement, and none of these cases reads the provider's own
+value (`DeleteOnTermination`): the cell sets it to false ahead of the run, so that the statement holds. No
+exercise here ends the instance, so a value of true changes no row and leaves the statement false. For a local NVMe disk the assignment states nothing of the volume's end, and the admission
 asks nothing.
 
 The three files stand under the record's rule. `prepare` writes them only where the local source reports
-`authority` absent; beside an `authority` entry it exits 1 and leaves all three as they stood. `authority` is
-the last of the three writes, so a run that ends between two writes leaves no `authority`: a `start` is
-refused `local`, and the next `prepare` writes all three, under a key it draws. A run that ends inside a
-write can leave that write's staging entry; the next `prepare` then exits 1 at that file, and `wipe` clears
-the entry, as behind every exit of 1. A key that the entropy source does not give exits 1 with no entry
-written.
+`authority` absent; beside an `authority` entry it exits 1 and leaves all three as they stood. An `authority`
+entry that stands at the record's publish, having taken the name behind that look, is neither replaced nor
+written: the entry and its bytes are held, and `prepare` exits 1 with its writes of `host.key` and
+`assignment` in place. An entry that takes the name behind the look and leaves it ahead of the publish
+refuses nothing. A state directory that the local record's check refuses ahead of the record's write ends
+`prepare` with 1 as well, with no record written and those two writes in place. Those two writes are of
+the replacing form: each attempts to replace the entry under its name. A write that succeeds replaces a
+regular file or a symbolic link there, the link as the link itself. A directory is not replaced: `prepare`
+exits 1 at that file, with an earlier write of the two left standing. The record's rule covers neither
+name. `authority` is the last of the three writes, so a run that ends between two writes leaves no
+`authority`: a `start` is refused `local`, and the next `prepare` writes all three, under a key it draws,
+where no other writer changed the directory between. A run that ends inside a write can leave that write's
+staging entry. The next `prepare`'s acquisition of the owner lock attempts to sweep a complete staging
+entry of the record, `authority.tmp`: a regular file of the command's user under one name that is empty or
+holds a whole record. A staging entry that stands behind that acquisition, one the sweep kept or one of
+`host.key` or `assignment`, which that acquisition's sweep does not take, ends that `prepare` with 1 at
+that file, and `wipe` clears the entry, as behind every exit of 1. A key that the entropy source does not
+give exits 1 with no entry written.
 
 The line `AUTHORITY` carries two members more: `zone`, and `delete_on_termination`, which reads
 `false, stated and not read` for an `st1` volume and `unstated` for a local NVMe disk.
@@ -1738,14 +1820,15 @@ enrollment, and opens its serving window by an acknowledged read of the shard re
 read renews. Each case holds the kind's label on its thread, so the device's own answers decide the
 supply rows S1 and S2.
 
-**The shape.** The owner opens the disk with the attach shape that the cache expects of the kind. On a
+**The shape.** The owner opens the disk with the attach shape of the host plan for the kind, with no rate
+stated; the row of `hdd` below is that plan's. On a
 thread that holds the kind's label, the start's check ahead of its launch and the owner's tenure both take
 that shape for the rig's shape record:
 
 | Kind | Read operations | Read commands | Read-ahead | Buffer bytes | Table depth | Metadata commands | Write join |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `nvme` | 8 | 16 | 1 | 131,072 | 24 | 1 | 0 |
-| `hdd` | 8 | 8 | 0 | 262,144 | 16 | 1 | 0 |
+| `nvme` | 72 | 72 | 1 | 131,072 | 96 | 1 | 0 |
+| `hdd` | 8 | 8 | 0 | 262,144 | 48 | 1 | 262,144 |
 
 The arena's pools, the storage, the table's depth and the endpoint follow the record. The layout reads no
 member of the shape, so a hold is armed by the regions that the same workload gives under the cell's
@@ -1792,13 +1875,23 @@ and volume, and its connector compares the locked entry with the one the fencer 
 plays in the cache's place on these kinds is the attachment listing, the gate, which is the fixture's, and
 the store, which is the soak store of the state directory.
 
-**What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its twelve members and
+**What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its thirteen members and
 states under `played` what the harness played in the cache's place. An adapter whose restart took its
 driver from the rig's own bind adds `restart-attach` there, at the write behind its accepted open. On a
 device the restart connects through the cache, so the record of a restart whose open was accepted states
 `attachment-listing` alone. The record of a restart whose open was refused, or whose owner ended ahead of
 that write, states nothing of the attach. A record written ahead of this word states none either: its
 restart took the rig's bind.
+
+The thirteenth member, `queue`, states the queue pairs of the start's driver: `pairs_requested`, the
+pairs that the row of the driver's kind asks (2 on `nvme`, 1 on `ebs` and `hdd`), which is what the
+fresh admission and the restart's attach ask of the device; `pairs`, the pairs the controller granted;
+and `entries` and `commands`, the entries of one pair and the commands it holds. It is null in a record
+written ahead of the tenure's connect and over a driver that states no grant, and each write behind a
+connect states the grant of the tenure's latest driver, so the record of an accepted open, of a kill
+behind it and of a clean stop states it. A start that is granted one pair of the two it asks attaches,
+serves over that one pair and states `"pairs_requested":2,"pairs":1`; it refuses nothing for the grant,
+as the owner's own start does, and the measuring cell alone refuses such a grant, under `queue-pairs`.
 
 Ahead of its tenure the owner of such a disk writes one line to its unit's error stream, `cell: CONNECT`
 and a JSON object: the run, the cycle, the ordinal, `"connector":"product"`, the kind, the PCI pair and the
@@ -1813,11 +1906,11 @@ carries its header. No fill takes a second command, and `header-write` and `head
 write: a cycle of kind `hdd` runs the other eight points. On `nvme`, whose buffer holds 131,072 bytes, a
 fill of that class takes two commands, and all ten points hold.
 
-One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
-for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
-tests, on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
-accepts neither kind, and of the shipped programs the soak run alone attaches one of the two under an
-authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+One switch that only a test build and a lab build of the measuring program set stands under the attach of these cases. Supply row S4 is selected
+for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's tests and in
+a lab build of the measuring program (the feature `measure` and the lab cfg together), on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
+accepts neither kind, and of the shipped programs the soak run alone attaches the two under an
+authority, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
 switch: the store client's create writes such a record at generation 1 in every build
 (`ShardRecord::creatable`).
 
@@ -1846,7 +1939,8 @@ cycle, ordinal or boot, with other members or other text than its one line, for 
 is unread, zero or another number than the record's process ID, for a process ID that names
 no process, for a process of another start time than the record's, and for a process that the same read of
 its `stat` file shows ended by itself, in state `Z` or `X`. Where one unit of the cycle is refused so and
-another took the signal, the exit is the one that the signalled unit's end gives. It exits 1 where the process
+another took the signal, the command prints `KILL` for the unit that took it and exits 1, since the refused
+unit is a cut; the exits 3 and 4 below stand ahead of that 1. It exits 1 where the process
 outlives the limit behind the signal. It exits 3, with `PROCESS` and no `KILL`, where the process took the
 signal while it was ending by itself: the low seven bits of its wait status then name another signal than 9,
 as 6 or 134 for an abort, or no signal, for an owner that exited. It exits 4, with `PROCESS` and no `KILL`, where the wait status reads `null`:
@@ -1876,6 +1970,177 @@ the last start states `restart-attach` among its plays: a restart of these cases
 
 A pass shows that a process was killed while the device kept its power. It shows no torn command, no lost
 device cache and no power cut.
+
+### The zone loop's cases
+
+The six exercises of a disk that one host reaches run with the product's zone loop as the caller of the
+generation change. The loop runs inside this test executable, in the process of the case `gated_loop`, behind
+the end of one owner's unit and ahead of the next `start`. Three cases stand beside the seven above:
+`gated_loop`, `gated_blank` and `gated_return`. Each takes the cell's variables and the four words of
+`prepare`, and each names one disk by them: `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_KIND`,
+`KESTRIKE_CELL_SERIAL` for `nvme`, `KESTRIKE_CELL_VOLUME`, `KESTRIKE_CELL_INSTANCE`,
+`KESTRIKE_CELL_ATTACHMENT` and `KESTRIKE_CELL_ZONE`. Each exits 2 beside an active unit of the cycle and
+beside a held owner lock, ahead of any read of the store.
+
+**The status record.** The duties of a gated owner publish a status each second. A thread of its own writes
+the last one it took to `cell-status.<ordinal>`, so the owner's turn waits for no file: one line with the
+form, the run, the cycle, the ordinal, `ended`, `entry` and `status`, the hexadecimal bytes of
+`encode_status`. `entry` states whether the status holds the owner's entry of its volume: a status ahead of
+the serve holds none. `ended` is true for the status that the owner left behind its tenure alone: a stopped
+owner's, which reads `Serving`, and a parked one's parked entry. A killed owner leaves the last status whose
+write finished, with `ended` false: the kill can lose a queued write and one under way, with no line on the
+error stream, and an owner that is held at an instant publishes none while it is held. A write that fails is
+told on the unit's error stream.
+
+**loop.** `gated_loop` names the host's second disk, which a person has read blank. It reads four words more:
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_EVENT` | `replace` where the loop has to move the shard, and unset where it has to move nothing |
+| `KESTRIKE_CELL_REPORTS` | unset or `period`: a report is sealed in each report period; `one`: one report is sealed and none follows, as from a host that is cut off |
+| `KESTRIKE_CELL_SIBLING` | the run and the cycle of the sibling with no loss, as text |
+| `KESTRIKE_CELL_OTHER_VOLUME` | the cache's name of the volume whose label the parked disk carries, set where the owner's entry reads `OtherDevice` and there alone |
+
+`KESTRIKE_CELL_SIBLING` is required. `KESTRIKE_CELL_SIBLING` and `KESTRIKE_CELL_OTHER_VOLUME` are the caller's
+statements: the owner's entry reads `OtherDevice` and names no volume.
+
+The case decodes the status of the last start. Where the host's agent admits the owner's entry of that status
+(`Agent::own_entry`), the case seals it into host reports with the phase and the exit label of the status. The
+entry's other members stay as published. An agent drops an entry that is older than three status periods
+unless its owner parked, and the case seals the same entry through the whole run. The host part states the
+instance, the build's era and one free recovery slot. The directory holds one zone, one host, one shard and
+the second disk. The instance listing shows the instance running with passed checks. The volume listing shows
+both `st1` volumes in use with their bytes, and shows nothing for a local NVMe disk, which no provider lists.
+The two listings, the host part, the entry's age, the directory and the gate of the loop's writes are
+stand-ins, and so are the control plane, the provider, the attacher and the request sink: a replacement of
+these kinds calls none of the last four, and one call fails the row. The row names all ten under `stand_ins`.
+
+On `nvme` the second disk can be the disk that parked in the slot, under a cache name of its own and with a
+root area that reads blank. It is never the former disk.
+
+The loop surveys every 10 seconds. It stops one survey behind the first that reads the shard on another
+volume, or at 43 surveys, 420 seconds. A cold replacement takes 36 surveys, 350 seconds, since the loop holds
+a parked entry under a committed label for a dwell of 300 seconds. A survey is whole where both listings, the
+census and the shard's records were read, the loop refused no report and the report it holds carries the
+owner's entry and no other.
+
+The case prints one line `LOOP` and lodges the same object as `cell-loop.<ordinal>` under the last start's
+ordinal, once behind a start. The row holds the caller, the form of the evidence, the sealed entry, whether it
+is the owner's last status, the disk by serial and slot, the second disk, the tenure and the store's record
+versions ahead of the run and behind it, the reports, the surveys with the count of whole ones, the interval
+on `CLOCK_BOOTTIME`, the dwell, the bound of the tenure's log beside its length in delta blocks, the calls of
+the stand-ins, the kept root area, the sibling and what the row does not show. `dwell` holds three readings of
+`CLOCK_BOOTTIME`: `parked_us`, the first whole survey that read the parked entry while the shard stood on the
+former disk; `began_us`, the survey behind which the loop made its first write of the change; and `moved_us`,
+the first whole survey that read the shard on the second disk. `survey_read` is the shard record that this
+last survey read: the active volume, the generation, the owner and the attempts. `tenure` and `versions` come
+from the case's own reads of the store on both sides of the run. `ok` is true in two cases:
+
+- under `replace`, where the shard names the second disk at the next generation, the displaced volume is
+  retired, `moved_us` was read and `began_us` stands 300 seconds or more behind `parked_us`;
+- with no event, where every version stands as it stood, the loop discarded no act and more than 30 surveys
+  were whole.
+
+Behind the row, and where it passes under `replace`, the case lays the second disk's records: the assignment,
+signed with the key that stands, the host-local record, `cell-generation.<ordinal>` under the next start's
+ordinal and, last, the identity record. The generation record states no span for the parked open. A row with
+`ok` true states the move, and a failure behind it can leave the second disk's records in part: the identity
+record then names another disk, and the next `start` is refused.
+
+The case exits 0 behind `ok` and 1 behind a row that fails. It exits 2, with no row and ahead of its first
+survey, for:
+
+- a missing status record, a status with no entry that the host's agent admits, under `replace` an entry that is
+  no parked one of a blank or another disk, a last start with no start or
+  open record, and an end record beside a status whose `ended` is false;
+- a seed or a key count other than the last start's;
+- a `KESTRIKE_CELL_OTHER_VOLUME` that is set beside another entry than `OtherDevice`, or unset beside one;
+- a second disk that is the former one, is no block device of the stated name and serial, is smaller than the
+  cell's bytes, stands active in the store already, or has a root area with a byte other than zero;
+- a standing row, generation record or replacement receipt, and an entry at the staging name of a record the
+  case writes;
+- under `replace`, a device that is not handed back, a missing intent record on `nvme` and a missing root
+  record on `st1`.
+
+**blank.** `gated_blank` runs on an `st1` volume alone, whose serial is its volume ID, so that no other volume
+can stand under its name. Behind a clean stop it opens the volume's block node once, holds the opened file to
+the namespace's numbers and the serial, and reads the root area, the first 32,768 bytes. It keeps them in
+`cell-root.<ordinal>`, writes zeros over the area through the same open file and reads them back from the
+device. It prints one line `ROOT` with the serial, the count of bytes, their digest and `zeroed`, and exits 0.
+Where the write fails, or the record no longer holds the bytes behind it, the case writes the bytes back, says
+whether that write succeeded and exits 1. The next `start` opens the volume under its own name and its owner
+parks with a blank device.
+
+**return.** `gated_return` names the former disk. Behind the successor's clean stop it writes the kept root
+area back on an `st1` volume, over an area that reads blank and through one open file as `gated_blank` does,
+and then the assignment and the host-local record of that disk. It prints one line `RESTORED`, publishes the
+same object as `cell-restored.<ordinal>` and exits 0. The `start` that follows runs under
+`KESTRIKE_CELL_EVENT=return` and replaces the identity record.
+
+Both cases exit 2, ahead of any write, behind a last start that is not a clean stop of the gated owner, beside a
+device that is not handed back, for a stated instance that is not this host, and where the block node is not the
+stated disk's. `gated_blank` exits 2 as well for another disk than the identity record's, for a standing root or
+generation record and for an area that reads blank already. `gated_return` exits 2 where the last start is not
+the successor's at the generation record's generation, where the passing `cell-loop` record of the change names
+another former disk or another cache name for it, where the root record is not of the former disk's last accepted
+start, and for an area that is not blank.
+
+`KESTRIKE_CELL_LIMIT_S` bounds the read of a root area in each of the three cases. The write has no bound: the
+case holds the owner lock until the kernel answers it.
+
+**A step that fails.** An exit of 2 of the three cases is a refusal ahead of the case's first write to the
+disk and of the loop's first survey. An exit of 1, and a case that was ended from outside, leaves the outcome
+open: the root area, the store or the records can hold a part of the step. A person waits until the case's
+process has ended, runs none of the three again and takes no later step of the cycle. The next cycle begins at
+`wipe`, which removes `cell-root.<ordinal>`: a person who needs the former volume's root area copies that
+record out of the state directory first.
+
+**The six exercises.** Each stands beside a sibling with no loss on the same disk.
+
+| Exercise | Steps behind `wipe`, `prepare` and the first `start` |
+| --- | --- |
+| a restart | `fill`, `stop`, `loop`, `start`, `check`, `stop` |
+| an interrupted write | `fill` at an instant, `kill`, `loop`, `start`, `reuse`, `check`, `stop` |
+| a host that is cut off | `fill`, `stop`, `loop` with `KESTRIKE_CELL_REPORTS=one`, `start`, `check`, `stop` |
+| a cold replacement | `fill`, `stop`, on `st1` `blank`, `start` on the blank disk, which exits 1, `loop`, `start` on the second disk, `check`, `stop` |
+| the old device back | the replacement with a second `fill` in place of `check`, `stop`, `return`, `start` on the former disk, which exits 1, `check` |
+| an acknowledged invalidation and the old owner | the same steps as the old device back, read for the second `fill`, which acknowledges the pattern's invalidations at the next generation, and for the former disk's `start`, which opens no listener: its `check` finds no owner and counts no answered GET |
+
+- **The event.** `loop`, the `start` on the blank disk, the second `fill` and the `check` of the second disk
+  run under `KESTRIKE_CELL_EVENT=replace`; the `start` and the `check` of the former disk run under `return`;
+  every other step runs with no event. A `check` with no event publishes its report, and a later `check` of
+  the same start under `replace` then exits 2.
+- **The second `fill`.** Ahead of its first act it lodges `cell-second-fill.<ordinal>`. A
+  `fill` beside that record exits 2, since the owner may hold an act that the ledger lacks, and so does one whose
+  ledger holds no act of the first pattern.
+- **The disk.** The `start` on the blank disk keeps the former disk's `KESTRIKE_CELL_VOLUME`. `loop`, the
+  `start` behind it, the second `fill` and that `check` name the second disk, on `nvme` by another cache name
+  than the former's. `return` and each step behind it name the former disk again.
+- **The interrupted write.** The first `start` and its `fill` carry the same word of `KESTRIKE_CELL_INSTANT`
+  or of `KESTRIKE_CELL_POINT`. That `fill` starts once `cell-status.<ordinal>` of the start reads
+  `"entry":true`: behind a kill ahead of it `loop` exits 2. `kill` runs once `fill` printed `INSTANT`: a
+  `fill` at a held instant ends only behind the kill. A cycle counts where `kill` exits 0. Where `kill`
+  printed `CUSTODY`, the next `start` follows the rule of "The crash exercise's cases".
+- **The `start` that exits 1.** It counts where its open record reads refused with the code of the row, and a
+  `start` that failed at its bind leaves no open record.
+- **The sibling.** The first three rows lose no device. The sibling of each runs the row's steps under
+  `KESTRIKE_CELL_ARM=control`, with `stop` in place of `kill` and with a report in each period. The sibling of
+  the cold replacement runs `fill`, `stop`, `loop` with no event, `start` on the first disk, `check` and
+  `stop`. With no generation change a second `fill` and a `return` exit 2, so the sibling of the last two rows
+  runs one more `stop` and `start` on the first disk ahead of its `check`. `KESTRIKE_CELL_ARM=control` drops
+  the event's rule from `check` alone: `blank`, `return` and a `loop` under `replace` change the disk and the
+  store under either arm.
+
+On `nvme` the blank disk is another disk in the slot. Its `start` runs under `KESTRIKE_CELL_EVENT=replace`
+with the first disk's cache name and the other disk's serial, and records the former disk in
+`cell-intent.<ordinal>`. The first open of the second disk waits 20 seconds of its owner's clock behind the
+fence (`GENERATION_WAIT_US`), since the record of the new generation holds no label. Each span that a `check`
+counts from that start, `first_hit_ms` and `refill_s` among them, holds that wait.
+
+A `check` under `replace` passes a first open refused `MetadataOutcome::BlankDevice`, and
+`MetadataOutcome::OtherDevice` where the generation record names the other volume. It does not read whose
+label the disk carries. A `check` of a returned disk passes the one code that `RETIRED` in `cell/returned.rs`
+states, `Exit::Retired`. A returned `nvme` disk and a returned `st1` volume each gave it.
 
 ## The step replace
 
@@ -2004,17 +2269,25 @@ that ended with 0. Where the cell's result passed, the step judges the start the
 - it takes each key that A left invalidated, a key whose last row is an invalidation of the tenure ahead,
   and ends with exit 1 where the ledger holds none;
 - it sends each such key one fill at the invalidation's version and then one read, under the judged open's
-  session. The owner has to refuse the fill as `Contended`, the status the cache gives a covered version,
-  and the read has to miss. A fill that the owner acknowledges, and a hit behind a refused fill, read
-  `check:covered-fill`, name the key on standard error and end the step with no further request. A fill
-  that the owner refuses with another status or with none, as a device error, a pressure or a closed gate
-  ends it, ends the check with exit 1, and so does another answer.
+  session. The owner has to refuse the fill as `Covered`, the status the cache gives a covered version, at
+  the fill's BEGIN, where the cache reads a version's coverage, and the read has to miss. A fill that the
+  owner acknowledges, and a hit behind a refused fill, read `check:covered-fill`, name the key on standard
+  error and end the step with no further request. A fill that the owner refuses with another status or with
+  none, as a device error, a pressure or a closed gate ends it, ends the check with exit 1, and so does
+  another answer. A fill that the owner refuses behind its BEGIN states its status with a mark, as `Covered
+  behind the BEGIN`, and the step holds the whole stated word against `Covered`, so such a fill ends the
+  check with exit 1.
 
-The owner states the status of a refused fill in the reply's member `refused_as`. The step appends no row to
+The owner states the status of a fill it refused in the reply's member `refused_as`, whatever stage the fill
+had reached: the status alone, as `Covered`, beside a fill it refused at the BEGIN, ahead of the put's
+PREPARE, and the status with the mark `behind the BEGIN`, as `ObjectPressure behind the BEGIN`, beside a fill
+it refused behind the BEGIN, at its reservation or later. The cell's `fill` names the stated word in its
+error for a fill the owner refused, and so does the step. The step appends no row to
 the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
 lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
-which also replaces the cell's `RESULT` line. A step that ends with 1 or 2 publishes no report and prints no
-line.
+which also replaces the cell's `RESULT` line. Where the ledger has left its name in the directory the cell
+checked, the step ends with exit 1 ahead of the publication. A step that ends with 1 or 2 publishes no
+report and prints no line.
 
 A cycle whose check ended with 1 or 2 is ended. The cell's check appends a row for each refill ahead of the
 step, so a second check of the same start finds a row under the judged open's session in the ledger and
@@ -2028,8 +2301,9 @@ A pass of the cycle shows one host and two volumes, neither physically removed. 
 and answered the provider's create with a volume that stood already. The zone loop ran none of the steps: the
 case called them in its order. The pass shows that B opened cold at the generation behind A's, that each key
 missed ahead of its refill, and that, for each key that A left invalidated, B's owner refused a fill at the
-invalidation's version as contended: the owner read that coverage from the store's pages. A pass says nothing
-of a provider's detach or of a deployed control plane.
+invalidation's version as contended at the fill's BEGIN, the stage at which the cache reads a version's
+coverage and ahead of the fill's reservation: the owner read that coverage from the store's pages. A pass says
+nothing of a provider's detach or of a deployed control plane.
 
 ## The takeover's cases
 
@@ -2085,7 +2359,9 @@ in the order of their names:
 It exits 2, with no record, for a word outside its form, an ask behind the detach's return, instants that do not rise, a `FORMER` that is another
 host's or equals `SUCCESSOR`, a lifecycle lock another command holds, a ledger that another writer holds (a
 `fill` under way) or whose length changed between the case's look and its lock, and a record that already
-stands. It exits 1 where the last start's open was refused and where the record or its line does not publish.
+stands. It exits 1, with no record, where the last start's open was refused, and where the ledger's invalidations make
+the record longer than 1,044,480 bytes: a reader of the record takes 1 MiB, and `probe` adds to the record behind
+`mark`. It exits 1 as well where the record or its line does not publish.
 
 ### probe
 
@@ -2096,16 +2372,24 @@ session and asks for one fill and then one get of the first key whose last line 
 fill: the fill at that line's version, so an owner that took it would hold the bytes it held. It sends no
 invalidation: the former's store is the former's own copy, and an invalidation there would be acknowledged by
 a store the successor does not read. The record's reader admits a reply of the fill and then a reply of the
-get and refuses a reply of an invalidation. The case publishes the record again with the successor's session
-and `replies`, each as its operation and the outcome the cell's channel reads from the reply: `acked`, `hit`,
-`miss`, `refused`, `error` or `mismatched`. It prints the record as one line `BOUNDARY` and exits 0 whatever the
+get and refuses a reply of an invalidation. Once the connection stands and ahead of the fill, the case
+publishes the record with the successor's session, the ledger's length and SHA-256, no reply and `silent` as
+`unanswered`; where that publication fails it asks nothing and exits 1. Behind the asks it publishes the
+record again with `replies`, each as its operation and the outcome the cell's channel reads from the reply:
+`acked`, `hit`, `miss`, `refused`, `error` or `mismatched`. A reply that the asked operation does not produce
+keeps its own word: an `acked` get, and a `hit`, `miss` or `mismatched` fill, where an `error` with bytes to
+the fill reads `mismatched`. The case prints the record as one line `BOUNDARY` and exits 0 whatever the
 replies are.
 
 Where the case got fewer than its two replies the record states `silent`: `ended` where nobody listened at the
-socket when the case looked behind the missing reply, `unanswered` where an owner still listened. A reply that
-stands is published whatever fails behind it, so an `acked` fill reaches the record where the get's reply
-does not read. A failure of the connection or of the first reply, other than a silence, exits 1 and leaves
-the record as `mark` left it.
+socket when the case looked behind the missing reply, `unanswered` where an owner still listened. `unanswered`
+is also the word of the record published ahead of the asks, and it stays where the case asked and the look
+behind a missing reply fails: the case then publishes the replies that stand and exits 1. A case that ends
+behind the first publication leaves a record that names the successor's session: it exits 1 for a first reply
+that does not read and is no silence, and for a last publication that fails. No second `probe` replaces such a
+record, and `check` reads it as the table below states: `check:6-silent`, or `check:6` where it holds an
+`acked` fill. A failure of the connection, other than a silence, and a look that fails where the case asked
+nothing exit 1 and leave the record as `mark` left it.
 
 Where nobody listened at the socket at the case's first look and at its second, the case asked nothing, and
 it reads the end record of the last start, `cell-end.<ordinal>`. The gated owner's end record of a tenure
@@ -2139,6 +2423,7 @@ pass, since the control arm judges rules 1 to 3 alone:
 | names another run or cycle, another former session than the peer's open, a successor session that no accepted open of this cell in the cycle holds, or a pair of cells without this host | exit 2 |
 | marks a `last_seq` the peer's ledger lacks, another key at that line, or other invalidations than the ledger holds at or below it | exit 2 |
 | names no successor session, or holds fewer than two replies with no `silent` | exit 2 |
+| holds a reply that its operation does not produce: an `acked` get, or a `hit`, `miss` or `mismatched` fill | exit 2 |
 | holds an `acked` fill, a `hit` or a `mismatched` get, or the peer's ledger holds a line behind `last_seq` | `check:6` |
 | states a `last_acknowledged` whose instant lies behind the second listing's | `check:6`: that line counts as one behind the boundary |
 | states `silent` as `ended` with `listened` false and a `former_end` whose `cause` is `Exit::Rerun(ControllerEvent): DeviceRequest` and whose `at` lies at or behind `last_acknowledged.at` and `asked` and ahead of the second listing's instant | rule 6 judges the former by its end: a pass, or `check:6` where the peer's ledger holds a line behind `last_seq` |
@@ -2247,9 +2532,12 @@ same names and bytes.
   restart that follows no accepted takeover. The takeover's start is the last start ahead of the restart
   that entered a tenure, the one whose `cell-tenure.<n>` stands: its `cell-successor.<n>` and
   `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
-  open, and the shard record must still name that takeover's tenure. Each start between the two must be a
-  try that a refused bind left: its `cell-start.<n>` stands for this run and cycle, with no
-  `cell-tenure.<n>` and no `cell-open.<n>`. So a caller may ask a start whose bind was refused again, and a
+  open, and the shard record must still name that takeover's tenure. Each start between the two must look
+  like a try whose bind was refused: its `cell-start.<n>` stands for this run and cycle, with no
+  `cell-tenure.<n>`, no `cell-open.<n>` and no entry at `cell-ready.<n>`, `cell-took.<n>`, `cell-end.<n>`
+  or `cell-endings.<n>`. With no tenure record and no open record of the start, an entry at any of those
+  four names, whatever it holds, shows that an owner entered, and the restart is refused by its name. So a
+  caller may ask a start whose bind was refused again, and a
   restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
   is refused. `successor_start` reads no record of the starts ahead of it beyond what every gated start
   reads, so it may be asked again behind a
@@ -2304,9 +2592,12 @@ A start that is refused ahead of the gated tenure publishes the open record alon
 tenure, the codes `carried`, `pair`, `local`, `store`, an act's name and a refused takeover among them,
 publishes the record ahead of the refused open. A store read that fails ahead of an act is recorded as
 `read`, the record's last entry, and ends the case under that code. A restart's record is accepted where
-its first Report shows B's pair holding; a takeover's where its first Report shows A's pair holding and its
-second B's pair alone, where each Report's rows are what its bytes hold, and where the mark's reading
-stands at or behind the second listing's by 900 seconds at most and at or ahead of the first Report's.
+its first Report shows B's pair holding and no other; a takeover's where A's pair and B's pair differ, its first Report
+shows A's pair holding and its second B's pair alone, where each Report's rows are what its bytes hold, and
+where the mark's reading stands at or behind the second listing's by 900 seconds at most and at or ahead of
+the first Report's. A Report shows a pair holding where the product's parser reads its bytes, under the
+gated owner's limits, as a Report of the reservation type Exclusive Access. Under type zero, and under
+bytes that the parser refuses, a row's `holder` names no holder.
 
 A cycle on a volume begins with no registration of an earlier cycle on it. On B the first `check` runs
 ahead of any `fill` of B: it is the one that shows what A had acknowledged.
@@ -2364,22 +2655,26 @@ The record's members, in the order of their names:
 | `successor` | `cell`, the second host's instance ID, and `session`, always null |
 | `refusals` | `provider`, the `code` `VolumeInUse`, `at`, the instant the attach was asked, and `volume`; `product`, `SingleReach` |
 | `probe` | `key` and `version` of the fill the case asked for, and `seq`, the ledger line it appended behind the acknowledgment, the one behind `last_seq`, or null where the fill was not acknowledged |
-| `replies`, `silent` | as `probe` states them |
+| `replies` | each reply as its operation and the outcome the cell's channel reads from it: a reply that the asked operation does not produce reads `error` |
+| `silent` | absent in the record as first created; in the final record, where the case got fewer than its two replies, `ended` where nobody listened at the socket when the case looked behind the missing reply and `unanswered` where an owner still listened |
 | `excluded_by`, `store` | `refused` and `one-host` |
 | `limits` | `store-copied` and `provider-answer-stated`, and `volume-record-laid` where the case laid the volume record: the product answered over a copy of the owner's store, the provider's answer is the caller's statement, and the copy got a volume record the owner's store does not hold |
 
 The case exits 0 where the final record is published and its line printed, whatever the two replies are. It
 exits 2, with no record and no copy, for a word outside its form, a code other than `VolumeInUse`, an empty
 or unset one included, a successor that is this host, a volume other than the mappings record's or a
-mappings record that names none of attached reach or does not stand, a held lock, a ledger with no fill to
+mappings record that names none of attached reach or does not stand, a held lock, a last start whose open is
+the gated owner's, a ledger with no fill to
 ask for, and a record that already stands, which it leaves. It exits 1, with no record, where the last
 start's open was refused, where the copy fails, a taken directory name included, which it leaves as it
 stands, where the copied shard record names another active volume, where the product takes the standby, as
 over the store of a gated tenure of shared reach, which it names, where the product refuses for another
 cause, as with `Conflict` over the store of the cell's own owner of shared reach, which it names, where
 nobody listens at the owner's socket, and where the owner does not hold the key ahead of the fill. It exits
-1 with the record as first created, with no reply and a null `seq`, where a reply fails otherwise or stands
-under another session than the open's; the ledger then holds the fill's line where the fill was
+1 with the record as first created, with no reply and a null `seq`, where the fill's reply fails otherwise,
+either reply stands
+under another session than the open's, or the look behind a missing reply fails; the ledger then holds the
+fill's line where the fill was
 acknowledged first. It exits 1 with the final record standing where the line `BOUNDARY` cannot be written
 to its output. `probe` takes no record of this form.
 
@@ -2395,7 +2690,7 @@ and rules 1 to 3 pass:
 
 | The record | `check` |
 | --- | --- |
-| stands beside a peer, is another text than `cell-boundary.<ordinal>` of the last start in the state directory, or that entry does not stand | exit 2 |
+| stands beside a peer, is another text than the highest `cell-boundary.<ordinal>` at or below the last start in the state directory, or no such entry stands | exit 2 |
 | names another run, cycle or former cell, a successor session, another code or variant, a probe whose `seq` is not the line behind `last_seq` beside an acknowledged fill or is set beside any other reply, or holds no reply and no `silent` | exit 2 |
 | names another volume than the mappings record's, or that record names none of attached reach or does not stand, or the open is a gated one | exit 2 |
 | marks a `last_seq` the ledger does not hold | exit 2 |
@@ -2407,8 +2702,270 @@ and rules 1 to 3 pass:
 While the ledger lacks the probe's line, `check` refills no key, under either arm, so that no repair of its
 own stands where the case's line is asked for. `fill` exits 2 on a record of this form. Rules 1 to 3 judge
 the owner as a check with no event does. A pass shows, on this host, that the product refused the standby
-over a copy of this owner's shard record, that the owner held the asked key ahead of the case's fill, and
+over a copy of this owner's shard record, that the owner held the asked key ahead of the case's fill or,
+behind a cold open, missed it, and
 that it acknowledged that fill and served it behind the product's answer under the same open. It does not
 show the provider's refusal, which is the caller's word, nor the product's answer over the owner's live
 store, nor a new publication by the owner: the fill repeats a version the ledger already held, and the
 checks around the case judge the cycle's own fills.
+
+## The cut's cases
+
+A cut runs the gated owner under the command table that its volume's stated rates derive, serves a client on
+another host, and ends the owner's tenure behind a poll at which the host held the table's read commands and
+its open writes all handed to the driver and not yet picked up: in the exercise `kill` by a SIGKILL that the
+owner sends itself as the last step of such a poll, and in the exercise `takeover` by a second host's preempt,
+whose first aborted command the owner picks up at a later poll. A record in the state directory arms the
+owner, and two cases
+of `storage::device::spdk::hardware_tests::gated::commands` run beside it: `cut_client`, the client, and
+`cut_check`, the judge. Both exercises use the gated cases above for every other step.
+
+### The record `cell-cut`
+
+The caller lays `cell-cut` in the state directory behind `prepare` or `successor_prepare` and ahead of the
+start: one JSON object in a file of the cell's user. A start and its owner read it; a start with no such
+entry runs as this guide states above. A record that does not parse, or that holds an unknown member, ends the
+start with exit 2.
+
+| Member | Value |
+| --- | --- |
+| `listen`, `peer` | the UDP address the owner's endpoint binds, and the client's address |
+| `fills` | the fills the client sends beyond the pattern's, which the tenure's journal is sized for; 0 where absent |
+| `rated` | `queue`, the commands the driver keeps accepted at once; `operations` and `bytes`, the volume's stated rates; `gets` and `puts`, the GETs and PUTs the endpoint admits over both peers |
+| `ring` | absent, or `end_fulls` and `tell`, each null or set |
+| `hold` | absent, or `bind`, `tell` and `wait_ms` |
+
+The owner takes its attach shape from `AttachShape::derive` under `rated.queue` and the two rates, as the
+host's plan does for an `ebs` volume (`docs/sizing.md`, under a stated rate). Under a queue of 192, stated
+rates of 64,000 operations and 4,194,304,000 bytes a second give a table of 192 with 128 read commands and 32
+open writes, and 16,000 operations beside the same bytes a table of 96 with 70 and 23. Under a queue of 48
+the table is 48 with 34 and 11 at either rate. The full load is these two shares and not every slot of the
+table: 160 commands of 192, 93 of 96, 45 of 48. State the rates the volume is provisioned for. The volume is
+held to the derived open writes (`Volume::bound_open_writes`). The read operations are `rated.gets` where that
+is more than the shape's, the endpoint admits as many GETs of them as a read response buffer backs, and the
+PUT cap is `rated.puts`, or the standard test owner's where that is more, so the endpoint can admit more
+requests than the table holds commands. The endpoint has two peers: the tenure's own operations on the
+in-memory link, and the client at `peer` over UDP. Each peer's share is half the request slots, half the GETs
+and half the PUTs. A fill that finds the journal's room taken waits for it or is refused, and is acknowledged
+only behind its record's admission.
+
+Two limits of the record. The client's half of `rated.gets` must hold the shape's read commands and its half
+of `rated.puts` the open writes. No start refuses a record that leaves them below: such a tenure never reads
+the full load, and its run is void. The storage poll keeps the gated owner's 8 submits and 8 terminals a turn,
+where the plan's poll takes as many as its table holds.
+
+**The ring.** With `ring` the owner maps `cell-cut-ring.<ordinal>`, a new file of 65,728 bytes, and its
+driver's wrapper writes one entry at each completion poll: the monotonic time read behind the poll and the
+commands that the host has handed to the driver and not yet picked up from it, as reads, payload writes,
+metadata commands and reservation commands. The count is the polling thread's at that one look, and not what
+the device held in that instant: a command that the device has ended and no poll has picked up counts as open,
+and a poll picks up no more terminals than its batch has room for. A read and a write
+below the metadata prefix of the layout the tenure runs on, the volume record's, count as metadata commands.
+The file holds 24 header words and the last 4,096 entries, each word 8 bytes, little-endian; the header states
+the run, the cycle and the full load. The full load is the shape's read commands and its open writes, each
+held apart. Every word is written through a shared mapping, so the file keeps what a killed owner wrote.
+
+- `end_fulls`: at the poll that reads the full load for the `end_fulls`-th time, the owner writes the poll's
+  time, its open commands and a second time read as its last step, and sends itself SIGKILL.
+- `tell`: at the poll that reads the full load for the `tell.fulls`-th time, the owner sends the datagram
+  `full <run> <cycle>` to `tell.to` and serves on.
+- The first poll that returns a command ended by a reservation conflict, a preempt abort, an abort request or a
+  queue deletion, or that reads the device lost, is the shut-out: the ring states its entry and the status,
+  takes no entry behind it, and that poll runs neither `end_fulls` nor `tell`.
+
+**The hold.** With `hold` the driver's wrapper stops ahead of the submit of the takeover's Preempt-and-Abort:
+it creates `cell-cut-went.<ordinal>` new at mode 0600, sends the datagram
+`held <run> <cycle>` to `hold.tell`, waits at `hold.bind` for the datagram `full <run> <cycle>` for `wait_ms`
+at the most, 900 at the most, writes the went record with the run, the cycle and `by` as `signal` or `limit`,
+and submits. Every other datagram is dropped, and a went record that cannot be created ends the hold as
+`limit` with the failure on standard error.
+
+### cut_client
+
+The case runs the cache's wire client over UDP as the owner's second principal and needs no device. It reads
+`KESTRIKE_CELL_CUT_RUN` and `KESTRIKE_CELL_CUT_CYCLE`, the owner's run and cycle; `KESTRIKE_CELL_CUT_BIND` and
+`KESTRIKE_CELL_CUT_OWNER`, the two addresses; `KESTRIKE_CELL_CUT_LOG`, a new file; `KESTRIKE_CELL_CUT_SEED`;
+`KESTRIKE_CELL_CUT_KEYS`, 1 to 65,536; `KESTRIKE_CELL_CUT_CLASS`, `<metadata bytes>:<body bytes>`;
+`KESTRIKE_CELL_CUT_GETS` and `KESTRIKE_CELL_CUT_PUTS`, the operations it keeps in flight;
+`KESTRIKE_CELL_CUT_LIMIT_S`; and, each optional, `KESTRIKE_CELL_CUT_FILLS`, `KESTRIKE_CELL_CUT_STEADY_MS`,
+`KESTRIKE_CELL_CUT_CONTROL` and `KESTRIKE_CELL_CUT_VERIFY`. `FILLS` counts the fills the load starts,
+acknowledged or not: each key's first fill starts whatever the count, and a refill starts only while fewer
+fills than the count have started.
+
+A load fills each key once and then keeps its GETs in flight. It invalidates, once and at its acknowledged
+version, each key whose number is 3 modulo 8, and in a burst with no `CONTROL` each key whose number is 3
+modulo 4. It refills the keys whose number is not 3 modulo 8 at their next version: one at a time for
+`STEADY_MS` behind the seeding, and with every PUT slot once its burst begins. The burst begins `STEADY_MS`
+behind the seeding, or, with `CONTROL`, when that address takes the datagram `held <run> <cycle>`. The load
+ends when the owner has been silent for 1.5 s, at a failed session, or at its limit, and it then ends each
+operation still in flight as `error`, or as `mismatched` where the bytes a GET took open no version. With
+`VERIFY`, the path of the load's log, the case refuses a log whose last line is no boundary, reads each key
+once and compares a hit with the generated bytes of each version from the highest whose fill that log holds
+as sent down to 1. It reads a load's log of form 2 alone and ends ahead of its first datagram over another.
+Behind a miss of a key whose invalidation that log holds as acknowledged it sends a fill of
+the newest version that such an invalidation covers, and behind that fill's end a second GET; on every other
+key the first GET's answer stands. It ends once each of these has ended.
+
+The log holds one JSON line an event, in the order in which the client's one thread met the events: `profile`,
+the first line, with the log's `form`, 2, the run, the cycle, the seed, the keys and the class; `sent`, with the sequence number,
+operation, key and version, written when the wire client took the operation, which is a fill's PUT, a GET or
+the first frame of an invalidation, so that an operation the wire client never took has no line, and a line
+does not show that a frame reached the owner; `ended`,
+with the outcome and the client host's monotonic time in nanoseconds, and for a fill that the owner refused
+`refused_as`, the refusal's status as the gated owner's reply words it: the bare status, as `Covered`, for
+a put that ended at its BEGIN, where the owner reads the version's coverage; `burst`, with that time; and
+`boundary`, the last line, with `silent`, `session-failed`, `limit` or `verified`. The outcomes are `acked`,
+`hit`, `miss`, `refused` for a fill that the owner refused, `unsent` for a fill of which no frame left the
+client, `error` for an end that leaves the operation's effect unknown, and `mismatched`. A hit's version is the one whose
+generated bytes equal the bytes taken. The `ended` line of a GET, whatever its outcome, states `took`: the
+length of the bytes that GET took, a complete answer's or the fragments it took in order ahead of any other
+end, and their SHA-256 in lowercase hexadecimal. A GET that ended short of a hit and took bytes that open a
+sent version states that version, and every other GET that is no hit states version 0. A profile with no
+`form` member is of form 1, whose `ended` lines state no `took`. A GET is `mismatched` where its bytes are of no sent version, where its
+answer has another shape than the class, where a fragment stood at another offset than the bytes ahead of it
+end at, or where the bytes it took ahead of any other end, a failed fetch, a missing reply and the load's own
+end among them, open no sent version. The case exits 0, 1 where its
+session failed, a `VERIFY` run ended by another word than `verified` or its log failed, and 2 for a word it
+cannot take.
+
+### cut_check
+
+The case judges one cut from its records alone. It reads `KESTRIKE_CELL_CUT_KIND`, `kill` or `takeover`;
+`KESTRIKE_CELL_CUT_RING`, the former owner's ring; `KESTRIKE_CELL_CUT_RECORD`, the former owner's `cell-cut`,
+from which it derives the full load; `KESTRIKE_CELL_CUT_LOG` and `KESTRIKE_CELL_CUT_VERIFIED`, the client's
+two logs; `KESTRIKE_CELL_CUT_OPEN`, the next owner's open record; for a kill `KESTRIKE_CELL_CUT_SIGNAL`, the
+signal that ended the unit as the service manager states it, 0 for an end by none; and for a takeover
+`KESTRIKE_CELL_CUT_WENT`, the successor's `cell-cut-went.<ordinal>`, and `KESTRIKE_CELL_CUT_ACCEPTED`, 1 where
+`successor_start` exited 0. A successor whose start was refused needs no `OPEN` and no `VERIFIED`. The case
+prints one line, `CUT` and a JSON object of `verdict`, `point`, `reason`, the open commands at the cut, the
+full load, the queue the record states and the table's depth under it, the times, the counts over the load and
+from the burst on, and `lost` beside `most_lost`, and exits 0 for `pass`, 1 for `fail`, 3 for `void`, 2 for an
+input it lacks or cannot read and 1 with no `CUT` line where standard output refuses the line.
+
+| The records | Verdict |
+| --- | --- |
+| the ring does not read, or states another full load than the record derives; a kill's ring states no end, an end whose look and count are not its last entry, more than 1 ms between that look and the signal, or a shut-out; a takeover's ring states no shut-out, a shut-out whose status is no preempt abort or whose entry has no time, no entry ahead of it or one more than 1 ms ahead, or no word of the former owner at a full poll ahead of the shut-out; the successor left its hold by its limit; the open commands at the cut stand below the full load in reads or in payload writes | `void` |
+| the ring, the went record, the open record or the verification's log states another run or cycle than the load's log, or the two logs state another seed, key count or class | `void` |
+| a log does not open with its profile or end with its boundary, `silent` for the load and `verified` for the verification; a log's profile states another form than 2, or none, which is form 1; a `sent` line names a key beyond the profile's or a sequence number the log has held; an `ended` line closes no `sent` line of its sequence number, operation and key; an `ended` line of a GET states no `took`, or another `ended` line states one; the GETs of the two logs state more bytes than the 1,073,741,824 that the judge generates; a `sent` line of the verification has no `ended` line | `void` |
+| from the burst on the load holds no acknowledged fill, no hit or, for a kill, no acknowledged invalidation; a takeover's load holds no acknowledged invalidation, one that stood unanswered at the burst, or one sent or acknowledged behind it; the load acknowledged no more fills than a cut can take | `void` |
+| a key's lines of the next owner are other than one GET with a hit; one GET with a miss, for a key with no acknowledged invalidation; or, for a key with one, one GET with a miss, one fill of the newest version that the key's acknowledged invalidations cover and one GET; that fill ends neither acknowledged nor refused with `refused_as` as `Covered`, or the GET behind it neither as a miss nor as a hit | `void` |
+| a kill's unit ended by another signal than 9 or by none, or the successor's start was refused | `fail`, point 2 |
+| a key answers a version at or below its acknowledged invalidation; behind a miss of such a key the fill of the newest covered version is acknowledged or the GET behind it hits; the former owner served a version below one whose fill it had acknowledged or that it had served in a hit, or at or below an invalidation it had acknowledged, ahead of that GET's `sent` line; an acknowledged fill is missing while a fill is kept whose `sent` line stands behind that acknowledgment; the missing fills, with the fills that the former owner acknowledged or served in a hit and whose `sent` line stands behind the first missing fill's acknowledgment, number more than a cut can take; the next owner's open is not `warm` | `fail`, point 4 |
+| a GET of the next owner ends `mismatched`, whatever its key and its place among the key's lines, or a GET of the former owner does; a GET of either log states a `took` that is not the length and the SHA-256 of the bytes the judge generates for its key and the line's version, the class's whole length for a hit and, for every other end, no byte or the opening bytes of a version whose fill the load's log holds as sent and not refused ahead of that end; a key answers a version that no fill sent, that the owner refused or whose fill ended unsent; the former owner served a version whose fill's `sent` line does not stand ahead of the hit's end, or whose fill the owner refused or the client never sent, also where that end stands behind the hit | `fail`, point 5 |
+
+A record that is void and breaks a promise that the judge reached is a `fail` under that promise's point, and
+its reason states both. The judge stops at a load's log or a verification's log that does not read, at a
+refused successor and at a verification that states another run or workload, so in such a record the rules
+behind that stop are unread: a record whose verification ends by `limit` is void whatever its open record
+states, or a `fail` that names that void where the load's log alone breaks a promise.
+
+Behind a miss of a key with an acknowledged invalidation the readback's fill must be refused for the
+version's coverage, and the refusal's status shows it: the gated owner's reply words a refused fill by its
+status and the put's stage (`refused_as` in `gated/ops.rs`), and the judge takes the bare `Covered` of a put
+that ended at its BEGIN alone, as the gated check of a covered fill does (`gated/covered.rs`). A refusal for
+request pressure, one behind the BEGIN and a fill that failed show nothing of the fence, and their record is
+void. The fill names the newest version that the load's acknowledged invalidations of its key cover, so a
+recovered interval that lost its top takes the fill and fails; one that kept its top and lost a version below
+it still refuses the fill, which the judge does not see.
+
+A takeover whose ring states no shut-out is void, and its usual cause is a former owner whose Report read the
+successor's registration during the hold: that owner retires by itself ahead of the preempt, answers no
+client from then on and waits for its stop request, with a full table as with an empty one. The line to read
+is `Exit::Retire` in the former owner's unit journal, which it prints when that stop comes.
+
+An acknowledged fill may be missing where it is among the last acknowledged: an acknowledged record behind the
+journal's first hole is lost as the unflushed tail (`docs/durability-guarantees.md`, the losses), and its key
+then answers a miss or its earlier version. A fill's acknowledgment follows its record's admission to the
+journal, and the journal holds at most 32 blocks that are not yet durable, the open block among them
+(`queue_blocks` of the tenure's bounds, `suffix_queue` of an `ebs` volume), each of 3,980 payload bytes, 3,970
+of them behind the block's head. The journal of an `ebs` owner turns inside its tenure. A full block seals at
+once, and an open one gathers for 2 ms (`suffix_flush_ns`). Neither moves the bound, since an append is refused while 32 blocks are not durable
+(`SuffixLog::record`). A fill's record
+takes 96 bytes at the least, 16 of them the header of a part, and a record may end in a block behind the one
+it begins in. Packed as tightly as that allows, each of the 32 blocks holds the ends of 41 records, and the first
+and each fifth one behind it of 42: a cut takes at most 1,319 acknowledged fills, 10,868,560 bytes of objects at
+8,240 bytes each. The
+bound is the packing's and no measured maximum; replaced versions, sealed blocks and the PUT admission lower
+what a run can lose. It is a necessary test and no sufficient one: a fill that replaces its key's version
+takes 153 bytes, so 831 such fills take 127,143 bytes, more than the 127,040 that 32 blocks hold behind their
+heads, and the count passes them. The judge holds to it the missing fills together with every fill that the
+former owner acknowledged or served in a hit and whose
+`sent` line stands behind the first missing fill's acknowledgment, of any key and whatever became of it,
+since each of their records lies behind the first missing one. It reads which fills are missing from the next
+owner's answers and reads no journal position, so it does not show where the journal's first hole lay. It
+counts each missing fill in `lost`: its key and version, the version its key answers, 0 for a miss, and the
+nanoseconds from its acknowledgment to the last `acked`, `hit` or `miss` the client took from the former
+owner. A miss of a key whose invalidation the client sent loses no fill at or below that invalidation's
+version; a hit of such a key shows that the invalidation was not applied, and excuses no fill.
+
+Point 5 is judged at the answers: each hit, the next owner's and the former's, is whole and of a version that
+a fill sent, for the former owner's ahead of the hit's end. The judge takes no GET's bytes on the client's
+word: it generates the bytes of the line's key and version from the profile's seed and class and compares
+their length and SHA-256 with the line's `took`, so the word `hit` credits nothing by itself and a GET that
+took wrong bytes fails under whatever word its line holds. The client's `mismatched` fails as before; it
+alone carries an answer of another shape than the class and a fragment at a wrong offset, which the bytes
+taken do not show. The judge compares no time of the client's host with a time of the former owner's, since no record
+bounds the offset of the two clocks; an acknowledgment that the former owner gave behind its shut-out is an
+acknowledged fill as every other, held to its key's answer and to the bound above.
+
+### The two exercises
+
+`kill`, the owner on one host and the client on the other: the caller's act on the device, `wipe`, `prepare`,
+the record with `end_fulls`, `start`, `cut_client`, which ends at the owner's silence; the unit's end read
+from the service manager; the record with no `ring`, `start`, `cut_client` with `VERIFY`, `cut_check`, `stop`.
+
+`takeover`, the former owner on one host, the successor and the client on the other: the former's `wipe`,
+`prepare`, the record with `tell`, `start`; `cut_client` with `CONTROL`; behind its steady time, and once the
+load's log holds the acknowledgment of each invalidation it sent, which with `CONTROL` are the keys 3 modulo 8
+each once, two copies of the former's store a second apart, which must be equal; the successor's `wipe`,
+`successor_prepare`, the store's copy, the record with `hold`, `successor_start`; `cut_client` with `VERIFY`
+against the successor; `cut_check`; both stops; the clear of the volume's reservation; the former's `stop`
+once more. The successor's hold tells the client, the client's burst fills the former's table, the former
+tells the successor at its 6,000th full poll, and the successor's preempt follows; a kill's owner ends at its
+9,000th. The takeover's number is taken from the burst's first wave and from no run's verdict. In three
+takeovers that told at the 4,000th full poll the burst's 48 PUTs were acknowledged 32.6 to 35.9 ms behind the
+burst's line and the client's last answer stood 35 to 38 ms behind it, so a burst could end ahead of its
+first acknowledgment, and one did. A full poll took 8 to 10 us in those runs, so 6,000 of them are 50 to
+60 ms: behind the first wave's acknowledgments, and ahead of the second wave's, which a PUT's time of 33 ms
+places 66 ms behind the burst's line or later. No PUT may run between the store's copy and the hold: the
+successor replays the former's journal below the reserved end that its copy of the store records (`lsns` in
+`storage/recovery/delta_replay.rs`), the former asks for a further end once its head stands within 1,024 blocks
+of it, and a fill takes a block at the most, so the fills behind the copy are all inside the copy's end only
+while they number fewer than 1,024. The former's first `stop` ends with 1, since its
+read of the device through the kernel meets the successor's reservation, and it leaves the mappings record
+that the next cycle's `wipe` on that host refuses; the second `stop`, behind the clear, reads the device and
+removes it.
+
+On a host with no IOMMU an executable of this tree starts an owner only where it is linked against a native
+install that carries the patch `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` of
+`crates/spdk-sys/native/patches`; linked against an older install it refuses the start ahead of every device
+command, and the open record reads `"open":"refused"` with the `reason_code` `environment`.
+
+Each run takes a run name of its own that holds the first eight digits of the head it runs: the service
+manager names the owner's unit by the run and keeps an earlier run's lines under the same name. Its load
+acknowledges more fills than a cut can take: the steady time is long enough for 219 refills beside 112 seeded
+keys. A tenure under the record runs the suffix bounds that the host's plan gives an `ebs` owner whose delta
+region holds 8,192 blocks or more, which the gated sizing lays for every pattern under these bounds: 8 queue
+blocks, 2,048 uncertified blocks, a step of 2,048 and a margin of 1,024, a flush age of 1 ns and no rest
+(`CUT_BOUNDS` in `gated/sizing.rs`, from the kind's rows of `storage/device/shape.rs`). A PUT's claim waits
+for journal room for each PUT that holds a place, and under the gated owner's own bounds that room holds fewer
+PUTs than the shape has open writes.
+
+What a pass leaves unshown. The count at the cut is the host's, the commands handed to the driver and not
+picked up at the polling thread's last look: a pass shows neither that the device held that many in that
+instant, nor that the table stayed full between two looks, nor a rate of completions. The client's frames
+cross kernel UDP sockets, so a pass shows nothing of the ENA transport. The successor opens a copy of the former's store, and the two listings and the detach's reading
+that `successor_start` takes are stated by the caller while the volume stays attached to the former's host:
+the takeover's one act against the former owner is the preempt. The Report that reads the successor's
+registration runs each 100 ms, which is its period and no bound on a retired owner's wait. The judge holds a
+takeover's invalidations to the burst's line and not to the copy, which the caller times. The readback's fill
+shows the fence at the newest covered version of its key alone, and the judge reads no journal position, so a
+pass does not show that the missing fills lay behind the journal's first hole. A log's lines are the client's
+record of what its wire client returned: the judge derives each GET's bytes from `took`, and takes from the
+client the fetch's end as a hit, a miss or an error, an acknowledgment, a refusal's status, and `mismatched`
+for an answer of another shape or order.
+A displaced former owner hands its device back to the kernel's driver, and that driver's probe can wait for
+the device's first answer for minutes while another host holds the reservation: the former's process then ends
+that much later than its stop and its kill, and the run is judged as every other. The owner's gates and
+platform are the test build's. The caller clears the volume's reservation and zeroes its head between cycles;
+no case here does.

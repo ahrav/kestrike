@@ -61,7 +61,11 @@ pub(super) struct Peer {
     other_version: Option<OtherVersion>,
     /// Whether this turn's poll took an activating READY.
     pub(super) activated: bool,
+    /// Whether this turn's poll withheld the endpoint's session: the shard route stopped admitting the session's tenure.
+    pub(super) withheld: bool,
     asking: Asking,
+    /// Whether an INVALIDATE that this turn's offers made to the endpoint was not taken while the endpoint's session stood: the transport refused or failed it, or its frame failed to encode or tag. The turn offers the endpoint's engine no further INVALIDATE behind it; each turn's poll clears it.
+    pub(super) send_refused: bool,
 }
 
 /// One configured slot.
@@ -104,7 +108,9 @@ impl Router {
                 routed: false,
                 other_version: None,
                 activated: false,
+                withheld: false,
                 asking,
+                send_refused: false,
             })
             .collect();
         for (at, slot) in slots.iter().enumerate() {
@@ -167,6 +173,14 @@ impl Router {
 
     pub(super) fn waits(&mut self, endpoint: usize, admitted_us: u64) {
         self.peers[endpoint].asking.waits(admitted_us);
+    }
+
+    #[cfg(test)]
+    pub(super) fn asks_alone(&self, endpoint: usize, admitted_us: u64, now_us: u64) -> bool {
+        let peer = &self.peers[endpoint];
+        planted(Plant::QuestionEachPurge)
+            && peer.record.up()
+            && peer.asking.alone(admitted_us, now_us)
     }
 
     /// `asks` returns `true` when `endpoint`'s record is up and its question is due at `now_us`. A `true` result starts the endpoint's next cooldown.

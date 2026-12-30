@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::case_tests::{array, object, text};
 use super::*;
-use crate::json::Value;
+use crate::json::{Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
@@ -273,6 +273,198 @@ fn a_setting_that_names_no_constant_of_its_family_refuses() {
 #[test]
 fn a_setting_on_a_typecheck_or_replay_refuses() {
     settings_refusals(&[Command::Typecheck, Command::Replay]);
+}
+
+/// `inputs` (with or without a model file), `command` and the judge on all four logs report the same refusal for each
+/// row: a setting, a mutation, extra text, a declared violation, depth or lasso, a named invariant or temporal
+/// property, or an empty step. The invariant and temporal-property rows also cover empty names. The judge takes the
+/// clean replay's facts from two of the four logs. Refusal precedence is: setting, mutation or extra text, declared
+/// outcome, then named property or step. `Case` refuses a nonempty step of the session family, so the step row is the
+/// empty one.
+#[test]
+fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_judge() {
+    let clean = session_case("connect-replay");
+    let command =
+        |case: &Case| DISPATCH.command(case, OsStr::new("quint"), Path::new("/run"), None, None);
+    assert_eq!(DISPATCH.inputs(&clean, &source()).map(drop), Ok(()));
+    assert_eq!(command(&clean).map(drop), Ok(()));
+    let model = crate::quint_check::sweep_tests::source_text(&source(), "session.qnt");
+    let (path, normalized) = (source().join(session::MODEL), newlines(model.clone()));
+    let listed = SessionModel::new(&normalized, &path).unwrap();
+    let counts = model_actions(&normalized, &path).unwrap();
+    let counts: Vec<_> = counts.iter().map(|action| format!("{action}:3")).collect();
+    let report = format!(
+        "q1 connect replay: traces={REPLAY_TRACES} actions=2050 longest=41 per_action={} agreement=all\ntest result: ok. 1 passed;\n",
+        counts.join(",")
+    );
+    let own = "net::q1_replay_tests::connect_replays_generated_q1_traces";
+    let other = "net::q1_replay_tests::committed_q1_traces_replay";
+    let logs = [
+        ("the report alone", report.clone()),
+        (
+            "the report and the line of its test",
+            format!("{report}test {own} ... ok\n"),
+        ),
+        (
+            "the report and the line of another test",
+            format!("{report}test {other} ... ok\n"),
+        ),
+        (
+            "the report under libtest's count line",
+            format!("running 1 test\n{report}"),
+        ),
+    ];
+    let zero = Value::Integer(Integer::from(0u64));
+    let judged = |case: &Case, log: &str| judge(&DISPATCH, case, log, &zero, &listed);
+    let facts = judged(&clean, &logs[0].1).unwrap();
+    for (member, count) in [
+        ("traces", REPLAY_TRACES),
+        ("actions", 2050),
+        ("longest", 41),
+    ] {
+        let count = Value::Integer(Integer::from(count));
+        assert_eq!(facts.get(member), Some(&count), "{member}");
+    }
+    assert_eq!(judged(&clean, &logs[1].1), Ok(facts));
+    let mismatch = |reason: String| Err(Refused::Mismatch(format!("connect-replay: {reason}")));
+    assert_eq!(
+        judged(&clean, &logs[2].1),
+        mismatch(format!(
+            "the log holds the line of the test '{other}', and the case's test is {own}"
+        ))
+    );
+    assert_eq!(
+        judged(&clean, &logs[3].1),
+        mismatch(format!(
+            "the log holds libtest's line 'running 1 test' and no line that names the case's test {own}"
+        ))
+    );
+    let empty = Scratch::new("session-altered-replay");
+    let unread = DISPATCH.inputs(&clean, &empty.0).unwrap_err().to_string();
+    let missing = format!("{}: ", empty.0.join(session::MODEL).display());
+    assert!(unread.starts_with(&missing), "{unread}");
+
+    let (old, new) = (
+        "          reboot(peer), reopen(peer) },",
+        "          reopen(peer) },",
+    );
+    // The target stands once in the model, so the mutation count admits the replacement.
+    assert_eq!(model.matches(old).count(), 1);
+    let clean = clean.fields().clone();
+    let mutated = CaseFields {
+        mutations: vec![(old.into(), new.into())],
+        ..clean.clone()
+    };
+    let extended = CaseFields {
+        extra: "  val more = true\n".into(),
+        ..clean.clone()
+    };
+    let both = CaseFields {
+        extra: extended.extra.clone(),
+        ..mutated.clone()
+    };
+    // The family binds `FAULTS` to 2, so 3 is a setting of its own constant at another value.
+    assert!(session::CONSTANTS.contains(&("FAULTS", "2")));
+    let mut settings = clean.settings.clone();
+    settings.insert("FAULTS".into(), "3".into());
+    let set = CaseFields {
+        settings,
+        ..clean.clone()
+    };
+    let violation = CaseFields {
+        expected: Expected::Violation,
+        ..clean.clone()
+    };
+    let traced = CaseFields {
+        trace: Some(Integer::from(5u64)),
+        ..violation.clone()
+    };
+    let deep = CaseFields {
+        depth: Some(Depth::from(Integer::from(9u64))),
+        ..clean.clone()
+    };
+    let lasso = CaseFields {
+        lasso: true,
+        ..clean.clone()
+    };
+    let invariant = CaseFields {
+        invariant: Some("safety".into()),
+        ..clean.clone()
+    };
+    let temporal = CaseFields {
+        temporal: Some("live".into()),
+        ..clean.clone()
+    };
+    let unnamed_invariant = CaseFields {
+        invariant: Some(String::new()),
+        ..clean.clone()
+    };
+    let unnamed_temporal = CaseFields {
+        temporal: Some(String::new()),
+        ..clean.clone()
+    };
+    let unnamed_step = CaseFields {
+        step: Some(String::new()),
+        ..clean
+    };
+    let violated_invariant = CaseFields {
+        invariant: invariant.invariant.clone(),
+        ..violation.clone()
+    };
+    let set_mutated = CaseFields {
+        mutations: mutated.mutations.clone(),
+        ..set.clone()
+    };
+    let mutated_violation = CaseFields {
+        expected: Expected::Violation,
+        ..mutated.clone()
+    };
+    let setting = Refusal("connect-replay: a replay applies no settings".into());
+    let edited = Refusal(
+        "connect-replay: the session replay's test reads the checkout's model, so the replay applies no mutation and no extra text"
+            .into(),
+    );
+    let outcome = Refusal(
+        "connect-replay: the session replay's verdict is the agreement of its traces, which shows no violation, depth or lasso"
+            .into(),
+    );
+    let property = Refusal(
+        "connect-replay: the session replay's verdict is the agreement of its traces, which checks no invariant, temporal property or step"
+            .into(),
+    );
+    for (row, altered, refused) in [
+        ("a mutation", mutated, &edited),
+        ("extra text", extended, &edited),
+        ("a mutation and extra text", both, &edited),
+        ("a setting", set, &setting),
+        ("a violation", violation, &outcome),
+        ("a violation with a trace length", traced, &outcome),
+        ("a depth", deep, &outcome),
+        ("a lasso", lasso, &outcome),
+        ("an invariant", invariant, &property),
+        ("a temporal property", temporal, &property),
+        ("an empty invariant", unnamed_invariant, &property),
+        ("an empty temporal property", unnamed_temporal, &property),
+        ("an empty step", unnamed_step, &property),
+        ("a setting and a mutation", set_mutated, &setting),
+        ("a mutation and a violation", mutated_violation, &edited),
+        ("a violation and an invariant", violated_invariant, &outcome),
+    ] {
+        let case = Case::try_from(altered).unwrap();
+        let inputs = DISPATCH.inputs(&case, &source()).map(drop);
+        assert_eq!(inputs, Err(refused.clone()), "{row}: inputs");
+        let argv = command(&case).map(drop);
+        assert_eq!(argv, Err(refused.clone()), "{row}: command");
+        for (log, written) in &logs {
+            let answer = judged(&case, written);
+            let value = Refused::Value(refused.to_string());
+            assert_eq!(answer, Err(value), "{row}: the judge on {log}");
+        }
+        let unread = DISPATCH.inputs(&case, &empty.0).map(drop);
+        assert_eq!(unread, Err(refused.clone()), "{row}: inputs, no model file");
+        assert_eq!(DISPATCH.replay_traces(&case), Ok(None), "{row}");
+        assert_eq!(DISPATCH.replay_steps(&case), Ok(None), "{row}");
+    }
 }
 
 #[test]

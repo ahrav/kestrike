@@ -36,6 +36,17 @@ macro_rules! unit_test {
 }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+macro_rules! rule {
+    ($text:expr) => {{
+        const LISTED_RULE: $crate::oracle::RuleText = $crate::oracle::RuleText::listed(
+            $text,
+            &$crate::net::world_tests::narrate::rules::LISTS,
+        );
+        LISTED_RULE
+    }};
+}
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod replay_trace;
 
 pub mod storage;
@@ -69,12 +80,24 @@ mod entropy;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod net;
 
+#[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
+mod geometry_kani;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod failover_identity_control_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod failover_records_control_tests;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod records;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod records_kani;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod records_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod record_layout_control_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scratch;
@@ -112,6 +135,9 @@ mod own_peak_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[warn(clippy::disallowed_methods)]
 mod oracle;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod arena_control_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clients_closed_tests;

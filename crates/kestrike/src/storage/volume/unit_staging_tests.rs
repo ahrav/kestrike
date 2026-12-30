@@ -181,7 +181,11 @@ fn a_serving_tenure_stages_the_unit_write_and_the_read_back() {
     );
     assert_eq!(
         finish_for(&mut dev, &mut stage),
-        UnitDone::Read { slot, unit: 0 },
+        UnitDone::Read {
+            slot,
+            unit: 0,
+            count: 1
+        },
         "premise: the staged read reaches the device and ends read"
     );
     assert_eq!(

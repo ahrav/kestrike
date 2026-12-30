@@ -66,15 +66,15 @@ struct Frame {
 }
 
 #[derive(Default)]
-struct Wire {
-    exceeded: Cell<Option<u64>>,
+pub(super) struct Wire {
+    pub(super) exceeded: Cell<Option<u64>>,
     turn: Cell<u64>,
     frames: RefCell<Vec<Frame>>,
 }
 
-struct Counted<'a> {
-    mux: Mux<'a>,
-    wire: Rc<Wire>,
+pub(super) struct Counted<'a> {
+    pub(super) mux: Mux<'a>,
+    pub(super) wire: Rc<Wire>,
 }
 
 impl<'a> Datagrams<'a> for Counted<'a> {
@@ -253,7 +253,10 @@ fn turn_all<'m>(
 }
 
 fn run(load: Load) -> Seen {
-    let shape = AttachShape::EBS;
+    let shape = AttachShape {
+        write_join: 262_144,
+        ..AttachShape::EBS
+    };
     let storage = storage_of_extents(shape);
     let count = if load.lanes[2] + load.smalls[2] > 0 {
         3
@@ -298,7 +301,7 @@ fn run(load: Load) -> Seen {
     let (mut owner_ends, mut nets, mut peers) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..count {
         let (client_end, owner_end, net) =
-            network(64, 8384, 40 + peer as u64, [Faults::default(); 2]);
+            network(64, 8400, 40 + peer as u64, [Faults::default(); 2]);
         let client_config = ClientConfig {
             principal: PRINCIPALS[peer],
             ..super::owner_tests::client_config(0)
@@ -534,9 +537,8 @@ fn an_unshaped_owner_sends_a_small_read_in_its_table_slots_turn() {
         .map(|frame| (frame.peer, frame.bytes))
         .collect();
     let header = FULL - 8_192;
-    let mut expected = vec![(0, header)];
-    expected.extend([(0, FULL); 4]);
-    expected.extend([(1, header), (1, header + SMALL as u64)]);
+    let mut expected = vec![(0, FULL); 4];
+    expected.push((1, header + SMALL as u64));
     assert_eq!(batch, expected);
 }
 
@@ -611,31 +613,26 @@ fn data(peer: u16, fragments: std::ops::Range<u32>) -> impl Iterator<Item = Sent
     fragments.map(move |index| (peer, Kind::Data, index))
 }
 
-fn start_and_fragment(peer: u16) -> [Sent; 2] {
-    [(peer, Kind::Start, 0), (peer, Kind::Data, 0)]
-}
-
 #[test]
 fn every_frame_of_a_one_fragment_read_goes_ahead_and_a_longer_reads_last_fragment_keeps_its_turn() {
     let mut core = shaped();
     let two = reading(&mut core, (1, 1), (8_192 + 100, 1));
-    assert_eq!(sent(&mut core, AT), start_and_fragment(1));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     let long = reading(&mut core, (0, 1), (20 * 8_192, 20));
-    let mut first = vec![(0, Kind::Start, 0)];
-    first.extend(data(0, 0..14));
+    let first: Vec<Sent> = data(0, 0..14).collect();
     assert_eq!(sent(&mut core, AT), first);
     receipt(&mut core, &two, (1, 2));
     assert_eq!(sent(&mut core, AT), []);
     let small = reading(&mut core, (1, 2), (SMALL, 1));
-    assert_eq!(sent(&mut core, AT), start_and_fragment(1));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
-    assert_eq!(sent(&mut core, AT), start_and_fragment(1));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     receipt(&mut core, &small, (1, 1));
-    assert_eq!(sent(&mut core, AT), [(1, Kind::Complete, 1)]);
     assert!(core.is_ended(small.id) && !core.is_ended(long.id));
+    assert_eq!(sent(&mut core, AT), []);
     assert_eq!(
-        sent(&mut core, AT + 16),
-        [(0, Kind::Data, 14), (1, Kind::Data, 1)]
+        sent(&mut core, AT + 33),
+        [(0, Kind::Data, 14), (0, Kind::Data, 15), (1, Kind::Data, 1)]
     );
 }
 
@@ -643,11 +640,14 @@ fn every_frame_of_a_one_fragment_read_goes_ahead_and_a_longer_reads_last_fragmen
 fn a_miss_and_an_empty_object_go_ahead_of_a_longer_read() {
     let mut core = shaped();
     reading(&mut core, (0, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 16);
+    assert_eq!(sent(&mut core, AT).len(), 15);
     let empty = reading(&mut core, (1, 1), (0, 0));
-    assert_eq!(sent(&mut core, AT), [(1, Kind::Start, 0)]);
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     receipt(&mut core, &empty, (0, 0));
-    assert_eq!(sent(&mut core, AT), [(1, Kind::Complete, 0)]);
+    assert!(
+        sent(&mut core, AT).is_empty(),
+        "the receipt ends the empty object's request"
+    );
     let miss = Admitted {
         peer: PeerId(1),
         ..session(20)
@@ -666,18 +666,16 @@ fn a_miss_and_an_empty_object_go_ahead_of_a_longer_read() {
 fn the_pass_stages_eight_frames_between_two_frames_of_a_longer_read() {
     let mut core = shaped();
     reading(&mut core, (0, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 16);
-    for slot in 1..=6 {
-        reading(&mut core, (1, slot), (100, 1));
+    assert_eq!(sent(&mut core, AT).len(), 15);
+    let smalls = [1, 2, 3, 4, 5, 6, 7].map(|slot| reading(&mut core, (1, slot), (100, 1)));
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0); 7]);
+    for small in &smalls[..2] {
+        assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
     }
-    let eight: Vec<Sent> = [start_and_fragment(1); 4].concat();
-    assert_eq!(sent(&mut core, AT), eight);
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     assert_eq!(sent(&mut core, AT), []);
     assert_eq!(sent(&mut core, AT + 13), [(0, Kind::Data, 15)]);
-    assert_eq!(
-        sent(&mut core, AT + 16),
-        [start_and_fragment(1); 2].concat()
-    );
+    assert_eq!(sent(&mut core, AT + 16), [(1, Kind::Data, 0)]);
 }
 
 /// An unsent pass frame returns to its request. The data round resumes at the request the shaper refused.
@@ -686,7 +684,7 @@ fn an_unsent_frame_of_the_pass_leaves_the_round_at_the_request_the_shaper_refuse
     let mut core = shaped();
     let first = reading(&mut core, (0, 1), (20 * 8_192, 8));
     reading(&mut core, (1, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 17);
+    assert_eq!(sent(&mut core, AT).len(), 15);
     receipt(&mut core, &first, (8, 16));
     reading(&mut core, (1, 2), (SMALL, 1));
     let unsent = core.poll(AT, 64, |frames| {
@@ -694,19 +692,20 @@ fn an_unsent_frame_of_the_pass_leaves_the_round_at_the_request_the_shaper_refuse
         0
     });
     assert_eq!(unsent, 0);
-    let mut resumed = start_and_fragment(1).to_vec();
-    resumed.push((1, Kind::Data, 7));
-    assert_eq!(sent(&mut core, AT + 12), resumed);
+    assert_eq!(
+        sent(&mut core, AT + 12),
+        [(1, Kind::Data, 0), (1, Kind::Data, 7)]
+    );
 }
 
-/// When the transport takes two frames of each batch and a one-fragment read is ready in every poll, the data round stages the longer read's unsent frame first in the next poll. The longer read sends eight frames between two START and DATA pairs of the one-fragment read.
+/// When the transport takes two frames per batch and a one-fragment read is ready every poll, the data round stages the longer read's unsent frame first in the next poll.
 #[test]
 fn a_longer_read_keeps_its_turn_where_the_transport_takes_two_frames_of_each_batch() {
     let mut core = shaped();
     reading(&mut core, (0, 1), (20 * 8_192, 20));
     assert_eq!(
         taken(&mut core, AT, 2),
-        [(0, Kind::Start, 0), (0, Kind::Data, 0)]
+        [(0, Kind::Data, 0), (0, Kind::Data, 1)]
     );
     let small = reading(&mut core, (1, 1), (SMALL, 1));
     let mut frames = Vec::new();
@@ -714,11 +713,13 @@ fn a_longer_read_keeps_its_turn_where_the_transport_takes_two_frames_of_each_bat
         assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
         frames.extend(taken(&mut core, AT + 40 * poll, 2));
     }
-    let mut expected: Vec<Sent> = data(0, 1..7).collect();
-    expected.extend(start_and_fragment(1));
-    expected.extend(data(0, 7..15));
-    expected.extend(start_and_fragment(1));
-    assert_eq!(frames, expected);
+    let expected: Vec<Sent> = data(0, 2..11)
+        .flat_map(|longer| [longer, (1, Kind::Data, 0)])
+        .collect();
+    assert_eq!(
+        frames, expected,
+        "each poll's two frames: the longer read's next fragment, then the short read's"
+    );
 }
 
 #[test]
@@ -733,7 +734,7 @@ fn with_no_longer_read_ready_one_fragment_reads_stage_in_the_rounds_order() {
     };
     core.read_started(id);
     let long = reading(&mut core, (0, 1), (20 * 8_192, 20));
-    assert_eq!(sent(&mut core, AT).len(), 16);
+    assert_eq!(sent(&mut core, AT).len(), 15);
     let cancel = Header {
         kind: Kind::Cancel,
         status: Status::Cancelled as u16,
@@ -749,7 +750,7 @@ fn with_no_longer_read_ready_one_fragment_reads_stage_in_the_rounds_order() {
     };
     assert!(core.chunk(id, manifest, 0..8_192, bytes(8_192).into(), &[], AT));
     assert_eq!(
-        sent(&mut core, AT + 9),
-        [(0, Kind::Start, 0), (0, Kind::Data, 0), (1, Kind::Start, 0)]
+        sent(&mut core, AT + 25),
+        [(0, Kind::Data, 0), (1, Kind::Data, 0)]
     );
 }

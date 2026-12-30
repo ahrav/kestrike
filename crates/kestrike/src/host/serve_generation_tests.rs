@@ -9,7 +9,6 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::loss::Evidence;
 use crate::failover::loss::tests::single_reach::opened;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::Reconciler;
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{LabelState, Reach, ShardRecord, VolumeId};
 use crate::failover::restart::tests::shard_now;
@@ -136,10 +135,6 @@ fn key_bytes() -> [u8; 32] {
 fn entry(low: u64, high: u64) -> ([u8; 32], Interval) {
     let interval = Interval::new(CacheVersion(low), CacheVersion(high)).unwrap();
     (key_bytes(), interval)
-}
-
-pub(crate) fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
-    Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
 }
 
 struct Lost {
@@ -669,14 +664,22 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         let roots = lost.old.borrow().clone();
         let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
         let before = live_from(owned, &control, &lost.store);
-        assert_eq!(before.outcome, MetadataOutcome::OtherDevice, "{reach:?}");
+        assert_eq!(
+            before.outcome,
+            MetadataOutcome::OtherDevice,
+            "{reach:?}: the old device at the open ahead of the label"
+        );
         assert!(device_refused(&before), "{reach:?}: {before:?}");
         assert_eq!((before.writes, before.label), (0, None), "{reach:?}");
         let (owned, control) = successor_tenure(&lost, &lost.blank, &mut local, &arena);
         let id = enrolled(&live_from(owned, &control, &lost.store));
         let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
         let after = live_from(owned, &control, &lost.store);
-        assert_eq!(after.outcome, MetadataOutcome::OtherDevice, "{reach:?}");
+        assert_eq!(
+            after.outcome,
+            MetadataOutcome::OtherDevice,
+            "{reach:?}: the old device at the open behind the label"
+        );
         assert!(device_refused(&after), "{reach:?}: {after:?}");
         assert_eq!(after.writes, 0, "{reach:?}");
         assert_eq!(

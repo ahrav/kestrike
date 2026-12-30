@@ -300,7 +300,14 @@ fn checkpoint_units_only_to_unnamed_slots() {
         );
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         let done = finish_for(&mut dev, &mut stage);
-        assert_eq!(done, UnitDone::Read { slot, unit });
+        assert_eq!(
+            done,
+            UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            }
+        );
     }
     assert!(stage.verified(), "every unit reads back its staged bytes");
     assert_eq!(
@@ -430,7 +437,11 @@ fn a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new
     dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
     assert_eq!(
         finish_for(&mut dev, &mut stage),
-        UnitDone::Read { slot, unit: 0 }
+        UnitDone::Read {
+            slot,
+            unit: 0,
+            count: 1
+        }
     );
     assert_ne!(
         dev.control.device(start, staged.len()),
@@ -672,13 +683,13 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
         .stage_unit_write(&possible, &mut stage, 2)
         .unwrap();
     for _ in 0..1000 {
-        if dev.volume.metadata.unit.is_some() {
+        if dev.volume.metadata.unit.iter().any(Option::is_some) {
             break;
         }
         step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
     }
     assert!(
-        dev.volume.metadata.unit.is_some(),
+        dev.volume.metadata.unit.iter().any(Option::is_some),
         "the third unit write ends"
     );
     assert_eq!(
@@ -1042,7 +1053,11 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         assert_eq!(
             finish_for(&mut dev, &mut first),
-            UnitDone::Read { slot, unit }
+            UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            }
         );
     }
     let written: Vec<u8> = first
@@ -1303,7 +1318,11 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
         );
         assert_eq!(
             finish_at(&mut dev, &mut stage, now),
-            UnitDone::Read { slot, unit }
+            UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            }
         );
         assert_eq!(
             share_counts(&dev),
@@ -1325,6 +1344,7 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
         queue_blocks: 4,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let recorded = crate::failover::records::Suffix {
         session: 2,
@@ -1341,7 +1361,7 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
     let (share, tick) = dev.volume.recovery_io();
     assert_eq!(tick, now);
     let mut unit = [0; super::super::recovery::delta::UNIT_LEN];
-    let lsn = log
+    let (lsn, _) = log
         .take_within(share, tick, &mut unit)
         .expect("the bucket is empty");
     log.written(lsn);
@@ -1486,6 +1506,7 @@ fn suffix_blocks_keep_their_reserve_while_checkpoint_units_take_the_bulk_room() 
             queue_blocks: 4,
             oldest_ns: 30,
             uncertified: 1 << 40,
+            rest_ns: 50_000_000,
         };
         let recorded = crate::failover::records::Suffix {
             session: 2,
@@ -1528,7 +1549,7 @@ fn suffix_blocks_keep_their_reserve_while_checkpoint_units_take_the_bulk_room() 
             log.flush_due(now);
             let (share, tick) = dev.volume.recovery_io();
             let mut unit = [0; super::super::recovery::delta::UNIT_LEN];
-            if let Some(lsn) = log.take_within(share, tick, &mut unit) {
+            if let Some((lsn, _)) = log.take_within(share, tick, &mut unit) {
                 log.written(lsn);
             }
         }
@@ -1643,7 +1664,11 @@ fn a_read_back_that_moves_no_bytes_leaves_its_unit_unverified() {
     dev.control.fault(token, Fault::Status(whole));
     assert_eq!(
         finish_for(&mut dev, &mut stage),
-        UnitDone::Read { slot, unit: 0 }
+        UnitDone::Read {
+            slot,
+            unit: 0,
+            count: 1
+        }
     );
     assert!(
         !stage.unit_verified(0),
@@ -1665,7 +1690,6 @@ fn a_read_back_that_moves_no_bytes_leaves_its_unit_unverified() {
 fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
     use super::super::checkpoint::PossiblyNamed;
     use super::super::volume_fixture::Device;
-    use super::checkpoint::Leftovers;
     use crate::instrument::deallocated_bytes;
 
     let leftovers = || {
@@ -1677,10 +1701,7 @@ fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
         let mut stage = staged_capture(&mut possible, 2, &fifty()).unwrap();
         let units = stage.take_units();
         stage.abandon(&mut possible);
-        Leftovers {
-            saved: fifty(),
-            units,
-        }
+        units
     };
     let unit_bytes = 3 * super::super::IO_UNIT;
 
@@ -1688,7 +1709,7 @@ fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     let held = leftovers();
-    assert_eq!(held.units.len() * super::super::IO_UNIT, unit_bytes);
+    assert_eq!(held.len() * super::super::IO_UNIT, unit_bytes);
     let before = deallocated_bytes();
     let accepted = dev.volume.discard(held);
     let here = deallocated_bytes().wrapping_sub(before);
@@ -1706,7 +1727,7 @@ fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
     // The next discard adopts the first one's terminal, which the test pool waits for.
     dev.volume.discard(leftovers());
     assert_eq!(live(&dev), 1);
-    assert!(!dev.volume.discard(Leftovers::default()));
+    assert!(!dev.volume.discard(Vec::new()));
     assert_eq!(live(&dev), 1, "an empty discard dispatches nothing");
     assert!(dev.volume.discarded(), "the accepted discards completed");
     assert_eq!(live(&dev), 0, "their terminals released their jobs");

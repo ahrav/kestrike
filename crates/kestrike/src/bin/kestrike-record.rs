@@ -4,6 +4,11 @@
 //! It prints a value only after the record's own decoder accepts it (`Record::decode` of the shard record, the volume
 //! record, the coverage page, the census and the replacement receipt), and only where the record names the key's
 //! shard, volume or zone. For a coverage page, the key selects the decoder alone.
+//!
+//! `kestrike-record format-set` reads no key and no value: it prints the SHA-256 of the decoder's own executable
+//! and the format set its build declares, through the word that the programs beside the inspector share
+//! (`kestrike::failover::rollout::print::word`). The inspector holds a word of its own, which prints through
+//! the same text of a set and through no call of that word.
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -17,13 +22,14 @@ use kestrike::failover::identity::Key as ReservationKey;
 use kestrike::failover::loss::{Cause, FenceMark, JudgedTenure, Phase, Receipt, Request};
 use kestrike::failover::records::{
     AttachmentEvent, CodecError, CoveragePage, CreationSource, EventKind, Label, LabelState,
-    Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord, Suffix,
-    TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord,
+    StatedLimits, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::retire::Target;
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Entry, Zone};
 use kestrike::net::ownership::Shard;
+use kestrike::storage::device::BlockWrite;
 use kestrike::storage::store::dynamo::text;
 use kestrike::storage::store::{ITEM_LIMIT, Key};
 use kestrike::version::{self, Access, Format};
@@ -218,6 +224,20 @@ fn or_none<T>(value: Option<T>, shown: impl FnOnce(T) -> String) -> String {
     value.map_or_else(|| "none".to_owned(), shown)
 }
 
+/// A stored session or fence, as its number and, behind it, the words `generation` and `epoch` with the quotient
+/// and the remainder of the number by 2^32: the `g` and the `a` of a session `g * 2^32 + a`, and the same two parts
+/// of a page's fence that is no session. Zero, which is no session and no fence yet, prints alone.
+fn parts(number: u64) -> String {
+    match number {
+        0 => "0".to_owned(),
+        _ => format!(
+            "{number} generation {} epoch {}",
+            number >> 32,
+            number & u64::from(u32::MAX)
+        ),
+    }
+}
+
 /// A layout `(M, K, S, N_max)` by its field names. `Layout` is packed, so each field is read by value.
 fn layout(layout: Layout) -> String {
     let Layout {
@@ -272,6 +292,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
             capture,
             units,
         } = named;
+        let session = parts(session);
         format!("slot {slot} session {session} capture {capture} units {units}")
     });
     line(out, "checkpoint", checkpoint);
@@ -288,6 +309,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         end,
     } in suffixes
     {
+        let session = parts(session);
         let shown = format!("session {session} start {start} certified {certified} end {end}");
         line(out, "suffix", shown);
     }
@@ -322,10 +344,34 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
 }
 
 fn pair_line(recorded: &RecordedPair) -> String {
-    let RecordedPair { host, pair, attach } = *recorded;
+    let RecordedPair {
+        host,
+        pair,
+        attach,
+        limits,
+    } = *recorded;
     let Pair { exhid, key } = pair;
+    let stated = limits.map_or_else(String::new, |limits| {
+        let StatedLimits {
+            slots,
+            payload_units,
+            reserve_units,
+            chunk_len,
+            encoding,
+            largest_units,
+            admitted,
+        } = limits;
+        let encoding = match encoding {
+            BlockWrite::Atomic => "atomic",
+            BlockWrite::Sealed => "sealed",
+        };
+        format!(
+            " limits slots {slots} payload_units {payload_units} reserve_units {reserve_units} chunk_len \
+             {chunk_len} encoding {encoding} largest_units {largest_units} admitted {admitted}"
+        )
+    });
     format!(
-        "host {} exhid {} key {} attach {attach}",
+        "host {} exhid {} key {} attach {attach}{stated}",
         host.get(),
         hex(&exhid.bytes()),
         reservation(key)
@@ -398,7 +444,7 @@ fn volume_lines(out: &mut String, record: &VolumeRecord) {
     line(out, "layout", layout(*shape));
     line(out, "next", next);
     line(out, "forced", forced);
-    line(out, "fence", fence);
+    line(out, "fence", parts(*fence));
     line(
         out,
         "shard",
@@ -420,7 +466,7 @@ fn page_lines(out: &mut String, page: &CoveragePage) {
         saturated,
         entries,
     } = page;
-    line(out, "fence", fence);
+    line(out, "fence", parts(*fence));
     line(out, "saturated", saturated);
     line(out, "entries", format!("{} bytes", entries.len()));
     for chunk in entries.chunks(BYTES_PER_LINE) {
@@ -609,7 +655,23 @@ fn main() -> ExitCode {
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
-    let mut args = words.into_iter();
+    let mut args = words.into_iter().peekable();
+    // The word `format-set` stands as the first argument and is no key of a store record.
+    match args.peek().and_then(|first| first.to_str()) {
+        Some("format-set") => {
+            args.next();
+            match args.next() {
+                None => ExitCode::from(kestrike::failover::rollout::print::word("kestrike-record")),
+                Some(_) => usage("format-set takes no argument"),
+            }
+        }
+        _ => keyed(args),
+    }
+}
+
+/// Reads `args`, the command line behind the program's name, as one key, and prints the record that standard
+/// input holds under it; `--help` and `-h` in the key's place print the help text.
+fn keyed(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let (Some(first), None) = (args.next(), args.next()) else {
         return usage("give one key");
     };
@@ -934,7 +996,8 @@ mod tests {
         );
         assert_eq!(bytes[2], "404142434445");
         assert!(
-            lines.starts_with("fence: 5\nsaturated: true\nentries: 70 bytes\n"),
+            lines
+                .starts_with("fence: 5 generation 0 epoch 5\nsaturated: true\nentries: 70 bytes\n"),
             "{lines}"
         );
     }

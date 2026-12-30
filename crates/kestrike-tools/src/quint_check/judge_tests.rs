@@ -634,9 +634,17 @@ fn judge_takes_the_dispatch_values_of_its_case() {
             replays += 1;
         }
         let (log, status) = (text(get(row, "log")), get(row, "status"));
+        // The public judge refuses a session replay that declares a violation, which the older recording of the parser
+        // credits.
+        let want = if source(row) == "state::replay-violation" {
+            let refused = "state-replay-violation: the session replay's verdict is the agreement of its traces, which shows no violation, depth or lasso";
+            Err(Refused::Value(refused.into()))
+        } else {
+            rejudged(row, log)
+        };
         assert_eq!(
             judge(&DISPATCH, &case, log, status, &session),
-            rejudged(row, log),
+            want,
             "{}",
             source(row)
         );
@@ -679,11 +687,13 @@ fn judge_takes_the_dispatch_values_of_its_case() {
     }
 }
 
+/// A case of `command` that names an invariant, as every command but a replay may.
 fn command_case(command: Command) -> Case {
+    let invariant = (command != Command::Replay).then(|| "safety".into());
     Case::try_from(CaseFields {
         family: "made".into(),
         command,
-        invariant: Some("safety".into()),
+        invariant,
         ..CaseFields::new("stray")
     })
     .unwrap()

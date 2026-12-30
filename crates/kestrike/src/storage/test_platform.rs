@@ -20,7 +20,7 @@ use super::budget::WorkBudget;
 use super::finalize::{Blockers, Finalization, FinalizeError};
 use super::init::InitPhase;
 use super::mapping::Region;
-use super::os::{HugepageSize, LinuxPlatform, OsCode, Platform};
+use super::os::{HugepageSize, LinuxPlatform, LockStep, OsCode, Platform, ProgramUnlocked};
 #[cfg(test)]
 use super::owner::Storage;
 use super::placement::{NodeMask, Topology};
@@ -60,6 +60,7 @@ pub(crate) enum Op {
     Unmap,
     ClockResolution,
     Cut(InitPhase),
+    LockProgram,
 }
 
 thread_local! {
@@ -197,6 +198,12 @@ impl Log {
         self.0.lock().unwrap().live.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn live_bytes(&self) -> usize {
+        let log = self.0.lock().unwrap();
+        log.live.iter().map(|range| range.len).sum()
+    }
+
     /// Bases and extents of every successful mapping of either kind, in
     /// order, for release oracles that cover hugepage mappings too.
     #[cfg(test)]
@@ -231,7 +238,11 @@ impl Log {
 
 pub(crate) enum Backing {
     Linux(LinuxPlatform),
-    Heap { page_size: usize },
+    /// `placed` sends the topology, each bind, each bound check and each page-node read to the kernel.
+    Heap {
+        page_size: usize,
+        placed: bool,
+    },
 }
 
 pub(crate) struct TestPlatform {
@@ -260,7 +271,14 @@ impl TestPlatform {
     }
 
     pub(crate) fn heap(page_size: usize) -> Self {
-        Self::new(Backing::Heap { page_size })
+        let placed = false;
+        Self::new(Backing::Heap { page_size, placed })
+    }
+
+    /// A heap whose mappings lie on the nodes their holder binds them to. `page_size` is the host's.
+    pub(crate) fn placed_heap(page_size: usize) -> Self {
+        let placed = true;
+        Self::new(Backing::Heap { page_size, placed })
     }
 
     fn new(backing: Backing) -> Self {
@@ -340,7 +358,7 @@ impl TestPlatform {
     fn backing_page_size(&self) -> Result<usize, OsCode> {
         match self.backing {
             Backing::Linux(linux) => linux.page_size(),
-            Backing::Heap { page_size } => Ok(page_size),
+            Backing::Heap { page_size, .. } => Ok(page_size),
         }
     }
 
@@ -420,7 +438,7 @@ unsafe impl Platform for TestPlatform {
         self.record(Op::PageSize, None, 0, 0)?;
         match self.backing {
             Backing::Linux(linux) => linux.page_size(),
-            Backing::Heap { page_size } => Ok(page_size),
+            Backing::Heap { page_size, .. } => Ok(page_size),
         }
     }
 
@@ -430,7 +448,7 @@ unsafe impl Platform for TestPlatform {
         self.record(Op::Map, None, 0, len)?;
         match self.backing {
             Backing::Linux(linux) => self.note_mapped(linux.map_inaccessible(len)?, None),
-            Backing::Heap { page_size } => self.heap_map(len, page_size, 0),
+            Backing::Heap { page_size, .. } => self.heap_map(len, page_size, 0),
         }
     }
 
@@ -438,7 +456,7 @@ unsafe impl Platform for TestPlatform {
         self.record(Op::MapHuge(size), None, 0, len)?;
         match self.backing {
             Backing::Linux(linux) => self.note_mapped(linux.map_hugepages(len, size)?, None),
-            Backing::Heap { page_size } => {
+            Backing::Heap { page_size, .. } => {
                 let skew = if self.misalign_hugepages.load(Ordering::Relaxed) {
                     page_size
                 } else {
@@ -446,6 +464,21 @@ unsafe impl Platform for TestPlatform {
                 };
                 self.heap_map(len, size.bytes(), skew)
             }
+        }
+    }
+
+    fn map_held_hugepages(
+        &self,
+        file: std::os::fd::BorrowedFd<'_>,
+        len: usize,
+        size: HugepageSize,
+    ) -> Result<NonNull<u8>, OsCode> {
+        self.record(Op::MapHuge(size), None, 0, len)?;
+        match self.backing {
+            Backing::Linux(linux) => {
+                self.note_mapped(linux.map_held_hugepages(file, len, size)?, None)
+            }
+            Backing::Heap { .. } => self.heap_map(len, size.bytes(), 0),
         }
     }
 
@@ -536,6 +569,7 @@ unsafe impl Platform for TestPlatform {
         self.record(Op::Topology, None, 0, 0)?;
         match self.backing {
             Backing::Linux(linux) => linux.topology(),
+            Backing::Heap { placed: true, .. } => LinuxPlatform.topology(),
             Backing::Heap { .. } => Ok(heap_topology()),
         }
     }
@@ -546,6 +580,8 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.bind(base, len, nodes) },
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Heap { placed: true, .. } => unsafe { LinuxPlatform.bind(base, len, nodes) },
             Backing::Heap { .. } => Ok(()),
         }
     }
@@ -583,6 +619,10 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.check_bound(base, len, nodes) },
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Heap { placed: true, .. } => unsafe {
+                LinuxPlatform.check_bound(base, len, nodes)
+            },
             // Heap pages answer node 0 below, so a mask without it refuses.
             Backing::Heap { .. } if nodes.contains(0) => Ok(()),
             Backing::Heap { .. } => Err(OsCode(libc::EIO)),
@@ -600,6 +640,8 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.page_node(page) },
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Heap { placed: true, .. } => unsafe { LinuxPlatform.page_node(page) },
             Backing::Heap { .. } => Ok(0),
         }
     }
@@ -641,6 +683,21 @@ unsafe impl Platform for TestPlatform {
     fn cut(&self, phase: InitPhase, region: Region) -> Result<(), OsCode> {
         self.record(Op::Cut(phase), Some(region), 0, 0)
     }
+
+    fn lock_program(&self) -> Result<u64, ProgramUnlocked> {
+        let scripted = |code| ProgramUnlocked {
+            step: LockStep::Lock,
+            code,
+            locked: 0,
+            unlocked: None,
+            limit: None,
+        };
+        self.record(Op::LockProgram, None, 0, 0).map_err(scripted)?;
+        match self.backing {
+            Backing::Linux(linux) => linux.lock_program(),
+            Backing::Heap { .. } => Ok(0),
+        }
+    }
 }
 
 impl super::Storage<TestPlatform> {
@@ -660,6 +717,110 @@ impl super::Storage<TestPlatform> {
         let record = super::recovery::suffix_tests::widest();
         self.with_suffix(|log| log.append(now, &record)).ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn probe_evicted(&self, victims: u64) {
+        let evicted = &self.maintain.evicted;
+        evicted.fetch_add(victims, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The probe models an evicting fill with REMOVE and INSERT records for planted entries, appended at `now` in
+    /// nanoseconds. The probe returns `None` when the storage is closed or its capture mutex is busy or poisoned.
+    #[cfg(test)]
+    pub(crate) fn probe_fill(&self, now: u64) -> Option<Result<u64, super::SuffixRefusal>> {
+        use super::recovery::delta::{Cause, Record};
+        use super::recovery::delta_tests::{remove, wide};
+        let removed = remove(&wide(0, 8, 1), Cause::Evict);
+        let inserted = Record::Insert(wide(1, 9, 1));
+        self.with_suffix(|log| {
+            log.append(now, &removed)
+                .and_then(|_| log.append(now, &inserted))
+        })
+        .ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_fill_of(
+        &self,
+        now: u64,
+        n: u64,
+    ) -> Option<Result<u64, super::SuffixRefusal>> {
+        use super::recovery::delta::{Cause, Record};
+        use super::recovery::delta_tests::{remove, wide};
+        let of = |n: u64| wide(n as usize, 8 * n, 1);
+        let removed = remove(&of(n), Cause::Evict);
+        let inserted = Record::Insert(of(n + (1 << 21)));
+        let taken = self.with_suffix(|log| {
+            log.append(now, &removed)
+                .and_then(|_| log.append(now, &inserted))
+        });
+        (taken.ok()).map(|taken| taken.map(|at| at >> super::recovery::LSN_SHIFT))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_tails(
+        &self,
+        record: &crate::failover::records::ShardRecord,
+        layout: &crate::failover::records::Layout,
+        read: impl FnMut(u64, &mut [u8; super::IO_UNIT]) -> bool,
+    ) -> (Vec<u64>, Vec<u64>) {
+        use super::recovery::delta_replay::{Hole, patch};
+        use super::recovery::delta_replay_tests::limits;
+        let tenure = self.with_suffix(|log| log.tenure());
+        let (shard, session) = tenure.expect("the capture mutex").expect("an open log");
+        let atomic = super::device::BlockWrite::Atomic;
+        let reader = (super::record::Crc32c::detect(), shard, session + 2);
+        let mut limits = limits();
+        limits.slot_count = 1 << 22;
+        let ancestry = record.ancestry.as_slice();
+        let replayed = patch(
+            atomic,
+            reader,
+            (layout, &limits),
+            record.cut,
+            ancestry,
+            read,
+        );
+        let (_, report, ..) = replayed.expect("the limits");
+        let lsns = |holes: &[Hole]| holes.iter().map(|hole| hole.lsn).collect();
+        (lsns(&report.damage), lsns(&report.tails))
+    }
+}
+
+/// The first holes that a start's replay finds at or above LSN `from` in `medium`, a volume's bytes, by the shard
+/// record `record` over `layout`: the LSNs of those that end a suffix as its unflushed tail, and of those that are
+/// damage.
+#[cfg(test)]
+pub(crate) fn journal_holes(
+    medium: &[u8],
+    record: &crate::failover::records::ShardRecord,
+    layout: &crate::failover::records::Layout,
+    from: u64,
+) -> (Vec<u64>, Vec<u64>) {
+    use super::recovery::{delta_replay::replay, delta_replay_tests::limits, delta_tests::SESSION};
+    let j = super::recovery::delta::blocks(layout);
+    let first = layout.units - j;
+    let ancestry = record.ancestry.as_slice();
+    let reader = (ancestry.iter().map(|suffix| suffix.session))
+        .fold(SESSION, u64::max)
+        .saturating_add(1);
+    let load = replay(
+        (super::Crc32c::detect(), record.shard, reader),
+        (layout, &limits()),
+        Vec::new(),
+        from.max(record.cut),
+        ancestry,
+        |lsn, unit| {
+            let at = (first + lsn % j) as usize * super::IO_UNIT;
+            unit.copy_from_slice(&medium[at..at + super::IO_UNIT]);
+            true
+        },
+    )
+    .expect("the fixture's limits are valid");
+    let lsns = |holes: &[super::recovery::delta_replay::Hole]| {
+        holes.iter().map(|hole| hole.lsn).collect::<Vec<u64>>()
+    };
+    (lsns(&load.report.tails), lsns(&load.report.damage))
 }
 
 impl TestPlatform {

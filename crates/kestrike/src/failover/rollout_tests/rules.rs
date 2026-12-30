@@ -1092,7 +1092,7 @@ fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_
     );
     for family in [Family::Mappings, Family::ClockContract] {
         let mut rows = Family::ALL.map(|at| current.versions(at));
-        rows[family as usize] = Versions::one(rows[family as usize].writes.1 + 1);
+        rows[family as usize] = Versions::one(rows[family as usize].reads.1 + 1);
         let ahead = FormatSet::new(rows).unwrap();
         assert_eq!(
             compatible(&current, &ahead, false),
@@ -1193,6 +1193,107 @@ fn a_refused_rebuild_closes_the_gate_and_a_logged_row_needs_its_admission_report
         ..action
     };
     assert_eq!(held.rebuild([foreign], [], None, world.now_us), Ok(()));
+}
+
+#[test]
+fn a_rebuild_refuses_a_logged_row_and_a_record_s_row_whose_baseline_no_accepted_report_gives() {
+    use crate::failover::report::tests::writer_for;
+    use crate::failover::report::{Reader, ReportKey};
+    const KEY: [u8; 32] = [0xA5; 32];
+    let mut world = solo();
+    let mut first = gate();
+    let admitted = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);
+    let action = admitted.admitted[0];
+    let own = action.seen.expect("the admission read its host's report");
+    let mut least = [0; 16];
+    least[15] = 1;
+    let period = core::num::NonZeroU64::new(1_000).unwrap();
+    let state = world.report(action.host).host;
+    let sealed = writer_for(action.host, &KEY, least, period)
+        .seal(&state, &[], world.now_us, 0)
+        .expect("the writer seals its first report");
+    let key = |_| Some(ReportKey::derive(&KEY));
+    let read = Reader::default()
+        .accept(&sealed, key)
+        .expect("an accepted report");
+    let least = (read.writer.boot, read.sequence);
+    assert_eq!(least, ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 1));
+    let rows = [
+        ("a zero boot", ([0; 16], own.1), false),
+        ("sequence 0", (own.0, 0), false),
+        ("a zero boot and sequence 0", ([0; 16], 0), false),
+        ("the smallest accepted pair", least, true),
+    ];
+    let mut failed = Vec::new();
+    for (name, seen, accepted) in rows {
+        let row = Action {
+            seen: Some(seen),
+            ..action
+        };
+        let expected = match accepted {
+            true => Ok(()),
+            false => Err(RebuildError::Malformed(action.id)),
+        };
+        let mut restarted = Gate::new(bounds());
+        let logged = restarted.rebuild([row], [], None, world.now_us);
+        if (logged, restarted.rebuilt()) != (expected, accepted) {
+            failed.push(format!("the logged row, {name}: {logged:?}"));
+        }
+        // A fixture report's boot repeats one byte, so the record takes the smallest pair from a logged row.
+        let mut earlier = Gate::new(bounds());
+        if accepted {
+            earlier.rebuild([row], [], None, world.now_us).unwrap();
+        } else {
+            earlier.rebuild([], [], None, 0).unwrap();
+            let mut reporting = world.clone();
+            let hosted = reporting.hosts.get_mut(&action.host).unwrap();
+            (hosted.boot, hosted.sequence) = (seen.0[0], seen.1);
+            let held = tick(
+                &mut earlier,
+                &mut reporting,
+                vec![start(A, release(1, NEW))],
+            );
+            assert_eq!(held.admitted, [row], "premise: {name}");
+        }
+        let mut heir = Gate::new(bounds());
+        let handed = heir.rebuild([], [], earlier.handover(), world.now_us);
+        if (handed, heir.rebuilt()) != (expected, accepted) {
+            failed.push(format!("the record's row, {name}: {handed:?}"));
+        }
+    }
+    // `rebuild` validates a logged copy's `seen` before it compares the copy with the held or the handed row: a
+    // refused pair ends `Malformed`, and an accepted pair that differs from the row's ends `Conflict`.
+    let malformed = Err(RebuildError::Malformed(action.id));
+    let conflict = Err(RebuildError::Conflict(action.id));
+    let pair = |seen| Action {
+        seen: Some(seen),
+        ..action
+    };
+    let copies = [
+        ("the row", action, Ok(())),
+        ("a zero boot", pair(([0; 16], own.1)), malformed),
+        ("sequence 0", pair((own.0, 0)), malformed),
+        ("the smallest accepted pair", pair(least), conflict),
+        (
+            "another retry count",
+            Action { retry: 1, ..action },
+            conflict,
+        ),
+    ];
+    for (name, copy, expected) in copies {
+        let mut holder = first.clone();
+        let held = holder.rebuild([copy], [], None, world.now_us);
+        if (held, holder.rebuilt()) != (expected, expected.is_ok()) {
+            failed.push(format!("a copy of a held row, {name}: {held:?}"));
+        }
+        let mut heir = Gate::new(bounds());
+        let handed = heir.rebuild([copy], [], first.handover(), world.now_us);
+        if (handed, heir.rebuilt()) != (expected, expected.is_ok()) {
+            failed.push(format!("a copy of a handed row, {name}: {handed:?}"));
+        }
+    }
+    let (rows, lines) = (failed.len(), failed.join("\n"));
+    assert!(failed.is_empty(), "{rows} rows failed:\n{lines}");
 }
 
 #[test]
@@ -1381,7 +1482,6 @@ fn two_resumed_rows(log: fn(&World) -> [Action; 2]) -> (World, Gate, [Action; 2]
         assert_eq!(started.admitted, []);
     }
     gate.rebuild([rows[1]], [], None, world.now_us).unwrap();
-    world.later(1);
     for row in rows {
         world.entry(row.shard.0.get()).exit = exit(row.id, resumed());
     }
@@ -1474,9 +1574,10 @@ fn two_resumed_actions_that_refuse_each_other_s_retry_hold_the_wave_and_raise_th
 /// in the gate under a host cap of one, and under a host cap of two beside host 2's restart, which resumed in place
 /// as well. The retry of host 2's restart is admitted behind its backoff, as the next row's is where the first
 /// row's retry is refused. Host 1's retry reads `Verifying` with `Busy` on every tick, beside host 2's unreleased
-/// retry too, and no tick raises the hold alarm. Once the reported exit has ended, host 1's retry is admitted.
+/// retry too. Once the reported exit has ended, host 1's retry is admitted.
 #[test]
-fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_hold_alarm() {
+fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_the_hold_alarm_behind_the_last_step()
+ {
     for beside in [false, true] {
         let mut world = World::new();
         let mut gate = gate_with(if beside { 2 } else { 1 }, 2);
@@ -1506,7 +1607,8 @@ fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_h
             (State::Held, Some(Reason::Resumed), vec![], None, false),
             "beside: {beside}"
         );
-        let waiting = (State::Verifying, Some(Reason::Busy), vec![], None, false);
+        let waits = |alarm| (State::Verifying, Some(Reason::Busy), vec![], None, alarm);
+        let waiting = waits(false);
         world.later(100);
         let behind = tick(&mut gate, &mut world, Vec::new());
         if beside {
@@ -1523,12 +1625,12 @@ fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_h
         } else {
             assert_eq!(left(&gate, &behind), waiting);
         }
-        for later_us in [4_900, 25_000] {
+        for (later_us, alarm) in [(4_900, !beside), (25_000, true)] {
             world.later(later_us);
             let outcome = tick(&mut gate, &mut world, Vec::new());
             assert_eq!(
                 left(&gate, &outcome),
-                waiting,
+                waits(alarm),
                 "beside: {beside}, {later_us} later"
             );
         }
@@ -1548,7 +1650,7 @@ fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_h
 
 /// A retry that the canary refuses waits on it, whatever else holds the retry's host. Two restored restarts of host
 /// 2 resumed in place behind release 1's canary, host 1's restart, which is unreleased and has not resumed. The tick
-/// reads `Verifying` with `Canary` and runs no hold-alarm timer: the canary stands inside the progress bound. Once
+/// reads `Verifying` with `Canary`: the canary stands inside the progress bound. Once
 /// the canary reads full evidence, the first row's retry is refused `Busy` for the second row and the tick holds,
 /// with the hold alarm from the hold-alarm bound on.
 #[test]
@@ -1566,16 +1668,16 @@ fn two_resumed_restarts_of_one_host_wait_on_an_unverified_canary_and_hold_once_i
         world.entry(row.shard.0.get()).exit = exit(row.id, resumed());
     }
     let ticks = [
-        (0, State::Held, Reason::Resumed),
-        (100, State::Verifying, Reason::Canary),
-        (4_900, State::Verifying, Reason::Canary),
+        (0, State::Held, Reason::Resumed, false),
+        (100, State::Verifying, Reason::Canary, false),
+        (4_900, State::Verifying, Reason::Canary, true),
     ];
-    for (later_us, state, reason) in ticks {
+    for (later_us, state, reason, alarm) in ticks {
         world.later(later_us);
         let outcome = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(
             left(&gate, &outcome),
-            (state, Some(reason), vec![], None, false),
+            (state, Some(reason), vec![], None, alarm),
             "{later_us} later"
         );
     }
@@ -2743,6 +2845,77 @@ fn a_fresh_refusal_on_an_entry_at_the_record_s_tenure_is_a_refused_restart_and_k
     assert!(gate.unreleased().any(|held| held.id == restart.id));
 }
 
+/// The park of a restart that refused a shard record no host can complete on states a refused restart, and the
+/// gate reads it as one. A restart of host 1 on shard 1 is admitted and stands unreleased; its incarnation
+/// refuses the record's named checkpoint, or its page cap, and parks ahead of any tenure. While the host's report
+/// holds no entry of the shard the action grades `Inconclusive` and the gate waits. The park's entry is the one
+/// the host's own builder makes (`host::recover::uncompletable_status`) for the record's shard and active volume
+/// over the refused attempt: the role `owner`, no tenure, the kind `restart` and the outcome `refused`. Under it
+/// the action grades `RestartRefused` and the gate halts. The same entry under another volume than the record's
+/// active one is no entry of the action's shard, and the action grades `Inconclusive` again.
+#[test]
+fn the_park_of_a_restart_refused_on_a_record_no_host_can_complete_on_grades_as_a_refused_restart() {
+    use crate::failover::restart::Check;
+    use crate::host::agent::tests::parked_uncompletable;
+    use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    for check in [Check::Named, page_cap] {
+        let mut world = solo();
+        let mut gate = super::gate();
+        let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        assert_eq!((action.host, action.shard.0), (host(1), shard(1)));
+        world.later(1);
+        world.unreported.push(shard(1));
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Inconclusive,
+            "{check:?}: a report with no entry of the shard"
+        );
+        let waiting = tick(&mut gate, &mut world, Vec::new());
+        assert_ne!(waiting.state, State::Halted, "{:?}", waiting.reason);
+
+        let record = world.records[&shard(1)];
+        let run = crate::host::link::tests::run(7);
+        let parked = parked_uncompletable(&record, check.clone(), run);
+        let entry = parked.entry.expect("the parked status carries an entry");
+        assert_eq!(
+            (
+                entry.shard,
+                entry.volume,
+                entry.tenure,
+                entry.recovery.age_us
+            ),
+            (record.shard, record.active, None, None),
+            "{check:?}: the park's entry names the record's shard and active volume, no tenure and no age"
+        );
+        world.unreported.clear();
+        world.later(1);
+        world.entries.insert(shard(1), entry);
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Unhealthy(Reason::RestartRefused),
+            "{check:?}: the park's entry for the record's shard and active volume"
+        );
+        let elsewhere = VolumeEntry {
+            volume: VolumeId::new("vol-0b").unwrap(),
+            ..entry
+        };
+        world.entries.insert(shard(1), elsewhere);
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Inconclusive,
+            "{check:?}: the same entry under another volume than the record's active one"
+        );
+        world.entries.insert(shard(1), entry);
+        let halted = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (halted.state, halted.reason),
+            (State::Halted, Some(Reason::RestartRefused)),
+            "{check:?}"
+        );
+    }
+}
+
 #[test]
 fn a_restart_parked_for_want_of_a_holder_grades_a_refused_restart_and_halts_the_gate() {
     use crate::failover::report::{Ended, Phase, RecoveryCheck, RecoveryKind, RecoveryNext};
@@ -3081,7 +3254,7 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
     const HELD: (ShardState, Option<Blocker>) = (ShardState::ReplacementHeld, None);
     const HOLDER: (ShardState, Option<Blocker>) =
         (ShardState::Protected, Some(Blocker::RecordedHolderHold));
-    let cases: [(&str, Spoil, Result<(), Reason>); 11] = [
+    let cases: [(&str, Spoil, Result<(), Reason>); 14] = [
         (
             "a held replacement on another shard",
             |world| {
@@ -3157,6 +3330,30 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
                 world.states.insert(shard(2), HELD);
             },
             Err(Reason::ReplacementHeld),
+        ),
+        (
+            "a withdrawal by conflict on a host that reports the target digest",
+            |world| {
+                world.hosts.get_mut(&host(3)).unwrap().digest = Some(NEW);
+                world.entry(3).withdrawal = Some(Withdrawal::Conflict);
+            },
+            Err(Reason::Withdrawal),
+        ),
+        (
+            "the operator's zone hold beside the store alarm",
+            |world| {
+                world.inputs.operator = true;
+                world.inputs.store_alarm = true;
+            },
+            Err(Reason::OperatorHold),
+        ),
+        (
+            "the store alarm beside a record at a later tenure",
+            |world| {
+                world.inputs.store_alarm = true;
+                world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+            },
+            Err(Reason::StoreRegression),
         ),
     ];
     for (name, spoil, expected) in cases {

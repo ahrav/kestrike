@@ -4,7 +4,7 @@
 //! Every value is big-endian at a fixed offset behind a 4-byte magic and a 2-byte format version. A decoder accepts
 //! exactly the encodings its encoder produces: the length, the magic, the version, every flag byte and every typed
 //! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2 to 7 and the
-//! volume decoder formats 2, 3 and 4. Each later format's decoder accepts every earlier format a retained record may
+//! volume decoder formats 2 to 5. Each later format's decoder accepts every earlier format a retained record may
 //! hold. Deploy all readers of a new format before its first writer so every retained record stays readable. A
 //! version-1 reader rejects format-2 and format-3 records at its length check. Shard format 3 is format 2 followed
 //! by the standby host, and the encoder writes it only for a record that names a standby, so a format-2 reader reads
@@ -44,7 +44,7 @@
 //!   clearing the standby and the designation naming one,
 //!   changes the named checkpoint and its cut only to a checkpoint with a strictly later `(session, capture)` and a
 //!   cut not lower, and drops from its ancestry only the leading suffixes that end at or below the new cut. Every
-//!   kept suffix keeps its session, start and end and raises only its certified end; only a last kept suffix of the
+//!   kept suffix keeps its session and end and raises only its certified end; only a last kept suffix of the
 //!   record's current session `g·2^32 + 2E` extends its end, and an appended suffix is of the current session and
 //!   lies after every prior suffix, or continues a dropped suffix of that session from its end, and starts at or
 //!   after the prior cut when the prior record holds no suffix. A deposed tenure
@@ -80,6 +80,7 @@
 //!   The pair-identity rule compares consecutive records. Once a write drops a pair, a later write may add its
 //!   EXHID and key again under the same fence; [`VolumeRecord::enroll`] admits that key only on the attach it
 //!   derives from (KEY-PER-ATTACH).
+//!   For `E = 0`, [`SuccessorRule::Checkpoint`] requires the first checkpoint's session to belong to generation `g`.
 //!   [`Record::succeeds`] refuses any other successor.
 //! - KEY-PER-ATTACH: the reservation key of the attach entry numbered `n` is epoch 1 and incarnation `n + 1`
 //!   ([`attachment_key`]). The volume assigns each event a unique sequence number, so distinct attach entries derive
@@ -134,6 +135,7 @@ use crate::failover::identity::{
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::device::BlockWrite;
 use crate::storage::page_coverage::blocks_all;
 use crate::storage::{FormatId, LSN_LIMIT, LSN_READ_LIMIT};
 
@@ -190,6 +192,10 @@ pub enum CodecError {
         entries: u64,
         ceiling: u64,
     },
+    PageCap {
+        cap: u64,
+        limit: u64,
+    },
 }
 
 /// The successor rule a value broke: an immutable field it changed, a field it changed that only the flip, the `E`
@@ -224,15 +230,17 @@ pub enum SuccessorRule {
     Checkpoint,
     /// The store namespace changed.
     Namespace,
-    /// The ancestry broke the shard rule of SUCCESSOR-RULES: a suffix ending above the new cut keeps its session,
-    /// start and end and may raise its certified end. The last kept suffix may extend its end when its session is
+    /// The ancestry broke the shard rule of SUCCESSOR-RULES: a suffix ending above the new cut keeps its session
+    /// and end and may raise its certified end. The last kept suffix may extend its end when its session is
     /// the current one. At most one suffix is appended: it is of the current session, ends above the new cut and
     /// starts at or after the end of every prior suffix, or at or after the prior cut when the prior record holds no
     /// suffix, with a session above every prior suffix or, after a cut that drops every prior suffix, the last one's
-    /// session.
+    /// session. A successor that names no checkpoint keeps the ancestry it found or holds no suffix.
     Ancestry,
-    /// The write drops or changes a recorded pair while the fence stays unchanged and the prior record marks the
-    /// pair's entry as live, pins an ended entry with a pair outside the prior record, or, under an unchanged fence,
+    /// With the fence unchanged, `Pairs` rejects a write that drops or changes a recorded pair whose entry the prior
+    /// record marks live. It permits a change when the write sets or replaces only `limits` on one pair that pins its
+    /// host's live attach and keeps every other pair unchanged. It also rejects a write that pins an ended entry with
+    /// a pair outside the prior record, or, under an unchanged fence,
     /// gives a new pair the EXHID or key of a pair it drops. When the prior record or the successor needs format 3,
     /// the rule also requires each added pair to pin its host's live attach, with or without a fence raise.
     Pairs,
@@ -304,8 +312,12 @@ impl VolumeId {
     /// zero bytes.
     #[inline]
     pub(crate) fn from_field(field: &[u8; VOLUME]) -> Option<Self> {
-        let [len, name @ ..] = *field;
-        is_volume_field(len, &name).then_some(Self { len, name })
+        let mut name = [0; MAX_VOLUME_LEN];
+        name.copy_from_slice(&field[1..]);
+        is_volume_field(field[0], &name).then_some(Self {
+            len: field[0],
+            name,
+        })
     }
 }
 
@@ -375,7 +387,8 @@ impl Ancestry {
     /// Whether `self` is an ancestry SUCCESSOR-RULES admits after `prior` under the new cut `cut`, for a record whose
     /// current session is `current` and whose prior cut is `floor`. The suffixes of `prior` ending at or below `cut`
     /// are dropped; the rest are kept and lead `self`, and at most one suffix of `self` follows them, since every
-    /// appended suffix is of `current` and sessions rise strictly. That suffix is of `current`, ends above `cut` and
+    /// appended suffix is of `current` and sessions rise strictly. The last kept suffix, when it is of `current`,
+    /// may start at `cut`. An appended suffix is of `current`, ends above `cut` and
     /// starts at or after the end of the last kept suffix of `self`, of the last suffix of `prior` when the cut drops
     /// every one, or at or after `floor` when `prior` holds none. The decoder checks the order within each chain
     /// (BOUNDED-MANIFEST).
@@ -391,11 +404,17 @@ impl Ancestry {
             .zip(kept)
             .enumerate()
             .all(|(at, (new, old))| {
-                let extended = Some(at) == last && new.session == current && new.end > old.end;
+                let own_last = Some(at) == last && new.session == current;
+                let extended = own_last && new.end > old.end;
+                let raised = own_last
+                    && new.start == cut
+                    && cut > old.start.max(floor)
+                    && new.start <= new.certified;
                 let followed = kept[at + 1..]
                     .iter()
                     .any(|later| later.session != old.session);
-                (new.session, new.start) == (old.session, old.start)
+                new.session == old.session
+                    && (new.start == old.start || raised)
                     && new.certified >= old.certified
                     && (!followed || new.certified <= old.certified.max(cut))
                     && (new.end == old.end || extended)
@@ -556,13 +575,55 @@ pub struct AttachmentEvent {
     pub instance: Option<InstanceId>,
 }
 
+impl AttachmentEvent {
+    fn closed(&self) -> bool {
+        matches!(self.kind, EventKind::Ended | EventKind::Gone) && self.instance.is_some()
+    }
+}
+
 /// One registrant of the volume's lineage that may still hold write attempts: its host, the (EXHID, reservation
-/// key) pair it registered, and `attach`, the sequence number of its host's retained attach or ended entry.
+/// key) pair it registered, `attach`, the sequence number of its host's retained attach or ended entry, and
+/// `limits`, the limits member that volume format 5 stores behind the pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordedPair {
     pub host: Host,
     pub pair: Pair,
     pub attach: u32,
+    /// A pair with stated limits requires volume format 5.
+    pub limits: Option<StatedLimits>,
+}
+
+/// A pair's format-5 limits member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatedLimits {
+    /// The pool's object slots.
+    pub slots: NonZeroU64,
+    /// The volume's units behind its metadata prefix.
+    pub payload_units: NonZeroU64,
+    /// The payload units held back from loaded extents.
+    pub reserve_units: NonZeroU64,
+    /// The record chunk length in bytes.
+    pub chunk_len: NonZeroU32,
+    /// The block-write encoding of the storage's attach.
+    pub encoding: BlockWrite,
+    /// The units of the largest record the storage admits.
+    pub largest_units: NonZeroU32,
+    /// The member's admission byte: 1 decodes to `true` and 0 to `false`.
+    pub admitted: bool,
+}
+
+impl StatedLimits {
+    /// Whether a standby that states these limits may take a planned transfer from an owner whose storage has the
+    /// limits `owner`. Of the two admission bytes the comparison reads `self.admitted` alone.
+    pub fn holds(&self, owner: &Self) -> bool {
+        self.slots == owner.slots
+            && self.payload_units >= owner.payload_units
+            && self.largest_units >= owner.largest_units
+            && self.reserve_units <= owner.reserve_units
+            && self.chunk_len == owner.chunk_len
+            && self.encoding == owner.encoding
+            && self.admitted
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -856,6 +917,9 @@ pub(crate) const VOLUME_VERSION: u16 = 2;
 pub(crate) const ENTRY_VERSION: u16 = 3;
 /// The volume format of a record that names its shard: format 3's layout followed by the shard.
 pub(crate) const STAMP_VERSION: u16 = 4;
+/// The volume format of a record in which a pair states its limits: format 4's layout with a [`LIMITS`]-byte
+/// limits member behind each pair.
+pub(crate) const LIMITS_VERSION: u16 = 5;
 pub(crate) const PAGE_VERSION: u16 = 1;
 const HEAD: usize = 6;
 pub(crate) const VOLUME: usize = 1 + MAX_VOLUME_LEN;
@@ -879,13 +943,21 @@ const VOLUME_FIXED: usize = HEAD + VOLUME + 4 + 20 + 15;
 const PAIR: usize = 36;
 const EVENT: usize = 13;
 const ENTRY: usize = 4 + EVENT + INSTANCE_FIELD;
-/// The length of the shard that ends a format-4 volume record.
+/// The length of the shard that ends a format-4 or format-5 volume record.
 const STAMP: usize = 4;
-/// A volume record's longest encoding: format 4 at [`MAX_REGISTRANTS`] pairs and [`MAX_EVENTS`] events.
-pub const VOLUME_MAX: usize = VOLUME_FIXED + PAIR * MAX_REGISTRANTS + ENTRY * MAX_EVENTS + STAMP;
+/// The length of a pair's limits member in format 5: the flag, three 8-byte counts of slots and units, the chunk
+/// length, the encoding byte, the largest record's units and the admission byte.
+const LIMITS: usize = 1 + 3 * 8 + 4 + 1 + 4 + 1;
+/// A volume record's longest encoding: format 5 at [`MAX_REGISTRANTS`] pairs and [`MAX_EVENTS`] events.
+pub const VOLUME_MAX: usize =
+    VOLUME_FIXED + (PAIR + LIMITS) * MAX_REGISTRANTS + ENTRY * MAX_EVENTS + STAMP;
 
-const _: () =
-    assert!(VOLUME_MAX == 951 && VOLUME_FIXED + PAIR * MAX_REGISTRANTS + EVENT * MAX_EVENTS == 563);
+const _: () = assert!(
+    LIMITS == 35
+        && VOLUME_MAX == 1231
+        && VOLUME_MAX - LIMITS * MAX_REGISTRANTS == 951
+        && VOLUME_FIXED + PAIR * MAX_REGISTRANTS + EVENT * MAX_EVENTS == 563
+);
 const PAGE_FIXED: usize = HEAD + 13;
 
 /// A big-endian reader over one record value.
@@ -966,19 +1038,26 @@ impl<'a> Reader<'a> {
     /// The checkpoint after its flag, or `None` for a clear flag and zero bytes.
     #[inline(always)]
     pub(crate) fn checkpoint(&mut self) -> Result<Option<NamedCheckpoint>, CodecError> {
-        let (present, bytes) = (self.pick(&[false, true])?, self.field::<CHECKPOINT>()?);
-        let mut r = Reader(bytes);
-        let ck = NamedCheckpoint {
+        let present = self.pick(&[false, true])?;
+        let ck = self.named()?;
+        match present {
+            true => Ok(Some(ck)),
+            false if ck == NamedCheckpoint::default() => Ok(None),
+            false => Err(CodecError::Flag),
+        }
+    }
+
+    /// A checkpoint's `CHECKPOINT` bytes with no flag ahead of them, as [`put_named`] writes them: the slot, the
+    /// session, the capture and the units.
+    #[inline(always)]
+    pub(crate) fn named(&mut self) -> Result<NamedCheckpoint, CodecError> {
+        let mut r = Reader(self.field::<CHECKPOINT>()?);
+        Ok(NamedCheckpoint {
             slot: r.u32()?,
             session: r.u64()?,
             capture: r.u32()?,
             units: r.u32()?,
-        };
-        match present {
-            true => Ok(Some(ck)),
-            false if *bytes == [0; CHECKPOINT] => Ok(None),
-            false => Err(CodecError::Flag),
-        }
+        })
     }
 
     /// The value an index byte selects from `values`; `[false, true]` reads a flag byte.
@@ -1087,7 +1166,32 @@ impl<'a> Reader<'a> {
             host,
             pair: Pair { exhid, key },
             attach: self.u32()?,
+            limits: None,
         })
+    }
+
+    /// Reads a pair's limits member of format 5. A clear flag requires 34 zero bytes and yields `None`. A set flag
+    /// requires five nonzero limits, an encoding byte that selects `Some` from `ENCODINGS`, and an admission byte
+    /// of 0 or 1.
+    #[inline(always)]
+    fn limits(&mut self) -> Result<Option<StatedLimits>, CodecError> {
+        let (stated, bytes) = (self.pick(&[false, true])?, self.field::<{ LIMITS - 1 }>()?);
+        if !stated {
+            let clear = *bytes == [0; LIMITS - 1];
+            return clear.then_some(None).ok_or(CodecError::Flag);
+        }
+        let mut r = Reader(bytes);
+        let units = |units: u64| NonZeroU64::new(units).ok_or(CodecError::Field);
+        let length = |length: u32| NonZeroU32::new(length).ok_or(CodecError::Field);
+        Ok(Some(StatedLimits {
+            slots: units(r.u64()?)?,
+            payload_units: units(r.u64()?)?,
+            reserve_units: units(r.u64()?)?,
+            chunk_len: length(r.u32()?)?,
+            encoding: r.pick(&ENCODINGS)?.ok_or(CodecError::Flag)?,
+            largest_units: length(r.u32()?)?,
+            admitted: r.pick(&[false, true])?,
+        }))
     }
 
     #[inline(always)]
@@ -1162,7 +1266,11 @@ fn put_volume(out: &mut impl Sink, volume: Option<&VolumeId>) {
 
 pub(crate) fn put_checkpoint(out: &mut impl Sink, checkpoint: Option<NamedCheckpoint>) {
     out.put([u8::from(checkpoint.is_some())]);
-    let ck = checkpoint.unwrap_or_default();
+    put_named(out, checkpoint.unwrap_or_default());
+}
+
+/// Writes `ck`'s `CHECKPOINT` bytes with no flag ahead of them, the bytes [`Reader::named`] reads.
+pub(crate) fn put_named(out: &mut impl Sink, ck: NamedCheckpoint) {
     out.put(ck.slot.to_be_bytes());
     out.put(ck.session.to_be_bytes());
     out.put(ck.capture.to_be_bytes());
@@ -1219,6 +1327,8 @@ const MODIFIED: [Option<Modification>; 3] = [
     Some(Modification::Completed),
 ];
 const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
+const ENCODINGS: [Option<BlockWrite>; 3] =
+    [None, Some(BlockWrite::Atomic), Some(BlockWrite::Sealed)];
 const LABEL_STATES: [Option<LabelState>; 3] =
     [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
@@ -1371,12 +1481,14 @@ impl ShardRecord {
         )
     }
 
+    pub(crate) fn bounds_session(&self, session: u64) -> bool {
+        crate::storage::Session::is_activated(session)
+            && session >> 32 == self.generation.get()
+            && session <= self.current_session()
+    }
+
     pub(crate) fn names_own_session(&self) -> bool {
-        self.checkpoint.is_none_or(|named| {
-            crate::storage::Session::is_activated(named.session)
-                && named.session >> 32 == self.generation.get()
-                && named.session <= self.current_session()
-        })
+        (self.checkpoint).is_none_or(|named| self.bounds_session(named.session))
     }
 }
 
@@ -1510,6 +1622,9 @@ impl Record for ShardRecord {
         let renamed = prior.checkpoint.is_some()
             && self.checkpoint != prior.checkpoint
             && !self.names_own_session();
+        let unnamed = self.checkpoint.is_none()
+            && self.ancestry != prior.ancestry
+            && !self.ancestry.as_slice().is_empty();
         first_change(&[
             (self.shard != prior.shard, SuccessorRule::Identity),
             (self.pages != prior.pages, SuccessorRule::Pages),
@@ -1521,9 +1636,10 @@ impl Record for ShardRecord {
                 SuccessorRule::Checkpoint,
             ),
             (
-                !self
-                    .ancestry
-                    .extends(&prior.ancestry, self.cut, prior.cut, current),
+                unnamed
+                    || !self
+                        .ancestry
+                        .extends(&prior.ancestry, self.cut, prior.cut, current),
                 SuccessorRule::Ancestry,
             ),
         ])
@@ -1532,11 +1648,14 @@ impl Record for ShardRecord {
 
 impl Record for VolumeRecord {
     fn encode(&self) -> Vec<u8> {
-        // A record that names its shard takes format 3's layout, whatever its events hold.
-        let (version, entry, first) = match (self.shard, self.legacy_first()) {
-            (Some(_), _) => (STAMP_VERSION, ENTRY, None),
-            (None, Some(first)) => (VOLUME_VERSION, EVENT, Some(first)),
-            (None, None) => (ENTRY_VERSION, ENTRY, None),
+        // Any pair with `limits` selects `LIMITS_VERSION` for the whole record. When all pairs have
+        // `limits == None`, a named shard selects `STAMP_VERSION` regardless of the events.
+        let stated = self.pairs.iter().any(|pair| pair.limits.is_some());
+        let (version, entry, first) = match (stated, self.shard, self.legacy_first()) {
+            (true, ..) => (LIMITS_VERSION, ENTRY, None),
+            (false, Some(_), _) => (STAMP_VERSION, ENTRY, None),
+            (false, None, Some(first)) => (VOLUME_VERSION, EVENT, Some(first)),
+            (false, None, None) => (ENTRY_VERSION, ENTRY, None),
         };
         let mut fixed = [0; VOLUME_FIXED];
         let mut w = Writer(&mut fixed);
@@ -1558,20 +1677,35 @@ impl Record for VolumeRecord {
         w.put(self.fence.to_be_bytes());
         w.put([self.pairs.len() as u8, self.events.len() as u8]);
         debug_assert!(w.0.is_empty());
-        let stamp = self.shard.map_or(0, |_| STAMP);
+        let member = if stated { LIMITS } else { 0 };
+        let stamp = if stated || self.shard.is_some() {
+            STAMP
+        } else {
+            0
+        };
         let mut out = Vec::with_capacity(
-            VOLUME_FIXED + PAIR * self.pairs.len() + entry * self.events.len() + stamp,
+            VOLUME_FIXED + (PAIR + member) * self.pairs.len() + entry * self.events.len() + stamp,
         );
         out.put(fixed);
         for recorded in &self.pairs {
-            let mut pair = [0; PAIR];
+            let mut pair = [0; PAIR + LIMITS];
             let mut w = Writer(&mut pair);
             w.put(recorded.host.get().to_be_bytes());
             w.put(recorded.pair.exhid.bytes());
             w.put(recorded.pair.key.encode().to_be_bytes());
             w.put(recorded.attach.to_be_bytes());
-            debug_assert!(w.0.is_empty());
-            out.put(pair);
+            if let Some(limits) = recorded.limits {
+                w.put([1]);
+                w.put(limits.slots.get().to_be_bytes());
+                w.put(limits.payload_units.get().to_be_bytes());
+                w.put(limits.reserve_units.get().to_be_bytes());
+                w.put(limits.chunk_len.get().to_be_bytes());
+                w.put([index(&ENCODINGS, &Some(limits.encoding))]);
+                w.put(limits.largest_units.get().to_be_bytes());
+                w.put([u8::from(limits.admitted)]);
+                debug_assert!(w.0.is_empty());
+            }
+            out.extend_from_slice(&pair[..PAIR + member]);
         }
         for event in &self.events {
             let mut bytes = [0; ENTRY];
@@ -1588,16 +1722,17 @@ impl Record for VolumeRecord {
             debug_assert!(w.0.is_empty());
             out.extend_from_slice(&bytes[..entry]);
         }
-        if let Some(shard) = self.shard {
-            out.put(shard.get().to_be_bytes());
+        if stated || self.shard.is_some() {
+            out.put(self.shard.map_or(0, Shard::get).to_be_bytes());
         }
         out
     }
 
     /// The length selects the format: `VOLUME_FIXED + 36·pairs + 13·events` bytes decode as format 2,
-    /// `VOLUME_FIXED + 36·pairs + 37·events` as format 3 and four bytes more than that as format 4. With zero events
-    /// the first two lengths match, and the bytes decode as format 2, the one encoding of an empty history that names
-    /// no shard.
+    /// `VOLUME_FIXED + 36·pairs + 37·events` as format 3, four bytes more than that as format 4 and
+    /// `VOLUME_FIXED + 71·pairs + 37·events + 4` as format 5. With zero events, formats 2 and 3 have the same
+    /// length; `decode` selects format 2. With zero pairs, formats 4 and 5 have the same length; `decode` selects
+    /// format 4.
     fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         let count = |at: usize| bytes.get(at).map_or(0, |&count| usize::from(count));
         let (pairs, events) = (count(VOLUME_FIXED - 2), count(VOLUME_FIXED - 1));
@@ -1606,6 +1741,7 @@ impl Record for VolumeRecord {
             len if len == length(EVENT) => VOLUME_VERSION,
             len if len == length(ENTRY) => ENTRY_VERSION,
             len if len == length(ENTRY) + STAMP => STAMP_VERSION,
+            len if len == length(ENTRY) + LIMITS * pairs + STAMP => LIMITS_VERSION,
             _ => return Err(CodecError::Length),
         };
         if pairs > MAX_REGISTRANTS || events > MAX_EVENTS {
@@ -1629,7 +1765,11 @@ impl Record for VolumeRecord {
         r.take::<2>()?;
         let mut recorded = Vec::with_capacity(pairs);
         for _ in 0..pairs {
-            recorded.push(r.pair()?);
+            let mut pair = r.pair()?;
+            if version == LIMITS_VERSION {
+                pair.limits = r.limits()?;
+            }
+            recorded.push(pair);
         }
         let mut history = Vec::with_capacity(events);
         let next = match version {
@@ -1655,6 +1795,7 @@ impl Record for VolumeRecord {
         };
         let shard = match version {
             STAMP_VERSION => Some(Shard::new(r.u32()?).ok_or(CodecError::Field)?),
+            LIMITS_VERSION => Shard::new(r.u32()?),
             _ => None,
         };
         let record = Self {
@@ -1677,6 +1818,10 @@ impl Record for VolumeRecord {
         if version == ENTRY_VERSION && record.legacy_first().is_some() {
             return Err(CodecError::Version);
         }
+        let stated = record.pairs.iter().any(|pair| pair.limits.is_some());
+        if version == LIMITS_VERSION && !stated {
+            return Err(CodecError::Version);
+        }
         Ok(record)
     }
 
@@ -1691,7 +1836,17 @@ impl Record for VolumeRecord {
             dropped().all(|old| old.pair.exhid != new.pair.exhid && old.pair.key != new.pair.key)
         });
         let pins_live = legacy || added().all(|pair| self.live(pair.host) == Some(pair.attach));
-        let pairs_kept = pins_live && (raised || (drops_ended && own_identity));
+        let restated = match (dropped().next(), added().next()) {
+            (Some(old), Some(new)) if dropped().count() == 1 && added().count() == 1 => {
+                let relimited = RecordedPair {
+                    limits: old.limits,
+                    ..*new
+                };
+                new.limits.is_some() && relimited == *old && self.live(new.host) == Some(new.attach)
+            }
+            _ => false,
+        };
+        let pairs_kept = pins_live && (raised || (drops_ended && own_identity) || restated);
         let renamed = prior.shard.is_some() && self.shard != prior.shard;
         first_change(&[
             (self.volume != prior.volume, SuccessorRule::Identity),
@@ -1931,10 +2086,7 @@ impl VolumeRecord {
     pub(crate) fn latest_entry(&self, host: Host) -> Option<(u32, &AttachmentEvent)> {
         let mut own = self.events.iter().rev().filter(|event| event.host == host);
         let latest = own.next()?;
-        let behind = own.next().filter(|entry| {
-            let closed = matches!(entry.kind, EventKind::Ended | EventKind::Gone);
-            closed && entry.instance.is_some()
-        });
+        let behind = own.next().filter(|entry| entry.closed());
         let entry = match behind {
             Some(entry) if latest.kind == EventKind::Detach && latest.instance.is_none() => entry,
             _ => latest,
@@ -2127,7 +2279,7 @@ impl VolumeRecord {
     /// `candidates` yields the indices of removable gone entries in a full record, and `attaching` names the host whose
     /// attach the same write appends (`None` for the takeover fence's mark). `preferred_shed` returns the first
     /// candidate for which [`VolumeRecord::shed_closes`] reads false, or the first candidate when it reads true for
-    /// every one. The write sheds an entry behind another host's mark only when every candidate's shed closes a host.
+    /// every one.
     pub(crate) fn preferred_shed(
         &self,
         attaching: Option<Host>,
@@ -2136,17 +2288,14 @@ impl VolumeRecord {
         candidates.min_by_key(|&at| self.shed_closes(at, attaching))
     }
 
-    /// `shed_closes` reads true for the gone entry at `at` when it stands directly behind its host's takeover-fence mark,
-    /// as the entry [`VolumeRecord::latest_entry`] reads for that host in place of the mark, and its host differs from
-    /// `attaching`. Shedding such an entry leaves the bare mark as the host's latest event, which `latest_entry` then
-    /// reads as a detach, closing the host on this volume to new attaches. The attaching host's own entry reads false:
-    /// the same write appends that host's attach behind its mark, and the attach is its latest event.
     pub(crate) fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
         let gone = &self.events[at];
         let seq = |found: Option<(u32, &AttachmentEvent)>| found.map(|(seq, _)| seq);
         let entry = seq(self.latest_entry(gone.host));
         let behind = entry == Some(gone.seq) && seq(self.latest(gone.host)) != entry;
-        behind && Some(gone.host) != attaching
+        let mut older = self.events[..at].iter().rev();
+        let older = older.find(|event| event.host == gone.host);
+        behind && !older.is_some_and(AttachmentEvent::closed) && Some(gone.host) != attaching
     }
 
     /// Whether a caller binds `host` as a peer through its own instance lookup: `host`'s newest retained attach,
@@ -2326,6 +2475,15 @@ impl VolumeRecord {
         self.pinned(host, self.live(host)?)
     }
 
+    /// `None` can mean that `host` has no live attach, the live attach has no recorded pair, or the recorded pair
+    /// states no limits.
+    pub fn stated(&self, host: Host) -> Option<StatedLimits> {
+        let attach = self.live(host)?;
+        let recorded = (self.pairs.iter())
+            .find(|recorded| recorded.host == host && recorded.attach == attach)?;
+        recorded.limits
+    }
+
     /// The number of the entry the record pins `pair` to for `host`, when the record holds that pair for `host`.
     pub(crate) fn pinned_attach(&self, host: Host, pair: Pair) -> Option<u32> {
         self.pairs
@@ -2357,12 +2515,26 @@ impl VolumeRecord {
         pair: Pair,
         bounds: &Bounds,
     ) -> Result<Option<Self>, Enrollment> {
+        self.enroll_stating(host, pair, None, bounds)
+    }
+
+    /// `enroll_stating` enrolls `pair` as [`VolumeRecord::enroll`] does and records `limits` with the pair it adds.
+    /// For a pair already enrolled for the live attach, it returns `Ok(Some(record))` when `limits` is `Some` and
+    /// differs from the recorded limits, and the returned record holds `limits` for that pair. It returns
+    /// `Ok(None)` when `limits` is `None` or equals the recorded limits.
+    pub fn enroll_stating(
+        &self,
+        host: Host,
+        pair: Pair,
+        limits: Option<StatedLimits>,
+        bounds: &Bounds,
+    ) -> Result<Option<Self>, Enrollment> {
         if !matches!(self.state, VolumeState::Fresh | VolumeState::Active) {
             return Err(Enrollment::State);
         }
         let attach = self.live(host).ok_or(Enrollment::Unattached)?;
         match self.pinned(host, attach) {
-            Some(enrolled) if enrolled == pair => return Ok(None),
+            Some(enrolled) if enrolled == pair => return Ok(self.restated(host, attach, limits)),
             Some(_) => return Err(Enrollment::Altered),
             None => {}
         }
@@ -2381,12 +2553,32 @@ impl VolumeRecord {
         }
         let mut pairs = Vec::with_capacity(self.pairs.len() + 1);
         pairs.extend_from_slice(&self.pairs);
-        pairs.push(RecordedPair { host, pair, attach });
+        pairs.push(RecordedPair {
+            host,
+            pair,
+            attach,
+            limits,
+        });
         Ok(Some(Self {
             pairs,
             events: self.events.clone(),
             ..*self
         }))
+    }
+
+    fn restated(&self, host: Host, attach: u32, limits: Option<StatedLimits>) -> Option<Self> {
+        let at = (self.pairs.iter())
+            .position(|recorded| recorded.host == host && recorded.attach == attach)?;
+        if limits.is_none() || self.pairs[at].limits == limits {
+            return None;
+        }
+        let mut pairs = self.pairs.clone();
+        pairs[at].limits = limits;
+        Some(Self {
+            pairs,
+            events: self.events.clone(),
+            ..*self
+        })
     }
 
     /// When the history retains event `seq == 0` or is empty at `next == 0`, `forced` is true exactly when the
@@ -2539,6 +2731,7 @@ mod tests {
             host: host(host_id),
             pair: pair(tag, 3, 7),
             attach,
+            limits: None,
         }
     }
 
@@ -2869,8 +3062,8 @@ mod tests {
 
     /// A shard record at every cap, a full chain at `E = ATTEMPTS_MAX` and `g = 2^32 - 1` ending at `LSN_LIMIT + 1`,
     /// is exactly 267 bytes with a standby named and 259 without one, and a cut at `LSN_LIMIT + 1` decodes; a volume record with 8 pairs and 16 events is
-    /// exactly 563 bytes in format 2, 947 in format 3 with every event bound, and [`VOLUME_MAX`], 951, in format 4
-    /// with a shard named as well; one more suffix, pair or event than the cap encodes bytes that refuse with
+    /// exactly 563 bytes in format 2, 947 in format 3 with every event bound, and 951 in format 4 with a shard named
+    /// as well; one more suffix, pair or event than the cap encodes bytes that refuse with
     /// `Length`. The store contract bounds both lengths by its item limit at compile time.
     #[test]
     fn records_at_every_cap_encode_their_complete_size() {
@@ -2935,7 +3128,16 @@ mod tests {
             event.instance = Some(instance(event.host.get()));
         }
         let named = stamped(bound.clone(), u32::MAX);
-        for (full, len, version) in [(volume, 563, 2), (bound, 947, 3), (named, VOLUME_MAX, 4)] {
+        let mut stating = named.clone();
+        for pair in &mut stating.pairs {
+            pair.limits = Some(stated());
+        }
+        for (full, len, version) in [
+            (volume, 563, 2),
+            (bound, 947, 3),
+            (named, 951, 4),
+            (stating, VOLUME_MAX, 5),
+        ] {
             let bytes = full.encode();
             assert_eq!((bytes.len(), bytes[5]), (len, version));
             assert_eq!(VolumeRecord::decode(&bytes), Ok(full.clone()));
@@ -3380,7 +3582,7 @@ mod tests {
     }
 
     /// The checkpoint moves only to a strictly later `(session, capture)` with a cut not lower, and the ancestry
-    /// drops only the leading suffixes the new cut subsumes, keeps every other suffix's session, start and end,
+    /// drops only the leading suffixes the new cut subsumes, keeps every other suffix's session and end,
     /// raises a kept suffix's certified end past the new cut only if every later suffix belongs to the kept suffix's
     /// session, extends only a last suffix of the current session `g·2^32 + 2E`,
     /// and appends only a suffix of the current session after every prior suffix, which may continue the current
@@ -3441,6 +3643,15 @@ mod tests {
                 "the last suffix certifies in place",
                 ShardRecord {
                     ancestry: chain(&[suffix(8, 90, 140, 140), suffix(10, 140, 160, 160)]),
+                    ..shard
+                },
+            ),
+            (
+                "a later checkpoint inside the tenure's own suffix starts that suffix at its cut",
+                ShardRecord {
+                    checkpoint: Some(later),
+                    cut: 150,
+                    ancestry: chain(&[suffix(10, 150, 150, 160)]),
                     ..shard
                 },
             ),
@@ -3586,6 +3797,16 @@ mod tests {
             ..covered
         };
         let refused_writes = [
+            (
+                "a deposed session starts its suffix at a later cut",
+                deposed,
+                ShardRecord {
+                    checkpoint: Some(later),
+                    cut: 150,
+                    ancestry: chain(&[suffix(10, 150, 150, 160)]),
+                    ..deposed
+                },
+            ),
             (
                 "a deposed session extends its end",
                 deposed,
@@ -3834,6 +4055,30 @@ mod tests {
             ..shard
         };
         assert_eq!(first.succeeds(&empty), Ok(()), "a first checkpoint");
+        // Adding the first suffix or extending the last suffix requires a named checkpoint.
+        let unnamed = ShardRecord {
+            ancestry: chain(&[suffix(10, 0, 3, 3)]),
+            ..empty
+        };
+        let lengthened = ShardRecord {
+            ancestry: chain(&[suffix(10, 0, 3, 5)]),
+            ..empty
+        };
+        assert_eq!(
+            unnamed.succeeds(&empty),
+            Err(SuccessorRule::Ancestry),
+            "a first suffix over a record that names no checkpoint"
+        );
+        assert_eq!(
+            lengthened.succeeds(&unnamed),
+            Err(SuccessorRule::Ancestry),
+            "a longer suffix over a record that names no checkpoint"
+        );
+        assert_eq!(
+            unnamed.succeeds(&unnamed),
+            Ok(()),
+            "an unchanged chain over a record that names no checkpoint"
+        );
         let whole = ShardRecord {
             ancestry: chain(&[suffix(10, 100, LSN_LIMIT + 1, LSN_LIMIT + 1)]),
             ..shard
@@ -4242,7 +4487,8 @@ mod tests {
             vec![RecordedPair {
                 host: host(12),
                 pair: own,
-                attach: 0
+                attach: 0,
+                limits: None,
             }]
         );
         assert_eq!(next.succeeds(&base), Ok(()));
@@ -4350,6 +4596,7 @@ mod tests {
                 host: host(20 + u64::from(at)),
                 pair: pair(0x10 + at as u8, 1, at + 1),
                 attach: at,
+                limits: None,
             })
             .collect();
         assert_eq!(
@@ -4394,12 +4641,14 @@ mod tests {
                 RecordedPair {
                     host: host(12),
                     pair: own,
-                    attach: 0
+                    attach: 0,
+                    limits: None,
                 },
                 RecordedPair {
                     host: host(12),
                     pair: reattach,
-                    attach: 2
+                    attach: 2,
+                    limits: None,
                 },
             ]
         );
@@ -4486,6 +4735,7 @@ mod tests {
             host: host(12),
             pair: pair(0xE1, 3, 7),
             attach: 0xFFFF_FFFE,
+            limits: None,
         });
         assert_eq!(
             enrollment(&kept, 12),
@@ -4508,6 +4758,7 @@ mod tests {
             host: host(12),
             pair: older,
             attach: 0,
+            limits: None,
         });
         assert_ne!(record.attach_key(host(12)), Some(older.key));
         assert_eq!(VolumeRecord::decode(&record.encode()), Ok(record.clone()));
@@ -4524,6 +4775,7 @@ mod tests {
             host: host(12),
             pair: pair(0xE1, 1, 2),
             attach: 0,
+            limits: None,
         });
         legacy.push(EventKind::Attach, host(13), ERA);
         let later = pair(0xE2, 1, 2);
@@ -4612,6 +4864,7 @@ mod tests {
                     host: host(13),
                     pair: pair(0xE2, 4, 8),
                     attach: 5,
+                    limits: None,
                 },
             ],
             events: vec![
@@ -4646,6 +4899,53 @@ mod tests {
         let named = stamped(entries(), 7);
         assert_eq!(VolumeRecord::decode(VOLUME_V4_FIXTURE), Ok(named.clone()));
         assert_eq!(named.encode(), VOLUME_V4_FIXTURE);
+        let (v4, v5) = (VOLUME_V4_FIXTURE, VOLUME_V5_FIXTURE);
+        let (first, second) = (VOLUME_FIXED + PAIR, VOLUME_FIXED + 2 * PAIR + LIMITS);
+        assert_eq!(v5.len(), v4.len() + 2 * LIMITS);
+        assert_eq!(v5[..6], *b"VOLR\x00\x05");
+        assert_eq!(v5[6..first], v4[6..first]);
+        assert_eq!(v5[first..first + LIMITS], unhex(STATED_MEMBER)[..]);
+        assert_eq!(v5[first + LIMITS..second], v4[first..first + PAIR]);
+        assert_eq!(v5[second..second + LIMITS], [0; LIMITS]);
+        assert_eq!(v5[second + LIMITS..], v4[first + PAIR..]);
+        let stated = limited(named, 0, stated());
+        assert_eq!(VolumeRecord::decode(v5), Ok(stated.clone()));
+        assert_eq!(stated.encode(), v5);
+    }
+
+    /// `VOLUME_V5_FIXTURE` preserves the format-4 bytes except for the version field and a 35-byte limits member
+    /// after each pair: [`STATED_MEMBER`] after the first pair and 35 zero bytes after the second.
+    const VOLUME_V5_FIXTURE: &[u8] = include_bytes!("fixtures/volume-v5.rec");
+
+    /// The first limits member of the format-5 fixture begins with `01`, followed by `slots` (64), `payload_units`
+    /// (4,096), `reserve_units` (1), `chunk_len` (65,536), encoding byte `02`, `largest_units` (17) and admission
+    /// byte `01`.
+    const STATED_MEMBER: &str = concat!(
+        "01",
+        "0000000000000040",
+        "0000000000001000",
+        "0000000000000001",
+        "00010000",
+        "02",
+        "00000011",
+        "01",
+    );
+
+    fn stated() -> StatedLimits {
+        StatedLimits {
+            slots: NonZeroU64::new(64).unwrap(),
+            payload_units: NonZeroU64::new(4096).unwrap(),
+            reserve_units: NonZeroU64::new(1).unwrap(),
+            chunk_len: NonZeroU32::new(65536).unwrap(),
+            encoding: BlockWrite::Sealed,
+            largest_units: NonZeroU32::new(17).unwrap(),
+            admitted: true,
+        }
+    }
+
+    fn limited(mut record: VolumeRecord, at: usize, limits: StatedLimits) -> VolumeRecord {
+        record.pairs[at].limits = Some(limits);
+        record
     }
 
     /// `record` naming shard `value`.
@@ -4790,7 +5090,8 @@ mod tests {
 
     /// Every single-byte corruption of the format-4 fixture refuses or decodes to a value that re-encodes the
     /// corrupted bytes. Behind the version field and ahead of the shard, the decoder judges each corrupted byte as it
-    /// judges the same byte of the format-3 fixture, and a value that decodes names shard 7. A corrupted shard byte
+    /// judges the same byte of the format-3 fixture. Successful decodes yield shard 7. If the corrupted counts give
+    /// the format-3 bytes the format-5 length, the format-4 decoder returns `Length`. A corrupted shard byte
     /// decodes to the shard the four bytes hold, and refuses with `Field` when they hold zero.
     #[test]
     fn format_4_corruption_refuses_as_format_3_does_and_reads_the_shard_its_bytes_hold() {
@@ -4810,7 +5111,14 @@ mod tests {
                     at if at < shard_at => {
                         let mut v3 = VOLUME_V3_FIXTURE.to_vec();
                         v3[at] ^= mask;
-                        VolumeRecord::decode(&v3).map(|record| stamped(record, 7))
+                        let pairs = usize::from(v3[VOLUME_FIXED - 2]);
+                        let events = usize::from(v3[VOLUME_FIXED - 1]);
+                        let v5_len =
+                            VOLUME_FIXED + (PAIR + LIMITS) * pairs + ENTRY * events + STAMP;
+                        match v3.len() == v5_len {
+                            true => Err(CodecError::Length),
+                            false => VolumeRecord::decode(&v3).map(|record| stamped(record, 7)),
+                        }
                     }
                     _ => {
                         let held = u32::from_be_bytes(bytes[shard_at..].try_into().unwrap());
@@ -4823,6 +5131,189 @@ mod tests {
                 assert_eq!(decoded, expected, "byte {at} mask {mask:#x}");
             }
         }
+    }
+
+    fn with_members(v4: &[u8], members: &[[u8; LIMITS]]) -> Vec<u8> {
+        let pairs = usize::from(v4[VOLUME_FIXED - 2]);
+        assert_eq!(pairs, members.len());
+        let mut out = v4[..VOLUME_FIXED].to_vec();
+        out[4..6].copy_from_slice(&[0, 5]);
+        for (pair, member) in v4[VOLUME_FIXED..].chunks(PAIR).zip(members) {
+            out.extend(pair);
+            out.extend(member);
+        }
+        out.extend(&v4[VOLUME_FIXED + PAIR * pairs..]);
+        out
+    }
+
+    #[test]
+    fn format_5_encodes_every_record_in_which_a_pair_states_its_limits_and_decodes_to_it() {
+        let widest = StatedLimits {
+            slots: NonZeroU64::MAX,
+            payload_units: NonZeroU64::new(u64::MAX - 1).unwrap(),
+            reserve_units: NonZeroU64::new(u64::MAX - 2).unwrap(),
+            chunk_len: NonZeroU32::MAX,
+            encoding: BlockWrite::Atomic,
+            largest_units: NonZeroU32::new(u32::MAX - 1).unwrap(),
+            admitted: false,
+        };
+        let widest_member: [u8; LIMITS] = unhex(concat!(
+            "01",
+            "ffffffffffffffff",
+            "fffffffffffffffe",
+            "fffffffffffffffd",
+            "ffffffff",
+            "01",
+            "fffffffe",
+            "00",
+        ))
+        .try_into()
+        .unwrap();
+        let stated_member: [u8; LIMITS] = unhex(STATED_MEMBER).try_into().unwrap();
+        let rows = [
+            (
+                "one pair, which format 2 expresses",
+                volume(),
+                vec![Some(stated())],
+            ),
+            (
+                "the first of two pairs",
+                entries(),
+                vec![Some(widest), None],
+            ),
+            (
+                "the second of two pairs",
+                entries(),
+                vec![None, Some(stated())],
+            ),
+            ("both pairs", entries(), vec![Some(stated()), Some(widest)]),
+        ];
+        for (what, record, limits) in rows {
+            let members: Vec<[u8; LIMITS]> = (limits.iter())
+                .map(|limits| match limits {
+                    Some(limits) if *limits == widest => widest_member,
+                    Some(_) => stated_member,
+                    None => [0; LIMITS],
+                })
+                .collect();
+            for shard in [None, Some(7), Some(u32::MAX)] {
+                let mut v4 = stamped(record.clone(), shard.unwrap_or(1)).encode();
+                assert_eq!(v4[5], 4, "{what}");
+                let shard_at = v4.len() - STAMP;
+                v4[shard_at..].copy_from_slice(&shard.unwrap_or(0).to_be_bytes());
+                let expected = with_members(&v4, &members);
+                let mut stating = VolumeRecord {
+                    shard: shard.and_then(Shard::new),
+                    ..record.clone()
+                };
+                for (pair, limits) in stating.pairs.iter_mut().zip(&limits) {
+                    pair.limits = *limits;
+                }
+                assert_eq!(
+                    expected.len(),
+                    67 + 71 * record.pairs.len() + 37 * record.events.len() + 4,
+                    "{what}, shard {shard:?}"
+                );
+                assert_eq!(stating.encode(), expected, "{what}, shard {shard:?}");
+                assert_eq!(
+                    VolumeRecord::decode(&expected),
+                    Ok(stating),
+                    "{what}, shard {shard:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_5_bytes_refuse_a_malformed_member_another_format_s_version_and_a_neighbor_length() {
+        let golden = VOLUME_V5_FIXTURE.to_vec();
+        let (first, second) = (VOLUME_FIXED + PAIR, VOLUME_FIXED + 2 * PAIR + LIMITS);
+        let set = |at: usize, bytes: &[u8]| {
+            let mut changed = golden.clone();
+            changed[at..at + bytes.len()].copy_from_slice(bytes);
+            changed
+        };
+        let without = |at: usize, len: usize| [&golden[..at], &golden[at + len..]].concat();
+        let (flag, field) = (CodecError::Flag, CodecError::Field);
+        let (version, length) = (CodecError::Version, CodecError::Length);
+        for (what, bytes, refusal) in [
+            ("a flag of 2", set(first, &[2]), flag),
+            ("a flag of 255", set(first, &[255]), flag),
+            ("a clear flag ahead of limits", set(first, &[0]), flag),
+            (
+                "a clear flag ahead of a set last byte",
+                set(second + LIMITS - 1, &[1]),
+                flag,
+            ),
+            ("encoding byte 0", set(first + 29, &[0]), flag),
+            ("encoding byte 3", set(first + 29, &[3]), flag),
+            ("admission byte 2", set(first + 34, &[2]), flag),
+            ("admission byte 255", set(first + 34, &[255]), flag),
+            ("zero slots", set(first + 1, &[0; 8]), field),
+            ("zero payload units", set(first + 9, &[0; 8]), field),
+            ("zero reserve units", set(first + 17, &[0; 8]), field),
+            ("a zero chunk length", set(first + 25, &[0; 4]), field),
+            ("zero largest units", set(first + 30, &[0; 4]), field),
+            ("two clear members", set(first, &[0; LIMITS]), version),
+            ("version 4", set(5, &[4]), version),
+            ("version 6", set(5, &[6]), version),
+            ("one byte short", without(golden.len() - 1, 1), length),
+            ("one byte long", [&golden[..], &[0]].concat(), length),
+            ("a member of 34 bytes", without(second, 1), length),
+            ("one member for two pairs", without(second, LIMITS), length),
+        ] {
+            assert_eq!(VolumeRecord::decode(&bytes), Err(refusal), "{what}");
+        }
+        let unnamed = set(golden.len() - STAMP, &[0; STAMP]);
+        let decoded = VolumeRecord::decode(&unnamed).unwrap();
+        assert_eq!(decoded, limited(entries(), 0, stated()));
+        assert_eq!(decoded.encode(), unnamed);
+        let mut alone = stamped(fresh(), 7);
+        alone.pairs.clear();
+        let mut renumbered = alone.encode();
+        assert_eq!(renumbered[5], 4);
+        renumbered[5] = 5;
+        assert_eq!(VolumeRecord::decode(&renumbered), Err(version));
+        for pairs in 0..=MAX_REGISTRANTS {
+            for events in 0..=MAX_EVENTS {
+                let v5_len = 67 + 71 * pairs + 37 * events + 4;
+                let fixed = VOLUME_FIXED + PAIR * pairs;
+                let earlier = [
+                    fixed + EVENT * events,
+                    fixed + ENTRY * events,
+                    fixed + ENTRY * events + STAMP,
+                ];
+                assert_eq!(
+                    earlier.contains(&v5_len),
+                    pairs == 0,
+                    "{pairs} pairs and {events} events"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_5_corruption_refuses_or_decodes_to_a_record_that_encodes_the_corrupted_bytes() {
+        let golden = VOLUME_V5_FIXTURE.to_vec();
+        let first = VOLUME_FIXED + PAIR;
+        let mut decoded = 0;
+        for mask in 1..=u8::MAX {
+            for at in 0..golden.len() {
+                let mut bytes = golden.clone();
+                bytes[at] ^= mask;
+                let Ok(value) = VolumeRecord::decode(&bytes) else {
+                    continue;
+                };
+                assert_eq!(value.encode(), bytes, "byte {at} mask {mask:#x}");
+                assert_ne!(Ok(value), VolumeRecord::decode(&golden));
+                decoded += usize::from((first..first + LIMITS).contains(&at));
+            }
+        }
+        assert_eq!(
+            decoded,
+            255 * (8 + 8 + 8 + 4 + 4) - 5 + 1 + 1,
+            "each value of the five numeric limits but zero, the other encoding and the other admission"
+        );
     }
 
     #[test]
@@ -5027,6 +5518,7 @@ mod tests {
                     key,
                 },
                 attach,
+                limits: None,
             });
             VolumeRecord::decode(&record.encode()).map(|decoded| decoded == record)
         };
@@ -5180,11 +5672,13 @@ mod tests {
                     host: owner,
                     pair: pair(0xE1, 1, 1),
                     attach: 0,
+                    limits: None,
                 },
                 RecordedPair {
                     host: standby,
                     pair: pair(0xE2, 1, 2),
                     attach: 1,
+                    limits: None,
                 },
             ],
             events: vec![
@@ -5255,6 +5749,11 @@ mod tests {
     fn fenced_beside_passes_a_gone_or_marked_latest_entry_of_every_other_host_and_names_the_first_that_fails()
      {
         use EventKind::{Attach, Detach, Ended, Force, Gone};
+        let fence = crate::failover::takeover::FENCE;
+        assert_eq!(
+            fence, 2,
+            "the table holds the answers of takeover fence 2: write the answers of the version this build keeps"
+        );
         let (own, other, third) = (host(11), host(12), host(13));
         let event = |seq: u32, kind: EventKind, host: Host, instance| AttachmentEvent {
             seq,
@@ -5277,7 +5776,7 @@ mod tests {
         };
         let paired = [recorded(12, 0xE2, 1)];
         let unmarked = Err(Unmarked::Host(other));
-        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 19] = [
+        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 20] = [
             (
                 "a gone entry",
                 vec![event(1, Gone, other, bound)],
@@ -5287,6 +5786,16 @@ mod tests {
             (
                 "an ended entry and its mark, the pair kept",
                 vec![event(1, Ended, other, bound), event(2, Detach, other, None)],
+                &paired,
+                Ok(()),
+            ),
+            (
+                "an ended entry, a third host's gone entry, then the mark",
+                vec![
+                    event(1, Ended, other, bound),
+                    event(2, Gone, third, Some(instance(23))),
+                    event(3, Detach, other, None),
+                ],
                 &paired,
                 Ok(()),
             ),
@@ -5408,7 +5917,23 @@ mod tests {
                 Ok(&held),
                 "{what}"
             );
-            assert_eq!(held.fenced_beside(own), expected, "{what}");
+            assert_eq!(
+                held.fenced_beside(own),
+                expected,
+                "{what}: the fence's rule changed under `takeover::FENCE` {fence}: raise `FENCE` in \
+                 `failover/takeover.rs` where a takeover requires a further mark, and write the new answer"
+            );
+            let pinned = [
+                "an ended entry and its mark, the pair kept",
+                "an ended entry, a third host's gone entry, then the mark",
+            ];
+            let mark = pinned.contains(&what).then_some((1, instance(22)));
+            assert_eq!(
+                held.deposed(other),
+                mark,
+                "{what}: the owner's mark changed under `takeover::FENCE` {fence}: raise `FENCE` in \
+                 `failover/takeover.rs` where a takeover requires a further mark, and write the new answer"
+            );
             assert_eq!(
                 held.fenced_beside(other),
                 Err(Unmarked::Host(own)),
@@ -5926,6 +6451,7 @@ mod tests {
             host: host(15),
             pair: pair(0xE3, 4, 9),
             attach: 8,
+            limits: None,
         });
         let mut ended = enrolled.clone();
         ended.events[4].kind = EventKind::Ended;
@@ -6581,6 +7107,7 @@ mod tests {
                     key,
                 },
                 attach: 9,
+                limits: None,
             });
             next
         };
@@ -6712,6 +7239,7 @@ mod tests {
                 host: host(15),
                 pair: earlier,
                 attach: released.live(host(15)).unwrap(),
+                limits: None,
             });
             assert_eq!(
                 (
@@ -6839,6 +7367,7 @@ mod tests {
                 host: events[seq].host,
                 pair: pair(tag, 1, seq as u32 + 1),
                 attach: seq as u32,
+                limits: None,
             };
             let pairs = marked.map(|seq| pin(seq, 0xE1)).into_iter();
             let held = VolumeRecord {
@@ -6931,6 +7460,7 @@ mod tests {
             host: host(15),
             pair: pair(0xE4, 4, 10),
             attach: 8,
+            limits: None,
         });
         let mut readded = two.clone();
         readded.pairs.push(enrolled.pairs[2]);
@@ -6963,6 +7493,7 @@ mod tests {
                 key: dropped.pair.key,
             },
             attach: 9,
+            limits: None,
         });
         assert_eq!(VolumeRecord::decode(&reused.encode()), Ok(reused.clone()));
         assert_eq!(reused.succeeds(&ended), Err(SuccessorRule::Pairs));

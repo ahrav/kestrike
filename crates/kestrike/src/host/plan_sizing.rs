@@ -3,13 +3,13 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
-use super::{Plan, Refused};
+use super::{Form, Plan, Refused, carried, unit_ns};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
 use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
-use crate::storage::{CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
+use crate::storage::{AttachShape, CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
 
 /// The capacity figures of one plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,34 +17,64 @@ pub struct Sizing {
     pub layout: Layout,
     pub delta_blocks: u64,
     /// Bytes charged to the engine budget.
-    pub engine_bytes: usize,
+    pub engine_charge: usize,
     pub engine_budget: usize,
+    pub allowance: usize,
+    pub headroom: usize,
+    pub budgets: u64,
     /// Metadata and body bytes of the largest object the storage places.
     pub placed_bytes: u64,
     /// The most objects of `placed_bytes` at rest.
     pub rest: u64,
+    /// The name of each device kind and its pressed journal rate in blocks per second.
+    pub journal: [(&'static str, u64); 3],
 }
 
 impl Sizing {
-    pub fn of(volume_bytes: u64, keys_max: u64, object_bytes: u64) -> Result<Self, Refused> {
+    pub fn of(
+        volume_bytes: u64,
+        keys_max: u64,
+        object_bytes: u64,
+        engine_bytes: u64,
+    ) -> Result<Self, Refused> {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
-        let config = configured(volume_bytes, keys_max, object_bytes).map_err(unkeyed)?;
-        let plan = Plan::of(&config, CpuSet::empty(), None)?;
+        let config =
+            configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?;
+        let plan = Plan::starting(&config, CpuSet::empty(), None)?;
         let charges = StorageCharges::of(&plan.storage, Some(&plan.index));
-        let engine_bytes = charges.ok().and_then(|charges| charges.total());
-        let Some((engine_bytes, rest)) = engine_bytes.zip(rest(&plan.storage)) else {
+        let engine_charge = charges.ok().and_then(|charges| charges.total());
+        let Some((engine_charge, rest)) = engine_charge.zip(rest(&plan.storage)) else {
             return Err(unkeyed(
                 "the plan lacks an engine charge or watermarks".to_owned(),
+            ));
+        };
+        let journal = AttachShape::passes().map(|(kind, most, (paced, pressed))| {
+            let layout = Plan::laid(
+                &config,
+                Form {
+                    most,
+                    ..plan.region.0
+                },
+            )?;
+            Some((kind, carried(&layout, (unit_ns(paced), unit_ns(pressed)))?))
+        });
+        let [Some(ebs), Some(nvme), Some(hdd)] = journal else {
+            return Err(unkeyed(
+                "a kind's journal blocks a second pass their type".to_owned(),
             ));
         };
         let first = plan.storage.largest_geometry().coverage(0);
         Ok(Self {
             layout: plan.layout,
             delta_blocks: delta_blocks(&plan.layout),
-            engine_bytes,
+            engine_charge,
             engine_budget: plan.storage.engine_budget().limit(),
+            allowance: plan.allowance,
+            headroom: plan.headroom,
+            budgets: plan.budgets,
             placed_bytes: first.end - first.start,
             rest,
+            journal: [ebs, nvme, hdd],
         })
     }
 }
@@ -57,7 +87,12 @@ fn rest(storage: &ValidatedConfig) -> Option<u64> {
     Some(u64::try_from(slots).map_or(charges, |slots| slots.min(charges)))
 }
 
-fn configured(volume_bytes: u64, keys_max: u64, object_bytes: u64) -> Result<Config, String> {
+fn configured(
+    volume_bytes: u64,
+    keys_max: u64,
+    object_bytes: u64,
+    engine_bytes: u64,
+) -> Result<Config, String> {
     let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000)
         .map_err(|refusal| format!("reservation limits: {refusal:?}"))?;
     let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000)
@@ -84,8 +119,41 @@ fn configured(volume_bytes: u64, keys_max: u64, object_bytes: u64) -> Result<Con
         volume_bytes,
         keys_max,
         object_bytes,
+        engine_bytes,
+        volume_iops: None,
+        volume_bytes_per_sec: None,
         attachment,
     })
+}
+
+/// A constructor of the plan: [`Plan::starting`], which an owner's start plans by, or [`Plan::of`], which plans
+/// the table of a stated rate as well.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) type Planner =
+    fn(&Config, CpuSet, Option<&crate::bind::NvmeBinding>) -> Result<Plan, Refused>;
+
+/// The plan that `plan` gives a start over `mapped` whose volume states the two rates `operations` and `bytes`
+/// of a second, `None` for none. Its attach shape, storage poll and storage buffers follow the device's entry,
+/// the host's grant, the rates and the reservation limits alone, so one volume of 1 GiB stands for every size.
+/// `limits` stand in the place of the configuration's reservation limits, whose commands and Report deadline
+/// a shard of shared reach is planned under.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn rated(
+    mapped: &crate::bind::NvmeBinding,
+    (operations, bytes): (Option<u64>, Option<u64>),
+    limits: Option<ReservationLimits>,
+    plan: Planner,
+) -> Result<Plan, Refused> {
+    let unkeyed = |refusal: String| Refused { keys: &[], refusal };
+    let engine_bytes = crate::host::config::ENGINE_BYTES;
+    let config = configured(1 << 30, 1024, 253_888, engine_bytes).map_err(unkeyed)?;
+    let config = Config {
+        volume_iops: operations,
+        volume_bytes_per_sec: bytes,
+        limits: limits.unwrap_or(config.limits),
+        ..config
+    };
+    plan(&config, CpuSet::empty(), Some(mapped))
 }
 
 #[cfg(test)]

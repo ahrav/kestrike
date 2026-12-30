@@ -17,7 +17,8 @@ use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Controller, Fraction, OwnerBounds, ZoneBounds, ZoneConfig, debt_max_default,
+    ConfigRefusal, Controller, Fraction, OwnerBounds, TICK_US, ZoneBounds, ZoneConfig,
+    debt_max_default,
 };
 use serde::Deserialize;
 
@@ -49,6 +50,7 @@ pub struct Service {
     pub(crate) bounds: ZoneBounds,
     /// The count of shards the fleet directory listed when the service loaded it.
     pub(crate) shards: u64,
+    pub(crate) capped: bool,
     pub(crate) inputs: [Input; 3],
 }
 
@@ -465,6 +467,7 @@ pub struct Target {
     pub directory: PathBuf,
     pub state: PathBuf,
     pub capped: bool,
+    pub tick_us: u64,
 }
 
 /// `target` can return the configured `directory` path even when that path is unreadable.
@@ -483,6 +486,7 @@ pub fn target(path: &Path) -> Result<Target, ConfigError> {
         directory: parsed.directory,
         state: parsed.state,
         capped: parsed.population_cap.is_some(),
+        tick_us: parsed.tick_us.unwrap_or(TICK_US),
     })
 }
 
@@ -617,6 +621,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         status_key,
         bounds,
         shards,
+        capped: parsed.population_cap.is_some(),
         inputs,
     };
     crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;

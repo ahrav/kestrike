@@ -134,9 +134,10 @@ fn delivered(answer: &Answer) -> (isize, i32) {
 }
 /// Runs `run` with a script on this thread that answers each draw with a
 /// complete fill of `fill`, and returns `run`'s value beside the number of
-/// draws `run` made. A case of another module counts a path's draws through
-/// it. The script holds eight answers, and a ninth draw panics as an
-/// exhausted script does.
+/// draws the script answered. A case of another module counts a path's draws
+/// through it. The script holds eight answers, and a ninth draw panics as an
+/// exhausted script does: the count leaves that draw out, also where `run`
+/// catches the panic.
 pub(crate) fn counted<T>(fill: [u8; 16], run: impl FnOnce() -> T) -> (T, usize) {
     let answer = Answer {
         result: 16,

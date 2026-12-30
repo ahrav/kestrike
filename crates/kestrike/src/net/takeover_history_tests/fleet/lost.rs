@@ -317,19 +317,19 @@ impl Fleet<'_> {
         }
         for at in self.on_instance(member) {
             self.lose_disk(at);
-            let cell = &mut self.cells[at];
-            cell.device = Device::Lost;
-            cell.world.events.push(Event::VolumeLost);
+            self.cells[at].device = Device::Lost;
+            self.record_loss(at)?;
         }
         self.list_instance(member, InstanceState::Terminated);
         Ok(lost)
     }
 
     fn lose_disk(&mut self, at: usize) {
-        let shard = self.cells[at].placement.shard.get();
-        if !self.volumes.lost.contains(&shard) {
-            self.volumes.lost.push(shard);
+        let shard = self.cells[at].placement.shard;
+        if !self.volumes.lost.contains(&shard.get()) {
+            self.volumes.lost.push(shard.get());
         }
+        self.open_fault(shard);
         self.volumes.lost_at = Some(self.round);
     }
 

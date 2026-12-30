@@ -17,10 +17,12 @@
 //! The text is the reader's. A root holds each included sibling that the reader splices in the
 //! place of its `include!` call, with no mark of where the file starts or ends: an attribute on
 //! the call reads as one of the file's first function where no other code stands between them,
-//! the file's own interpreter line stands as a line of the root and at no file's head, so an
-//! attribute spelled on it is read and a comment it opens runs on, and a
+//! the file's own interpreter line is blank in the root, as the compiler discards the first
+//! line of an included file that opens with `#!` and no `[`, so nothing spelled on it is read
+//! and nothing it opens runs on, and a
 //! line comment that ends the file with no line feed runs on
-//! through the rest of the call's line. A carriage return with no line feed behind it, of a root
+//! through the rest of the call's line in the walk over a package's roots, where a read from
+//! one root refuses such a file. A carriage return with no line feed behind it, of a root
 //! or a module file, stands in the text as a line feed, where the compiler ends no line comment
 //! at one. The read rests on the case
 //! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return`, which fails where a
@@ -101,7 +103,8 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// reads the line, so a comment or a literal that the line opens runs on through the lines
 /// below in that mask alone. Behind such a line the read masks the text again and blanks the
 /// line, which then holds no attribute and ends the run. The interpreter line of an included
-/// file stands at no file's head in its root, so the read takes it for a line of the root; the
+/// file is blank in its root's text, where the splice blanks it as the compiler discards it,
+/// so the read finds no attribute on it and no comment or literal that it opens; the
 /// case of the workspace's sources fails where a Rust source that is no root of a crate opens
 /// with one. It gives what the one
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
@@ -370,7 +373,7 @@ fn literals(source: &str) -> impl Iterator<Item = (Lexeme, usize, usize)> {
 /// `source`, the nearest first. White space and comments between two attributes are passed
 /// over. An inner attribute, a literal and every other code end the run, and so does a literal
 /// between a `#` and the list behind it, which then make no attribute.
-fn outer_attributes(source: &str, code: &str, mut at: usize) -> Vec<Range<usize>> {
+pub(crate) fn outer_attributes(source: &str, code: &str, mut at: usize) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     loop {
         let end = code[..at].trim_end_matches(is_white).len();

@@ -54,19 +54,23 @@ use std::path::Path;
 
 use super::admit::{Checkout, INVENTORY, WORKFLOW};
 use super::command::judged;
+use super::completion::Completion;
+use super::credit::{NO_CONTRACT_LINE, Refused, UNBOUND_DIGEST};
 use super::evidence::read_once;
 use super::fault::Fault;
 use super::pointer::{self, WORKSPACE};
-use super::pointer_links::{Selection, record, texts};
+use super::pointer_links::{Selection, record, text, texts};
 use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, absolute, refusal};
+use super::shared::dict_of;
 use super::starts::STARTUP_FILES;
 use super::unheld::LANE_SCRIPT;
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Text, Value};
 use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
+use crate::python;
 use crate::red_green::evidence::STREAMS;
 use crate::red_green::expected::{heads, unframed};
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
@@ -180,6 +184,9 @@ pub(super) const LIBRARY: &str = "lib";
 /// The kinds of a Cargo target that are a library's. Cargo builds the unit tests of a library
 /// of each kind, which a lane's run reports under the library's own name.
 const LIBRARIES: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
+/// The evidence file of the lane's `contract` step, which the lane runs behind its suite's
+/// judgment.
+const CONTRACT: &str = "contract.txt";
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -918,7 +925,8 @@ fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Envi
 /// # Errors
 ///
 /// Cargo does not start, exits other than 0 or prints no JSON, and the faults of the read of
-/// what it printed; and the refusals of [`workflow`] and of [`children`].
+/// what it printed, among them the crash of [`metadata`] for a parse that finds no room; and
+/// the refusals of [`workflow`] and of [`children`].
 pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
     let argv = ["cargo", "metadata", "--format-version", "1", "--no-deps"].map(OsStr::new);
     let environ = children(run.environ, &workflow(run)?, copy)?;
@@ -940,8 +948,23 @@ pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value,
     let tree = copy.tree();
     let beside = tree.parent().unwrap_or(&tree);
     let printed = read_once(beside, "metadata.stdout", STREAM_LIMIT)?;
-    let parsed = json::parse(&String::from_utf8_lossy(&printed));
+    let parsed = metadata(&printed)?;
     parsed.map(Ok).map_err(|error| unlisted(&error))
+}
+
+/// `metadata` parses what Cargo printed for its metadata, with each byte sequence that is no
+/// UTF-8 read as U+FFFD. The inner error is the parser's refusal of the text.
+///
+/// # Errors
+///
+/// `metadata` returns the crash `cargo metadata printed an output whose read found no room:
+/// <n> more bytes do not fit in memory` for a parse that the allocator refuses a reservation:
+/// such a read says nothing of the packages, so it is no listing that holds none.
+fn metadata(printed: &[u8]) -> Result<Result<Value, json::Error>, Fault> {
+    json::try_parse(&String::from_utf8_lossy(printed)).map_err(|unfit| {
+        let room = "cargo metadata printed an output whose read found no room: ";
+        Fault::no_room("Crash", format!("{room}{unfit}"))
+    })
 }
 
 /// The targets of one package that Cargo tests, each as its name and its kinds.
@@ -1598,7 +1621,7 @@ pub(super) fn stepped(
         if home {
             // A step of the lane can leave a link or another entry at the home's name, below
             // which the next step would write outside the copy. Under `home`, which the
-            // workspace lane's recipe asks, each step takes the home only
+            // workspace lane's recipe and the Loom lane's ask, each step takes the home only
             // where it reads, with no link followed, as a directory of the caller's alone.
             copy.made("home")?;
         }
@@ -1655,6 +1678,42 @@ impl Arm for Workspace {
 
     fn entry(&self, _checkout: &Checkout<'_>, name: &str) -> Result<String, Fault> {
         Ok(format!("{name} ... ok"))
+    }
+
+    /// A lane whose suite's own judge turns the run down stops at that judgment, ahead of its
+    /// `contract` step, and writes no [`CONTRACT`]. `credit` refuses the absent file twice
+    /// under no record: as an evidence file whose digest the receipt does not bind, ahead of
+    /// the suite's own refusal, and as the contract case's missing line, ahead of the records'
+    /// refusals. The arm names those two refusals, by `credit`'s own words for them
+    /// ([`UNBOUND_DIGEST`] ahead of the file's name, and [`NO_CONTRACT_LINE`]), where
+    /// `receipt` shows that stop: it reads completed, its saved report is not credited, as
+    /// `credit` reads that report where it refuses the selection by it, and it binds no
+    /// digest of the file. Every other refusal stands: of a committed name, of a file that
+    /// differs from its digest and of another evidence file, and these two under a receipt
+    /// whose saved report is credited, since a lane that passed its suite goes on to the
+    /// step.
+    fn passed_over(&self, refused: &Refused, receipt: &Value) -> bool {
+        let reason = match (&refused.record, &refused.reason) {
+            (Value::Null, Value::String(reason)) => reason.to_str().unwrap_or_default(),
+            _ => return false,
+        };
+        let absent = match refused.code {
+            "unbound-input" => reason.strip_prefix(UNBOUND_DIGEST) == Some(CONTRACT),
+            "missing-result" => reason.ends_with(NO_CONTRACT_LINE),
+            _ => false,
+        };
+        let Value::Object(held) = receipt else {
+            return false;
+        };
+        let completed = text(held, "completion") == Some(Completion::Completed.word());
+        let selection = dict_of(held.get("selection").unwrap_or(&Value::Null));
+        let saved = dict_of(selection.get("report").unwrap_or(&Value::Null));
+        let credited = saved.get("credited").is_some_and(python::truthy);
+        let bound = matches!(
+            held.get("inputs"),
+            Some(Value::Object(inputs)) if inputs.get(CONTRACT).is_some()
+        );
+        absent && completed && !credited && !bound
     }
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the

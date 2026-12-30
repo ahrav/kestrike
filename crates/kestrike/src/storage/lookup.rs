@@ -289,14 +289,12 @@ fn reject_before_access() -> LookupError {
     LookupError::Contended
 }
 
-/// Where a test may pause one lookup on this thread: before a batch element
-/// begins, before the pin, before the first sequence load, before the
-/// reservation, before the final bracket, or before the bracket that
-/// confirms absence.
+/// Where a test may pause one lookup on this thread: before the pin, before
+/// the first sequence load, before the reservation, before the final
+/// bracket, or before the bracket that confirms absence.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pause {
-    Element,
     Pin,
     Snapshot,
     Retain,
@@ -394,7 +392,6 @@ impl<'s, P: Platform> Registration<'s, P> {
     /// puts them. The caller that supplies the route hints the search's
     /// summary line, then its bucket lines for a tag the summary
     /// admits; this call's validation hints each candidate's record line.
-    /// Always inlined, so a batch keeps each element's route in registers.
     #[inline(always)]
     pub(super) fn lookup_routed(
         &mut self,

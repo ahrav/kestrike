@@ -358,7 +358,15 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
             volume,
             &control,
             &time,
-            (Target::UnitRead { slot, unit }, case.0, case.1),
+            (
+                Target::UnitRead {
+                    slot,
+                    unit,
+                    count: 1,
+                },
+                case.0,
+                case.1,
+            ),
             |volume| {
                 volume
                     .stage_unit_read(&possible, (slot, unit))
@@ -474,6 +482,7 @@ fn a_sealed_suffix_block(arrival: Arrival, admitted: Admitted) {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let shard = super::super::store_tests::shard();
     let opened = storage.with_suffix(|log| {

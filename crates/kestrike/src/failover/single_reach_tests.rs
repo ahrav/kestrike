@@ -8,7 +8,7 @@ use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, Label, NamedCheckpoin
 use crate::failover::restart::tests as restart_fixture;
 use crate::failover::restart::tests::fences;
 use crate::storage::gate_fixture::{bounds_with, limits};
-use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::store::sim::{Arm, Asking, MemLog, Shared};
 use crate::storage::store_tests::{client, shard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,7 +220,7 @@ impl Locals {
     fn release(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.judged(record)?;
         if self.fail_release {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         *self.standing.borrow_mut() = None;
         Ok(())
@@ -264,7 +264,7 @@ impl LocalRecords for Locals {
         self.persists += 1;
         self.record.get_or_insert_with(fresh_fixture::local_record);
         if self.fail_persist {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         Ok(self.record.clone().unwrap())
     }
@@ -279,7 +279,7 @@ impl HoldRecords for Locals {
     fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.stored(record)?;
         if self.fail_hold {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         *self.standing.get_mut() = Some(record.clone());
         Ok(())
@@ -535,7 +535,12 @@ fn a_cut_creation_s_shard_is_created_under_a_new_volume_name_and_its_fresh_start
             let principal = AsProvisioner(store.clone());
             let client = Client::open(principal, MemLog::default()).unwrap();
             let layout = fresh_fixture::volume_record().layout;
-            Reconciler::new(client).create_first(record, layout, ERA)
+            Reconciler::new(client).create_first(
+                record,
+                layout,
+                ERA,
+                Some(fresh_fixture::holder().instance),
+            )
         };
         let stored = || store.0.borrow().current(&Key::Volume(cut.active)).cloned();
         for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
@@ -724,7 +729,7 @@ fn restart_crash_table(reach: Reach, held: bool) {
                 refused.check == SingleReachCheck::Coverage(FenceRefused::Unresolved { page: 1 })
             }
             RestartCrash::Release => {
-                refused.check == SingleReachCheck::Release(AdmissionError::DurableWrite)
+                refused.check == SingleReachCheck::Release(AdmissionError::UNWRITTEN)
             }
         };
         if matches!(row, RestartCrash::Release) {
@@ -1055,7 +1060,7 @@ fn single_reach_check_hold_on_a_failed_hold_write() {
     let refused = fresh_refuses(&store, &mut local, &mut script);
     assert_eq!(
         refused.check,
-        SingleReachCheck::Hold(AdmissionError::DurableWrite)
+        SingleReachCheck::Hold(AdmissionError::UNWRITTEN)
     );
     assert!(script.calls().is_empty(), "no device call");
     assert_eq!(shard_now(&store), shard, "E stays 0");
@@ -1080,7 +1085,7 @@ fn single_reach_check_hold_on_a_failed_hold_write() {
 fn single_reach_check_release_on_a_failed_release() {
     use crate::failover::report::{RecoveryNext, RecoveryRefusal};
     use crate::host::{Exit, Rerun, Role};
-    let failed = SingleReachCheck::Release(AdmissionError::DurableWrite);
+    let failed = SingleReachCheck::Release(AdmissionError::UNWRITTEN);
     let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let fenced = fences(&store);
     let (initial, version) = (shard_now(&store), shard_version(&store));
@@ -1281,6 +1286,15 @@ fn lands(store: &Shared, landed: Lands) {
             ..held
         },
     };
+    if landed == Lands::Suffix {
+        assert!(matches!(
+            other.replace(&read, next),
+            Err(crate::storage::store::StoreError::Successor(
+                crate::failover::records::SuccessorRule::Ancestry
+            ))
+        ));
+        return crate::storage::store_tests::overwrite(store, &read, &next);
+    }
     other.replace(&read, next).unwrap();
 }
 
@@ -1398,7 +1412,7 @@ fn fresh_stop<L: HoldRecords>(
     };
     let matches = match row {
         FreshCrash::Persist => {
-            refused.check == SingleReachCheck::Persist(AdmissionError::DurableWrite)
+            refused.check == SingleReachCheck::Persist(AdmissionError::UNWRITTEN)
         }
         FreshCrash::Enroll(_) | FreshCrash::Bump(_) => unknown(&refused.check),
         FreshCrash::Connect => refused.check == SingleReachCheck::Driver(Driver::LiveQueues),
@@ -1406,10 +1420,14 @@ fn fresh_stop<L: HoldRecords>(
         FreshCrash::PartialFence => {
             refused.check == SingleReachCheck::Coverage(FenceRefused::Unresolved { page: 1 })
         }
-        FreshCrash::Hold => refused.check == SingleReachCheck::Hold(AdmissionError::DurableWrite),
-        FreshCrash::Release => {
-            refused.check == SingleReachCheck::Release(AdmissionError::DurableWrite)
-        }
+        FreshCrash::Hold => matches!(
+            refused.check,
+            SingleReachCheck::Hold(AdmissionError::DurableWrite(_))
+        ),
+        FreshCrash::Release => matches!(
+            refused.check,
+            SingleReachCheck::Release(AdmissionError::DurableWrite(_))
+        ),
         FreshCrash::Named => refused.check == SingleReachCheck::Named,
     };
     if matches!(row, FreshCrash::PartialFence) {
@@ -1755,6 +1773,41 @@ fn a_single_reach_restart_mints_behind_its_bound_bump_and_fences_every_page() {
 #[should_panic(expected = "the bump committed before the mint")]
 fn negative_control_a_restart_that_mints_from_its_first_read_with_no_bump() {
     with_plant(Plant::MintWithoutBump, restart_mints_behind_its_bump);
+}
+
+#[test]
+fn a_single_reach_restart_whose_bump_is_answered_throttled_once_mints_behind_its_one_commit() {
+    use crate::storage::store::Ask;
+    let store = restart_store(single(restart_fixture::shard_record(3), instance()));
+    let before = shard_version(&store);
+    let asking = Asking::over(&store).clocked();
+    asking
+        .record
+        .borrow_mut()
+        .push_back(Arm::Throttled { commit: false });
+    let mut client = Client::open(asking.clone(), MemLog::default()).unwrap();
+    let mut script = restart_script();
+    let (restarted, _) = restart_for(restart_holder(), instance())
+        .run(&mut client, &restart_fixture::sample(), &mut script)
+        .expect("the second ask of the bound bump commits");
+    assert_eq!(script.calls(), ["start", "ready", "mint"]);
+    let after = shard_now(&store);
+    assert_eq!(after.attempts, 4, "the bump raised E once");
+    assert_eq!(shard_version(&store), before + 1, "one shard write");
+    assert_eq!(
+        after.binding,
+        Some(TenureBinding {
+            instance: restart_holder().instance,
+            execution: execution_bytes(),
+        })
+    );
+    assert_eq!(restarted.session().target(), Target::of(&after));
+    let asks: Vec<Ask> = (asking.asks.borrow().iter())
+        .map(|&(_, ask, _)| ask)
+        .collect();
+    assert_eq!(asks, [Ask::Full, Ask::Rest]);
+    let leads = asking.leads.borrow();
+    assert_eq!(leads[0], leads[1]);
 }
 
 #[test]
@@ -2463,7 +2516,7 @@ fn single_reach_check_persist_on_a_failed_local_write() {
     let refused = fresh_refuses(&store, &mut local, &mut fresh_script());
     assert_eq!(
         refused.check,
-        SingleReachCheck::Persist(AdmissionError::DurableWrite)
+        SingleReachCheck::Persist(AdmissionError::UNWRITTEN)
     );
     assert_eq!(shard_now(&store), record);
 }
@@ -2486,6 +2539,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
             host,
             pair: pinned,
             attach: 0,
+            limits: None,
         }],
         ..fresh_fixture::volume_record()
     };
@@ -3285,8 +3339,8 @@ fn single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_w
         assert_eq!(refused.check, check, "{at}");
         assert_eq!(
             crate::host::recover::single_exit(&refused, Role::Fresh).0,
-            Exit::Refused(crate::host::Refusal::SingleReach(check)),
-            "{at}: the incarnation parks"
+            Exit::Rerun(crate::host::Rerun::Unactivated),
+            "{at}: the incarnation reruns before judging the name"
         );
         assert_eq!(fences(&store), fenced, "{at}: no page fenced");
         assert!(shard_now(&store).checkpoint.is_some(), "{at}");
@@ -3349,7 +3403,13 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
             .unwrap(),
             ..*read.value()
         };
-        other.replace(&read, suffixed).unwrap();
+        assert!(matches!(
+            other.replace(&read, suffixed),
+            Err(crate::storage::store::StoreError::Successor(
+                crate::failover::records::SuccessorRule::Ancestry
+            ))
+        ));
+        crate::storage::store_tests::overwrite(&writer, &read, &suffixed);
     });
     let before = fences(&store);
     let raced = std::rc::Rc::new(Cell::new(0));
@@ -3593,7 +3653,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Local(Local::Unreadable), "records"),
         (SingleReachCheck::Persist(AdmissionError::Retained), "parks"),
         (
-            SingleReachCheck::Persist(AdmissionError::DurableWrite),
+            SingleReachCheck::Persist(AdmissionError::UNWRITTEN),
             "reruns",
         ),
         (
@@ -3602,6 +3662,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         ),
         (SingleReachCheck::EnrollWrite(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Driver(Driver::LiveQueues), "reruns"),
+        (SingleReachCheck::Driver(Driver::GeometryMismatch), "reruns"),
         (SingleReachCheck::Attach(SpdkAttachError::Config), "parks"),
         (SingleReachCheck::Attach(SpdkAttachError::Connect), "reruns"),
         (SingleReachCheck::Ready(Failed(None)), "reruns"),
@@ -3610,7 +3671,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Bump(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Mint, "reruns"),
         (SingleReachCheck::Confirm(StoreError::Unknown), "reruns"),
-        (SingleReachCheck::Reread(StoreError::Unavailable), "parks"),
+        (SingleReachCheck::Reread(StoreError::Unavailable), "reruns"),
         (SingleReachCheck::Unsupplied, "parks"),
         (SingleReachCheck::Superseded, "deposed"),
         (SingleReachCheck::Named, "parks"),
@@ -3630,12 +3691,9 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
             "reruns",
         ),
         (SingleReachCheck::Unconfirmed, "parks"),
+        (SingleReachCheck::Hold(AdmissionError::UNWRITTEN), "reruns"),
         (
-            SingleReachCheck::Hold(AdmissionError::DurableWrite),
-            "reruns",
-        ),
-        (
-            SingleReachCheck::Release(AdmissionError::DurableWrite),
+            SingleReachCheck::Release(AdmissionError::UNWRITTEN),
             "reruns",
         ),
     ]
@@ -4228,7 +4286,7 @@ fn each_record_check_of_the_fresh_sequence_refuses_before_the_local_record_and_a
         fresh_refused_with_no_write(record, fresh_fixture::volume_record(), failing);
     assert_eq!(
         check,
-        SingleReachCheck::Persist(AdmissionError::DurableWrite),
+        SingleReachCheck::Persist(AdmissionError::UNWRITTEN),
         "the unchanged fixture passes every record check and reaches the local record"
     );
     assert_eq!(local.persists, 1);
@@ -4274,7 +4332,7 @@ fn a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_
     );
     assert_eq!(
         check,
-        SingleReachCheck::Persist(AdmissionError::DurableWrite),
+        SingleReachCheck::Persist(AdmissionError::UNWRITTEN),
         "fresh, at the empty page: the record step passes and the local record is next"
     );
     assert_eq!(local.persists, 1);

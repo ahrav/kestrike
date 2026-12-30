@@ -114,6 +114,7 @@ pub(crate) enum Action {
     Delay(Vec<usize>, u64),
     /// `Partition` cuts the links between the scope and every host outside it; a scope of one host is an isolation.
     Partition,
+    Mute,
     Store(Arm),
     /// `StoreWrite` queues the arm for each scoped actor's next write; its reads pass it by, so the arm reaches the
     /// first write of a recovery, such as a takeover's compare-and-swap, past the waits' and the agent's reads. Its
@@ -277,7 +278,7 @@ impl Kind {
         match &episode.action {
             Action::Crash | Action::Kill(_) | Action::EndInstance => Self::Crash,
             Action::Pause => Self::Pause,
-            Action::Drop(_) => Self::LinkDrop,
+            Action::Drop(_) | Action::Mute => Self::LinkDrop,
             Action::Delay(..) => Self::Delay,
             Action::Partition if episode.scope.len() == 1 => Self::Isolation,
             Action::Partition => Self::Partition,
@@ -373,17 +374,21 @@ impl HostLinks {
 
     /// A link resumes carrying traffic when all cuts affecting that pair have healed.
     fn cut(&mut self, pairs: &[(usize, usize)], on: bool) {
-        for &(a, b) in pairs {
-            for pair in [(a, b), (b, a)] {
-                let count = self.cut.entry(pair).or_default();
-                *count = if on {
-                    *count + 1
-                } else {
-                    count.saturating_sub(1)
-                };
-                if *count == 0 {
-                    self.cut.remove(&pair);
-                }
+        let back: Vec<_> = pairs.iter().map(|&(a, b)| (b, a)).collect();
+        self.mute(pairs, on);
+        self.mute(&back, on);
+    }
+
+    fn mute(&mut self, pairs: &[(usize, usize)], on: bool) {
+        for &pair in pairs {
+            let count = self.cut.entry(pair).or_default();
+            *count = if on {
+                *count + 1
+            } else {
+                count.saturating_sub(1)
+            };
+            if *count == 0 {
+                self.cut.remove(&pair);
             }
         }
     }
@@ -457,7 +462,7 @@ pub(crate) enum Effect {
     Plane(u16, bool),
     ReconcilerCrash(usize),
     /// The cell's volume completes its commands with an I/O error when `true`, and as the device does when `false`.
-    DeviceError(usize, bool),
+    DeviceError(usize, Option<u64>),
     /// The planned handoff of the cell at the index; `true` ends the target's attach inside the transfer.
     Handoff(usize, bool),
     /// The next report of the host at the index reaches its zone loop with its tag altered.
@@ -879,6 +884,11 @@ impl Faults {
                         .collect(),
                 }
             }
+            Action::Mute => {
+                let pairs = self.pairs(episode);
+                self.links.mute(&pairs, on);
+                Vec::new()
+            }
             Action::Delay(_, rounds) => {
                 let pairs = self.pairs(episode);
                 self.links.delay_by(&pairs, *rounds, on);
@@ -933,7 +943,12 @@ impl Faults {
             Action::Stall(at) => vec![Effect::Unstall(*at)],
             Action::LoseVolume(at) if on => vec![Effect::LoseVolume(*at)],
             Action::Impair(at) => vec![Effect::Impair(*at, on)],
-            Action::DeviceError(at) => vec![Effect::DeviceError(*at, on)],
+            Action::DeviceError(at) => {
+                let until = episode
+                    .heal
+                    .map_or(u64::MAX, |heal| round.saturating_add(heal));
+                vec![Effect::DeviceError(*at, on.then_some(until))]
+            }
             Action::Release(at) if on => vec![Effect::Release(*at)],
             Action::Retire(at) if on => vec![Effect::Retire(*at)],
             Action::Rerun(at) if on => vec![Effect::Rerun(*at)],

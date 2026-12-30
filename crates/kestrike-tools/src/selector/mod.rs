@@ -13,8 +13,8 @@
 //! [`run`] and [`serve`] read the checkout under the supplied root, standard input for `summaries`
 //! without `--output`, the clock for a default `--today`, and, for `check`, the output of
 //! `git ls-files`; [`judged_through`] reads the committed inventory, registry and catalog under the
-//! supplied root and the clock for a default `--today`, and takes its three inputs' texts from its
-//! caller; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
+//! supplied root and the clock for a default `--today`, and takes the texts of its three inputs, and of
+//! each record under `--outcomes`, from its caller; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
 //! [`judge_rows`] read a crate's manifest under the supplied root, and [`harnesses_at`] the manifest it
 //! is given; [`recorded`] and [`record_names`] list the directory they are given, and [`recorded`] reads
 //! each record through its caller's `Inputs`. Each other function computes its result from its

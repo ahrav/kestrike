@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-placeable-headroom-evicts-until-whole-charges-free-two-victims-a-call",
+  "kind": "contract-change",
+  "changed": "The invariant of placeable-headroom-evicts-until-whole-charges-free states what the fills of five units cost where a maintenance call that is short and not pressed stops at two victims. Before this change it said that on each of ten sets of keys the dearest of 100 fills of five units costs five residents. A call that stops at two victims can leave one of a fill's to the next fill: on one set of the ten one fill reads six residents and its neighbour four, while the hundred fills cost 456 residents with the stop and without it. Now the invariant says that the hundred cost 500 residents at the most together and the dearest six at the most, and the case a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_sets_of_keys of crates/kestrike/src/host/plan_tests.rs asserts both.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "placeable-headroom-evicts-until-whole-charges-free",
+    "reason": "The record's invariant states the bounds that its listed case asserts."
+  }
+}

@@ -60,6 +60,10 @@ pub(super) enum Plant {
     WorkingTerms,
     DropsTakeover,
     HidesHold,
+    /// A planned end of a child that ran 50 s or longer gets the first backoff.
+    RollWaits,
+    /// Every planned end gets zero backoff.
+    EveryPlannedAtOnce,
 }
 
 /// A core as a case steps it: sound, or with one planted defect.
@@ -166,6 +170,33 @@ impl Subject {
             (Some(Plant::FlatBackoff), _, Event::End { .. }) if own => {
                 self.core.streak = 0;
                 self.core.step(event)
+            }
+            (
+                Some(plant @ (Plant::RollWaits | Plant::EveryPlannedAtOnce)),
+                State::Running { started_us, .. },
+                Event::End {
+                    now_us,
+                    planned: true,
+                    ..
+                },
+            ) if own => {
+                let output = self.core.step(event);
+                let wait_us = match plant {
+                    Plant::RollWaits => self.core.policy.backoff_us(self.core.streak),
+                    _ => 0,
+                };
+                let planted = now_us.max(started_us).checked_add(wait_us);
+                match &mut self.core.state {
+                    State::Backoff { until_us } => {
+                        *until_us = planted;
+                        planted.map(|at_us| Output::Wake { at_us })
+                    }
+                    State::HandingOver { until_us, .. } => {
+                        *until_us = planted;
+                        output
+                    }
+                    _ => output,
+                }
             }
             (
                 Some(Plant::AnyEnd),
@@ -277,11 +308,10 @@ fn carrying(core: Core, carry: Carry) -> Core {
     Core { carry, ..core }
 }
 
-/// Incarnation 7, started at 7 us.
 fn running(served: bool) -> State {
     State::Running {
         incarnation: inc(7),
-        started_us: 7,
+        started_us: 60 * S,
         served,
     }
 }
@@ -534,13 +564,77 @@ fn early_rows() -> Vec<Row> {
             (core(backoff(Some(U)), 7, 0, rerun), wake(U)),
         )
     }));
+    let rolls = [(50 * S, 100 * S), (50 * S + 1, U), (0, 100 * S)];
+    rows.extend(rolls.map(|(started_us, until_us)| {
+        let rerun = Some(Ended::Rerun);
+        row(
+            "a planned end of a run of 50 s or longer backs off zero, and of a shorter run the first value",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(begun(7, started_us), 7, 3, held),
+                planned_end(7, 100 * S),
+            ),
+            (core(backoff(Some(until_us)), 7, 0, rerun), wake(until_us)),
+        )
+    }));
+    let changed = Some(Ended::RoleChanged);
+    let moves = [(0, 1), (1, 1), (3, 4), (u32::MAX, 8)];
+    rows.extend(moves.map(|(streak, wait)| {
+        let until_us = 100 * S + wait * S;
+        let moved = core(backoff(Some(until_us)), 7, streak, changed);
+        row(
+            "an end that changes the role behind an end under another label leaves the streak as it stood",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(running(false), 7, streak, held),
+                end(7, 100 * S, changed, None),
+            ),
+            (carrying(moved, Carry::Settled), wake(until_us)),
+        )
+    }));
+    rows.extend([
+        row(
+            "an end that changes the role right behind another such end counts in the streak",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(running(false), 7, 3, changed),
+                end(7, 100 * S, changed, None),
+            ),
+            (
+                carrying(core(backoff(Some(108 * S)), 7, 4, changed), Carry::Settled),
+                wake(108 * S),
+            ),
+        ),
+        row(
+            "the end of a run one microsecond past the restart grace resets the streak",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(begun(7, 40 * S - 1), 7, 3, held),
+                end(7, 100 * S, Some(Ended::Fault), None),
+            ),
+            (core(backoff(Some(U)), 7, 0, Some(Ended::Fault)), wake(U)),
+        ),
+        row(
+            "the end of a run at the restart grace counts in the streak",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(begun(7, 40 * S), 7, 3, held),
+                end(7, 100 * S, Some(Ended::Fault), None),
+            ),
+            (
+                core(backoff(Some(108 * S)), 7, 4, Some(Ended::Fault)),
+                wake(108 * S),
+            ),
+        ),
+    ]);
     rows.extend(LABELS.map(|label| {
+        let streak = u32::from(label != changed);
         row(
             "an end under any exit label, and by a signal, starts a backoff",
             (rules::RESTART, Arm::End),
             (runs(), end(7, 100 * S, label, None)),
             (
-                carrying(core(backoff(Some(U)), 7, 1, label), carried(label)),
+                carrying(core(backoff(Some(U)), 7, streak, label), carried(label)),
                 wake(U),
             ),
         )
@@ -572,19 +666,25 @@ fn early_rows() -> Vec<Row> {
         row(
             "a backoff that ends at the clock's last reading has its wake",
             (rules::BACKOFF, Arm::End),
-            (runs(), end(7, u64::MAX - S, held, None)),
+            (
+                core(begun(7, u64::MAX - 2 * S), 7, 0, None),
+                end(7, u64::MAX - S, held, None),
+            ),
             (core(backoff(Some(u64::MAX)), 7, 1, held), wake(u64::MAX)),
         ),
         row(
             "a backoff whose end passes the clock's last reading never ends",
             (rules::BACKOFF, Arm::End),
-            (runs(), end(7, u64::MAX - S + 1, held, None)),
+            (
+                core(begun(7, u64::MAX - 2 * S), 7, 0, None),
+                end(7, u64::MAX - S + 1, held, None),
+            ),
             (core(backoff(None), 7, 1, held), None),
         ),
         row(
             "an end that reads earlier than its child's start backs off from the start",
             (rules::BACKOFF, Arm::End),
-            (runs(), end(7, 3, held, None)),
+            (core(begun(7, 7), 7, 0, None), end(7, 3, held, None)),
             (core(backoff(Some(7 + S)), 7, 1, held), wake(7 + S)),
         ),
         stay(
@@ -937,7 +1037,7 @@ fn carry_rows() -> Vec<Row> {
             "an end role-changed settles a kept takeover",
             rule,
             (ran(false, taken, Carry::Takeover), ends(changed)),
-            (backed(1, changed, Carry::Settled), wake(U)),
+            (backed(0, changed, Carry::Settled), wake(U)),
         ),
         row(
             "an end with no label of a run that showed no Serving status is a takeover of unknown outcome",
@@ -1050,34 +1150,38 @@ fn every_pair_of_state_and_event_steps_as_the_table_states() {
 
 /// Rule 3 over a thousand ends in a row: each restart answers the tick at its backoff's end and no earlier
 /// one, the backoff runs 1, 2, 4, 8 s and stays at 8 s however many incarnations end without `Serving`, and an
-/// incarnation that served returns it to 1 s. The judge passes every step.
+/// incarnation that served returns it to 1 s. The judge passes every step. The ends are a thousand faults and
+/// then a thousand holds, the label of a start that its device step refused: a hold is followed by the next
+/// start as a fault is, and no count of holds ends the starts.
 #[test]
 fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_retries() {
-    let mut run = Run::new(None, None);
-    let mut now_us = 3 * S;
-    assert_eq!(run.step(tick(now_us)), Ok(start(now_us, None)));
-    let mut streak = 0u32;
-    let mut settled = false;
-    for round in 1..=1_000u64 {
-        let serves = round % 100 == 0;
-        if serves {
-            assert_eq!(run.step(serving(now_us)), Ok(None));
+    for label in [Ended::Fault, Ended::Held] {
+        let mut run = Run::new(None, None);
+        let mut now_us = 3 * S;
+        assert_eq!(run.step(tick(now_us)), Ok(start(now_us, None)));
+        let mut streak = 0u32;
+        let mut settled = false;
+        for round in 1..=1_000u64 {
+            let serves = round % 100 == 0;
+            if serves {
+                assert_eq!(run.step(serving(now_us)), Ok(None));
+            }
+            streak = if serves { 0 } else { streak + 1 };
+            let wait_us = [S, S, 2 * S, 4 * S, 8 * S][streak.min(4) as usize];
+            let (child, ended_us, ended) = (now_us, now_us + 7, Some(label));
+            now_us = ended_us + wait_us;
+            assert_eq!(
+                run.step(end(child, ended_us, ended, None)),
+                Ok(wake(now_us))
+            );
+            assert_eq!(run.step(tick(now_us - 1)), Ok(wake(now_us)));
+            settled |= serves;
+            assert_eq!(
+                run.step(tick(now_us)),
+                Ok(started(now_us, ended, !settled)),
+                "{label:?}, round {round}"
+            );
         }
-        streak = if serves { 0 } else { streak + 1 };
-        let wait_us = [S, S, 2 * S, 4 * S, 8 * S][streak.min(4) as usize];
-        let (child, ended_us, fault) = (now_us, now_us + 7, Some(Ended::Fault));
-        now_us = ended_us + wait_us;
-        assert_eq!(
-            run.step(end(child, ended_us, fault, None)),
-            Ok(wake(now_us))
-        );
-        assert_eq!(run.step(tick(now_us - 1)), Ok(wake(now_us)));
-        settled |= serves;
-        assert_eq!(
-            run.step(tick(now_us)),
-            Ok(started(now_us, fault, !settled)),
-            "round {round}"
-        );
     }
 }
 
@@ -1155,7 +1259,7 @@ fn control_a_core_that_drops_a_stop_request_in_a_backoff_fails_no_start_after_a_
     assert_eq!(judged(None, None, &script), Ok(()));
 }
 
-/// Rule 6: a child's end under each of the eight exit labels, the label of a stop and of a held end among
+/// Rule 6: a child's end under each of the exit labels, the label of a stop and of a held end among
 /// them, and by a signal is answered with a wake one first backoff past the end, leaves the core in a backoff,
 /// and the tick at the wake restarts the volume under that label. No end exits.
 #[test]
@@ -1275,6 +1379,30 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
         refused(&[unticked]),
         Err("a backoff above zero precedes each start")
     );
+    let rerun = Some(Ended::Rerun);
+    let rolled = (planned_end(3 * S, 53 * S), wake(53 * S));
+    let at_once = (tick(53 * S), start(53 * S, rerun));
+    assert_eq!(refused(&[begun, rolled, at_once]), Ok(()));
+    let capped = (planned_end(3 * S, 53 * S), wake(61 * S));
+    assert_eq!(refused(&[begun, capped]), Ok(()));
+    let short = planned_end(3 * S, 53 * S - 1);
+    let waited = (short, wake(54 * S - 1));
+    let due = (tick(54 * S - 1), start(54 * S - 1, rerun));
+    assert_eq!(refused(&[begun, waited, due]), Ok(()));
+    let early = (tick(54 * S - 2), start(54 * S - 2, rerun));
+    let unowed = [
+        vec![begun, (short, wake(53 * S - 1))],
+        vec![begun, waited, early],
+        vec![begun, (end(3 * S, 53 * S, fault, None), wake(53 * S))],
+        vec![begun, (planned_end(3 * S, 53 * S), wake(61 * S + 1))],
+    ];
+    for pairs in unowed {
+        assert_eq!(
+            refused(&pairs),
+            Err("a backoff above zero precedes each start"),
+            "{pairs:?}"
+        );
+    }
 }
 
 /// Control of rule 4's publish window: the judge refuses a publish try that answers neither a refused try nor
@@ -1749,11 +1877,10 @@ fn an_end_with_no_label_or_the_label_rerun_of_a_run_that_showed_no_serving_unset
         if serves {
             assert_eq!(run.step(serving(6 * S)), Ok(None));
         }
-        let at_us = if serves { 9 * S } else { 10 * S };
-        assert_eq!(run.step(end(6 * S, 8 * S, label, None)), Ok(wake(at_us)));
-        let next = run.step(tick(at_us));
+        assert_eq!(run.step(end(6 * S, 8 * S, label, None)), Ok(wake(9 * S)));
+        let next = run.step(tick(9 * S));
         let named = format!("{label:?}, serving {serves}");
-        assert_eq!(next, Ok(started(at_us, label, unsettled)), "{named}");
+        assert_eq!(next, Ok(started(9 * S, label, unsettled)), "{named}");
     }
 }
 

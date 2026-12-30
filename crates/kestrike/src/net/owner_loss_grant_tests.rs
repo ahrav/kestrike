@@ -226,10 +226,7 @@ fn ownership(scene: &mut Scene<'_, '_>, kind: Kind, latch: Latch) -> Result<Outc
 
 fn round(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
     let token = token(scene);
-    let frames = frames_of(
-        scene,
-        &[Kind::PutError, Kind::Complete, Kind::Error].map(on),
-    )?;
+    let frames = frames_of(scene, &[Kind::PutError, Kind::Parked, Kind::Error].map(on))?;
     let _ = kinds_toward(scene, 0);
     let readings = latched(scene, latch);
     let owner = &mut scene.owner;
@@ -249,7 +246,7 @@ fn round(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
     let consumed = sender.send(&mut frames.into_iter());
     let kinds = kinds_toward(scene, 0);
     let refusals: Vec<_> = (kinds.iter().copied())
-        .filter(|kind| *kind != Kind::Complete)
+        .filter(|kind| *kind != Kind::Parked)
         .collect();
     if consumed != 3 || refusals != [Kind::PutError, Kind::Error] {
         return Err(format!(
@@ -452,17 +449,6 @@ fn frames_of<'b, 'a>(scene: &Scene<'_, '_>, specs: &[Spec]) -> Result<Vec<Out<'b
                 [Payload::Inline(&BODY[..]), Payload::EMPTY],
                 crc.checksum(&BODY),
             ),
-            Kind::Complete => (
-                Header {
-                    body_len: 100,
-                    total: 100,
-                    count: fragments,
-                    index: fragments,
-                    ..base
-                },
-                [Payload::EMPTY, Payload::EMPTY],
-                0,
-            ),
             _ => (base, [Payload::EMPTY, Payload::EMPTY], 0),
         };
         frames.push(Out {
@@ -476,6 +462,7 @@ fn frames_of<'b, 'a>(scene: &Scene<'_, '_>, specs: &[Spec]) -> Result<Vec<Out<'b
             payload,
             body_crc,
             digest: None,
+            resend: 0,
         });
     }
     Ok(frames)
@@ -679,8 +666,7 @@ struct Expected<'r> {
 #[test]
 fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refusals_behind_it() {
     use Kind::{
-        Complete, Data, Error, Invalidated, PutAck, PutAuthority, PutError, PutReady, PutResult,
-        Start,
+        Data, Error, Invalidated, Parked, PutAck, PutAuthority, PutError, PutReady, PutResult,
     };
     let mut departures = Vec::new();
     let mut judge = |row: &str,
@@ -705,7 +691,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
                 )),
             }
     };
-    let retried = [PutError, Complete, Error, Data, PutError].map(on);
+    let retried = [PutError, Parked, Error, Data, PutError].map(on);
     let all = every(&retried);
     let control = run_scripted(&retried, &[Step::Fail], Latch::Unlatched);
     let readings = control.as_ref().map_or(0, |control| control.readings);
@@ -761,7 +747,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
         status: Some(Status::UnknownOutcome),
         ..on(PutError)
     };
-    let put_retried = [on(Complete), on(PutAck), unknown, on(Data), on(PutError)];
+    let put_retried = [on(Parked), on(PutAck), unknown, on(Data), on(PutError)];
     let put_control = run_scripted(&put_retried, &[Step::Fail], Latch::Unlatched);
     let put_readings = put_control.as_ref().map_or(0, |control| control.readings);
     judge(
@@ -786,7 +772,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 1,
         },
     );
-    let failed = [Error, Complete, Error, PutError].map(on);
+    let failed = [Error, Parked, Error, PutError].map(on);
     judge(
         "witness failed first datagram behind a latched loss",
         &failed,
@@ -798,7 +784,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 1,
         },
     );
-    let short = [PutError, Complete, Error].map(on);
+    let short = [PutError, Parked, Error].map(on);
     judge(
         "control short take",
         &short,
@@ -821,7 +807,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
-    let behind = [PutError, Complete, Error, Complete, Data].map(on);
+    let behind = [PutError, Parked, Error, Parked, Data].map(on);
     judge(
         "witness short take with withheld frames behind the untaken refusal",
         &behind,
@@ -833,7 +819,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
-    let none = [Complete, PutError, Complete, Error].map(on);
+    let none = [Parked, PutError, Parked, Error].map(on);
     judge(
         "control a take of none",
         &none,
@@ -858,9 +844,9 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
     );
     let stale = Spec {
         stale: true,
-        ..on(Complete)
+        ..on(Parked)
     };
-    let sparse = [stale, stale, on(PutError), on(Complete), on(Error)];
+    let sparse = [stale, stale, on(PutError), on(Parked), on(Error)];
     judge(
         "control short take behind two skipped frames",
         &sparse,
@@ -883,7 +869,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
-    let mut later = [on(Complete); SEND_ROUND + 1];
+    let mut later = [on(Parked); SEND_ROUND + 1];
     for at in (0..SEND_ROUND).step_by(2) {
         later[at] = on(Data);
     }
@@ -983,6 +969,57 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
+    let mut mid = [on(Data); 12];
+    mid[9] = on(Error);
+    mid[11] = on(PutError);
+    let twelve = every(&mid);
+    judge(
+        "control a batch of twelve frames leaves in one call",
+        &mid,
+        run_scripted(&mid, &[], Latch::Unlatched),
+        Expected {
+            consumed: 12,
+            offered: &[&twelve],
+            taken: &twelve,
+            failed: 0,
+        },
+    );
+    judge(
+        "control a short take past the eighth slot of a batch of twelve",
+        &mid,
+        run_scripted(&mid, &[Step::Take(10)], Latch::Unlatched),
+        Expected {
+            consumed: 10,
+            offered: &[&twelve],
+            taken: &twelve[..10],
+            failed: 0,
+        },
+    );
+    judge(
+        "witness a short take between two refusals past the eighth slot of a batch of twelve",
+        &mid,
+        run_scripted(&mid, &[Step::Take(1)], Latch::BeforeTheCall),
+        Expected {
+            consumed: 11,
+            offered: &[&[10, 12]],
+            taken: &[10],
+            failed: 0,
+        },
+    );
+    for frames in [9, 16, 17] {
+        let batch = vec![on(Data); frames];
+        judge(
+            &format!("control a batch of {frames} frames leaves in one call"),
+            &batch,
+            run_scripted(&batch, &[], Latch::Unlatched),
+            Expected {
+                consumed: frames,
+                offered: &[&every(&batch)],
+                taken: &every(&batch),
+                failed: 0,
+            },
+        );
+    }
     let routed = [
         on(Data),
         Spec {
@@ -1013,7 +1050,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
         },
     );
     let routed_retry = [
-        on(Complete),
+        on(Parked),
         on(Data),
         Spec {
             peer: 1,
@@ -1052,10 +1089,10 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
     );
     let mixed = [
         PutError,
-        Start,
+        Parked,
         Error,
         Invalidated,
-        Complete,
+        Parked,
         Data,
         PutError,
         Error,
@@ -1114,7 +1151,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
-    let mut paired = vec![on(Complete)];
+    let mut paired = vec![on(Parked)];
     for status in (1u16..).map_while(Status::from_wire) {
         if status.is_get() {
             paired.push(Spec {
@@ -1349,7 +1386,7 @@ struct Spent<'r> {
 
 #[test]
 fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
-    use Kind::{Complete, Data, Error};
+    use Kind::{Data, Error, Parked};
     let mut departures = Vec::new();
     let judge = |departures: &mut Vec<String>,
                  row: &str,
@@ -1383,8 +1420,8 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
     };
     for (withheld, control_row) in [
         (
-            Complete,
-            "control the last sequence with no loss goes to the COMPLETE, and the ERROR behind it retires the session",
+            Parked,
+            "control the last sequence with no loss goes to the PARKED, and the ERROR behind it retires the session",
         ),
         (
             Data,
@@ -1405,18 +1442,18 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
                 active: false,
             },
         );
-        if readings != 2 {
+        if readings != 1 {
             departures.push(format!(
-                "control {withheld:?}: the round takes one serving-clock reading ahead of its staging and one ahead \
+                "control {withheld:?}: the round takes one serving-clock reading, ahead \
                  of its transport call: {readings}"
             ));
         }
-        let behind = run_from(&pair, &[], Latch::AtReading(2), Some(LAST));
+        let behind = run_from(&pair, &[], Latch::AtReading(1), Some(LAST));
         let again = behind.as_ref().map_or(0, |behind| behind.readings);
-        if again != 3 {
+        if again != 2 {
             departures.push(format!(
                 "witness {withheld:?}: a call that reads the loss behind a staging that read none repeats with a \
-                 third serving-clock reading: {again}"
+                 second serving-clock reading: {again}"
             ));
         }
         judge(
@@ -1433,7 +1470,8 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
                 active: true,
             },
         );
-        for latch in [Latch::BeforeTheCall, Latch::AtReading(1)] {
+        {
+            let latch = Latch::BeforeTheCall;
             judge(
                 &mut departures,
                 &format!(
@@ -1449,12 +1487,12 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
             );
         }
     }
-    let refused_twice = [Complete, Error, Error].map(on);
+    let refused_twice = [Parked, Error, Error].map(on);
     judge(
         &mut departures,
-        "witness two ERRORs behind a COMPLETE at the last sequence, the loss latched at the call's own reading: \
+        "witness two ERRORs behind a PARKED at the last sequence, the loss latched at the call's own reading: \
          the first ERROR takes the sequence and the second ends the session",
-        run_from(&refused_twice, &[], Latch::AtReading(2), Some(LAST)),
+        run_from(&refused_twice, &[], Latch::AtReading(1), Some(LAST)),
         Spent {
             consumed: 3,
             offered: &[&[(2, LAST)]],
@@ -1462,7 +1500,7 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
             active: false,
         },
     );
-    match run_two_polls(&pair_of(Complete), &[Step::Take(0)], Latch::BeforeTheCall, LAST) {
+    match run_two_polls(&pair_of(Parked), &[Step::Take(0)], Latch::BeforeTheCall, LAST) {
         Ok((first, second))
             if (first.consumed, first.sequences.as_slice(), first.taken.len(), first.active)
                 == (1, [vec![LAST]].as_slice(), 0, true)
@@ -1475,7 +1513,7 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
              poll) = {found:?}"
         )),
     }
-    let mut full = [on(Complete); SEND_ROUND + 1];
+    let mut full = [on(Parked); SEND_ROUND + 1];
     for at in (0..SEND_ROUND).step_by(2) {
         full[at] = on(Data);
     }
@@ -1503,10 +1541,10 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
             active: true,
         },
     );
-    let trio = [Error, Complete, Error].map(on);
+    let trio = [Error, Parked, Error].map(on);
     judge(
         &mut departures,
-        "control two sequences with no loss go to the first ERROR and the COMPLETE",
+        "control two sequences with no loss go to the first ERROR and the PARKED",
         run_from(&trio, &[], Latch::Unlatched, Some(LAST - 1)),
         Spent {
             consumed: 3,
@@ -1608,7 +1646,7 @@ fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
     scene(&PRINCIPALS, |mut scene| {
         ran = (|| {
             let token = token(&scene);
-            let frames = frames_of(&scene, &[Kind::Data, Kind::Complete].map(on))?;
+            let frames = frames_of(&scene, &[Kind::Data, Kind::Parked].map(on))?;
             scene.owner.sessions.set_send(PeerId(0), FIRST);
             let readings = Rc::new(Cell::new(0));
             scene.owner.set_serving_clock(Box::new(Expiring {
@@ -1668,32 +1706,25 @@ fn a_send_round_reads_the_serving_window_immediately_ahead_of_each_transport_cal
             "control: inside the window the transport is offered both frames and takes them: (consumed, offered a call, taken, failed, the session's next sequence) = {control:?}"
         ));
     }
-    let rows: [(usize, &[Step], Windowed, &str); 4] = [
+    let rows: [(usize, &[Step], Windowed, &str); 3] = [
         (
             usize::MAX,
             &[],
-            (2, vec![2], 2, 0, 2, Ok(FIRST + 2)),
-            "inside the window the round takes one serving-clock reading ahead of its staging and one ahead of its transport call",
-        ),
-        (
-            1,
-            &[],
-            (0, Vec::new(), 0, 0, 2, Ok(FIRST)),
-            "witness: a window that ends behind the round's first reading, while the round stages its frames, is \
-             read ahead of the transport call: the transport is offered nothing, the transfer core is credited \
-             no frame and their sequences go back to the session",
+            (2, vec![2], 2, 0, 1, Ok(FIRST + 2)),
+            "inside the window the round takes one serving-clock reading, ahead of its transport call",
         ),
         (
             0,
             &[],
             (0, Vec::new(), 0, 0, 1, Ok(FIRST)),
-            "witness: a window that ended before the round takes one reading, the transport is offered nothing \
-             and the transfer core is credited no frame",
+            "witness: a window that ends behind the latest deadline sample, which grants the round its staging, is \
+             read ahead of the transport call: the transport is offered nothing, the transfer core is credited \
+             no frame and their sequences go back to the session",
         ),
         (
-            2,
+            1,
             &[Step::Fail],
-            (1, vec![2], 0, 1, 3, Ok(FIRST + 2)),
+            (1, vec![2], 0, 1, 2, Ok(FIRST + 2)),
             "witness: a window that ends behind a failed datagram denies the retry: the first batch alone was \
              offered, the transport took nothing, one failure is charged, the transfer core is credited the \
              failed datagram alone, and the frame behind it keeps the sequence its offer took",
@@ -1799,6 +1830,9 @@ fn settled(trial: Trial<'_>) -> Result<Settled, String> {
                 readings: Rc::clone(&readings),
             }));
             let failed = scene.owner.report.failed;
+            if trial.gone_at == 0 {
+                scene.control.set_gone();
+            }
             let ended = scene.owner.sessions.report().exhausted_sessions;
             let mut transport = Scripted {
                 crc: scene.owner.crc,
@@ -1853,21 +1887,21 @@ fn settled(trial: Trial<'_>) -> Result<Settled, String> {
 
 #[test]
 fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
-    use Kind::{Complete, Data, Error};
+    use Kind::{Data, Error, Parked};
     let errors = [Error, Error].map(on);
     let other = Spec {
         peer: 1,
-        ..on(Complete)
+        ..on(Parked)
     };
-    let three = [on(Complete), on(Complete), other];
+    let three = [on(Parked), on(Parked), other];
     let unencodable = Spec {
         status: Some(Status::UnknownOutcome),
         ..on(Error)
     };
     let triple = [Error, Error, Error].map(on);
     let failing = [unencodable, on(Data)];
-    let pair = [on(Data), on(Complete)];
-    let behind = [other, on(Complete), on(Complete)];
+    let pair = [on(Data), on(Parked)];
+    let behind = [other, on(Parked), on(Parked)];
     let inherited = [other, on(Error)];
     let refused = Spec {
         peer: 1,
@@ -1875,9 +1909,10 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
     };
     let unencoded = [refused, unencodable];
     let put_error = [on(Kind::PutError)];
-    let regained = [unencodable, on(Complete), other];
-    let withdrawn = [Data, Complete, Error].map(on);
-    let holed = [on(Complete), on(Complete), other, other];
+    let regained = [unencodable, on(Parked), other];
+    let withdrawn = [Data, Parked, Error].map(on);
+    let holed = [on(Parked), on(Parked), other, other];
+    let ahead = [Parked, Error, Error].map(on);
     let dense = [on(Error); SEND_ROUND + 1];
     let whole_round = (1..=SEND_ROUND as u64)
         .map(|request| (request, FIRST + request - 1))
@@ -1885,7 +1920,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
     let late = Trial {
         specs: &errors,
         send: LAST,
-        gone_at: 2,
+        gone_at: 1,
         ..QUIET
     };
     let ended = || Settled {
@@ -1905,7 +1940,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 consumed: 2,
                 offered: vec![vec![(1, LAST)]],
                 taken: 1,
-                readings: 3,
+                readings: 2,
                 ..ended()
             },
         ),
@@ -1920,7 +1955,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
             Settled {
                 offered: vec![vec![(1, LAST)]],
-                readings: 3,
+                readings: 2,
                 next: Err(SessionReject::Exhausted),
                 ..UNTOUCHED
             },
@@ -1929,9 +1964,9 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             "the same two ERRORs and the repeated admission denied: nothing was offered, the session stands as \
              it stood ahead of the staging with the last sequence free and no peer recorded exhausted, and both \
              frames stay with the caller",
-            Trial { within: 2, ..late },
+            Trial { within: 1, ..late },
             Settled {
-                readings: 3,
+                readings: 2,
                 next: Ok(LAST),
                 ..UNTOUCHED
             },
@@ -1944,14 +1979,14 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 specs: &triple,
                 script: &[Step::Fail],
                 send: LAST - 1,
-                within: 2,
+                within: 1,
                 ..QUIET
             },
             Settled {
                 consumed: 1,
                 offered: vec![vec![(1, LAST - 1), (2, LAST)]],
                 failed: 1,
-                readings: 3,
+                readings: 2,
                 next: Err(SessionReject::Exhausted),
                 ..UNTOUCHED
             },
@@ -1966,7 +2001,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
             Settled {
                 consumed: 2,
-                readings: 1,
+                readings: 0,
                 ..ended()
             },
         ),
@@ -1981,7 +2016,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 offered: vec![vec![(2, FIRST)]],
                 taken: 1,
                 failed: 1,
-                readings: 2,
+                readings: 1,
                 next: Ok(FIRST + 1),
                 ..UNTOUCHED
             },
@@ -1992,12 +2027,12 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
              the caller",
             Trial {
                 specs: &failing,
-                within: 1,
+                within: 0,
                 ..QUIET
             },
             Settled {
                 failed: 1,
-                readings: 2,
+                readings: 1,
                 ..UNTOUCHED
             },
         ),
@@ -2010,7 +2045,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 ..QUIET
             },
             Settled {
-                readings: 2,
+                readings: 1,
                 ..UNTOUCHED
             },
         ),
@@ -2028,7 +2063,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 consumed: 2,
                 offered: vec![vec![(1, LAST), (3, OTHER)]],
                 taken: 1,
-                readings: 2,
+                readings: 1,
                 other: Ok(OTHER + 1),
                 ..ended()
             },
@@ -2039,11 +2074,11 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             Trial {
                 specs: &three,
                 send: LAST,
-                within: 1,
+                within: 0,
                 ..QUIET
             },
             Settled {
-                readings: 2,
+                readings: 1,
                 next: Ok(LAST),
                 ..UNTOUCHED
             },
@@ -2057,14 +2092,14 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 specs: &three,
                 script: &[Step::Fail],
                 send: LAST,
-                within: 2,
+                within: 1,
                 ..QUIET
             },
             Settled {
                 consumed: 1,
                 offered: vec![vec![(1, LAST), (3, OTHER)]],
                 failed: 1,
-                readings: 3,
+                readings: 2,
                 next: Err(SessionReject::Exhausted),
                 other: Ok(OTHER + 1),
                 ..UNTOUCHED
@@ -2080,7 +2115,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 specs: &holed,
                 script: &[Step::Fail, Step::Fail],
                 send: LAST,
-                within: 3,
+                within: 2,
                 ..QUIET
             },
             Settled {
@@ -2090,25 +2125,49 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                     vec![(3, OTHER), (4, OTHER + 1)],
                 ],
                 failed: 2,
-                readings: 4,
+                readings: 3,
                 other: Ok(OTHER + 2),
                 ..ended()
             },
         ),
         (
+            "a PARKED and two ERRORs of a peer with two sequences left, the loss latched ahead of the round, \
+             a failed datagram and the retry's admission denied: the PARKED is withheld for the loss \
+             and takes no sequence, the call offers the two ERRORs under the last two and its failure is \
+             charged to the first of them, and the frames through that ERROR are settled, the PARKED ahead of \
+             it among them; a frame withheld for the loss alone ends no session, so the session stands at its \
+             spent cursor, and the second ERROR stays with the caller under the sequence its offer took",
+            Trial {
+                specs: &ahead,
+                script: &[Step::Fail],
+                send: LAST - 1,
+                gone_at: 0,
+                within: 1,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(2, LAST - 1), (3, LAST)]],
+                failed: 1,
+                readings: 2,
+                next: Err(SessionReject::Exhausted),
+                ..UNTOUCHED
+            },
+        ),
+        (
             "no loss: one round's frames of one peer and one frame more, the first round taken whole and \
-             the next round's first admission denied: the frames of the round the transport took are \
+             the next round's first call denied: the frames of the round the transport took are \
              settled and the frame behind them stays with the caller",
             Trial {
                 specs: &dense,
-                within: 2,
+                within: 1,
                 ..QUIET
             },
             Settled {
                 consumed: SEND_ROUND,
                 offered: vec![whole_round],
                 taken: SEND_ROUND,
-                readings: 3,
+                readings: 2,
                 next: Ok(FIRST + SEND_ROUND as u64),
                 ..UNTOUCHED
             },
@@ -2127,7 +2186,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 consumed: 1,
                 offered: vec![vec![(1, OTHER), (2, LAST)]],
                 taken: 1,
-                readings: 2,
+                readings: 1,
                 next: Err(SessionReject::Exhausted),
                 other: Ok(OTHER + 1),
                 ..UNTOUCHED
@@ -2145,7 +2204,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 consumed: 2,
                 offered: vec![vec![(1, FIRST), (2, FIRST + 1)]],
                 failed: 2,
-                readings: 2,
+                readings: 1,
                 next: Ok(FIRST + 2),
                 ..UNTOUCHED
             },
@@ -2162,7 +2221,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 consumed: 2,
                 offered: vec![vec![(1, OTHER)]],
                 taken: 1,
-                readings: 2,
+                readings: 1,
                 other: Ok(OTHER + 1),
                 ..ended()
             },
@@ -2174,11 +2233,11 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             Trial {
                 specs: &inherited,
                 send: u64::MAX,
-                within: 1,
+                within: 0,
                 ..QUIET
             },
             Settled {
-                readings: 2,
+                readings: 1,
                 next: Err(SessionReject::Exhausted),
                 ..UNTOUCHED
             },
@@ -2190,14 +2249,14 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             Trial {
                 specs: &unencoded,
                 send: u64::MAX,
-                gone_at: 2,
+                gone_at: 1,
                 ..QUIET
             },
             Settled {
                 consumed: 2,
                 offered: vec![vec![(1, OTHER)]],
                 taken: 1,
-                readings: 3,
+                readings: 2,
                 other: Ok(OTHER + 1),
                 ..ended()
             },
@@ -2207,31 +2266,31 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
              gave back and took again",
             Trial {
                 specs: &put_error,
-                gone_at: 2,
+                gone_at: 1,
                 ..QUIET
             },
             Settled {
                 consumed: 1,
                 offered: vec![vec![(1, FIRST)]],
                 taken: 1,
-                readings: 3,
+                readings: 2,
                 next: Ok(FIRST + 1),
                 ..UNTOUCHED
             },
         ),
         (
-            "a DATA frame, a COMPLETE and an ERROR of one peer, the loss latched at the call's own reading: all \
+            "a DATA frame, a PARKED and an ERROR of one peer, the loss latched at the call's own reading: all \
              three sequences go back, and the ERROR leaves under the first of them",
             Trial {
                 specs: &withdrawn,
-                gone_at: 2,
+                gone_at: 1,
                 ..QUIET
             },
             Settled {
                 consumed: 3,
                 offered: vec![vec![(3, FIRST)]],
                 taken: 1,
-                readings: 3,
+                readings: 2,
                 next: Ok(FIRST + 1),
                 ..UNTOUCHED
             },
@@ -2249,7 +2308,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 consumed: 3,
                 offered: vec![vec![(1, LAST - 1), (2, LAST)]],
                 failed: 2,
-                readings: 2,
+                readings: 1,
                 ..ended()
             },
         ),
@@ -2263,7 +2322,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
             Settled {
                 offered: vec![vec![(1, FIRST), (2, FIRST + 1)]],
-                readings: 2,
+                readings: 1,
                 next: Ok(FIRST + 2),
                 ..UNTOUCHED
             },
@@ -2274,14 +2333,14 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             Trial {
                 specs: &pair,
                 script: &[Step::Fail],
-                gone_at: 3,
+                gone_at: 2,
                 ..QUIET
             },
             Settled {
                 consumed: 2,
                 offered: vec![vec![(1, FIRST), (2, FIRST + 1)]],
                 failed: 1,
-                readings: 3,
+                readings: 2,
                 next: Ok(FIRST + 2),
                 ..UNTOUCHED
             },
@@ -2300,7 +2359,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 consumed: 1,
                 offered: vec![vec![(2, LAST), (3, OTHER)]],
                 failed: 1,
-                readings: 2,
+                readings: 1,
                 next: Err(SessionReject::Exhausted),
                 other: Ok(OTHER + 1),
                 ..UNTOUCHED
@@ -2319,7 +2378,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
         })
         .collect();
     assert!(departures.is_empty(), "{departures:#?}");
-    let restaged = run_from(&put_error, &[], Latch::AtReading(2), Some(FIRST));
+    let restaged = run_from(&put_error, &[], Latch::AtReading(1), Some(FIRST));
     assert_eq!(
         restaged.map(|sent| (
             sent.offered,
@@ -2327,7 +2386,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             sent.taken.len(),
             sent.readings
         )),
-        Ok((vec![numbered(&put_error, &[1])], vec![vec![FIRST]], 1, 3)),
+        Ok((vec![numbered(&put_error, &[1])], vec![vec![FIRST]], 1, 2)),
         "a PUT ERROR restaged behind a late loss leaves as its peer's PUT ERROR with its request and status"
     );
 }
@@ -2513,18 +2572,10 @@ fn polled(sent: &Sent) -> Polled {
     )
 }
 
-/// The send round's rule for a call the transport refuses as recovery due, over the scripted transport, with the
-/// session two sequences from its end and an ERROR, a COMPLETE and a second ERROR to send, of which the third
-/// finds no sequence. A first call so refused is the one offer made of its frames: their sequences go back, and
-/// the next poll offers both frames under the same two sequences. Behind a failed call the frames that call
-/// offered keep their sequences, as behind any offer: a retry refused as recovery due gives none back, and the
-/// next poll's staging finds none and ends the session. The first row rejects a round that leaves the sequences
-/// of a refused first call spent, and the second a round that gives back a sequence an earlier call of the
-/// round offered.
 #[test]
 fn a_first_call_refused_as_recovery_due_gives_its_sequences_back_and_a_retry_so_refused_gives_none()
 {
-    let trio = [Kind::Error, Kind::Complete, Kind::Error].map(on);
+    let trio = [Kind::Error, Kind::Parked, Kind::Error].map(on);
     let both = vec![(1, LAST - 1), (2, LAST)];
     let two_polls = |script: &[Step]| {
         run_two_polls(&trio, script, Latch::Unlatched, LAST - 1)
@@ -2545,7 +2596,7 @@ fn a_first_call_refused_as_recovery_due_gives_its_sequences_back_and_a_retry_so_
             (1, vec![both.clone(), vec![(2, LAST)]], vec![], 1, true),
             (2, vec![], vec![], 0, false),
         )),
-        "behind a failed call the COMPLETE keeps the sequence that call offered it under, so the next poll's \
+        "behind a failed call the PARKED keeps the sequence that call offered it under, so the next poll's \
          staging finds none and ends the session: (first poll, second poll)"
     );
 }

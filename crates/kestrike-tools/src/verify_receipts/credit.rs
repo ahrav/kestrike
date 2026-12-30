@@ -18,10 +18,11 @@ use super::envelope::{
     ARCHIVE_ROWS, Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
     qualification_gaps, shown,
 };
-use super::evidence::{opened, read_once};
+use super::evidence::{opened, read_or_none};
 use super::fault::Fault;
 use super::lane_end::end_gap;
 use super::peak::{peak_gap, run_gap};
+use super::receipt::recorded_commit;
 use super::shared::{QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
 use super::values::{items, key, member, members, said};
 use super::workspace::{bound_bytes, contract_passed, raw_gaps};
@@ -35,6 +36,13 @@ const QUINT_JOIN: [&str; 3] = ["report.json", "pins.txt", "quint-shards.json"];
 
 const UNBOUND_CONSOLE: &str = "run.txt is missing or differs from the digest the receipt binds";
 const UNREAD_BOUNDS: &str = "the workspace lane is credited with no bounds of scripts/rust-lane.sh";
+/// The words, ahead of the name, of the refusal of a required name for which a receipt's
+/// `inputs` hold no digest.
+pub(super) const UNBOUND_DIGEST: &str = "the receipt binds no digest for ";
+/// The words, behind the contract case's name, of the refusal of a completed workspace
+/// receipt that binds no `contract.txt` with a passing line of that case.
+pub(super) const NO_CONTRACT_LINE: &str =
+    " has no passing line in the contract.txt the receipt binds";
 
 /// `CheckerAnswers` supplies a checker judge's answers to [`credit`]. Each method returns a
 /// [`Fault`] where the judge refuses or a source it needs cannot be read, and `credit` returns
@@ -260,13 +268,16 @@ pub fn blocked_lines(withheld: &Object) -> Result<Vec<Text>, Fault> {
     Ok(lines)
 }
 
-/// `bound` returns `Some(bytes)` when `read_once` reads a regular file at `name` below `holder`
-/// within [`READ_LIMIT`] and the SHA-256 hex digest of the bytes is the text `digest`. Otherwise,
-/// `bound` returns `None`, including when a component of `name` is a symbolic link.
-fn bound(holder: &Path, name: &OsStr, digest: &Value) -> Option<Vec<u8>> {
-    read_once(holder, name, READ_LIMIT)
-        .ok()
-        .filter(|bytes| is_text(digest, &python::hexdigest(bytes)))
+/// `bound` returns `Some(bytes)` when `read_or_none` reads a regular file at `name` below
+/// `holder` within [`READ_LIMIT`] and the SHA-256 hex digest of the bytes is the text `digest`.
+/// Otherwise, `bound` returns `None`, including when a component of `name` is a symbolic link.
+///
+/// # Errors
+///
+/// `bound` returns the fault of `read_or_none` for a read buffer that finds no room.
+fn bound(holder: &Path, name: &OsStr, digest: &Value) -> Result<Option<Vec<u8>>, Fault> {
+    let read = read_or_none(holder, name, READ_LIMIT)?;
+    Ok(read.filter(|bytes| is_text(digest, &python::hexdigest(bytes))))
 }
 
 /// `Read` is the outcome of [`input_refusals`] for an evidence file that a later rule judges.
@@ -293,13 +304,18 @@ struct Judged {
 /// holds a `/` and is neither a committed name nor a required one. A committed name and a name
 /// with a `/` stand below the lane's `top`, and every other name in its evidence directory. A
 /// name with a symbolic link at one of its components is refused as a file that differs.
+///
+/// # Errors
+///
+/// `input_refusals` returns the fault of [`bound`]: a file whose read buffer finds no room is
+/// refused under no code.
 fn input_refusals(
     lane: &Lane<'_>,
     inputs: &Object,
     required: &[&Text],
     console: bool,
     refusals: &mut Refusals,
-) -> Judged {
+) -> Result<Judged, Fault> {
     let mut judged = Judged {
         pins: Read::Unnamed,
         console: Read::Unnamed,
@@ -307,10 +323,7 @@ fn input_refusals(
     };
     for name in required {
         if inputs.get_text(name).is_none() {
-            refusals.refuse(
-                "unbound-input",
-                text!("the receipt binds no digest for ", name),
-            );
+            refusals.refuse("unbound-input", text!(UNBOUND_DIGEST, name));
         }
     }
     for (name, digest) in inputs.iter() {
@@ -336,7 +349,10 @@ fn input_refusals(
         } else {
             lane.evidence
         };
-        let read = name.to_os().and_then(|name| bound(holder, &name, digest));
+        let read = match name.to_os() {
+            Some(name) => bound(holder, &name, digest)?,
+            None => None,
+        };
         if read.is_none() {
             refusals.refuse(
                 "unbound-input",
@@ -353,7 +369,7 @@ fn input_refusals(
             *kept = read.map_or(Read::Refused, Read::Bound);
         }
     }
-    judged
+    Ok(judged)
 }
 
 const COMPLETIONS: [Completion; 8] = [
@@ -648,8 +664,9 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///    `lane.workspace.unheld_gap`.
 /// 9. The refusals of `record_refusals` for each record.
 ///
-/// `credit` refuses an input as changed if `read_once` cannot read its file within
-/// [`READ_LIMIT`].
+/// `credit` refuses an input as changed if `read_or_none` cannot read its file within
+/// [`READ_LIMIT`]; a read buffer that finds no room is that reader's fault and refuses no
+/// input.
 ///
 /// The caller keeps every other writer out of the trees of `lane.evidence` and `lane.top` during
 /// the call. `credit` reads each bound input, and [`qualification_gaps`] the install record, by
@@ -731,8 +748,14 @@ pub fn credit<'a>(
     };
     let files = if completed { files } else { &[] };
     let required: Vec<&Text> = lane.committed.iter().chain(files).collect();
-    let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals);
+    let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals)?;
     if completed || violation {
+        if job != "quint"
+            && let Err(why) = recorded_commit(lane.evidence, lane.revision.as_bytes())?
+        {
+            let reason = text!("the lane run is held to no commit it ran on: ", why);
+            refusals.refuse("unbound-revision", reason);
+        }
         let ahead = refusals.0.len();
         selection_refusals(lane, receipt, completed, &mut refusals)?;
         if completed
@@ -778,7 +801,7 @@ pub fn credit<'a>(
         let reason = text!(
             "the protocol contract case ",
             contract_case,
-            " has no passing line in the contract.txt the receipt binds"
+            NO_CONTRACT_LINE
         );
         refusals.refuse("missing-result", reason);
     }

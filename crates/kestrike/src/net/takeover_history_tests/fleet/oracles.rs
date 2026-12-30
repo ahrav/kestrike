@@ -66,12 +66,14 @@ pub(crate) const READS: &str = "a host's recovery reads passed twice its share";
 pub(crate) const UNCHARGED: &str = "no recovery charged its share";
 pub(crate) const UNREFUSED: &str =
     "a recovery load met no share window whose limiter refused a charge";
+const UNREADABLE: &str = "Unloadable(Unreadable)";
 pub(crate) const NO_LOAD: &str = "no recovery load was judged against its limiter";
 
 pub(crate) const STORE_REQUEST: &str =
     "an untouched shard's records took a store request other than its own record views";
 pub(crate) const VIEW_WRITE: &str = "an untouched shard's serving duties wrote its records";
-pub(crate) const VIEW_READS: &str = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+pub(crate) const VIEW_READS: &str = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
+pub(crate) const DEPOSED_VIEWS: &str = "an untouched shard's deposed tenures made requests other than one record view each at most: one volume-record and one shard-record read, and one shard-record read more behind a version of the volume record new to the tenure";
 pub(crate) const TENURE_MOVED: &str = "an untouched shard changed its tenure";
 pub(crate) const STANDBY_READS: &str = "an untouched shard's standby made more than two record reads or a write in a view period of its wait";
 pub(crate) const NO_WAIT: &str =
@@ -157,6 +159,7 @@ pub(crate) struct Volumes {
     pub(crate) volume_writes: usize,
     pub(crate) receipts: usize,
     pub(crate) flip_requests: usize,
+    pub(crate) void_requests: usize,
 }
 
 /// The shards whose volume the injector marked lost, and the shards whose holder's host it lost.
@@ -284,11 +287,16 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
     let owed = |row: &super::ShardReport| {
         let shard = row.placement.shard;
         let entries = report.evidence.activations.iter();
-        let owed = entries.filter(|(of, tenure, _, ended)| {
-            *of == shard
-                && ended.owes_a_sweep()
-                && !recorded_drop(report, shard, *tenure)
+        let entries = entries.filter(|(of, ..)| *of == shard);
+        let kept = |(_, tenure, ..): &super::Activation| {
+            !recorded_drop(report, shard, *tenure)
                 && !super::lost::parked_over(report, (shard, *tenure))
+        };
+        let sweeps = |entry: &super::Activation| entry.3.owes_a_sweep() && kept(entry);
+        let later = entries.clone();
+        let owed = entries.enumerate().filter(|&(at, entry)| {
+            let unread = entry.3 == super::BringUp::Unread && kept(entry);
+            sweeps(entry) || unread && !later.clone().skip(at + 1).any(sweeps)
         });
         Retention {
             shard,
@@ -392,15 +400,17 @@ fn held_at(
     evidence: &super::Evidence,
     versions: &[ShardRecord],
     tenure: Tenure,
-    look: u64,
+    look: (VolumeId, u64),
     holds: impl Fn(&VolumeRecord, Host) -> bool,
 ) -> bool {
     use crate::failover::retire::Target;
-    let names = |version: &&ShardRecord| super::owners::tenure_at(Target::of(version)) == tenure;
+    let names = |version: &&ShardRecord| {
+        super::owners::tenure_at(Target::of(version)) == tenure && version.active == look.0
+    };
     versions.iter().filter(names).any(|version| {
         let mut volumes = evidence.volume_histories.iter();
         let held = volumes.find(|(volume, _)| *volume == version.active);
-        let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look));
+        let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look.1));
         held.is_some_and(|(_, record)| holds(record, version.owner))
     })
 }
@@ -409,7 +419,7 @@ pub(crate) fn ended_at(
     evidence: &super::Evidence,
     versions: &[ShardRecord],
     tenure: Tenure,
-    look: u64,
+    look: (VolumeId, u64),
 ) -> bool {
     use crate::failover::records::EventKind;
     held_at(evidence, versions, tenure, look, |record, owner| {
@@ -424,7 +434,7 @@ pub(crate) fn marked_at(
     evidence: &super::Evidence,
     versions: &[ShardRecord],
     tenure: Tenure,
-    look: u64,
+    look: (VolumeId, u64),
 ) -> bool {
     held_at(evidence, versions, tenure, look, |record, owner| {
         record.marked(owner).is_some()
@@ -436,12 +446,12 @@ pub(crate) fn fenced_at_each_look(
     versions: &[ShardRecord],
     (shard, tenure): (Shard, Tenure),
 ) -> bool {
-    let own = |look: &&(Shard, Tenure, u64)| (look.0, look.1) == (shard, tenure);
+    let own = |look: &&(Shard, Tenure, VolumeId, u64)| (look.0, look.1) == (shard, tenure);
     let mut looks = evidence
         .looks
         .iter()
         .filter(own)
-        .map(|look| look.2)
+        .map(|look| (look.2, look.3))
         .peekable();
     looks.peek().is_some() && looks.all(|look| ended_at(evidence, versions, tenure, look))
 }
@@ -473,6 +483,7 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
         BringUp::Deposed => succeeded,
         BringUp::Fenced => fenced_at_each_look(evidence, versions, (shard, tenure)),
         BringUp::Refused => !row.blockers.is_empty(),
+        BringUp::Unread => row.blockers.iter().any(|of| of == UNREADABLE),
         BringUp::Unlabeled => {
             let of = |version: &&ShardRecord| {
                 super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
@@ -544,6 +555,7 @@ pub(crate) struct HostUse {
     /// of its storage's peak window bytes and the read bytes its device double accepted from the attach on, over
     /// every share window of the load.
     pub(crate) peak_bytes: u64,
+    pub(crate) pass_bytes: u64,
 }
 
 /// Judges each host's recovery share. `ROLES` fails a host whose load attached under fewer owners than the host's
@@ -552,13 +564,15 @@ pub(crate) struct HostUse {
 /// twice the bytes of one share interval, and judges no single window. A shard that loads twice on the host adds
 /// only its larger load. `READS` passes a limiter that admits every charge while that sum stays within twice the
 /// share, and it fails a correct run whose sum on one host is above twice `Shape::share_bytes`. The doc of `Shape`
-/// gives the sum under `Config::limited`.
+/// gives the sum under `Config::limited`. `READS` also fails a host whose [`HostUse::pass_bytes`] passed twice a
+/// share's `bytes`.
 pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
     for HostUse {
         host,
         roles,
         shares,
         peak_bytes,
+        pass_bytes,
     } in hosts
     {
         if let Some(share) = shares.iter().find(|share| share.owners < *roles) {
@@ -570,6 +584,17 @@ pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
             .find(|share| *peak_bytes > share.bytes.saturating_mul(2))
         {
             let at = format!("host {} read {peak_bytes} of {}", host.get(), share.bytes);
+            return fail(READS, at);
+        }
+        if let Some(share) = shares
+            .iter()
+            .find(|share| *pass_bytes > share.bytes.saturating_mul(2))
+        {
+            let at = format!(
+                "host {} pass read {pass_bytes} of {}",
+                host.get(),
+                share.bytes
+            );
             return fail(READS, at);
         }
     }
@@ -641,7 +666,9 @@ impl Waits {
 /// entry of it, and nothing else changed. A drop counts whether it commits or loses its version to a later write.
 /// `faulted` counts the rounds of the interval in which a store outage or latency reaching the duties' actor, or in
 /// a run with hosts a store outage of the duties' holder host, or that window's first recovery window, was in
-/// force, and `splits` the windows that reached them: such a window holds the views back.
+/// force, and `splits` the windows that reached them: such a window holds the views back. `moved` counts the
+/// volume-record reads that returned a version above every version the tenure's host read or committed through its
+/// duties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
@@ -649,9 +676,30 @@ pub(crate) struct Views {
     pub(crate) other: u64,
     pub(crate) writes: u64,
     pub(crate) drops: u64,
+    pub(crate) moved: u64,
     pub(crate) rounds: u64,
     pub(crate) faulted: u64,
     pub(crate) splits: u64,
+    pub(crate) deposed: DeposedViews,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct DeposedViews {
+    pub(crate) tenures: u64,
+    pub(crate) volume: u64,
+    pub(crate) shard: u64,
+    pub(crate) other: u64,
+    pub(crate) writes: u64,
+    pub(crate) moved: u64,
+}
+
+impl DeposedViews {
+    pub(crate) fn exact(&self) -> bool {
+        self.writes == 0
+            && self.other == 0
+            && self.volume <= self.tenures
+            && self.shard.checked_sub(self.volume) == Some(self.moved)
+    }
 }
 
 impl Views {
@@ -673,12 +721,12 @@ impl Views {
         clean.saturating_sub(self.splits)
     }
 
-    /// Whether the reads are the interval's record views, judged on per-key totals: as many volume-record reads as
-    /// shard-record reads, from [`Views::due`] to [`Views::bound`] of each, and no read of another of the shard's
-    /// records. The totals attribute no read to a view, a tenure or a round.
+    /// `Views::exact` checks whether per-key read totals agree with the interval's record views.
     pub(crate) fn exact(&self) -> bool {
         let views = self.due()..=self.bound();
-        self.other == 0 && self.volume == self.shard && views.contains(&self.shard)
+        self.other == 0
+            && views.contains(&self.volume)
+            && self.shard.checked_sub(self.volume) == Some(self.moved)
     }
 }
 
@@ -712,6 +760,16 @@ pub(crate) fn untouched(
                 "shard {shard} reads volume {volume} shard {record} other {other} over {rounds} rounds"
             );
             return fail(VIEW_READS, at);
+        }
+        let deposed = views.deposed;
+        if !deposed.exact() {
+            let (shard, tenures) = (watch.shard.get(), deposed.tenures);
+            let (volume, record) = (deposed.volume, deposed.shard);
+            let (other, writes) = (deposed.other, deposed.writes);
+            let at = format!(
+                "shard {shard} deposed tenures {tenures} reads volume {volume} shard {record} other {other} writes {writes}"
+            );
+            return fail(DEPOSED_VIEWS, at);
         }
         if watch.moved {
             return fail(TENURE_MOVED, format!("shard {}", watch.shard.get()));
@@ -4469,8 +4527,7 @@ pub(super) fn stopped_read(of: &super::restarting::Incarnation) -> bool {
 /// The takeover a held restart caused, if the run holds one. A restart that ends `Exit::Held` publishes its hold, and
 /// the standby the shard record names then takes the shard over on its agent's nomination. The takeover counts when
 /// it ran in that standby's process on its host, at or after the first restart of `restarts` held at its recovery
-/// target under the record it read, which in the lost-write cell is a hold at the coverage check of a restart that
-/// sent its bump ([`wrote_record`]), and inside the
+/// target under the record it read, and inside the
 /// cell's store window `during`, read the attempt count the held restart read, and returned a tenure by one write of
 /// the shard record ([`swapped`]) that the shard activated ([`opened`]). The first such takeover counts; the cell's
 /// shard moves once.
@@ -4501,20 +4558,10 @@ fn superseding<'a>(
             read.owner.get() == of.host && at == held
         })
     };
-    // The lost-write cell's restart holds at its coverage fencing, which reads the record its bump left unchanged.
-    // A restart reaches that check only after its bump returned, so the hold is of a restart that sent the bump.
-    let lost = report.config.scenario.restart_cell() == Some(super::restarting::Cell::LostWrite);
-    let scripted = |of: &super::restarting::Incarnation| {
-        let coverage = Some(crate::failover::report::RecoveryCheck::Coverage);
-        let fenced = matches!(of.ending, Ending::Refused { check, .. } if check == coverage);
-        !lost || (wrote_record(of) && fenced)
-    };
     let mut held = restarts.iter();
-    let held = held.find(|of| {
-        let holds =
-            matches!(of.ending, Ending::Refused { held: Some(held), .. } if holds(of, held));
-        holds && scripted(of)
-    })?;
+    let held = held.find(
+        |of| matches!(of.ending, Ending::Refused { held: Some(held), .. } if holds(of, held)),
+    )?;
     let own = own_incarnations(report, (faulted, standby), |cell| cell.standby);
     own.into_iter().find(|of| {
         let caused = of.round >= held.round && of.from == held.from;
@@ -4809,7 +4856,24 @@ pub(crate) fn restart_witnesses(
             });
             witnesses.push((deferred, RESTART_DEFERRED));
         }
-        Cell::LostWrite | Cell::StaleCurrentRead => {
+        Cell::LostWrite => {
+            let dropped = restarts.first().is_some_and(|of| {
+                let coverage = Some(crate::failover::report::RecoveryCheck::Coverage);
+                let above = 2 * (u64::from(of.from) + 1);
+                let fenced = matches!(
+                    of.ending,
+                    Ending::Refused { check, held: Some(held), .. } if check == coverage && held.a == above
+                );
+                inside(of.round) && fenced && wrote_record(of) && of.to == of.from
+            });
+            let later = restarts.get(1..).unwrap_or_default();
+            let regressed = !later.is_empty()
+                && later
+                    .iter()
+                    .all(|of| of.ending.store() == Some(StoreClass::Regression) && role_reads(of));
+            witnesses.push((dropped && regressed, RESTART_REGRESSED));
+        }
+        Cell::StaleCurrentRead => {
             // A regressed read ends a role read that sent both of its reads.
             let regressed = restarts
                 .iter()
@@ -6355,7 +6419,7 @@ pub(crate) fn successive_witnesses(
 }
 
 pub(crate) const CYCLE_TRANSIENT: &str = "a quiescent boundary held a filling slot, reserved bytes, a pending ledger mark, escrowed units, an unacknowledged INVALIDATE or a quarantined slot";
-pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than the lost-write cell";
+pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than one of the lost-write cell that ran in the round of the host loop's last check for a due rerun";
 pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
 pub(crate) const UNCHECKED_ENROLLMENT: &str = "a control-plane outage's listing bound allowed more enrollment checks of a host and a volume than the attachment listings the zone double logged of that volume under that host's enrollment check during the outage";
 
@@ -6388,7 +6452,6 @@ fn record_read_failed(incarnation: &super::restarting::Incarnation) -> bool {
 /// in. Nor is the last incarnation one such a read ended in a cell with no store window (`window` is
 /// `None`). A held restart (`Exit::Held`, at an unknown bump or at the coverage fencing's unknown write) is outside
 /// the rule: nothing in the fleet but a cleared stall or the script runs it again.
-/// In the lost-write cell, a failed record read may end the last incarnation.
 fn restart_rerun(
     report: &super::Report,
     window: Option<&super::faults::Window>,
@@ -6448,7 +6511,8 @@ fn restart_rerun(
         return Some(fail(RESTART_RERUN, counted));
     }
     let last = restarts.last().filter(|of| record_read_failed(of))?;
-    (!lost && (window.is_none() || healed.is_some())).then(|| {
+    let queued = lost && last.round == report.degraded.restarts.last_dispatch;
+    (!queued && (window.is_none() || healed.is_some())).then(|| {
         fail(
             RESTART_RERUN,
             format!("round {}: no next incarnation", last.round),

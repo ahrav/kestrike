@@ -458,10 +458,22 @@ fn a_refused_tick_latches_a_takeover_that_a_restart_s_report_alone_shows() {
 #[test]
 fn a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_alone_shows() {
     let standing = (State::Halted, Some(Reason::StoreRegression));
-    for (ended, later) in [(false, false), (true, false), (true, true)] {
-        let row = format!("ended {ended}, later {later}");
+    let rows = [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+    ];
+    for (ended, later, in_place) in rows {
+        let row = format!("ended {ended}, later {later}, resumed in place {in_place}");
         let (mut gate, mut world, extra) = crowded();
         let canary = gate.unreleased().next().copied().unwrap();
+        if in_place {
+            world.later(1);
+            world.entry(1).exit = exit(canary.id, resumed());
+            let held = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(read(&held), (State::Held, Some(Reason::Resumed)), "{row}");
+        }
         world.later(1);
         world.inputs.store_alarm = true;
         let alarmed = tick(&mut gate, &mut world, Vec::new());
@@ -531,16 +543,28 @@ fn a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_al
 
 #[test]
 fn a_takeover_that_a_fitting_tick_latched_halts_once_behind_a_rebuild_and_a_refused_tick() {
+    halts_once_behind_a_rebuild_and_a_refused_tick(false);
+}
+
+#[test]
+fn a_takeover_that_a_refused_tick_latched_halts_once_behind_a_rebuild_and_a_refused_tick() {
+    halts_once_behind_a_rebuild_and_a_refused_tick(true);
+}
+
+fn halts_once_behind_a_rebuild_and_a_refused_tick(first_refused: bool) {
     let (mut gate, mut world, extra) = crowded();
     let canary = gate.unreleased().next().copied().unwrap();
     world.later(20);
     world.complete(&canary);
     world.entry(1).recovery.kind = Some(RecoveryKind::Takeover);
+    if first_refused {
+        world.omitted.clone_from(&extra);
+    }
     let shown = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         read(&shown),
         TAKEOVER,
-        "a fitting tick latches the takeover"
+        "the first tick, refused at the bound {first_refused}, latches the takeover"
     );
     let mut reopened = Gate::succeeding(bounds(), &gate);
     assert_eq!(reopened.rebuild([], [], None, world.now_us), Ok(()));
@@ -709,32 +733,66 @@ fn a_refused_tick_halts_on_an_owner_change_that_its_view_alone_shows() {
 }
 
 #[test]
-fn an_owner_change_that_a_refused_tick_reads_under_another_halt_halts_as_a_takeover_behind_the_resume()
+fn an_owner_change_that_a_refused_tick_reads_beside_another_halt_halts_as_a_takeover_behind_the_resume()
  {
+    let held = (State::Halted, Some(Reason::ReplacementHeld));
     let alarmed = (State::Halted, Some(Reason::StoreRegression));
-    let (mut gate, mut world, extra) = crowded();
-    world.later(1);
-    world.inputs.store_alarm = true;
-    let halted = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(read(&halted), alarmed);
-    world.inputs.store_alarm = false;
-    taken_by(&mut world, 3, 4);
-    world.omitted.clone_from(&extra);
-    world.later(1);
-    let over = tick(&mut gate, &mut world, vec![resumption()]);
-    assert_eq!(
-        (read(&over), over.decisions),
-        (alarmed, vec![Decision::Refused(Reason::Inventory)]),
-        "the refused tick keeps the store halt and records no owner under it"
-    );
-    world.omitted.clear();
-    world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
-    assert_eq!(
-        (read(&resumed), resumed.decisions, resumed.admitted.len()),
-        (TAKEOVER, vec![Decision::Accepted], 0),
-        "the fitting tick of the resume compares shard 3 with the owner the gate recorded ahead of the halt"
-    );
+    let rows = [
+        (
+            "the tick latches a held replacement ahead of the change",
+            held,
+        ),
+        ("under a latched halt", alarmed),
+    ];
+    let mut wrong = Vec::new();
+    for (name, halt) in rows {
+        for (back, refused) in [(false, true), (false, false), (true, true), (true, false)] {
+            let row = format!("{name}, back {back}, refused {refused}");
+            let (mut gate, mut world, extra) = crowded();
+            world.later(1);
+            if halt == alarmed {
+                world.inputs.store_alarm = true;
+                let halted = tick(&mut gate, &mut world, Vec::new());
+                assert_eq!(read(&halted), alarmed, "{row}");
+                world.inputs.store_alarm = false;
+                world.later(1);
+            } else {
+                world.states.get_mut(&shard(2)).unwrap().0 = ShardState::ReplacementHeld;
+            }
+            taken_by(&mut world, 3, 4);
+            let (commands, decisions) = match refused {
+                true => {
+                    world.omitted.clone_from(&extra);
+                    let refusal = Decision::Refused(Reason::Inventory);
+                    (vec![resumption()], vec![refusal])
+                }
+                false => (Vec::new(), Vec::new()),
+            };
+            let shown = tick(&mut gate, &mut world, commands);
+            assert_eq!((read(&shown), shown.decisions), (halt, decisions), "{row}");
+            let recorded = gate.kept().find(|kept| kept.shard == shard(3));
+            let owner = if refused { 3 } else { 4 };
+            if recorded.map(|kept| kept.owner) != Some(host(owner)) {
+                wrong.push(format!("{row}: the gate records {recorded:?}"));
+            }
+            world.omitted.clear();
+            world.states.get_mut(&shard(2)).unwrap().0 = ShardState::Protected;
+            if back {
+                taken_by(&mut world, 3, 3);
+            }
+            world.later(1);
+            let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+            let first = (read(&resumed), resumed.decisions, resumed.admitted.len());
+            world.later(1);
+            let again = tick(&mut gate, &mut world, vec![resumption()]);
+            let ends = (first, again.decisions, gate.halt());
+            let accepted = vec![Decision::Accepted];
+            if ends != ((TAKEOVER, accepted.clone(), 0), accepted, None) {
+                wrong.push(format!("{row}: {ends:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, [] as [String; 0]);
 }
 
 #[test]
@@ -753,32 +811,82 @@ fn a_refused_tick_latches_an_owner_change_ahead_of_the_store_alarm_as_a_fitting_
 }
 
 #[test]
-fn a_refused_tick_advances_the_baseline_of_a_record_it_compared_under_the_same_owner() {
-    for restarted in [true, false] {
-        let mut world = World::new();
-        let extra = crowd(&mut world);
-        let mut gate = gate();
-        let command = handoff(&world, 1, 7);
-        tick(&mut gate, &mut world, vec![command]);
-        world.later(1);
-        world.omitted.clone_from(&extra);
-        if restarted {
-            world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+fn a_refused_tick_advances_the_baseline_of_a_record_under_the_same_owner() {
+    let held = (State::Halted, Some(Reason::ReplacementHeld));
+    let alarmed = (State::Halted, Some(Reason::StoreRegression));
+    let rows = [
+        ("compared", 1, 3, 4, None),
+        ("under a latched halt", 1, 3, 4, Some(alarmed)),
+        ("behind the scan's stop", 2, 4, 3, Some(held)),
+    ];
+    let mut wrong = Vec::new();
+    for (name, at, target, beside, halt) in rows {
+        for (restarted, refused) in [(true, true), (true, false), (false, true), (false, false)] {
+            let row = format!("{name}, restarted {restarted}, refused {refused}");
+            let mut world = World::new();
+            let extra = crowd(&mut world);
+            let mut gate = gate();
+            let command = handoff(&world, at, 7);
+            tick(&mut gate, &mut world, vec![command]);
+            let admitted = [at, beside].map(|n| world.records[&shard(n)].attempts);
+            world.later(1);
+            world.inputs.store_alarm = halt == Some(alarmed);
+            world.omitted.push(shard(beside));
+            tick(&mut gate, &mut world, Vec::new());
+            let standing = halt.filter(|_| halt == Some(alarmed));
+            assert_eq!(
+                gate.halt(),
+                standing.and_then(|(_, reason)| reason),
+                "{row}"
+            );
+            world.inputs.store_alarm = false;
+            world.omitted.clear();
+            world.later(1);
+            if halt == Some(held) {
+                world.states.get_mut(&shard(1)).unwrap().0 = ShardState::ReplacementHeld;
+            }
+            if refused {
+                world.omitted.clone_from(&extra);
+            }
+            world.records.get_mut(&shard(beside)).unwrap().attempts += 1;
+            if restarted {
+                world.records.get_mut(&shard(at)).unwrap().attempts += 1;
+            }
+            let over = tick(&mut gate, &mut world, Vec::new());
+            let unhalted = if refused {
+                HELD
+            } else {
+                (State::Verifying, None)
+            };
+            assert_eq!(read(&over), halt.unwrap_or(unhalted), "{row}");
+            let recorded = [at, beside].map(|n| {
+                let kept = gate.kept().find(|kept| kept.shard == shard(n)).unwrap();
+                (kept.attempts, kept.marked)
+            });
+            let expected = [
+                (admitted[0] + u32::from(restarted), false),
+                (admitted[1] + 1, halt.is_some()),
+            ];
+            if recorded != expected {
+                wrong.push(format!("{row}: the gate records {recorded:?}"));
+            }
+            world.omitted.clear();
+            world.states.get_mut(&shard(1)).unwrap().0 = ShardState::Protected;
+            world.hosts.get_mut(&host(target)).unwrap().fresh = false;
+            let record = world.records.get_mut(&shard(at)).unwrap();
+            record.owner = host(target);
+            record.attempts += 1;
+            record.standby = None;
+            world.later(1);
+            let commands = halt.map(|_| resumption()).into_iter().collect();
+            let listed = tick(&mut gate, &mut world, commands);
+            let halted = read(&listed) == TAKEOVER;
+            if halted != restarted || gate.unreleased().count() != 1 {
+                wrong.push(format!("{row}: {:?}", read(&listed)));
+            }
         }
-        let over = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(read(&over), HELD, "restarted {restarted}");
-        world.omitted.clear();
-        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
-        let record = world.records.get_mut(&shard(1)).unwrap();
-        record.owner = host(3);
-        record.attempts += 1;
-        record.standby = None;
-        world.later(1);
-        let listed = tick(&mut gate, &mut world, Vec::new());
-        let halted = read(&listed) == TAKEOVER;
-        assert_eq!(halted, restarted, "restarted {restarted}: {listed:?}");
-        assert_eq!(gate.unreleased().count(), 1);
     }
+    assert_eq!(wrong, [] as [String; 0]);
 }
 
 #[test]

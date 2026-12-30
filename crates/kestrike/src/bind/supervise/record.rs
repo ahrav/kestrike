@@ -1,14 +1,33 @@
 //! The two record files of a supervised volume, in its state directory: the supervisor's record, to which the
-//! shell appends one line for each start, each end and each line of its child's standard output that is no
-//! open line, and one where it stopped reading that output at its bound; and the open file, which holds the
-//! newest open line the child printed.
+//! shell appends one line for each start, each end, each status that is a child's first, changes its phase
+//! or is a `Withdrawn` one under another withdrawal label than the child's last `status` line, and each
+//! line of its child's standard output that is no open line, and one where it stopped reading that output
+//! at its bound; and the open file, which holds the newest open line the child printed.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
 //! boot clock in microseconds at which the shell wrote it, or for an `end` line the reading right behind the
 //! wait that returned the end, then the kind's own fields:
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
-//!   or `none` where the process table did not show it; `command=`, its command line to the line's end.
+//!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256, as 64 lowercase
+//!   hexadecimal digits, of the bytes the supervisor read from the file the child's process executed when
+//!   the supervisor's helper thread opened it, the kernel's link of the process, behind the spawn and
+//!   beside the shell's loop, or `unread` where the shell took no digest inside 1 s of the spawn's return
+//!   (`IMAGE_WAIT` of `shell`): the image could not be read, the child had ended ahead of the open, the
+//!   read was still out at that bound, the shell had not offered the read by that bound, an earlier
+//!   start's read was still out at this start, or the helper thread had not started; `command=`, its
+//!   command line to the line's end. A child that ends behind the open does not read `unread` for that
+//!   reason. The file is the program of the command line only where that program had not replaced itself
+//!   by a further exec ahead of the open: where it had, once or more than once, the line states, under
+//!   the first program's command line, the digest of the image the process ran at the open. The digest is
+//!   of the bytes that were read: bytes of the file that another hand changes behind the open are not
+//!   excluded. The digest's field stands in that one place: the
+//!   command line's text neither supplies a digest nor invalidates the field's. A line that an earlier
+//!   build wrote holds no such field, and reads as a start whose digest is `unread`. A reader of the build
+//!   before the field stops at `pid=` and ignores the field.
+//! - `status`: `phase=`, the phase of a status the child wrote to its status pipe, and for the phase
+//!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where it holds one. Each
+//!   is the name of the label's variant in the report's label table, which holds no other text for it.
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
@@ -73,8 +92,9 @@ use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
 use super::super::tool::{Word, raw};
 use crate::failover::records::VolumeId;
-use crate::failover::report::Ended;
+use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
+use crate::version::DIGEST;
 
 /// The name of the supervisor's record in the state directory.
 pub const RECORD_NAME: &str = "supervisor";
@@ -228,7 +248,8 @@ impl Record {
     }
 
     /// The `start` line of the child `pid` the shell started as `incarnation` with `command`, whose process
-    /// started in the clock tick `started`.
+    /// started in the clock tick `started` and ran the image of the SHA-256 `image` when the shell read it,
+    /// `None` where the shell took no digest of that image inside its bound.
     ///
     /// # Errors
     ///
@@ -237,11 +258,16 @@ impl Record {
         &mut self,
         incarnation: Incarnation,
         at_us: u64,
-        (pid, started): (u32, Option<u64>),
+        (pid, started, image): (u32, Option<u64>, Option<[u8; 32]>),
         command: &[OsString],
     ) -> io::Result<()> {
         let started = started.map_or_else(|| "none".to_owned(), |tick| tick.to_string());
-        let mut fields = format!("pid={pid} started={started} command=").into_bytes();
+        let image = image.map_or_else(
+            || "unread".to_owned(),
+            |digest| digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        );
+        let mut fields =
+            format!("pid={pid} started={started} {DIGEST}{image} command=").into_bytes();
         for (at, word) in command.iter().enumerate() {
             if at > 0 {
                 fields.push(b' ');
@@ -249,6 +275,28 @@ impl Record {
             fields.extend_from_slice(word.as_bytes());
         }
         self.append("start", incarnation, at_us, &fields)
+    }
+
+    /// The `status` line of a status of the child of `incarnation` in `phase`, with the withdrawal label
+    /// `withdrawal` of its volume entry, which the line carries for the phase `Withdrawn` alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`append`](Self::append).
+    pub(super) fn status(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        phase: Phase,
+        withdrawal: Option<Withdrawal>,
+    ) -> io::Result<()> {
+        let fields = match withdrawal {
+            Some(label) if phase == Phase::Withdrawn => {
+                format!("phase={phase:?} withdrawal={label:?}")
+            }
+            _ => format!("phase={phase:?}"),
+        };
+        self.append("status", incarnation, at_us, fields.as_bytes())
     }
 
     /// The `end` line of the child of `incarnation`, whose wait returned `waited` at `at_us`, under `label`.

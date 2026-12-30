@@ -7,16 +7,16 @@ use kestrike_tools::python::{hexdigest, repr_3_9};
 use super::fixture::{BUNDLED, Fixture, made, refusal_codes, replaced, success};
 use super::*;
 use crate::chaos_receipt_replay::defaulted;
-use crate::pre_push_checks::push::{Run, signal};
+use crate::guest_binder::LATER_CASE;
+use crate::pre_push_checks::push::{Run, signal, which};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::led_by;
 
 const MEASUREMENT: &str = "verification/qemu/measurement.json";
 const TCG_MEASUREMENT: &str = concat!(
     "{\"domain\":\"qemu\",\"date\":\"2026-10-16\",",
     "\"host\":{\"machine\":\"x86_64\",\"runners\":[\"kestrike-heavy-1\",\"kestrike-heavy-2\"],\"accel\":\"tcg\"},",
     "\"guest\":{\"cpus\":2,\"memory_mib\":2048,\"backing_mib\":64},\"cpus\":4,\"memory_mib\":12288,",
-    "\"handshake_seconds\":40,\"run_seconds\":24,\"build_peak_rss_mib\":3500,\"peak_rss_mib\":3000}",
+    "\"handshake_seconds\":40,\"run_seconds\":20,\"build_peak_rss_mib\":3500,\"peak_rss_mib\":3000}",
 );
 const BASE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x4b\x4a\x2c\x4e\x55\xc8\xcc\xcb\x2c\x29\x4a\xcc\x4d\x2b\x06\x00\xbc\x0f\x77\x53\x0e\x00\x00\x00";
 const EXE: &str = "target/kestrike-0123abcd";
@@ -179,6 +179,10 @@ fn guest_inputs(fx: &Fixture, case: Case, accel: &str) -> Env {
     if case == Case::Absent {
         std::fs::remove_file(&path).unwrap();
     }
+    let cpio = fx.lane.bin().join("cpio");
+    if !cpio.exists() {
+        std::os::unix::fs::symlink(which("cpio"), cpio).expect("the link to cpio is made");
+    }
     let state = fx.lane.path("fake-state");
     made(&state);
     let mode = match case {
@@ -189,12 +193,13 @@ fn guest_inputs(fx: &Fixture, case: Case, accel: &str) -> Env {
     };
     let mut search = fx.lane.dir().as_os_str().to_owned();
     search.push(":");
-    search.push(led_by(&fx.lane.bin()));
+    search.push(fx.lane.led_by(&fx.lane.bin()));
     vec![
         ("PATH", search),
         ("KESTRIKE_GUEST_INPUTS", path.into()),
         ("FAKE_STATE", state.into()),
         ("FAKE_GUEST", mode.into()),
+        ("FAKE_NAMESPACE_CASE", LATER_CASE.into()),
         ("FAKE_TEST", TEST.into()),
     ]
 }

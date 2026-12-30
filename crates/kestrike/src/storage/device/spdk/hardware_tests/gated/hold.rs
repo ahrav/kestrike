@@ -293,10 +293,29 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
 /// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
 /// return; and the endings record, which a gated owner whose start's words arm it creates behind its open
 /// record, at the first fill or invalidation it ends. An entry at such a name counts by its presence alone,
-/// whatever it holds, and its absence shows nothing. The first four are the cell's own list for its admission
-/// of an owner. The list is not every record that an owner alone writes: the gated start's record
+/// whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the same five beside
+/// the tenure record. The list is not every record that an owner alone writes: the gated start's record
 /// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
 const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
+
+/// `left` is the name of the first record of [`OWNED`] at which an entry stands in `dir` for the start
+/// `ordinal`, or `None` where none stands. It looks each name up and opens no entry, so an entry of any
+/// type counts, whatever it holds.
+///
+/// # Errors
+///
+/// The reason, where the lookup of one of the names fails for another cause than that no entry stands.
+pub(crate) fn left(dir: &Path, ordinal: u64) -> Result<Option<String>, String> {
+    for kind in OWNED {
+        let name = record_name(kind, ordinal);
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Ok(_) => return Ok(Some(name)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        }
+    }
+    Ok(None)
+}
 
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
@@ -308,21 +327,9 @@ const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
 ///
 /// # Errors
 ///
-/// The reason, where the tenure record does not read or is not the run's and cycle's, and where the lookup
-/// of one of the other names fails for another cause than that no entry stands.
+/// The reason, where the tenure record does not read or is not the run's and cycle's, and as [`left`].
 pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
-    if entered(dir, ordinal, base)? {
-        return Ok(true);
-    }
-    for kind in OWNED {
-        let name = record_name(kind, ordinal);
-        match std::fs::symlink_metadata(dir.join(&name)) {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
-        }
-    }
-    Ok(false)
+    Ok(entered(dir, ordinal, base)? || left(dir, ordinal)?.is_some())
 }
 
 /// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It
@@ -456,6 +463,16 @@ struct Filed {
     len: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `SYNCING` is a case's hook at the syncs of a writes record's file. Where a case planted it on this
+    /// thread, it runs ahead of the `sync_data` of [`Filed::sync`], which [`Writes::begin`] reaches for the
+    /// header's line feed and [`Writes::line`] behind each line it appends to a record that `begin` created.
+    /// The header's own `sync_all` and the directory's sync do not pass it. The planted closure must not
+    /// itself reach [`Filed::sync`]: the hook is borrowed while it runs.
+    pub(crate) static SYNCING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
 impl Journal for Filed {
     /// An append first holds the record's name to this file, alone and at the length its appends left, so a
     /// record that was moved, unlinked, linked again or resized since its last line takes no further line. The
@@ -474,6 +491,12 @@ impl Journal for Filed {
     }
 
     fn sync(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        SYNCING.with(|planted| {
+            if let Some(stall) = planted.borrow_mut().as_mut() {
+                stall();
+            }
+        });
         self.file.sync_data()
     }
 }
@@ -704,6 +727,7 @@ fn status(status: DeviceStatus) -> Value {
     match status {
         DeviceStatus::Nvme(raw) => json!({ "nvme": raw }),
         DeviceStatus::Kernel(result) => json!({ "kernel": result }),
+        DeviceStatus::Unsent => json!({ "unsent": true }),
     }
 }
 
@@ -716,6 +740,11 @@ const LATCHED: SubmitRefusal = SubmitRefusal {
 /// and submits it again, as behind a full queue.
 const RANGE_HELD: SubmitRefusal = SubmitRefusal {
     reason: RefusalReason::QueueFull,
+    code: None,
+};
+
+const UNLISTED: SubmitRefusal = SubmitRefusal {
+    reason: RefusalReason::Unsupported,
     code: None,
 };
 
@@ -1736,12 +1765,6 @@ const BLOCK_WRITES: [(&str, BlockWrite); 2] = [
 /// The `read_share` encoder and parser share these record spellings.
 const READ_SHARES: [(&str, ReadShare); 2] = [("lent", ReadShare::Lent), ("kept", ReadShare::Kept)];
 
-/// `evidence` states `facts` whole, as a driver states them at its attach: the identity the attach verified
-/// (the serial, the namespace, the sector's bytes and the capacity in bytes), the namespace the Identify data
-/// describe with both structures in lowercase hexadecimal, the three transfer limits, the block-write
-/// rule, the read share and the kind. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
-/// recorded identity, Identify data, three transfer limits and block-write rule. The line is about 16,700
-/// bytes, below [`LINE_LIMIT`].
 pub(crate) fn evidence(facts: &AttachFacts) -> Value {
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
     let (identity, raw) = (&facts.identity, facts.identify.raw());
@@ -1822,10 +1845,6 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     (stated.len() == members).then_some(facts)
 }
 
-/// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the
-/// facts the driver stated at the attach, whole ([`evidence`]), or null where the driver states none, and the
-/// [`summary`] of the persistence profile the cache derives from them, null where the driver states no facts
-/// or its facts support no profile.
 pub(crate) fn attached(number: u64, facts: Option<&AttachFacts>) -> Value {
     let profile = facts.and_then(|facts| PersistenceProfile::derive(facts).ok());
     json!({
@@ -1898,6 +1917,27 @@ impl<D: Disk> HoldAt<D> {
         // writer and of a live reference for this call, and the slice ends before the inner driver receives the
         // range.
         let bytes = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
+        self.lined(device, bytes)
+    }
+
+    /// # Safety
+    ///
+    /// The caller holds `submit_write_list`'s preconditions for `pieces`: each piece's bytes are mapped and no
+    /// path writes them during the call.
+    unsafe fn stated_list(&mut self, device: DeviceRange, pieces: &[DmaRange]) -> Option<u64> {
+        let mut bytes = Vec::with_capacity(device.byte_len() as usize);
+        for piece in pieces {
+            let len = piece.byte_len() as usize;
+            // SAFETY: The caller keeps the piece's `len` bytes mapped, initialized and free of a writer for this
+            // call, and the slice ends with this copy.
+            bytes.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(piece.addr().as_ptr(), len)
+            });
+        }
+        self.lined(device, &bytes)
+    }
+
+    fn lined(&mut self, device: DeviceRange, bytes: &[u8]) -> Option<u64> {
         let digests: Vec<String> = bytes.chunks(PIECE).map(sha256_of).collect();
         // Whether the write carries the profile's claim of one unit that lands whole or not at all.
         let qualified = (self.profile.as_ref()).is_some_and(|profile| profile.qualifies(device));
@@ -2345,6 +2385,51 @@ impl<D: Disk> HoldAt<D> {
         }
         self.forget(|passed| passed.token == token);
     }
+
+    fn passed_on(
+        &mut self,
+        (token, device, number): (CommandToken, DeviceRange, u64),
+        inner: impl FnOnce(&mut D) -> Result<(), SubmitRefusal>,
+    ) -> Result<(), SubmitRefusal> {
+        // Recording the write before `inner` lets `passed` identify a later completion if submission unwinds.
+        let len = device.byte_len();
+        self.passed.push(Passed { token, number, len });
+        let disk = &mut self.disk;
+        let inner = std::panic::AssertUnwindSafe(|| inner(disk));
+        let submitted = match std::panic::catch_unwind(inner) {
+            Ok(submitted) => submitted,
+            Err(unwound) => {
+                // When submission unwinds, the driver may already have accepted the write (I10). An arming that
+                // has yet to land a write keeps its existing void reason or takes `UNWOUND`. The caller receives
+                // the original unwind, and `passed` retains the write's entry.
+                let mut writes = self.writes.borrow_mut();
+                let armed = writes.hold.as_mut().filter(|hold| hold.landing.is_none());
+                if let Some(hold) = armed {
+                    hold.void.get_or_insert(UNWOUND);
+                }
+                drop(writes);
+                std::panic::resume_unwind(unwound);
+            }
+        };
+        match submitted {
+            // An accepted write counts among the writes ahead of an armed hold.
+            Ok(()) => {
+                if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
+                    hold.passed(number, (device.start(), device.byte_len()));
+                }
+            }
+            Err(refusal) => {
+                self.forget(|passed| passed.number == number);
+                // The caller receives the driver's refusal even if `line` fails.
+                let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
+                let _ = self.writes.borrow_mut().line(&line);
+                // A refused landed write has no completion, so its arming ends.
+                let why = format!("the driver refused the held write: {:?}", refusal.reason);
+                self.ended(Some(token), &why);
+            }
+        }
+        submitted
+    }
 }
 
 // SAFETY: `HoldAt<D>` passes each submission's arguments unchanged to the inner driver, whose contract covers the
@@ -2381,6 +2466,10 @@ impl<D: Disk> HoldAt<D> {
 unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
+    }
+
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
     }
 
     unsafe fn submit_read(
@@ -2433,47 +2522,40 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         let Some(number) = (unsafe { self.stated(device, memory) }) else {
             return Err(LATCHED);
         };
-        // The write counts as passed on before the inner call, so a submit that unwinds leaves its completion's
-        // line owed.
-        let len = device.byte_len();
-        self.passed.push(Passed { token, number, len });
-        let disk = &mut self.disk;
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        let inner = || unsafe { disk.submit_write(token, device, memory) };
-        let submitted = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(inner)) {
-            Ok(submitted) => submitted,
-            Err(unwound) => {
-                // The driver may hold a write whose submit unwound (I10), and the wrapper cannot tell:
-                // the write may count among the writes ahead of the hold's or not, so the hold can no
-                // longer name its write by them. An arming that has taken no write is void; the unwind
-                // is the caller's, unchanged, and the write's entry stays for its completion's line.
-                let mut writes = self.writes.borrow_mut();
-                let armed = writes.hold.as_mut().filter(|hold| hold.landing.is_none());
-                if let Some(hold) = armed {
-                    hold.void.get_or_insert(UNWOUND);
-                }
-                drop(writes);
-                std::panic::resume_unwind(unwound);
-            }
+        let inner = |disk: &mut D| unsafe { disk.submit_write(token, device, memory) };
+        self.passed_on((token, device, number), inner)
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        self.reused(token);
+        let range = (device.start(), device.byte_len());
+        let (owned, taken) = {
+            let writes = self.writes.borrow();
+            let hold = writes.hold.as_ref().filter(|_| !writes.latched);
+            (
+                hold.is_some() && writes.owns(range),
+                hold.is_some_and(|hold| hold.takes(range)),
+            )
         };
-        match submitted {
-            // The driver took the write: it counts among the writes ahead of a hold that is still armed.
-            Ok(()) => {
-                if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
-                    hold.passed(number, (device.start(), device.byte_len()));
-                }
-            }
-            Err(refusal) => {
-                self.forget(|passed| passed.number == number);
-                // The device's refusal passes on unchanged whether or not its line synced.
-                let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
-                let _ = self.writes.borrow_mut().line(&line);
-                // A landed write the driver refused has no completion to withhold: the arming ends.
-                let why = format!("the driver refused the held write: {:?}", refusal.reason);
-                self.ended(Some(token), &why);
-            }
+        if owned {
+            return Err(RANGE_HELD);
         }
-        submitted
+        if taken {
+            return Err(UNLISTED);
+        }
+        // SAFETY: The caller holds `submit_write_list`'s preconditions for `pieces` through this call.
+        let Some(number) = (unsafe { self.stated_list(device, pieces) }) else {
+            return Err(LATCHED);
+        };
+        // SAFETY: The caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+        let inner = |disk: &mut D| unsafe { disk.submit_write_list(token, device, pieces) };
+        self.passed_on((token, device, number), inner)
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -2555,6 +2637,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         self.disk.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
+
     fn lost(&self) -> bool {
         self.disk.lost() || self.writes.borrow().latched()
     }
@@ -2567,6 +2653,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }
 

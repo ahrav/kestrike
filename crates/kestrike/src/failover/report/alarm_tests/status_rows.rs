@@ -69,6 +69,7 @@ fn shown(filters: &Value, keep: impl Fn(&str) -> bool) -> String {
 fn fires_when(condition: &Value) -> String {
     match condition["op"].as_str().unwrap() {
         "positive" => "> 0".to_owned(),
+        "above" => format!("> {}", condition["value"]),
         "in" => format!("is one of {}", condition["values"]),
         "ratio" if condition.get("at_least").is_some() => {
             format!("used / limit >= {}", condition["at_least"])

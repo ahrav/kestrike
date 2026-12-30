@@ -77,6 +77,7 @@ enum Ahead {
     Nothing,
     UnchangedReads,
     OwnerWrite,
+    OwnerBump,
     ParkedWrite,
 }
 
@@ -91,7 +92,12 @@ fn waits(world: &World, link: &Link, started: &Started, ahead: Ahead) -> (Exit, 
                 standby: None,
                 ..record
             }),
-            (Ahead::OwnerWrite | Ahead::UnchangedReads, 3) | (Ahead::Nothing, 1) => {
+            (Ahead::OwnerBump, 2) => rewrite(&world.store, |record| ShardRecord {
+                attempts: record.attempts + 1,
+                ..record
+            }),
+            (Ahead::OwnerWrite | Ahead::OwnerBump | Ahead::UnchangedReads, 3)
+            | (Ahead::Nothing, 1) => {
                 rewrite(&world.store, |record| taken(&record, c_host()));
             }
             (Ahead::ParkedWrite, 1) => {
@@ -141,6 +147,7 @@ fn a_wait_that_began_unsettled_ends_role_changed_only_behind_a_write_of_the_owne
         (true, Ahead::Nothing, Rerun::RoleUnsettled),
         (true, Ahead::UnchangedReads, Rerun::RoleUnsettled),
         (true, Ahead::OwnerWrite, Rerun::RoleChanged),
+        (true, Ahead::OwnerBump, Rerun::RoleUnsettled),
     ];
     for (unsettled, ahead, rerun) in rows {
         let world = World::standby();
@@ -395,7 +402,7 @@ fn a_park_that_began_unsettled_leaves_unsettled_at_its_role_change() {
         for _ in 0..5 {
             world.store.schedule(Arm::Pass);
         }
-        world.store.schedule(Arm::Timeout { commit: false });
+        fresh_tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
         let late = world.store.clone();
         let mut lands = move || {
             rewrite(&late, |record| ShardRecord {

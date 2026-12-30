@@ -43,7 +43,7 @@
 //!   over). Such a status names no tenure, and its entry names none and holds the role `Owner` beside the fields its
 //!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
 //!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
-//!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
+//!   the agent seals of it and credits for it is the agent's rule (`Agent::seal` in [`agent`](super::agent)),
 //!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
 //!   `Announce::ended` in `incarnation`.
 //!   When the volume guard holds back the first format before `Live`, `serve::ended_short` hands over an
@@ -68,20 +68,20 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::resume::Hold;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
+use crate::failover::reconcile::{Enrolling, StandbyGate, enroll_standby, records_admit_standby};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Execution, Label, LabelState, Reach, ShardRecord, StatedLimits, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::{
     Barrier, Ended as Exited, HeldShape, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
     RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus,
-    RefusedLoad, StoreOutcomes, VolumeEntry, held_tenure,
+    RefusedLoad, StoreOutcomes, VolumeEntry, Withdrawal, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -92,7 +92,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{
-    Client, Enrolled, Key, Read, Refusal as Unwritten, Store, StoreError, WatermarkLog,
+    Client, Enrolled, Key, Read, Refusal as Unwritten, Store, StoreError, Watch, WatermarkLog,
 };
 use crate::storage::{
     BufferArena, Disk, MetadataOutcome, OpenReason, Platform, Readiness, ServingAuthority,
@@ -375,8 +375,8 @@ impl<P: Platform, D> Tenure<'_, P, D> {
         self.authority.warm()
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
-        self.authority.capturing(captures);
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
+        self.authority.capturing(until);
     }
 }
 
@@ -408,8 +408,8 @@ pub struct Ended<'a, D: Disk> {
     /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
     /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
     /// is one that follows the acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as
-    /// the fence's refusals that park are. A `fresh::Check::Restart` reads true as well: its record already stood
-    /// past `E = 0` when the attempt read it, and the attempt sent no bump of its own. A bump of unknown reply and
+    /// the fence's refusals that park are. A `fresh::Check::Restart` reads true as well: its record stood
+    /// past `E = 0` when the attempt read it. A bump of unknown reply and
     /// every other refusal ahead of the bump read false, the page cap that the record checks refuse and the host
     /// parks among them, as does
     /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart.
@@ -532,7 +532,7 @@ where
                 .map(|(acquired, read)| {
                     let taken = serving(inputs, serving_clock(), acquired.0);
                     Taken {
-                        authority: enrolled(taken.authority, read.read()),
+                        authority: enrolled(taken.authority, read.read()).headed(inputs.head()),
                         enrolled: Some(Enrollment::of(read)),
                         ..taken
                     }
@@ -546,7 +546,7 @@ where
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), serving_clock(), acquired.0);
                     Taken {
-                        authority: enrolled(authority, read.read()),
+                        authority: enrolled(authority, read.read()).headed(inputs.head()),
                         fencing,
                         lineage: false,
                         enrolled: Some(Enrollment::of(read)),
@@ -563,30 +563,28 @@ where
                 Ok(restarted) => return Ok(serving(inputs, serving_clock(), restarted)),
                 Err(refused) => refused,
             };
-            if refused.check == Check::Unheld && resumes() {
+            let mut exit = restart_exit(&refused);
+            let mut cause = Cause::Restart(refused.check.clone());
+            if refused.check == Check::Unheld {
                 let fresh = inputs::fresh(inputs);
                 let (shard, volume) = (inputs.shard(), inputs.holder().volume);
+                recovery.start(RecoveryKind::Fresh, now_us);
                 match fresh.resume(client, plane, local, &mut fencer, refusals) {
                     Ok(result) => {
-                        recovery.start(RecoveryKind::Fresh, now_us);
                         return result
                             .map(|activated| activated_by(inputs, serving_clock(), activated))
                             .map_err(|refused| fresh_end(&refused, shard, volume));
                     }
-                    Err(Hold::Records(error) | Hold::Page(error)) if client.withdrawn() => {
-                        let check = fresh::Check::Records(error);
-                        return Err(fresh_end(
-                            &fresh::Refused { check, flip: None },
-                            shard,
-                            volume,
-                        ));
+                    Err(hold) => {
+                        recovery.unresumed();
+                        if let Some(check) = hold.rerun() {
+                            exit = fresh_class(&check, &check);
+                            cause = Cause::Fresh(check);
+                        }
                     }
-                    Err(_) => {}
                 }
             }
-            let class = RecoveryRefusal::from(&refused);
-            let cause = Cause::Restart(refused.check.clone());
-            Err((restart_exit(&refused), Some((class, cause))))
+            Err((exit, Some((RecoveryRefusal::from(&refused), cause))))
         }),
         (Role::Fresh, None) => contain(|| {
             inputs::fresh(inputs)
@@ -720,17 +718,27 @@ where
                 recovery.refuse(refusal);
             }
             // The sequence's check is the cause. The attach error the fencer kept stands in its place only behind
-            // the three checks that refuse behind a failed connect and name no cause of their own.
+            // the checks that refuse behind a failed connect and name no cause of their own: a sequence's ready
+            // step, and its host ID step, which a restart and a takeover reach behind an install that could not
+            // confirm the host identifier.
             let unnamed = matches!(
                 check,
                 Some(
-                    Cause::Restart(restart::Check::Ready(_))
-                        | Cause::Takeover(crate::failover::takeover::Check::Ready(_))
+                    Cause::Restart(restart::Check::Ready(_) | restart::Check::HostId(_))
+                        | Cause::Takeover(
+                            crate::failover::takeover::Check::Ready(_)
+                                | crate::failover::takeover::Check::HostId(_)
+                        )
                         | Cause::Fresh(fresh::Check::HostId(_))
                 )
             );
             let attach = fencer.refused_attach().filter(|_| unnamed).cloned();
             let cause = attach.map(|error| Cause::Open(OpenReason::Driver(error)));
+            let late = fencer.passed_deadline();
+            let cause = cause.or(check).map(|cause| match late {
+                true => Cause::Late(Box::new(cause)),
+                false => cause,
+            });
             // A sequence that refused ahead of its connect never called its connector, and the admission
             // closure of a single-reach fencer stays the caller's whether the sequence called it or not.
             // `released` drops each inside a boundary of its own: an unwind of either drop changes the exit as
@@ -740,7 +748,7 @@ where
                 exit,
                 device,
                 refusal,
-                cause: cause.or(check),
+                cause,
                 bumped: false,
             };
             Err(match burst {
@@ -1092,6 +1100,16 @@ where
             && volume.enrolled(holder.host).is_none()
             && records_admit_standby(shard, volume, holder.host)
     };
+    let stated = inputs.stated().map(|limits| StatedLimits {
+        admitted: true,
+        ..limits
+    });
+    let restates = |volume: &VolumeRecord, shard: &ShardRecord| {
+        stated.is_some()
+            && volume.enrolled(holder.host).is_some()
+            && volume.stated(holder.host) != stated
+            && records_admit_standby(shard, volume, holder.host)
+    };
     // A witness that arrives within a view period ends the period, so the role read and the takeover follow while
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
@@ -1137,6 +1155,14 @@ where
             .filter(|_| records_admit_standby(shard, volume, holder.host)),
             _ => None,
         };
+        let renews = match &read {
+            Ok((role @ (Role::Unnamed | Role::Standby { .. }), volume, shard))
+                if restates(volume, shard) =>
+            {
+                Some((*role, volume.clone(), *shard))
+            }
+            _ => None,
+        };
         let mut stood = None;
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
             let read_us = now();
@@ -1168,10 +1194,16 @@ where
                 {
                     return Some(Err(exit));
                 }
+                // When `inputs.stated()` supplies limits, `enroll_standby` records them with `admitted: true` in the
+                // pair it adds.
+                let enrolling = match stated {
+                    Some(admitted) => Enrolling::from((&holder, admitted)),
+                    None => Enrolling::from(&holder),
+                };
                 let enrolled = enroll_standby(
                     standby,
                     inputs.shard(),
-                    &holder,
+                    enrolling,
                     &inputs.bounds(),
                     client,
                     &mut persist,
@@ -1243,11 +1275,15 @@ where
                 }
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 let ran = started.map(|(_, _, takeover)| {
+                    let recovering =
+                        Status::idle(inputs.shard(), holder.volume, run, Phase::Recovering);
+                    client.watch(Some(gaining(status, recovering)));
                     let ran = contain(|| {
                         takeover.run_vetted(client, local, &mut fencer, |client, volume, shard| {
                             vet(client, role, volume, shard)
                         })
                     });
+                    client.watch(None);
                     (takeover, ran)
                 });
                 // A period that took a witness made no check of its own, so the takeover's second step is its check.
@@ -1292,6 +1328,38 @@ where
                 ended
             }
         })();
+        if let (None, Some((role, volume, shard)), Some(admitted)) = (&ended, &renews, stated) {
+            let refused = vetted(&mut *vet, client, *role, (volume, shard)).err();
+            let unadmitted = StatedLimits {
+                admitted: false,
+                ..admitted
+            };
+            let limits = match &refused {
+                None => Some(admitted),
+                Some(Exit::Fault(_)) => {
+                    Some(unadmitted).filter(|limits| volume.stated(holder.host) != Some(*limits))
+                }
+                Some(_) => None,
+            };
+            if let Some(limits) = limits {
+                let enrolling = Enrolling::from((&holder, limits));
+                let bounds = inputs.bounds();
+                let renewed = enroll_standby(
+                    standby,
+                    inputs.shard(),
+                    enrolling,
+                    &bounds,
+                    client,
+                    &mut persist,
+                );
+                if let Ok(pair) = renewed {
+                    recovery.settle(pair, Barrier::Settled);
+                }
+            }
+            if let Some(exit) = refused {
+                return Some(Err(exit));
+            }
+        }
         // Takeover takes precedence over shard write-back in each view period.
         if let (None, Some(pair)) = (&ended, owed) {
             let stage = recovery.barrier(pair);
@@ -1552,7 +1620,10 @@ pub fn held_load_status(
     })
 }
 
-/// The final status of an early end (EARLY-END), for the volume of `holder` and the run `run`: phase `phase` with no
+/// The status of an end ahead of serving that carries an owner's entry with no tenure: the final status of an early
+/// end (EARLY-END), the parked status of [`uncompletable_status`] and the status that [`device_status`] builds,
+/// which sets the entry's tenure behind this call. For the volume of `holder` and the run `run`:
+/// phase `phase` with no
 /// tenure, the label of `exit`, `target`, and an entry with no tenure whose role is `Owner`, whose phase and exit
 /// label are the status's, and which holds `metadata` and the recovery part `recovery`. Every other field of the
 /// entry is absent or unavailable (NO-INVENTED-VALUES), so the entry has none of the held shapes.
@@ -1595,10 +1666,55 @@ pub(super) fn fresh_rerun_status(
     now_us: u64,
 ) -> Option<Status> {
     let part = recovery.recovery(now_us);
-    let refused =
-        part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
+    let sequence =
+        part.kind == Some(RecoveryKind::Fresh) || part.check == Some(RecoveryCheck::Unheld);
+    let refused = sequence && part.outcome == Some(RecoveryOutcome::Refused);
     let reruns = matches!(exit, Exit::Rerun(Rerun::Records | Rerun::Unactivated));
     (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
+}
+
+/// Whether `exit` parks a shared-reach restart on a shard record that no host can complete on: the restart refused
+/// the record's named checkpoint, which the volume's layout cannot hold ([`Check::Named`]), or its page cap, which
+/// lies below the encoded empty coverage page (the `PageCap` of [`Check::Coverage`]). Both are checks of
+/// [`restart::completable`], which a restart that reaches them and a takeover's first step refuse until the
+/// record is rewritten; the lineage arm judges the record of its last shard read by them again, behind its bump
+/// (LAST-READ-JUDGED in `failover::restart`): a page cap it refuses there takes the same exit and this park, and a
+/// checkpoint it refuses there ends held as the arm's confirmation, whose rerun refuses `Named` at step 2. The
+/// host knows such a refusal as a fact of the record, so the park behind the end that holds its
+/// status publishes ([`uncompletable_status`]) and ends once a read of the restart role returns a record that
+/// passes the checks of that function (ONE-EXIT in `incarnation`).
+pub(super) fn uncompletable(exit: &Exit) -> bool {
+    use FenceRefused::Fencing as Fenced;
+    let Exit::Refused(Refusal::Restart(check)) = exit else {
+        return false;
+    };
+    matches!(
+        check,
+        Check::Named | Check::Coverage(Fenced(FencingRefusal::PageCap))
+    )
+}
+
+/// The parked status of a shared-reach restart refused on a shard record that no host can complete on
+/// ([`uncompletable`]), for
+/// the volume of `holder` and the run `run`: phase `Parked` with the label of `exit`, no tenure and no target, since
+/// the status stands for no session and the park for no `(g, owner, E)`. Its entry holds the role `Owner`, as the
+/// role read gave it, and the recovery part of `recovery`, as [`recover`] left it for the
+/// incarnation that ended with `exit`: kind `restart`, outcome `refused`, the label of the refused check (`named`
+/// or `coverage`) and its next step (`stop` for the named checkpoint, `hold` for the page cap, whose refusal
+/// names its read tenure as the recovery hint), with no age, since the park publishes this one status for its
+/// life. The agent's silence rule sets this status aside while its receipt is at most `STALE_US` old, as it does
+/// every `Parked` status (`Agent::healthy`), and the park publishes it each status period; the entry gives a
+/// report the check the restart refused. `None` for every other exit.
+pub(super) fn uncompletable_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+) -> Option<Status> {
+    let part = RecoveryPart {
+        age_us: None,
+        ..recovery.recovery(0)
+    };
+    uncompletable(exit).then(|| early_end(key, (Phase::Parked, exit), None, (None, part)))
 }
 
 pub(super) fn unheld_status(
@@ -1690,10 +1806,36 @@ pub(super) fn held_back_status(
     root_hold_status(key, exit, (state, Metadata::Unformatted), recovery, now_us)
 }
 
+pub(super) fn suspended_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    (state, withdrawal): (State, Option<Withdrawal>),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    if withdrawal != Some(Withdrawal::Suspend) {
+        return None;
+    }
+    let mut status = short_hold_status(key, exit, (state, None), recovery, now_us)?;
+    let entry = status.entry.as_mut()?;
+    (entry.serving, entry.withdrawal) = (Some(state), withdrawal);
+    Some(status)
+}
+
 fn root_hold_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,
     (state, metadata): (State, Metadata),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    short_hold_status(key, exit, (state, Some(metadata)), recovery, now_us)
+}
+
+fn short_hold_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    (state, metadata): (State, Option<Metadata>),
     recovery: RecoveryStatus,
     now_us: u64,
 ) -> Option<Status> {
@@ -1706,7 +1848,7 @@ fn root_hold_status(
         State::Closed => Phase::Closing,
         State::Serving => return None,
     };
-    let observed = (Some(metadata), recovery.recovery(now_us));
+    let observed = (metadata, recovery.recovery(now_us));
     Some(early_end(key, (phase, exit), Some(target), observed))
 }
 
@@ -1766,6 +1908,25 @@ impl Settling {
             false => Rerun::RoleChanged,
         }
     }
+}
+
+/// A watch that publishes `status` to `cell` on the first call whose reading is at least [`STATUS_US`] after the
+/// reported begin, and then on the first call at least [`STATUS_US`] after the last accepted publication. A
+/// refusal leaves the publication due.
+pub(crate) fn gaining(cell: &StatusCell, status: Status) -> Watch {
+    let cell = cell.clone();
+    let mut due = None;
+    Box::new(move |begun_us, at_us| {
+        let due_us = match due {
+            Some((begun, due_us)) if begun == begun_us => due_us,
+            _ => begun_us.saturating_add(STATUS_US),
+        };
+        let next_us = match at_us >= due_us && cell.publish(status) {
+            true => at_us.saturating_add(STATUS_US),
+            false => due_us,
+        };
+        due = Some((begun_us, next_us));
+    })
 }
 
 /// The waiting host's publications to its status cell: the status of the last role read that succeeded, the time of
@@ -2034,6 +2195,7 @@ pub(crate) fn single_exit(
         _ => Exit::Rerun(Rerun::Unactivated),
     };
     let exit = match &refused.check {
+        C::Reread(StoreError::Unavailable | StoreError::Unknown) => rerun,
         C::Persist(AdmissionError::Retained) => parked(),
         C::Deposed | C::Superseded => Exit::Deposed,
         C::Records(_) | C::Reach(_) | C::Fresh | C::Restart | C::Local(Local::Unreadable) => {
@@ -2079,36 +2241,6 @@ pub(crate) fn single_exit(
     };
     let refusal = RecoveryRefusal::of_single_reach(refused, next);
     (exit, Some(refusal))
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static RESUMES: Cell<bool> = const { Cell::new(false) };
-}
-
-fn resumes() -> bool {
-    #[cfg(test)]
-    return RESUMES.with(Cell::get);
-    #[cfg(not(test))]
-    false
-}
-
-#[cfg(test)]
-pub(crate) struct Resuming;
-
-#[cfg(test)]
-impl Resuming {
-    pub(crate) fn set() -> Self {
-        RESUMES.with(|resumes| resumes.set(true));
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for Resuming {
-    fn drop(&mut self) {
-        RESUMES.with(|resumes| resumes.set(false));
-    }
 }
 
 #[cfg(test)]

@@ -35,6 +35,7 @@ mod acceptance_tests;
 mod bound;
 mod failure;
 mod inputs;
+mod marked;
 mod monitor;
 mod open;
 mod output;
@@ -57,17 +58,22 @@ mod monitor_tests;
 #[cfg(test)]
 mod reach_tests;
 mod receipt;
+mod release;
+#[cfg(test)]
+mod release_tests;
 mod run_lines;
 #[cfg(test)]
 mod scripted;
 #[cfg(test)]
 mod second_failure_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod second_host_tests;
 #[cfg(test)]
 mod second_store_tests;
 #[cfg(test)]
 mod shared_store_tests;
 #[cfg(test)]
-mod stepped;
+pub(crate) mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
 mod unserving_tests;
@@ -75,15 +81,16 @@ mod unserving_tests;
 mod writer_tests;
 
 pub use acceptance::{
-    Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,
+    CORE_AT_ZERO, Judged, Selected, Unjudged, core_bounded, device_acceptance, exit_status, helped,
+    limits_as_errors, selected,
 };
 #[cfg(test)]
 pub(crate) use bound::complain_within;
-pub(crate) use bound::current_cpu;
 pub use bound::{
     BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
     soak_status, startup_notice,
 };
+pub(crate) use bound::{core_below, cpu_below, current_cpu};
 pub use failure::{FillCause, ReceiptError};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]
@@ -92,6 +99,7 @@ pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub(crate) use output::writers_joined;
 pub use receipt::Receipt;
 pub(crate) use receipt::digested;
+pub(crate) use release::OwnUnregister;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
@@ -100,8 +108,10 @@ pub(crate) use store::{
 };
 
 #[cfg(any(test, feature = "measure"))]
-pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
-pub use store::{Locked, STORE_DIR};
+pub(crate) use store::{
+    Draw, Records, RecordsRefused, Tenancy, bounded_limits, draw, draw_bounded,
+};
+pub use store::{Locked, STORE_DIR, recorded_layout};
 
 use std::io::Write;
 use std::num::NonZeroU8;
@@ -543,7 +553,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closing: bool,
     unheard: bool,
     #[cfg(test)]
-    clock: Option<stepped::Stepped>,
+    pub(crate) clock: Option<stepped::Stepped>,
     #[cfg(test)]
     observe_cancel: Option<fn(&Read)>,
     events: Vec<ReadEvent<'a>>,
@@ -919,7 +929,21 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 | FillReserveError::LeaseLimit
                 | FillReserveError::Bootstrapping,
             ) => return Ok(()),
-            Err(_) => {
+            // A storage-level fill is not asked whether the suffix log can take its record, so neither history
+            // cause reaches the soak's fill; either one fails it, as every other cause below does.
+            Err(
+                FillReserveError::Withdrawn
+                | FillReserveError::TornDown
+                | FillReserveError::Layout(_)
+                | FillReserveError::Closed
+                | FillReserveError::BudgetExhausted
+                | FillReserveError::Contended
+                | FillReserveError::Superseded
+                | FillReserveError::Corrupt
+                | FillReserveError::WritesFailed
+                | FillReserveError::HistoryUnready
+                | FillReserveError::HistoryFull,
+            ) => {
                 self.fail(SoakFailure::Fill {
                     key: n,
                     cause: FillCause::Reservation,
@@ -1793,6 +1817,23 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    fn await_commands(&mut self) {
+        let Some(deadline) = self.volume.report_timeout() else {
+            return;
+        };
+        let (begun, bound) = (self.now(), deadline.min(self.patience_us()));
+        while self.witnesses.served
+            && self.failure.is_none()
+            && self.now().saturating_sub(begun) < bound
+        {
+            let table = self.volume.table_report();
+            if table.pending + table.abandoned == 0 {
+                break;
+            }
+            self.poll();
+        }
+    }
+
     /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
     /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
@@ -1844,7 +1885,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 AbortSite::FinalTake,
             );
         }
-        let begun = self.now();
+        self.await_commands();
+        let mut begun = self.now();
+        let mut waited_behind = false;
         let quiesced = loop {
             #[cfg(test)]
             AT_QUIESCE.with_borrow_mut(|hook| {
@@ -1853,13 +1896,25 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             });
             let progress = self.volume.close();
+            // The stop's `patience` counts from the `close` that ends the volume's wait for following reads.
+            let waits = self.volume.close_waits();
+            if waited_behind && !waits {
+                begun = self.now();
+            }
+            waited_behind = waits;
             let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
             // `AllReturned` can leave a final Report pending in the volume, which a poll applies.
             let collected = progress == QuiesceProgress::Quiesced(Quiesced::AllReturned)
                 && self.volume.holds_terminals();
             let waited = u128::from(self.now().saturating_sub(begun));
-            if (quiesced && !collected) || self.past(waited) {
+            if quiesced && !collected {
                 break quiesced;
+            }
+            if self.past(waited) {
+                if !waits {
+                    break quiesced;
+                }
+                self.volume.close_reaches_quiesce();
             }
             self.poll();
         };

@@ -1,6 +1,6 @@
 //! The boundary's request calls, over a runtime with no dataplane behind it whose polling thread a case scripts: an owner in one map, the handle's loopback.
 //!
-//! A refused argument leaves its out-parameter as the case stood it and starts, lends and spends nothing; a loan is written, put once and released once, and a spent token names nothing again; each number of a request reaches the handle in its own place; a completion's record holds each value in the member of its name, with absence under its presence member; every call behind a stop answers the stop's cause or outcome, and what was taken or lent ahead of it stays readable; the all-zero ticket names no request; a wait blocks with the tables' lock released; and four threads' gets each reach a terminal or a refusal while a fifth stops the runtime.
+//! A refused argument leaves its out-parameter as the case stood it and starts, lends and spends nothing; a loan is written, put once and released once, and a spent token names nothing again; each number of a request reaches the handle in its own place; a completion's record holds each value in the member of its name, with absence under its presence member; every call behind a stop answers the stop's cause or outcome, and what was taken or lent ahead of it stays readable; every call on a contained runtime answers the containment's cause or outcome; the all-zero ticket names no request; a wait blocks with the tables' lock released; and four threads' gets each reach a terminal or a refusal while a fifth stops the runtime.
 //!
 //! No case writes the value of an enumerator: the header's numbers are held in the C interface's own test targets.
 
@@ -23,6 +23,7 @@ use super::calls_tests::{
     COUNTERS, PROMPT, Plain, counters, handle_of, now_us, proven, sentinel, started_over, stop,
 };
 use super::{requests, tables};
+use crate::native::bringup::ReleaseReport;
 use crate::net::Status;
 use crate::net::driver::table::Work;
 use crate::net::driver::{Object, Request, Submit, Terminal};
@@ -92,7 +93,7 @@ fn cancel(handle: HandleToken, ticket: Ticket, ended: *mut u32) -> i32 {
     unsafe { requests::cancel(handle, ticket, ended) }
 }
 
-/// The polling side of a case's runtime: each request a turn starts is handed to `answer` with the turn's time, and the terminal `answer` gives is published and the request retired in that turn. A request `answer` gives no terminal for is never answered: it ends at its deadline, at a cancel or at the stop.
+/// The polling side of a case's runtime: each request a turn starts is handed to `answer` with the turn's time, and the terminal `answer` gives is published and the request retired in that turn. A request `answer` gives no terminal for is never answered: it ends at its deadline, at a cancel, at the stop or at a containment.
 fn serving(
     mut answer: impl FnMut(&Shell, Submit, u64) -> Option<Terminal> + Send + 'static,
 ) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static {
@@ -107,7 +108,7 @@ fn serving(
                 reports.push(Report::Retired { started });
             }
         }
-        // A report of a request that a cancel or the stop ended first is refused, and is dropped here.
+        // A report of a request that a cancel, the stop or a containment ended first is refused, and is dropped here.
         shell.lock.publish(&mut reports);
         reports.clear();
     }
@@ -625,7 +626,7 @@ fn later(shell: &Shell, than_us: u64) -> u64 {
     }
 }
 
-/// A completion's record holds each value of the handle's completion in the member of its name, and absence under a presence member, never as a zero. The polling side answers a get complete with an object whose two lengths and allocation differ and whose five instants stand in strict order, each read off the clock behind the one before; a put failed with the owner's status at endpoint 0 and no admission; and an invalidate acknowledged at endpoint 3 with an admission and no status: so a record that crossed two members, wrote a number of its own for the endpoint, read a present endpoint 0 as absent or read one value's presence off another's, reads another value. The complete get's record points into the entry's own buffer, where the polling side wrote the bytes: the boundary copies none. A failed get whose terminal names an object gives no bytes and, beside them, no length. A kept completion is released by its own ticket alone: the ticket of its entry at another generation releases nothing.
+/// A completion's record holds each value of the handle's completion in the member of its name, and absence under a presence member, never as a zero. The polling side answers a get complete at endpoint 1 with an object whose two lengths and allocation differ and whose five instants stand in strict order, each read off the clock behind the one before; a put failed with the owner's status at endpoint 0 and no admission; and an invalidate acknowledged at endpoint 3 with an admission and no status: so a record that crossed two members, wrote a number of its own for the endpoint, read a present endpoint 0 as absent or read one value's presence off another's, reads another value. The complete get's endpoint reads present with its number beside the bytes the get returns, and a failed get that names no endpoint reads it absent: so a record that wrote the endpoint only for a completion with no bytes, one that read the endpoint's presence off the outcome, and one that took the number 1 for the absent tag, each read another value. The complete get's record points into the entry's own buffer, where the polling side wrote the bytes: the boundary copies none. A failed get whose terminal names an object gives no bytes and, beside them, no length. A kept completion is released by its own ticket alone: the ticket of its entry at another generation releases nothing.
 #[test]
 fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
     let (told, instants) = mpsc::channel();
@@ -654,6 +655,7 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
                     allocation: Some(77),
                 };
                 (terminal.object, terminal.admitted_us) = (Some(object), Some(admitted_us));
+                terminal.endpoint = Some(1);
                 terminal
             }
             Request::Put { .. } => {
@@ -691,7 +693,8 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
     assert_eq!(unsafe { read(&whole) }, b"mmmbbbbb", "metadata then body");
     assert_eq!((whole.allocation_present, whole.allocation), (PRESENT, 77));
     assert_eq!((whole.status_present, whole.status), (ABSENT, 0));
-    assert_eq!((whole.endpoint_present, whole.endpoint), (ABSENT, 0));
+    // A completion that returns bytes reads its endpoint present, under its own number.
+    assert_eq!((whole.endpoint_present, whole.endpoint), (PRESENT, 1));
     assert_eq!(whole.intended_us, INTENDED_US);
     assert_eq!(whole.attempted_us, result.attempted_us);
     assert_eq!(
@@ -773,7 +776,7 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
     let kept = requests::completion_release(handle, result.ticket);
     assert_eq!(kept, REFUSED, "a completion is released once");
 
-    // A record gives its two lengths beside the pointer they sum to: a completion with no bytes reads both as zero, also where its terminal names an object.
+    // A record gives its two lengths beside the pointer they sum to: a completion with no bytes reads both as zero, also where its terminal names an object. That terminal names no endpoint, and its record reads the endpoint absent, under the outcome the put's present endpoint stands under.
     let odd = got(handle, &[2; 32]);
     let failed = waited(handle, odd);
     assert_eq!(failed.outcome, abi::outcome(Outcome::Failed));
@@ -782,6 +785,11 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
         (failed.metadata_len, failed.body_len),
         (0, 0),
         "no bytes, so no length"
+    );
+    assert_eq!(
+        (failed.endpoint_present, failed.endpoint),
+        (ABSENT, 0),
+        "no endpoint named, so none read"
     );
     assert_eq!(requests::completion_release(handle, odd), OK);
     // SAFETY: as the first read of `whole`: its ticket is not released.
@@ -890,6 +898,63 @@ fn every_call_behind_a_stop_answers_stopped_and_what_was_taken_or_lent_stays_rea
     assert_eq!(requests::completion_release(handle, taken_ahead), REFUSED);
 }
 
+/// If release leaves the port stop unproven, `stop` contains the runtime and reports `Outcome::Contained`. Subsequent `get`, `invalidate`, `lend`, and `lent_put` calls return [`OK`] with `Refusal::Contained` and the corresponding presence flag set to `ABSENT`, even when `lent_put` uses a loan acquired before containment. `take` and `wait` report `Outcome::Contained` for requests pending at containment.
+#[test]
+fn every_call_on_a_contained_runtime_answers_the_containment_s_cause_or_outcome() {
+    let config = Config {
+        entries: 4,
+        ..config()
+    };
+    let unproven = Ok(ReleaseReport::default());
+    let runtime = started_over(&config, unproven, serving(owner()), || {});
+    let handle = handle_of(runtime);
+    let key = [5; 32];
+    let loan = lent(handle, b"mb");
+    let pending = [got(handle, &[HELD; 32]), got(handle, &[HELD; 32])];
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(runtime, &mut report), OK);
+    let contained = abi::outcome(Outcome::Contained);
+    assert_eq!(
+        (report.outcome_present, report.outcome),
+        (PRESENT, contained)
+    );
+
+    let refused = (ABSENT, abi::cause(Refusal::Contained));
+    let deadline_us = far(handle);
+    let mut result = sentinel::<SubmitResult>();
+    assert_eq!(get(handle, key.as_ptr(), deadline_us, &mut result), OK);
+    assert_eq!((result.ticket_present, result.cause), refused, "a get");
+    let mut result = sentinel::<SubmitResult>();
+    assert_eq!(
+        invalidate(handle, key.as_ptr(), deadline_us, &mut result),
+        OK
+    );
+    assert_eq!((result.ticket_present, result.cause), refused);
+    let mut lending = sentinel::<LendResult>();
+    assert_eq!(lend(handle, &mut lending), OK);
+    assert_eq!((lending.loan_present, lending.cause), refused, "a lend");
+    let put = stating(handle, &key, 1, 1);
+    let mut result = sentinel::<SubmitResult>();
+    assert_eq!(lent_put(handle, loan, &put, &mut result), OK);
+    assert_eq!((result.ticket_present, result.cause), refused, "a put");
+    assert_eq!(requests::lent_release(handle, loan), REFUSED);
+
+    let [polled, waited_for] = pending;
+    let mut taken = sentinel::<Taken>();
+    assert_eq!(take(handle, polled, &mut taken), OK);
+    let read = (taken.state, taken.completion.outcome);
+    assert_eq!(read, (TAKEN_DONE, contained), "a take");
+    let ended = waited(handle, waited_for);
+    assert_eq!(ended.outcome, contained, "a wait");
+    assert!(ended.bytes.is_null());
+    for ticket in pending {
+        assert_eq!(take(handle, ticket, &mut taken), OK);
+        assert_eq!(taken.state, TAKEN_GONE, "a terminal is read once");
+        assert_eq!(requests::completion_release(handle, ticket), OK);
+        assert_eq!(requests::completion_release(handle, ticket), REFUSED);
+    }
+}
+
 /// The record a take or a wait writes under `state`, a state that is not done, as the record's doc states it: the four presence members absent, no bytes, and zero in every other member.
 fn not_done(state: u32) -> Taken {
     let completion = Completion {
@@ -991,7 +1056,7 @@ fn the_clock_answers_while_a_wait_blocks_on_a_request_with_no_terminal() {
     self::ended(runtime);
 }
 
-/// Four threads each submit 25 gets of an object of their own and wait each out, while a fifth stops the runtime once the first gets have completed and one more get, of a key the owner never answers, stands outstanding across that stop. Every get reaches its one terminal or its refusal: complete with its own object's bytes, stopped by the stop, or refused under the stopped cause with no ticket. Every completion is released once, and a second release of its ticket is refused. The outstanding get reads the stopped outcome through its wait and is released once, and a get submitted behind the stop is refused under the stopped cause. Behind the last, the handle's table holds one entry in use and no more: the outstanding get's, whose buffer the polling side took and never gave back.
+/// Four threads each submit 25 gets of an object of their own and wait each out, while a fifth stops the runtime once the first gets have completed and one more get, of a key the owner never answers, stands outstanding across that stop. Every get reaches its one terminal or its refusal: complete with its own object's bytes, stopped by the stop, or refused under the stopped cause with no ticket. Every completion is released once, and a second release of its ticket is refused. The outstanding get reads the stopped outcome through its wait and is released once, and a get submitted behind the stop is refused under the stopped cause. Behind the last, the handle's table holds no entry in use: the stop discharged the outstanding get, whose buffer the polling side took and never gave back, and its entry left the count with its release.
 #[test]
 fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() {
     const GETS: usize = 25;
@@ -1041,11 +1106,17 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
             })
         })
         .collect();
+    let (end, stopped) = mpsc::channel();
     let stopping = thread::spawn(move || {
         (gone.recv_timeout(PROMPT)).expect("the first gets completed");
         let mut report = sentinel::<StopReport>();
-        (stop(runtime, &mut report), report.outcome_present)
+        let code = stop(runtime, &mut report);
+        let _ = end.send((code, report.outcome_present));
     });
+    // A stop that does not return leaves the getting threads' gets with no terminal, so its return is waited for ahead of their joins: one PROMPT for the first gets and one for the stop.
+    let stop = stopped.recv_timeout(2 * PROMPT);
+    assert_eq!(stop, Ok((OK, PRESENT)), "the fifth thread's stop returns");
+    stopping.join().expect("the stopping thread ends");
 
     let (mut complete, mut ended) = (0, 0);
     for getter in getting {
@@ -1053,8 +1124,6 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
         complete += done;
         ended += done + stopped + refused;
     }
-    let stop = stopping.join().expect("the stopping thread ends");
-    assert_eq!(stop, (OK, PRESENT));
     assert_eq!(ended, 4 * GETS, "each get reached a terminal or a refusal");
     assert!(complete >= 8, "the gets ahead of the stop completed");
 
@@ -1074,8 +1143,8 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
     assert_eq!((late.ticket_present, late.cause), refused);
     assert_eq!(
         in_use(handle),
-        1,
-        "each buffer was released once, but the one the polling side took for the outstanding get and never gave back"
+        0,
+        "each completion was released once, and the stop discharged the outstanding get, whose buffer the polling side took and never gave back"
     );
 }
 
@@ -1095,6 +1164,7 @@ fn each_outcome_and_each_cause_has_a_number_of_its_own() {
         Outcome::Expired,
         Outcome::Cancelled,
         Outcome::Stopped,
+        Outcome::Contained,
     ];
     // Names every outcome with no catch-all arm, so a later outcome stops the cases' build until this match names it. The match holds the list above to nothing: whoever adds the arm adds the member to the list by hand.
     for outcome in outcomes {
@@ -1110,17 +1180,23 @@ fn each_outcome_and_each_cause_has_a_number_of_its_own() {
             | Outcome::OwnerUnavailable
             | Outcome::Expired
             | Outcome::Cancelled
-            | Outcome::Stopped => {}
+            | Outcome::Stopped
+            | Outcome::Contained => {}
         }
     }
     let numbers: BTreeSet<u8> = outcomes.into_iter().map(abi::outcome).collect();
     assert_eq!(numbers.len(), outcomes.len());
     assert!(!numbers.contains(&0), "zero numbers no outcome");
-    let causes = [Refusal::Busy, Refusal::Invalid, Refusal::Stopped];
+    let causes = [
+        Refusal::Busy,
+        Refusal::Invalid,
+        Refusal::Stopped,
+        Refusal::Contained,
+    ];
     // Names every cause with no catch-all arm, as the outcomes' match does.
     for cause in causes {
         match cause {
-            Refusal::Busy | Refusal::Invalid | Refusal::Stopped => {}
+            Refusal::Busy | Refusal::Invalid | Refusal::Stopped | Refusal::Contained => {}
         }
     }
     let numbers: BTreeSet<u8> = causes.into_iter().map(abi::cause).collect();

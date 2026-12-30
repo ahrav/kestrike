@@ -39,7 +39,6 @@
 //! - Hugepage backing proves the CPU mapping and host population only.
 //!   A driver that registers the arena with a device owns the device address translation, mapping and reach for it.
 //! - An [`IdentifySnapshot`] owns the Identify bytes a driver captured at attach and decodes them only through [`IdentifyFacts::decode`]; [`completion_is_durable`] admits the `completion-without-volatile-cache` profile only for whole, decodable evidence that matches the attached device and reports no volatile write cache, and [`PersistenceProfile::derive`] builds that profile from the [`AttachFacts`] the driver returned.
-//! - [`SpdkDisk`] is the production [`Disk`]: the SPDK NVMe poll-mode driver with one I/O qpair on the EBS controller bound to `vfio-pci`; its `spdk` module states the driver's invariants.
 
 mod acceptance;
 #[cfg(test)]
@@ -94,6 +93,7 @@ mod nvme_status_table_tests;
 #[cfg(test)]
 mod own_record_count_tests;
 mod packet;
+mod parts;
 #[cfg(test)]
 mod persistence_contract;
 #[cfg(test)]
@@ -124,6 +124,8 @@ mod shape_tests;
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
+mod sim_range_tests;
+#[cfg(test)]
 mod sim_tests;
 #[allow(
     clippy::disallowed_methods,
@@ -146,6 +148,8 @@ mod table_custody_tests;
 #[cfg(test)]
 mod table_driver_refusal_tests;
 #[cfg(test)]
+mod table_long_write_tests;
+#[cfg(test)]
 mod table_stopped_drain_tests;
 #[cfg(test)]
 mod table_tests;
@@ -159,7 +163,9 @@ mod write_cache;
 pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
+pub(crate) use acceptance::kind_block_write;
 pub(crate) use acceptance::mechanism;
+pub(crate) use acceptance::one_queue;
 pub(crate) use acceptance::serves_kind;
 pub(crate) use acceptance::soaks_kind;
 pub use acceptance::{
@@ -171,7 +177,7 @@ pub use acceptance::{
 pub(crate) use acceptance::{Assumed, assume_label};
 pub use acceptance::{Exclusion, exclusion};
 pub(crate) use acceptance::{Named, OpenReport, Unreported};
-pub(crate) use arena::admitted as arena_admitted;
+pub(crate) use arena::{ARENA, admitted as arena_admitted};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -188,11 +194,11 @@ pub use geometry::{
 };
 pub use identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed,
-    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, ReadShare,
-    TransferLimits, VolatileWriteCache,
+    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, QueueGrant,
+    ReadShare, TransferLimits, VolatileWriteCache,
 };
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
-pub use packet::{PRIVATE, PacketLayout};
+pub use packet::{PRIVATE, PacketLayout, RECEIVE_DATA, RECEIVE_PRIVATE};
 pub(crate) use pool::Pool;
 pub(crate) use pool::PoolAnchor;
 #[cfg(test)]
@@ -217,11 +223,17 @@ pub use reservation::{
     parse_extended_report, report_exhid,
 };
 pub(crate) use shape::ShapeHeld;
-pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
+pub use shape::{
+    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, RATE_NEED_US,
+    REPORT_SERVICE_US, ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
+};
+pub(crate) use shape::{KindFacts, WALK_SLOTS_MOST};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use spdk::QuietProven;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -230,25 +242,30 @@ pub use spdk::measure;
 pub(crate) use spdk::withheld;
 #[cfg(test)]
 pub(crate) use spdk::{
-    Call, Live, Scripted, bind_driver, calls, cell_cpus_of, grant_transfer, granted_transfer,
-    isolated, on_detach, pause, recorded_attach, recorded_serving_attach, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_park, scripted_qpair_requests,
-    scripted_registers, scripted_reserving, scripted_silent, scripted_silent_over, scripted_table,
+    Call, Live, NextOwner, Scripted, bind_driver, calls, cell_cpus_of, grant_transfer,
+    granted_transfer, isolated, on_detach, pause, recorded_attach, recorded_serving_attach,
+    refuse_submit_as_gone, scripted_answers, scripted_attached, scripted_connect_host_id,
+    scripted_device_commanded, scripted_freed, scripted_medium, scripted_park,
+    scripted_qpair_requests, scripted_registers, scripted_registrants, scripted_reservations,
+    scripted_reserving, scripted_silent, scripted_silent_over, scripted_table, scripted_writes,
     withdraw_with,
 };
 pub use spdk::{
-    DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
-    LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
-    StatisticsFailure, StatisticsHandle, StatisticsReceipt,
+    DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin,
+    LatencyHistogram, LendRefusal, Lent, LimitsError, Reading, Seat, SeatPhase, Slice,
+    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
+    StatisticsReceipt, Turn,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::{MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
-    Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
-    Refusal, Rejected, Stale, TableError, TableReport, Terminal,
+    Admission, CommandTable, Failure, LIST_HOLDS, ListRun, Operation, PollReport, QuiesceProgress,
+    Quiesced, ReadDone, Refusal, Rejected, Stale, TableError, TableReport, Terminal,
 };
 pub(crate) use table::{
-    BorrowUntilDrop, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
+    BorrowUntilDrop, Listing, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
 };
 pub use torn_write::TornWriteFields;

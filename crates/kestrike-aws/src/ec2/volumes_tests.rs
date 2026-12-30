@@ -17,9 +17,9 @@ use crate::ec2::LAYOUT_TAG;
 use crate::ec2::error_code;
 use crate::ec2::pages::{Refusal, ZoneListing};
 use crate::ec2::replay::{
-    Answer, Delayed, Replay, ZONE, adverse, answers, assert_each_fault_unlisted, assert_paged,
-    assert_zone_names, client, client_in, edited, fixture, held, listing, listing_named,
-    listing_of, ok, prepended, unusable,
+    Answer, Delayed, NAMED, OTHER, Replay, ZONE, adverse, answers, assert_each_fault_unlisted,
+    assert_paged, assert_zone_names, client, client_in, edited, fixture, held, listing,
+    listing_named, listing_of, misnamed, naming, ok, one_renamed, prepended, unusable, without_row,
 };
 use crate::loopback::{
     Answer as LoopbackAnswer, Manual, Resend, origin, reply, reset, serve, silent, slow_metadata,
@@ -768,41 +768,16 @@ fn tokens_that_differ_in_case_or_padding_are_followed_as_written() {
     );
 }
 
-/// The zone field of each authored volume row and status row, which names
-/// the listing's zone.
-const NAMED: &str = "<availabilityZone>us-east-1a</availabilityZone>";
-
-/// A zone field that names another zone than the listing's.
-const OTHER: &str = "<availabilityZone>us-east-1b</availabilityZone>";
-
 /// The authored zone pages with the zone field of every volume row and
 /// status row replaced by `field`.
 fn zone_bodies_naming(field: &str) -> Vec<String> {
-    let renamed = |body: &String| {
-        assert!(body.contains(NAMED));
-        body.replace(NAMED, field)
-    };
-    zone_bodies().iter().map(renamed).collect()
+    naming(&zone_bodies(), field)
 }
 
 /// The authored zone pages with the first row of page `at` renamed to
 /// another zone, the one such row of the reply.
 fn one_row_of_another_zone(at: usize) -> Vec<String> {
-    let mut bodies = zone_bodies();
-    bodies[at] = bodies[at].replacen(NAMED, OTHER, 1);
-    assert_eq!(bodies.concat().matches(OTHER).count(), 1, "page {at}");
-    bodies
-}
-
-/// `body` without the row of the volume `id`. An authored page indents a
-/// row by eight spaces and opens it with its volume ID, and no element
-/// inside a row closes at that indent.
-fn without_row(body: &str, id: &str) -> String {
-    let open = format!("        <item>\n            <volumeId>{id}</volumeId>");
-    let close = "\n        </item>\n";
-    let start = body.find(&open).expect("the page holds the row");
-    let end = start + body[start..].find(close).expect("the row closes") + close.len();
-    [&body[..start], &body[end..]].concat()
+    one_renamed(zone_bodies(), at, false)
 }
 
 /// A row with no zone field lists: the authored pages list the same view
@@ -845,7 +820,7 @@ fn another_zone_s_rows_without_a_recorded_volume_are_no_listing() {
     let recorded = "vol-00000000000000a06";
     let mut bodies = zone_bodies();
     for at in [2, 4] {
-        bodies[at] = without_row(&bodies[at], recorded);
+        bodies[at] = without_row(&bodies[at], "volumeId", recorded);
     }
     assert!(bodies.iter().all(|body| !body.contains(recorded)));
     let rest: Vec<ListedVolume> = (authored().into_iter())
@@ -915,21 +890,14 @@ fn a_status_row_of_another_zone_leaves_the_zone_unlisted() {
 /// A zone field lists only where its text is exactly the listing's name.
 /// A field that reads the name padded or in upper case, an empty field, a
 /// field that holds an element beside the name, and a second field of
-/// another zone beside one of the zone's own each leave the zone unlisted,
-/// in a volume row and in a status row, and the read sends no page after
-/// the refused one.
+/// another zone beside one of the zone's own, in either order, each leave
+/// the zone unlisted, in a volume row and in a status row, and the read
+/// sends no page after the refused one.
 #[test]
 fn a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_zone_unlisted() {
-    let forms = [
-        "<availabilityZone>us-east-1a </availabilityZone>",
-        "<availabilityZone>US-EAST-1A</availabilityZone>",
-        "<availabilityZone/>",
-        "<availabilityZone>us-east-1a<name/></availabilityZone>",
-        &format!("{NAMED}{OTHER}"),
-    ];
-    for form in forms {
+    for form in misnamed() {
         for at in [0, 3] {
-            let (view, replay) = zone(zone_page(at, NAMED, form), 3);
+            let (view, replay) = zone(zone_page(at, NAMED, &form), 3);
             assert_eq!(view, Err(Unlisted), "{form} on page {at}");
             assert_eq!(replay.sent().len(), at + 1, "{form} on page {at}");
         }
@@ -1887,10 +1855,10 @@ fn a_size_outside_the_plain_numbers_of_gibibytes_leaves_the_zone_unlisted() {
 /// separator). The control row with one item of that text states its
 /// layout. A readable layout item with zero or two `value` fields, of
 /// equal or differing text, gives its row the reading `Some(None)`,
-/// also beside an item whose `key` holds `<k>Name</k>`: the zone is
-/// `Unlisted` where another copy of the volume states a layout, and the
-/// volume lists with the layout `None` beside copies that state none and
-/// where every copy holds that item.
+/// also beside a readable layout item or an item whose `key` holds
+/// `<k>Name</k>`: the zone is `Unlisted` where another copy of the volume
+/// states a layout, and the volume lists with the layout `None` beside
+/// copies that state none and where every copy holds that item.
 #[test]
 fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
     let key = LAYOUT_TAG;
@@ -1972,9 +1940,8 @@ fn a_tag_set_of_another_shape_leaves_the_zone_unlisted() {
     }
 }
 
-/// Rows of one volume ID on two pages agree on capacity and stated
-/// layout, or the zone is `Unlisted` after the page that holds the
-/// second row.
+/// Two rows of one volume ID agree on capacity and stated layout, or the
+/// zone is `Unlisted` after the page that holds the second row.
 #[test]
 fn a_repeated_row_with_another_capacity_or_stated_layout_is_unlisted() {
     let id = "vol-00000000000000a01";
@@ -2123,9 +2090,9 @@ fn unstated() -> [Copies; 2] {
     [(Ok(vec![None; 3]), 2), (Ok(vec![None; 3]), 5)]
 }
 
-/// When `bare` precedes or follows both readable copies of `COPIED`, a
-/// one-field layout conflict leaves the zone `Unlisted` in either order of
-/// the readable copies.
+/// Two readable copies of `COPIED` whose layouts differ in one field leave
+/// the zone `Unlisted` beside a third copy with an unreadable item. Two
+/// that agree list the volume with no stated layout beside `unread`.
 #[test]
 fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_unlisted() {
     let first = tag(LAYOUT_TAG, "64/3/2/1");
@@ -2162,9 +2129,8 @@ fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_un
     }
 }
 
-/// The zone read returns `Err(Unlisted)` when two rows of `COPIED`
-/// identify different layouts, even if one row also contains an
-/// unreadable item.
+/// A copy of `COPIED` with an unreadable item ends the read `Unlisted`
+/// where its readable layout item differs from another copy's layout.
 #[test]
 fn a_copy_with_an_unreadable_item_conflicts_only_through_a_readable_layout_item() {
     let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));

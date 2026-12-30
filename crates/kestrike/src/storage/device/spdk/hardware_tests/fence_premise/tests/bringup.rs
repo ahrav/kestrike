@@ -189,6 +189,7 @@ fn an_attach_whose_rollback_leaves_its_stop_unproven_parks_in_the_hold_with_its_
                 let attach = |registration: &mut ArenaRegistration<'_>| -> Attached {
                     let brief = SpdkConfig {
                         timeout_admin_us: 1,
+                        slice: None,
                         ..CONFIG
                     };
                     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
@@ -258,7 +259,11 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
             use std::io::{Seek, SeekFrom};
             use std::os::fd::AsFd;
             const LIMIT: u64 = 1 << 20;
-            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise-limit", 0o700);
+            let dir = crate::scratch::own_dir(
+                &crate::bind::fixture::temp_base(),
+                "fence-premise-limit",
+                0o700,
+            );
             let mut at_limit = std::fs::File::create(dir.join("standard-error")).unwrap();
             at_limit.set_len(LIMIT).unwrap();
             assert_eq!(at_limit.seek(SeekFrom::End(0)).unwrap(), LIMIT);

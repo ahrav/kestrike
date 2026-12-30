@@ -10,13 +10,16 @@
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
+//!
+//! `format-set` loads no configuration: it prints the format set this program's build declares through
+//! `kestrike::failover::rollout::print::word`, reads no file a configuration names, and sends no request.
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike::failover::report::status::SCHEMA;
-use kestrike::failover::rollout::{Family, Versions};
+use kestrike::failover::rollout::{Family, Versions, print};
 use kestrike::storage::store::{UnreadFormat, Watermark};
 use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
@@ -29,7 +32,7 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::{LockedState, StateError};
-use kestrike_reconciler::{directory, status};
+use kestrike_reconciler::{base, directory, status};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
@@ -50,7 +53,14 @@ const FORMATS: [Format; 10] = [
         Versions::both(directory::READS.0, directory::READS.1),
         Access::Reads,
     ),
-    Format::Own(status::JSON, Versions::one(status::FORMAT), Access::Writes),
+    Format::Own(
+        status::JSON,
+        Versions {
+            reads: (base::HELD, status::FORMAT),
+            writes: (status::FORMAT, status::FORMAT),
+        },
+        Access::Both,
+    ),
     Format::Own(status::SEALED, Versions::one(SCHEMA as u32), Access::Writes),
 ];
 
@@ -59,6 +69,13 @@ fn main() -> ExitCode {
         cli::report(format_args!("signal handlers: {error}"));
         return ExitCode::from(cli::EXIT_OPEN);
     }
+    let bounded = match kestrike::soak::core_bounded() {
+        Ok(bounded) => bounded,
+        Err(error) => {
+            cli::report(format_args!("core limit: {error}"));
+            return ExitCode::from(cli::EXIT_OPEN);
+        }
+    };
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     if version::asked(&words) || words.first().is_some_and(|word| word == "version") {
         return ExitCode::from(version::answer("kestrike-reconciler", REVISION, &FORMATS));
@@ -74,6 +91,9 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
+    if !bounded && matches!(command, Command::Run { .. }) {
+        cli::report(format_args!("core limit: {}", kestrike::soak::CORE_AT_ZERO));
+    }
     type Load = fn(&Path) -> Result<Service, config::ConfigError>;
     let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {
         Command::Check {
@@ -99,6 +119,7 @@ fn main() -> ExitCode {
             };
             return ExitCode::from(install(&order));
         }
+        Command::FormatSet => return ExitCode::from(print::word("kestrike-reconciler")),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
@@ -160,9 +181,12 @@ fn check(config: &Path, candidate: &Path, words: &Words) -> u8 {
     let shown = candidate.display();
     match check::check(config, candidate, words) {
         Ok(checked) => {
+            let named = format!("kestrike-reconciler: candidate {shown}: ");
+            let outside: String = (checked.outside.iter())
+                .map(|line| format!("{named}{line}\n"))
+                .collect();
             let report = format!(
-                "kestrike-reconciler: candidate {shown}: {checked}\nkestrike-reconciler: candidate {shown}: \
-                 SHA-256 of its bytes {}\n",
+                "{named}{checked}\n{outside}{named}SHA-256 of its bytes {}\n",
                 checked.digest
             );
             cli::reported(report.as_bytes(), cli::EXIT_OK, format_args!(""))

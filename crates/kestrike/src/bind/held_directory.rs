@@ -48,6 +48,7 @@ pub(crate) enum Misplaced {
     /// mount ID or inode.
     NoMountId(OsString),
     /// The parent directory's open or a mount ID read failed with the held error.
+    /// `reopened_for`, `HeldDirectory::link` and `reaches_held` hold an `Other` error here when they reach another file.
     Unread(OsString, io::Error),
 }
 
@@ -105,6 +106,8 @@ thread_local! {
     pub(crate) static UNEXAMINED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// Setting `UNREAD` to `Some(errno)` makes the next mount comparison in [`HeldDirectory::placed`] on this thread fail with that errno.
     pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `MOUNTED` to `Some((file, directory))` makes the next [`HeldDirectory::mounts`] on this thread answer those two mount IDs with no `statx`, so the next mount comparison in [`HeldDirectory::placed`] answers an entry on another mount where they differ.
+    pub(crate) static MOUNTED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
     /// Setting `UNCOMPARED` to `Some(errno)` makes the next comparison of a reopened file with its pin on this thread fail with that errno.
     pub(crate) static UNCOMPARED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
@@ -491,6 +494,10 @@ impl HeldDirectory {
     /// `mounts` propagates `statx` errors and returns `Unsupported` if the kernel omits the mount ID or
     /// inode for either descriptor.
     pub(crate) fn mounts(&self, other: &File) -> io::Result<(u64, u64)> {
+        #[cfg(test)]
+        if let Some(scripted) = MOUNTED.take() {
+            return Ok(scripted);
+        }
         let directory = self.place()?.mount;
         Ok((Place::of(other)?.mount, directory))
     }
@@ -651,13 +658,6 @@ impl HeldDirectory {
     /// # Errors
     ///
     /// `names` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the soak store's reset calls it, and that function compiles in tests and in a lab build"
-        )
-    )]
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
         self.names_where(|_| true)
     }

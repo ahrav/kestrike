@@ -18,8 +18,7 @@ use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::layout;
 use crate::storage::{
-    Encode, EngineBudget, Leftovers, LossWord, PARK_RECOVERY, QuiesceProgress, Quiesced,
-    UnitRefused,
+    Encode, EngineBudget, LossWord, PARK_RECOVERY, QuiesceProgress, Quiesced, UnitRefused,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -71,7 +70,7 @@ fn staging(call: Staging, loss: Loss) -> Result<(bool, usize), String> {
                 vec![Box::new([0; UNIT_LEN])],
             );
             let mut cut = Cut::new();
-            cut.save(Vec::new());
+            cut.save(Vec::new().into());
             let mut other = PossiblyNamed::new(tenure, layout(), None);
             let reservation = (other.reserve_stage(checkpoint, &cut)).map_err(|refusal| {
                 format!("premise: an empty cut reserves a stage: {refusal:?}")
@@ -123,10 +122,7 @@ fn staging(call: Staging, loss: Loss) -> Result<(bool, usize), String> {
                 }
                 Staging::Discard => {
                     PARK_RECOVERY.with(|park| park.set(true));
-                    let taken = owner.discard(Leftovers {
-                        saved: Vec::new(),
-                        units: vec![Box::new([0; UNIT_LEN])],
-                    });
+                    let taken = owner.discard(vec![Box::new([0; UNIT_LEN])]);
                     let held = !owner.discarded();
                     owner.release_parked();
                     PARK_RECOVERY.with(|park| park.set(false));
@@ -319,10 +315,19 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                     Fault::Gone => control.set_gone(),
                     Fault::ResetStop => {
                         control.set_quiesce(QuiesceMode::Reset);
-                        let stopped = owner.close(now);
+                        // The owner's stop first waits for its open commands' terminals, which this device
+                        // never gives, and asks the driver's stop at the bound of that wait, which the
+                        // platform's clock counts.
+                        let bound_us = crate::host::serve::STOP_WAIT_US;
+                        let set_clock = crate::storage::owner_fixture::set_clock;
+                        set_clock(owner.storage(), &[Some(now * 1_000)]);
+                        let waiting = owner.close(now);
+                        set_clock(owner.storage(), &[Some((now + bound_us) * 1_000)]);
+                        let stopped = owner.close(now + bound_us);
                         if stopped != QuiesceProgress::Quiesced(Quiesced::DeviceStopped) {
                             granted = Err(format!(
-                                "premise: the close proves the device's reset stop: {stopped:?}"
+                                "premise: the close proves the device's reset stop behind its wait: {waiting:?}, \
+                                 then {stopped:?}"
                             ));
                             return Some(Exit::Stopped);
                         }

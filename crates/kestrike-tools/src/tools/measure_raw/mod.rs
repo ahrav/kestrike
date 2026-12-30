@@ -23,6 +23,12 @@ mod children;
     target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+mod disk;
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod image;
 #[cfg(all(
     target_os = "linux",
@@ -55,6 +61,23 @@ mod state;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub use run::run;
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(super) use {
+    disk::{divided, offered, processors},
+    inputs::{LIMIT_MAX_S, number},
+};
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(super) use disk::made;
 
 #[cfg(not(all(
     target_os = "linux",
