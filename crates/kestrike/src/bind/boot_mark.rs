@@ -87,9 +87,11 @@
 //!   no refusal of the kernel for that: the kernel refuses the rename and the unlink of a mount point only
 //!   for a mount of the calling thread's mount namespace, while a lookup through the directory's descriptor
 //!   crosses a mount of the mount namespace the descriptor was opened in.
-//!   The look at the mark's name reads no link count: a file whose entry was unlinked behind that look's pin
+//!   The look at the mark's name reads the file's link count as each look does, and acts on the identity
+//!   alone there: a file whose entry was unlinked behind that look's pin
 //!   is the removal's file still, and the rename takes what stands at the name then. The first look at the
-//!   process's name reads it: the count of the file's links over all its names, and no count of the name.
+//!   process's name acts on the count too: the count of the file's links over all its names, and no count
+//!   of the name.
 //!   Where the entry it pinned is the removal's file and that file has no link left, the removal unlinks
 //!   nothing there and renames
 //!   nothing back, and looks at the name again. It counts as removed, behind the directory's sync, a name
@@ -202,7 +204,8 @@ pub enum BootMarkRefusal {
     /// The mark's name links an entry at a lay, which stands as it stood.
     Taken,
     /// The mark's name links another file than the one a removal names or a lay laid; what stands there
-    /// stays. Inside [`Self::Aside`] the name is the removing process's own, and what stands there stays.
+    /// stays. Inside [`Self::Aside`] the name is the removing process's own, the one the other file was
+    /// looked up at, and the removal leaves that file as it is.
     Displaced,
     /// The file a lay laid has no link left at the lay's look behind the directory's sync: the entry that
     /// the look pinned at the mark's name is that file, and the file's link count reads 0. The count is the
@@ -211,13 +214,15 @@ pub enum BootMarkRefusal {
     Unlinked,
     /// The named step on the mark's entry or on its directory failed.
     Step(&'static str, io::Error),
-    /// The entry at the name given, a name of the form a removal sets the mark aside to, is refused by the
+    /// The entry that was looked up at the name given, a name of the form a removal sets the mark aside to,
+    /// is refused by the
     /// refusal beside the name. An admission gives it for a listed name, in its listed spelling, which
     /// shows nothing of who put the entry there, with the refusal that judging the entry at that name gave:
     /// `Unread`, `Current`, `Malformed`, `Unbooted` or `Step`; a `Step` can stand ahead of the entry's
     /// bytes and then says nothing of the boot the entry holds. A removal gives it with the name of its own
     /// process, the one it renamed the mark's entry to, where its look at that name finds its file with no
-    /// link left: with `Displaced` where a look behind that one finds another file there, which stays, and
+    /// link left: with `Displaced` where a look behind that one finds another file at that name, which the
+    /// removal leaves as it is, and
     /// with a `Step` of the look where each of its bounded looks behind that one finds its file once more,
     /// and where one of them fails.
     /// It holds no other refusal.
@@ -232,7 +237,7 @@ impl fmt::Display for BootMarkRefusal {
 
 impl BootMarkRefusal {
     /// Writes the refusal as one of the entry named `entry`: the mark's name, or for [`Self::Aside`] the
-    /// name it holds, which the entry stands at.
+    /// name it holds, the one the entry was looked up at.
     fn told(&self, entry: &dyn fmt::Display, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let reboot = "reboot the host before the next start";
         match self {
@@ -596,7 +601,8 @@ impl OwnerLock {
     /// the lay linked
     /// refuses the boot's later starts while it still stands at the name. A kernel that gives no mount ID
     /// does not reach that state: the
-    /// lock's acquisition reads the lock file's mount and fails there ([`OwnerLock::acquire`]), ahead of
+    /// lock's acquisition compares the lock file's mount with the directory's and fails in that comparison
+    /// ([`OwnerLock::acquire`]), ahead of
     /// every lay, so the state takes reads that fail behind the acquisition. Behind a return of the cleanup
     /// that failed the entry at
     /// the process's name can be another writer's mark, which the mark's name no longer links.

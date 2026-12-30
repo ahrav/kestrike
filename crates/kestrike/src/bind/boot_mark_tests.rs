@@ -1797,7 +1797,8 @@ fn a_lay_whose_file_is_bound_over_its_replaced_name_is_refused_at_its_look() {
 /// bytes, the lift refuses as `Displaced` and that file stands; where the name links nothing the lift ends
 /// behind a directory sync; where the mark is unlinked behind the pin of the lift's first look, the lift
 /// takes the pinned entry for its file, finds nothing to rename and ends behind a directory sync as well,
-/// since a removal's look reads no link count; and where an entry stands at the process's name the lift
+/// since a removal's look at the mark's name acts on the identity alone, whatever link count it reads; and
+/// where an entry stands at the process's name the lift
 /// refuses at its rename
 /// and both entries stand. Both then refuse the boot's next admission, the mark by the running boot's id and
 /// the entry at the process's name by the bytes of no id it holds, and the admission tells the entry's
