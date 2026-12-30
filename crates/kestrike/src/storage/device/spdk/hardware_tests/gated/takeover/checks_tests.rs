@@ -585,8 +585,10 @@ fn a_check_goes_no_further_behind_a_request_for_the_driver_s_stop_or_an_unwound_
 
 /// A status that deposes the owner ends a check as it ends the stream: an ask that is ready in the pick that brings it
 /// begins nothing, an overwrite that waits for its stream writes nothing, and no read follows the writes of a running
-/// one. The check ends behind its last command, and states what it saw: no extent equal, each read as not made. A disk
-/// that went on would write the extents that a successor judges.
+/// one, whether the status comes on a command of the cache or on a verified write of the check itself. The check ends
+/// behind its last command, and states what it saw: no extent equal, each read as not made. A disk that went on would
+/// write the extents that a successor judges, and one that noted the status of its own command for a stream alone
+/// would read behind the three writes that landed beside the refused one.
 #[test]
 fn no_command_of_a_check_follows_a_status_that_deposes() {
     let cache = CommandToken::from_raw(1 << 16);
@@ -646,6 +648,23 @@ fn no_command_of_a_check_follows_a_status_that_deposes() {
     turned(&mut disk, 8);
     assert_eq!(taken(&inner), 3 * EXTENTS, "behind the check's writes");
     unread(&setup, [0; EXTENTS].map(|_| json!({"nvme": 0})));
+    drop(disk.returned());
+    let (setup, inner, mut disk) = begun(&arena, Act::Overwrite);
+    turned(&mut disk, 8);
+    for (at, token) in inner.own(2 * EXTENTS).into_iter().enumerate() {
+        inner.ends(token, if at == 0 { CONFLICT } else { LANDED });
+    }
+    turned(&mut disk, 8);
+    assert_eq!(
+        taken(&inner),
+        3 * EXTENTS,
+        "behind the check's own conflict"
+    );
+    let written = |at: usize| match at {
+        0 => json!({"nvme": 0x83 << 1}),
+        _ => json!({"nvme": 0}),
+    };
+    unread(&setup, std::array::from_fn(written));
     drop(disk.returned());
 }
 
@@ -752,6 +771,47 @@ fn a_check_whose_submit_unwound_takes_the_terminal_of_that_command_ahead_of_a_fu
         }
         drop(disk.returned());
     }
+}
+
+/// A command of a check that the driver refuses stays due: the disk submits it again at a later pick, each command
+/// once, and the record reads exact. A disk that gave a refused command up would leave its extent unwritten or unread,
+/// state it as unequal and take no further check of the tenure.
+#[test]
+fn a_check_submits_a_command_that_the_driver_refused_again_and_its_record_reads_exact() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (inner, dir) = (Handle::default(), setup.state.as_path());
+    let mut disk = serving(inner.clone(), &setup, (&arena, &Kept::default()));
+    // The driver takes three commands and refuses the fourth, as behind a full queue.
+    let full = |takes: Option<usize>| inner.0.borrow_mut().takes = takes;
+    let three = |kind: &'static str| [0, 1, 2].map(|at| (kind, STARTS[at]));
+    asks(dir, 1, Act::Overwrite);
+    full(Some(3));
+    turned(&mut disk, 8);
+    assert_eq!(kinds(&inner, 0), three("write"));
+    full(None);
+    turned(&mut disk, 8);
+    assert_eq!(
+        kinds(&inner, 3),
+        [("write", STARTS[3])],
+        "the refused write"
+    );
+    full(Some(3));
+    let reads = lands(&mut disk, &inner, 0);
+    assert_eq!(kinds(&inner, reads), three("read"));
+    full(None);
+    turned(&mut disk, 8);
+    assert_eq!(
+        kinds(&inner, reads + 3),
+        [("read", STARTS[3])],
+        "the refused read"
+    );
+    lands(&mut disk, &inner, reads);
+    assert_eq!(taken(&inner), 2 * EXTENTS, "each command once");
+    let record = stated(&setup, "overwrite").unwrap();
+    let read = (&record["ask"], equal(&record));
+    assert_eq!(read, (&json!(1), vec![true; EXTENTS]));
+    drop(disk.returned());
 }
 
 /// The disk hands a driver commands of one unit of 4,096 bytes, so a driver of larger blocks gets none of them and no
