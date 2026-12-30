@@ -46,7 +46,8 @@ pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{first_publish, live, replayed, units};
 pub(crate) use super::{
-    COLLIDED, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, REFUSE_ABSENT, RETAIN_ABSENT, SPAWN_REFUSED,
+    COLLIDED, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, ONE_THREAD, REFUSE_ABSENT, RETAIN_ABSENT,
+    SPAWN_REFUSED,
 };
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};

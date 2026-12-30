@@ -596,6 +596,9 @@ thread_local! {
     /// Each `spread` this thread calls returns `None` for its first share, the result of a worker the OS refused to
     /// start, for the containment tests and the cases of a bring-up held on that ending.
     pub(crate) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Each `spread` this thread calls runs every share on this thread, for the cases of many tenures over a small table, whose
+    /// loads would start a thread for each destination of each tick.
+    pub(crate) static ONE_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each `Volume::mark` this thread calls folds its shares as collided, the result of two restored keys of one
     /// destination that share a fingerprint, for the cases of a bring-up held on that ending.
     pub(crate) static COLLIDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1279,6 +1282,8 @@ pub(super) fn spread<I: Send, T: Send>(
     cpus: &super::CpuSet,
     work: impl Fn(usize, I) -> T + Sync,
 ) -> Vec<Option<T>> {
+    #[cfg(test)]
+    let busy = |k| busy(k) && !ONE_THREAD.with(std::cell::Cell::get);
     std::thread::scope(|scope| {
         let work = &work;
         let mut results: Vec<Option<T>> = Vec::with_capacity(inputs.len());
