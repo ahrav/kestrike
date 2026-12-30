@@ -17,16 +17,14 @@ use super::super::replay::FailureIdentity;
 use super::super::replay::{Identity, Refused, Replayed, Stop, first_difference, replay, violated};
 use super::super::suffix::walked;
 use super::{
-    Attempt, Budget, Change, Enabling, HISTORICAL, PAD, Reduced, Verdict, fed, lost_middle, reduce,
-    reduce_with,
+    Attempt, Budget, Change, Enabling, Feed, HISTORICAL, PAD, Reduced, Verdict, fed, lost_middle,
+    reduce, reduce_with,
 };
 use crate::net::observe::Failure;
 use crate::oracle::Obligation;
 
 /// The control the reductions start from: `s3-d-19-mutated` at a root whose
-/// run takes 71 decisions. The root is one the passes shorten: at most roots
-/// the control's schedule stays as long, since a deletion shifts every later
-/// draw and a zero tail selects the owner poll.
+/// run takes 71 decisions, one the passes shorten.
 const CONTROL: (&str, u64) = ("s3-d-19-mutated", 45);
 
 /// A manifest of `profile` at `root` pinning a placeholder executable.
@@ -146,6 +144,13 @@ fn converted_tapes_record_their_runs_again() {
             (was.digest, was.decisions, was.terminal)
         );
         assert_eq!(first_difference(&original, &again), None);
+        // A guided run of every draw selects, at each decision, the first
+        // draw of its place, the decision's own.
+        let manifest = super::super::replay::manifest_of(&was).unwrap();
+        let guide = Feed::Guide(draws(&was.tape).unwrap());
+        let (guided, short) = fed(admit(&manifest).unwrap(), guide);
+        assert!(!short);
+        assert_eq!(first_difference(&original, &guided), None);
     }
     let original = recorded(CONTROL);
     let draws = draws(&loaded(&original).tape).unwrap();
@@ -198,9 +203,16 @@ fn a_long_input_runs_whole_and_zero_keeps_return_the_original() {
     let whole = input_of(&original);
     assert!(whole.len() > PAD && whole.ends_with(&fill));
     let passing = recorded(("s3-d-19", 3));
-    let lengths = RefCell::new(Vec::new());
-    let mut run = |_: super::Admitted<'_>, input: Vec<u8>| {
+    let (lengths, guides) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let mut run = |_: super::Admitted<'_>, feed: Feed| {
         let first = lengths.borrow().is_empty();
+        let input = match feed {
+            Feed::Input(input) => input,
+            Feed::Guide(guide) => {
+                guides.borrow_mut().push(guide.len());
+                return (passing.clone(), false);
+            }
+        };
         lengths.borrow_mut().push(input.len());
         if first {
             assert_eq!(input, whole, "the conversion run reads the whole input");
@@ -221,6 +233,8 @@ fn a_long_input_runs_whole_and_zero_keeps_return_the_original() {
     assert_eq!((&reduced.bundle, &reduced.manifest), (&original, &manifest));
     assert_eq!(reduced.spent.passes, 1);
     let draws = draws(&loaded(&original).tape).unwrap();
+    // A deletion's guide holds every draw of the original but its own.
+    assert_eq!(guides.into_inner(), vec![draws.len() - 1; draws.len()]);
     let mut expected = Vec::new();
     let (mut low, high) = (0, draws.len());
     while low < high {
@@ -273,7 +287,7 @@ fn zero_suffix_bisection_probes_only_the_draws_before_the_zero_tail() {
         ..Budget::DEFAULT
     };
     let calls = Cell::new(0);
-    let mut run = |_: super::Admitted<'_>, _: Vec<u8>| {
+    let mut run = |_: super::Admitted<'_>, _: Feed| {
         calls.set(calls.get() + 1);
         let ran = if calls.get() == 1 {
             &original
@@ -335,7 +349,7 @@ fn zero_suffix_bisection_probes_only_the_draws_before_the_zero_tail() {
 fn the_control_reduces_under_its_identity_and_premise() {
     let original = recorded(CONTROL);
     let terminals = RefCell::new(Vec::new());
-    let mut run = |admitted: super::Admitted<'_>, input: Vec<u8>| {
+    let mut run = |admitted: super::Admitted<'_>, input: Feed| {
         let ran = fed(admitted, input);
         terminals
             .borrow_mut()
@@ -386,7 +400,7 @@ fn the_control_reduces_under_its_identity_and_premise() {
 /// the conversion run returning `original`, within three candidates.
 fn against(original: &[u8], candidate: &[u8]) -> Reduced {
     let calls = Cell::new(0);
-    let mut run = |_: super::Admitted<'_>, _: Vec<u8>| {
+    let mut run = |_: super::Admitted<'_>, _: Feed| {
         calls.set(calls.get() + 1);
         let ran = if calls.get() == 1 {
             original
@@ -548,7 +562,7 @@ fn edited(edit: impl Fn(&[u8]) -> Vec<u8>) -> (Reduced, Vec<u8>) {
     assert_eq!(violated(&loaded(&smaller)), violated(&loaded(&original)));
     let candidate = edit(&smaller);
     let calls = Cell::new(0);
-    let mut run = |admitted: super::Admitted<'_>, input: Vec<u8>| {
+    let mut run = |admitted: super::Admitted<'_>, input: Feed| {
         calls.set(calls.get() + 1);
         match calls.get() {
             1 => fed(admitted, input),
@@ -637,7 +651,7 @@ fn short_and_infrastructure_runs_are_never_kept() {
         (&drained, through + 1, false, Verdict::Infrastructure, true),
     ] {
         let (calls, witnessed) = (Cell::new(0), Cell::new(0));
-        let mut run = |admitted: super::Admitted<'_>, input: Vec<u8>| {
+        let mut run = |admitted: super::Admitted<'_>, input: Feed| {
             calls.set(calls.get() + 1);
             if calls.get() == 1 {
                 return fed(admitted, input);
@@ -744,7 +758,7 @@ fn budgets_stop_the_reduction_before_their_work() {
     assert_eq!(violated(&loaded(&smaller)), violated(&loaded(&original)));
     let reduce_within = |budget: Budget| {
         let calls = Cell::new(0);
-        let mut run = |admitted: super::Admitted<'_>, input: Vec<u8>| {
+        let mut run = |admitted: super::Admitted<'_>, input: Feed| {
             calls.set(calls.get() + 1);
             match calls.get() {
                 1 => fed(admitted, input),
@@ -901,7 +915,7 @@ fn ineligible_originals_refuse_reduction() {
         Refused::Infrastructure("no worker".into())
     );
     let other = recorded(("s3-d-19-mutated", 3));
-    let mut run = |_: super::Admitted<'_>, _: Vec<u8>| (other.clone(), false);
+    let mut run = |_: super::Admitted<'_>, _: Feed| (other.clone(), false);
     match reduce_with(&control, &mut reproduced, &mut run, Budget::DEFAULT) {
         Err(Refused::Unreducible(reason)) => {
             assert_eq!(reason, "its tape as an input does not record its run again");
@@ -1062,16 +1076,16 @@ fn history_predicates_read_the_records_before_the_first_violation() {
 
 /// The control's one-pass reduction whose `nth` candidate run returns
 /// `kept`, a smaller run of its failure, and every other one a passing
-/// run, with the input of each candidate run; with `nth` 0 every candidate
+/// run, with the feed of each candidate run; with `nth` 0 every candidate
 /// is rejected.
-fn keeping_at(nth: usize, kept: &[u8]) -> (Reduced, Vec<Vec<u8>>) {
+fn keeping_at(nth: usize, kept: &[u8]) -> (Reduced, Vec<Feed>) {
     let (original, passing) = (recorded(CONTROL), recorded(("s3-d-19", 3)));
     let budget = Budget {
         passes: 1,
         ..Budget::DEFAULT
     };
     let (calls, inputs) = (Cell::new(0), RefCell::new(Vec::new()));
-    let mut run = |_: super::Admitted<'_>, input: Vec<u8>| {
+    let mut run = |_: super::Admitted<'_>, input: Feed| {
         calls.set(calls.get() + 1);
         if calls.get() > 1 {
             inputs.borrow_mut().push(input);
@@ -1087,10 +1101,11 @@ fn keeping_at(nth: usize, kept: &[u8]) -> (Reduced, Vec<Vec<u8>>) {
     (reduced, inputs.into_inner())
 }
 
-/// Each candidate of a pass that keeps nothing runs the input its change
-/// names, padded to [`PAD`]: the draws before a zero suffix, the draws
-/// without a deleted one, the draws with a lowered one zeroed, the whole
-/// input under a cut turn limit. A pass that keeps a candidate only by a
+/// Each candidate of a pass that keeps nothing runs the feed its change
+/// names: the draws before a zero suffix, the draws with a lowered one
+/// zeroed and the whole input under a cut turn limit as inputs padded to
+/// [`PAD`], and the draws without a deleted one as a guide. A pass that
+/// keeps a candidate only by a
 /// deletion, only by a lowering or only by a zero suffix ends bounded at a
 /// pass limit of one; a kept deletion is retried at the same index over
 /// the kept run's own draws, and a zero suffix kept at the first probe
@@ -1107,7 +1122,7 @@ fn a_pass_that_keeps_any_edit_is_not_converged() {
             .flat_map(|(at, draw)| pick(at, &draw.bytes))
             .collect();
         input.resize(PAD, 0);
-        input
+        Feed::Input(input)
     };
     for (attempt, input) in rejected.attempts.iter().zip(&inputs) {
         let expected = match attempt.change {
@@ -1118,13 +1133,11 @@ fn a_pass_that_keeps_any_edit_is_not_converged() {
                     Vec::new()
                 }
             }),
-            Change::Delete(gone) => joined(&|at, bytes| {
-                if at == gone {
-                    Vec::new()
-                } else {
-                    bytes.to_vec()
-                }
-            }),
+            Change::Delete(gone) => {
+                let mut guide = control.clone();
+                guide.remove(gone);
+                Feed::Guide(guide)
+            }
             Change::Lower(low) => joined(&|at, bytes| {
                 if at == low {
                     vec![0; bytes.len()]
@@ -1167,14 +1180,9 @@ fn a_pass_that_keeps_any_edit_is_not_converged() {
         panic!("{:?}", reduced.attempts[at - 1]);
     };
     assert_eq!(reduced.attempts[at].change, Change::Delete(index));
-    let mut retried: Vec<u8> = draws
-        .iter()
-        .enumerate()
-        .filter(|&(draw, _)| draw != index)
-        .flat_map(|(_, draw)| draw.bytes.iter().copied())
-        .collect();
-    retried.resize(PAD, 0);
-    assert_eq!(inputs[at], retried);
+    let mut retried = draws.clone();
+    retried.remove(index);
+    assert_eq!(inputs[at], Feed::Guide(retried));
     let (reduced, _) = keeping_at(1, &smaller);
     let Change::ZeroFrom(middle) = reduced.attempts[0].change else {
         panic!("{:?}", reduced.attempts[0]);

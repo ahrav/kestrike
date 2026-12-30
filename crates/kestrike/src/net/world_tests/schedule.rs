@@ -7,12 +7,20 @@
 //! semantic records, digest, decisions and terminal. Each pass sweeps
 //! three edits: zeroing the draws from a cut bisection searches for,
 //! deleting one draw at a time, and lowering each index or bounded-value
-//! draw to zero, skipping fills.
+//! draw to zero, skipping fills. A zeroing and a lowering leave every other
+//! draw at its offset, so their candidates are fed runs of the edited
+//! input. A deletion's candidate is a guided run of the best run's other
+//! draws ([`Feed::Guide`]): in a fed run of them every later decision
+//! would read the bytes of the draw behind its own, whereas a guided run
+//! gives each decision the draws of its own site and each index the
+//! candidate its draw selected, so the draws that stay keep their
+//! decisions where the run still makes them.
 //! Passes repeat while a sweep keeps an edit; then one cut of the turn
 //! limit to the best run's turns, the one manifest edit, is tried. No
 //! result is claimed minimal.
 //!
-//! A fed run records the run it makes, so each candidate is an ordinary
+//! A fed run and a guided run record the run they make, so each candidate
+//! is an ordinary
 //! bundle, kept only when it is a complete violation with the original's
 //! failure identity and enabling requirement, strictly smaller in
 //! (decisions, unpadded input in shortlex order, turn limit), and replays
@@ -335,14 +343,32 @@ fn lost_middle(payload: &[u8]) -> bool {
     (code[4], code[13], index, code[18]) == (1, Kind::PutData as u8, 1, 2)
 }
 
-/// Runs an admitted manifest from an input into a bundle: the bundle, and
-/// whether the input ran short.
-pub(super) type Run<'r> = dyn FnMut(Admitted<'_>, Vec<u8>) -> (Vec<u8>, bool) + 'r;
+/// What a candidate's run reads its decisions from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Feed {
+    /// The bytes a fed chooser reads in decision order.
+    Input(Vec<u8>),
+    /// The draws a guided chooser reads by site and by candidate.
+    Guide(Vec<Draw>),
+}
 
-/// A fed run of `admitted` from `input`, keeping the records written
+impl From<Vec<u8>> for Feed {
+    fn from(input: Vec<u8>) -> Self {
+        Self::Input(input)
+    }
+}
+
+/// Runs an admitted manifest from a feed into a bundle: the bundle, and
+/// whether an input ran short.
+pub(super) type Run<'r> = dyn FnMut(Admitted<'_>, Feed) -> (Vec<u8>, bool) + 'r;
+
+/// A run of `admitted` fed from `feed`, keeping the records written
 /// before a panic, which leaves the bundle without its terminal.
-fn fed(admitted: Admitted<'_>, input: Vec<u8>) -> (Vec<u8>, bool) {
-    let chooser = admitted.fed(input);
+fn fed(admitted: Admitted<'_>, feed: impl Into<Feed>) -> (Vec<u8>, bool) {
+    let chooser = match feed.into() {
+        Feed::Input(input) => admitted.fed(input),
+        Feed::Guide(draws) => admitted.guided(draws),
+    };
     let mut sink = Vec::new();
     let end = crate::sim::unwind::caught(|| run_into(admitted, &mut sink, chooser).1);
     let short =
@@ -439,20 +465,21 @@ impl Search<'_, '_, '_> {
         verdict == Verdict::Kept
     }
 
-    /// Tries `input` under `manifest` as `change` and says whether it was
+    /// Tries `feed` under `manifest` as `change` and says whether it was
     /// kept; `Err` when the budget cannot start it or its fresh-process
     /// check, or that check fails. An edit that leaves the padded input and
     /// the manifest as they are is no candidate.
-    fn attempt(
-        &mut self,
-        change: Change,
-        input: Vec<u8>,
-        manifest: Manifest,
-    ) -> Result<bool, Stop> {
-        let input = self.padded(input);
-        if manifest == self.best.manifest && input == self.padded(self.best.whole()) {
-            return Ok(false);
-        }
+    fn attempt(&mut self, change: Change, feed: Feed, manifest: Manifest) -> Result<bool, Stop> {
+        let feed = match feed {
+            Feed::Input(input) => {
+                let input = self.padded(input);
+                if manifest == self.best.manifest && input == self.padded(self.best.whole()) {
+                    return Ok(false);
+                }
+                Feed::Input(input)
+            }
+            guide @ Feed::Guide(_) => guide,
+        };
         if self.spent.candidates >= self.budget.candidates || self.spent.runs >= self.budget.runs {
             return Err(Stop::Bounded);
         }
@@ -461,7 +488,7 @@ impl Search<'_, '_, '_> {
             Err(_) => Err(Verdict::Refused),
             Ok(admitted) => {
                 self.spent.runs += 1;
-                let (bytes, short) = (self.run)(admitted, input);
+                let (bytes, short) = (self.run)(admitted, feed);
                 self.judged(bytes, short, manifest.clone())
             }
         };
@@ -537,15 +564,16 @@ impl Search<'_, '_, '_> {
     /// One pass, saying whether it kept a candidate: zero a suffix by
     /// bisection over the draws before the zero tail, so every probe changes
     /// the input, delete the draws before the zero tail one at a time from
-    /// the first, then lower each index or bounded-value draw. An edit
-    /// inside the zero tail leaves the padded input as it is.
+    /// the first, each candidate a guided run of the draws that stay, then
+    /// lower each index or bounded-value draw. An edit inside the zero tail
+    /// leaves the padded input as it is.
     fn sweep(&mut self) -> Result<bool, Stop> {
         let (manifest, mut kept) = (self.best.manifest.clone(), false);
         let (mut low, mut high) = (0, self.best.nonzero());
         while low < high {
             let middle = low + (high - low) / 2;
             let input = self.best.splice(middle..self.best.draws.len(), &[]);
-            if self.attempt(Change::ZeroFrom(middle), input, manifest.clone())? {
+            if self.attempt(Change::ZeroFrom(middle), input.into(), manifest.clone())? {
                 (kept, high) = (true, middle.min(self.best.nonzero()));
             } else {
                 low = middle + 1;
@@ -553,8 +581,9 @@ impl Search<'_, '_, '_> {
         }
         let mut at = 0;
         while at < self.best.nonzero() {
-            let input = self.best.splice(at..at + 1, &[]);
-            match self.attempt(Change::Delete(at), input, manifest.clone())? {
+            let mut guide = self.best.draws.clone();
+            guide.remove(at);
+            match self.attempt(Change::Delete(at), Feed::Guide(guide), manifest.clone())? {
                 true => kept = true,
                 false => at += 1,
             }
@@ -565,7 +594,7 @@ impl Search<'_, '_, '_> {
             };
             if !draw.fill && draw.bytes.iter().any(|&byte| byte != 0) {
                 let input = self.best.splice(at..at + 1, &vec![0; draw.bytes.len()]);
-                kept |= self.attempt(Change::Lower(at), input, manifest.clone())?;
+                kept |= self.attempt(Change::Lower(at), input.into(), manifest.clone())?;
             }
         }
         Ok(kept)
@@ -579,7 +608,7 @@ impl Search<'_, '_, '_> {
         }
         let manifest = self.best.manifest.clone().with("turns", turns);
         let input = self.best.whole();
-        self.attempt(Change::Turns(turns), input, manifest)
+        self.attempt(Change::Turns(turns), input.into(), manifest)
             .map(drop)
     }
 }
@@ -665,7 +694,7 @@ pub(super) fn reduce_with(
         search.spent.runs += 1;
         let admitted = admit(&manifest).map_err(refused)?;
         let input = search.padded(search.best.whole());
-        let (again, short) = (search.run)(admitted, input);
+        let (again, short) = (search.run)(admitted, input.into());
         let same = load(&again, u64::MAX).is_ok_and(|ran| {
             (ran.digest, ran.decisions, ran.terminal)
                 == (loaded.digest, loaded.decisions, loaded.terminal)

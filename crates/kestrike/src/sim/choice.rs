@@ -15,7 +15,7 @@
 //! the crash kind stay refused unless the chooser runs under the
 //! [`Admission`] of a recovery profile.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use sha2::{Digest, Sha256};
 
@@ -166,6 +166,9 @@ pub(crate) const IDENTITY_LEN: usize = 15;
 /// Offset of the domain byte in an identity's canonical encoding.
 const DOMAIN_AT: usize = 2;
 
+/// Offset of the occurrence, the encoding's last four bytes.
+const OCCURRENCE_AT: usize = 11;
+
 impl Identity {
     /// Schema, domain, actor, incarnation, site and occurrence, little-endian
     /// at fixed offsets.
@@ -176,8 +179,16 @@ impl Identity {
         out[3..5].copy_from_slice(&self.site.actor.to_le_bytes());
         out[5..9].copy_from_slice(&self.incarnation.to_le_bytes());
         out[9..11].copy_from_slice(&self.site.site.to_le_bytes());
-        out[11..15].copy_from_slice(&self.occurrence.to_le_bytes());
+        out[OCCURRENCE_AT..].copy_from_slice(&self.occurrence.to_le_bytes());
         out
+    }
+
+    /// The canonical encoding with a zero occurrence: the decision's site
+    /// and incarnation, which every occurrence there shares.
+    fn place(&self) -> [u8; IDENTITY_LEN] {
+        let mut place = self.canonical();
+        place[OCCURRENCE_AT..].fill(0);
+        place
     }
 
     /// The first eight bytes, little-endian, of SHA-256 over the derivation
@@ -418,6 +429,17 @@ enum Source {
     /// hold the bound less one, at least one, modulo the bound, and a fill
     /// takes its length in bytes.
     Feed { input: Vec<u8>, at: usize },
+    /// A recorded run's draws, each place's in the run's order. A decision
+    /// reads the draws of its own place alone, so a draw taken out of the
+    /// guide leaves every other place's draws with the decisions they had.
+    /// An index takes the first draw of its place whose candidate stands
+    /// among its own and selects that candidate, wherever it now stands,
+    /// and selects index zero where the place holds no such draw. A
+    /// bounded value takes the first draw of its place where that draw is a
+    /// value, modulo the bound, and a fill the first draw where that is a
+    /// fill, cut or zero-padded to its length; each reads zero otherwise.
+    /// A draw that is taken leaves its place.
+    Guide(Vec<([u8; IDENTITY_LEN], VecDeque<Draw>)>),
 }
 
 impl Source {
@@ -434,7 +456,33 @@ impl Source {
                 *at += width;
                 Ok(u64::from_le_bytes(word) % bound)
             }
+            Self::Guide(places) => {
+                let draws = placed(places, identity);
+                let value = draws.and_then(|draws| {
+                    let value = draws.front().filter(|draw| draw.value()).map(Draw::word)?;
+                    draws.pop_front();
+                    Some(value)
+                });
+                Ok(value.unwrap_or(0) % bound)
+            }
         }
+    }
+
+    /// The index into `candidates` for the decision `identity`, or `Short`
+    /// when a feed holds too few bytes; a refused draw consumes nothing.
+    fn index(&mut self, identity: Identity, candidates: &[Candidate]) -> Result<u64, ChoiceError> {
+        let Self::Guide(places) = self else {
+            return self.below(identity, candidates.len() as u64);
+        };
+        let index = placed(places, identity).and_then(|draws| {
+            let (at, index) = draws.iter().enumerate().find_map(|(at, draw)| {
+                let index = candidates.binary_search(draw.chosen.as_ref()?).ok()?;
+                Some((at, index))
+            })?;
+            draws.remove(at);
+            Some(index as u64)
+        });
+        Ok(index.unwrap_or(0))
     }
 
     /// Fills `out` for the decision `identity`, or `Short` when a feed holds
@@ -452,9 +500,28 @@ impl Source {
                 out.copy_from_slice(bytes);
                 *at += out.len();
             }
+            Self::Guide(places) => {
+                out.fill(0);
+                if let Some(draws) = placed(places, identity)
+                    && let Some(draw) = draws.pop_front_if(|draw| draw.fill)
+                {
+                    let len = draw.bytes.len().min(out.len());
+                    out[..len].copy_from_slice(&draw.bytes[..len]);
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// The draws a guide holds for the place of `identity`.
+fn placed(
+    places: &mut [([u8; IDENTITY_LEN], VecDeque<Draw>)],
+    identity: Identity,
+) -> Option<&mut VecDeque<Draw>> {
+    let place = identity.place();
+    let found = places.iter_mut().find(|(known, _)| *known == place);
+    found.map(|(_, draws)| draws)
 }
 
 fn fed_width(bound: u64) -> usize {
@@ -469,6 +536,25 @@ pub(crate) struct Draw {
     /// `fed_width(bound)` bytes, or a fill's bytes.
     pub(crate) bytes: Vec<u8>,
     pub(crate) fill: bool,
+    /// The decision's site and incarnation: its identity's canonical
+    /// encoding with a zero occurrence.
+    pub(crate) place: [u8; IDENTITY_LEN],
+    /// The candidate an index selected.
+    pub(crate) chosen: Option<Candidate>,
+}
+
+impl Draw {
+    /// Whether the draw is a bounded value's.
+    fn value(&self) -> bool {
+        !self.fill && self.chosen.is_none()
+    }
+
+    /// An index's or a bounded value's selection.
+    fn word(&self) -> u64 {
+        let mut word = [0; 8];
+        word[..self.bytes.len()].copy_from_slice(&self.bytes);
+        u64::from_le_bytes(word)
+    }
 }
 
 /// The decisions `tape` records, in record order, read with the replay
@@ -482,6 +568,8 @@ pub(crate) fn draws(tape: &[u8]) -> Option<Vec<Draw>> {
     let mut out = Vec::new();
     while reader.at < tape.len() {
         let identity = reader.next(Tag::Identity, IDENTITY_PAYLOAD).ok()?;
+        let mut place: [u8; IDENTITY_LEN] = identity[..IDENTITY_LEN].try_into().ok()?;
+        place[OCCURRENCE_AT..].fill(0);
         let size = u32::from_le_bytes(
             identity[IDENTITY_LEN + 1..IDENTITY_PAYLOAD]
                 .try_into()
@@ -496,7 +584,12 @@ pub(crate) fn draws(tape: &[u8]) -> Option<Vec<Draw>> {
                 (usize::from(piece[0]) == width).then_some(())?;
                 bytes.extend_from_slice(&piece[1..1 + width]);
             }
-            out.push(Draw { bytes, fill: true });
+            out.push(Draw {
+                bytes,
+                fill: true,
+                place,
+                chosen: None,
+            });
             continue;
         }
         let candidates = match kind {
@@ -504,6 +597,7 @@ pub(crate) fn draws(tape: &[u8]) -> Option<Vec<Draw>> {
             kind if kind == Kind::Bounded as u8 && size == 0 => 0,
             _ => return None,
         };
+        let listed = reader.at;
         for _ in 0..candidates {
             reader.next(Tag::Candidate, CANDIDATE_LEN).ok()?;
         }
@@ -514,7 +608,19 @@ pub(crate) fn draws(tape: &[u8]) -> Option<Vec<Draw>> {
         let index = kind == Kind::Index as u8;
         (value < bound && (!index || bound == size as u64)).then_some(())?;
         let bytes = value.to_le_bytes()[..fed_width(bound)].to_vec();
-        out.push(Draw { bytes, fill: false });
+        // An index's selection stands below its candidate count, so the
+        // candidate's record lies among those just read, behind its tag.
+        let chosen = index.then(|| {
+            let at = listed + value as usize * RECORD_LEN + 1;
+            let candidate = tape[at..at + CANDIDATE_LEN].try_into();
+            Candidate(candidate.expect("a candidate's bytes"))
+        });
+        out.push(Draw {
+            bytes,
+            fill: false,
+            place,
+            chosen,
+        });
     }
     Some(out)
 }
@@ -615,6 +721,27 @@ impl Chooser {
             sites,
             Mode::Record {
                 source: Source::Feed { input, at: 0 },
+                tape: Vec::with_capacity(TAPE_START),
+            },
+        )
+    }
+
+    /// A chooser that reads every value from `draws`, a recorded run's
+    /// decisions or a part of them in their order, as [`Source::Guide`]
+    /// states, and records it. It refuses no decision: one whose place
+    /// holds no draw for it reads zero.
+    pub(crate) fn guided(sites: &[Site], draws: Vec<Draw>) -> Self {
+        let mut places: Vec<([u8; IDENTITY_LEN], VecDeque<Draw>)> = Vec::new();
+        for draw in draws {
+            match places.iter_mut().find(|(known, _)| *known == draw.place) {
+                Some((_, held)) => held.push_back(draw),
+                None => places.push((draw.place, VecDeque::from([draw]))),
+            }
+        }
+        Self::new(
+            sites,
+            Mode::Record {
+                source: Source::Guide(places),
                 tape: Vec::with_capacity(TAPE_START),
             },
         )
@@ -810,7 +937,7 @@ impl Chooser {
                             len,
                         });
                     }
-                    None => source.below(identity, len)?,
+                    None => source.index(identity, candidates)?,
                 };
                 push(tape, identity, Kind::Index, count);
                 for candidate in candidates {

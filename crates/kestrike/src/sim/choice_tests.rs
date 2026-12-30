@@ -402,6 +402,76 @@ fn a_fed_chooser_reads_its_input_in_decision_order() {
     assert_eq!(short.index(WORKLOAD, 0, &set), Ok(1));
 }
 
+/// A recorded tape's draws name their places and the candidates their
+/// indexes selected, and a guided chooser reads each decision from the
+/// draws of its own place. Guided by every draw it records the tape again.
+/// Guided by the draws without the first index, every decision behind it
+/// keeps its own draw: the next index selects the candidate its draw
+/// selected, at the place that candidate has among two candidates, where a
+/// fed run of the bytes left would read the disk value's first byte, 0x34,
+/// modulo 2; the disk value is the recorded one; an index whose candidates
+/// lack the place's next candidate selects index zero and leaves that draw
+/// for the index that offers it; a bounded value at a place whose first
+/// draw is a fill reads zero and leaves the fill, which a longer fill
+/// zero-pads; and a decision whose place holds no draw of its kind reads
+/// zero.
+#[test]
+fn a_guided_chooser_reads_each_decision_from_its_place_and_candidate() {
+    let set = candidates(5);
+    let input = vec![2, 0x34, 0x12, 0x0f, 4, 1, 2, 3, 5, 1];
+    let mut chooser = first_incarnations(Chooser::fed(&TOPOLOGY, input));
+    assert_eq!(chooser.index(WORKLOAD, 0, &set), Ok(2));
+    assert_eq!(chooser.bounded(DISK, 0, 1 << 20), Ok(0x0f_1234));
+    assert_eq!(chooser.index(WORKLOAD, 0, &set), Ok(4));
+    chooser.bytes(SUPPLIER, 0, &mut [0; 3]).expect("a fill");
+    assert_eq!(chooser.bounded(DISK, 0, 7), Ok(5));
+    assert_eq!(chooser.index(WORKLOAD, 0, &set), Ok(1));
+    let tape = chooser.finish().expect("a tape");
+    let split = draws(&tape).expect("a recorded tape splits");
+    let chosen: Vec<Option<Candidate>> = split.iter().map(|draw| draw.chosen).collect();
+    let (two, four, one) = (Some(set[2]), Some(set[4]), Some(set[1]));
+    assert_eq!(chosen, [two, None, four, None, None, one]);
+    let place = |site: Site| {
+        let first = Identity {
+            site,
+            incarnation: 0,
+            occurrence: 0,
+        };
+        first.canonical()
+    };
+    let places: Vec<[u8; IDENTITY_LEN]> = split.iter().map(|draw| draw.place).collect();
+    let (workload, disk) = (place(WORKLOAD), place(DISK));
+    assert_eq!(
+        places,
+        [workload, disk, workload, place(SUPPLIER), disk, workload]
+    );
+    let guided = |draws: &[Draw]| first_incarnations(Chooser::guided(&TOPOLOGY, draws.to_vec()));
+    let mut whole = guided(&split);
+    assert_eq!(whole.index(WORKLOAD, 0, &set), Ok(2));
+    assert_eq!(whole.bounded(DISK, 0, 1 << 20), Ok(0x0f_1234));
+    assert_eq!(whole.index(WORKLOAD, 0, &set), Ok(4));
+    whole.bytes(SUPPLIER, 0, &mut [0; 3]).expect("a fill");
+    assert_eq!(whole.bounded(DISK, 0, 7), Ok(5));
+    assert_eq!(whole.index(WORKLOAD, 0, &set), Ok(1));
+    assert_eq!(whole.finish().expect("a tape"), tape);
+    let mut cut = guided(&split[1..]);
+    assert_eq!(cut.index(WORKLOAD, 0, &set[3..]), Ok(1));
+    assert_eq!(cut.bounded(DISK, 0, 1 << 20), Ok(0x0f_1234));
+    assert_eq!(cut.index(WORKLOAD, 0, &set[..1]), Ok(0));
+    assert_eq!(cut.index(WORKLOAD, 0, &set[..3]), Ok(1));
+    assert_eq!(cut.index(WORKLOAD, 0, &set), Ok(0));
+    assert_eq!(cut.bounded(SUPPLIER, 0, 10), Ok(0));
+    let mut fill = [9; 5];
+    cut.bytes(SUPPLIER, 0, &mut fill).expect("a fill");
+    assert_eq!(fill, [1, 2, 3, 0, 0]);
+    let mut unfilled = [9; 2];
+    cut.bytes(SUPPLIER, 0, &mut unfilled).expect("a fill");
+    assert_eq!(unfilled, [0, 0]);
+    assert_eq!(cut.bounded(DISK, 0, 4), Ok(1));
+    assert_eq!(cut.bounded(DISK, 0, 9), Ok(0));
+    assert_eq!(cut.decisions(), 10);
+}
+
 /// The decisions of `chooser`, whose every actor is launched: an index
 /// among one candidate, values below `bounds` in order, a forced index
 /// among five, forced to 3 when `force` holds, and fills of 0, 30, 61 and

@@ -696,8 +696,10 @@ writing there and exits 3.
 its mixed-world violation, the scenario fixed, as a fed run of its tape's
 values zero-padded to at least 65536 bytes: passes zero a suffix, delete one
 decision and lower one index or bounded-value decision to zero, then the
-turn limit is cut. A candidate is kept when it keeps BUNDLE's failure
-identity and enabling requirement, is smaller and replays in a fresh
+turn limit is cut. A deletion's candidate is a run of the decisions left
+that gives each decision the values of its own site and each index the
+candidate its value selected. A candidate is kept when it keeps BUNDLE's
+failure identity and enabling requirement, is smaller and replays in a fresh
 process, as --reduce's steps do, within --max-candidates (512), --max-passes
 (8) and --max-runs (1026) runs and checks, each a positive decimal. The
 requirement is the plant's premise, the cataloged rule's enabling
