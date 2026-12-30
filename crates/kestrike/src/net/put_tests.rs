@@ -2399,6 +2399,16 @@ fn a_configuration_over_the_put_caps_refuses_start() {
             },
             OwnerError::Puts,
         ),
+        (
+            OwnerConfig {
+                put: PutConfig {
+                    ahead: 3,
+                    ..OWNER.put
+                },
+                ..OWNER
+            },
+            OwnerError::Puts,
+        ),
     ] {
         let storage = storage(8);
         let buffers = arena(8);
@@ -5324,6 +5334,12 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
         (
             "ahead_large of two",
             with(|put| (put.ahead, put.ahead_large) = (1, 2)),
+            (data_cap, writes),
+            false,
+        ),
+        (
+            "ahead_large of two beside a share of one",
+            with(|put| (put.ahead, put.ahead_large) = (2, 2)),
             (data_cap, writes),
             false,
         ),

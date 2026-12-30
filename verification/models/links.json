@@ -187,9 +187,9 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CPrepare",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn prepare(", "digest": "d18d1ef4d8e0bab57a7f5cb2882c1bf8c5e7486cd8477931e1fa1f3a915f11c9"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn prepare(", "digest": "67d0804b0dd9f12bc82a96ec82f0fcfe7f013debbfe94caa0b6f4ebc3a001171"}
       ],
-      "note": "`prepare` fixes the shape, moves an undecided upload from `Authority` to `Prepared` and makes PUT PREPARE due, which `send_marked` stages for the transport. The model's guard admits PREPARE after a cancel; the code refuses it. Toward a session whose READY states `put_ahead` above zero, and in a client of four source slots or more, `prepare` also takes the lengths of an object of one fragment in `Begin` and moves the upload to `Ahead`, with BEGIN and a PREPARE that carries `PUT_AHEAD` due; the model holds no such step."
+      "note": "`prepare` fixes the shape, moves an undecided upload from `Authority` to `Prepared` and makes PUT PREPARE due, which `send_marked` stages for the transport. The model's guard admits PREPARE after a cancel; the code refuses it. Toward a session whose READY states 1 or more in the low byte of `put_ahead`, `prepare` also takes the lengths of an object of one fragment in `Begin` and moves the upload to `Ahead`, with BEGIN and a PREPARE that carries `PUT_AHEAD` due; toward one whose READY states 1 in the high byte beside such a low byte it takes the lengths of an object of two or more fragments the same way, and that upload sends its fragments behind PUT READY; the model holds no such step."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CReady",

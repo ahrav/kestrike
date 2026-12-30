@@ -79,6 +79,41 @@ fn ahead(report: &PutReport) -> (u64, u64, u64, u64) {
 }
 
 #[test]
+fn a_ready_states_one_more_than_the_session_s_upload_share_in_its_low_byte() {
+    let stated = |ahead, ahead_large, slots| {
+        let put = PutConfig {
+            ahead,
+            ahead_large,
+            ..OWNER.put
+        };
+        put.stated_ahead(slots)
+    };
+    for (ahead, large, slots, word) in [
+        (0, 0, 132, 0),
+        (1, 0, 132, 1),
+        (1, 1, 132, 0x0101),
+        (129, 0, 132, 129),
+        (129, 1, 132, 0x0181),
+        (129, 0, 64, 65),
+        (33, 0, 48, 33),
+        (33, 0, 32, 33),
+        (33, 0, 31, 32),
+        (129, 0, 1, 2),
+        (2, 0, 5, 2),
+        (5, 0, 4, 5),
+        (255, 0, 512, 255),
+        (301, 0, 512, 255),
+        (301, 1, 512, 0x01FF),
+    ] {
+        assert_eq!(
+            stated(ahead, large, slots),
+            word,
+            "{ahead} and {large} at {slots} slots"
+        );
+    }
+}
+
+#[test]
 fn the_three_frames_of_one_batch_publish_the_object() {
     scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
         let object = payload(1000, 61);
@@ -1170,7 +1205,7 @@ fn a_fitted_owner_states_a_nonzero_word_exactly_where_it_holds_one_fragment_ahea
             ahead_large,
             ..OWNER.put
         };
-        assert_eq!(put.stated_ahead(), stated);
+        assert_eq!(put.stated_ahead(4), stated);
         assert_eq!(stated != 0, ahead == 1, "read whole as a count");
     }
 }

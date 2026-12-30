@@ -119,6 +119,37 @@ fn one_client_and_two_clients_hold_the_halves_of_each_class_on_every_kind() {
 }
 
 #[test]
+fn an_owner_s_ready_states_a_client_s_uploads_on_each_kind_that_takes_fragments_ahead() {
+    for ((name, config, kind), ahead) in plans().into_iter().zip([3, 17, 12, 0, 0]) {
+        let plan = planned_as(&crowded(config, 2), kind).expect("two clients plan");
+        assert_eq!(plan.owner.put.ahead, ahead, "{name}");
+    }
+    let (_, config, kind) = plans()[2].clone();
+    let plan = planned_as(&crowded(config, 16), kind).expect("sixteen clients plan");
+    assert_eq!(plan.owner.put.ahead, 2, "nvme at one upload a client");
+}
+
+#[test]
+fn an_owner_whose_driver_keeps_fewer_commands_states_the_uploads_of_its_lower_shape() {
+    let (_, config, _) = plans()[1].clone();
+    let plan = planned(&crowded(config, 2)).expect("two clients plan");
+    let driver = DriverGrant {
+        queue: 32,
+        transfer: plan.shaped().shape.buffer_bytes,
+        report: Some(ReportShare::of(plan.limits)),
+    };
+    let kept = AttachShape::derive(Some(DeviceKind::Ebs), &driver, 8_192, &plan.grant());
+    let kept = kept.expect("a driver of 32 commands");
+    let lower = lowered(plan.owner, &kept, 2).expect("two clients keep a place of each class");
+    let puts = |owner: &OwnerConfig| (owner.put.peer_puts, owner.put.ahead);
+    assert!(lower.put.peer_puts < 16, "premise: {:?}", lower.put);
+    assert_eq!(
+        (puts(&plan.owner), puts(&lower)),
+        ((16, 17), (lower.put.peer_puts, lower.put.peer_puts + 1))
+    );
+}
+
+#[test]
 fn more_clients_divide_each_class_and_no_share_takes_what_a_division_leaves_over() {
     let [ebs, stated, nvme, hdd, classed] = plans();
     let rows = [
@@ -509,7 +540,8 @@ fn five_clients_each_hold_25_gets_and_6_puts_at_once_and_a_place_past_a_share_is
     const GETS: usize = 25;
     const PUTS: usize = 6;
     SLOTS.set(Some(80));
-    let (config, plan) = stated(5);
+    let (config, mut plan) = stated(5);
+    plan.owner.put.ahead = 1;
     let owner = plan.owner;
     assert_eq!((owner.caps.slots, owner.peer_requests), (31, 31));
     assert_eq!((owner.put.peer_puts, owner.peer_put_reserve), (6, 6));
@@ -709,6 +741,7 @@ fn a_fast_volume_s_driver_that_keeps_48_commands_leaves_a_session_its_share_of_6
     let lower = lowered(plan.owner, &kept, 2).expect("two clients keep a place of each class");
     assert!(lower.put.peer_puts > 100, "premise: {:?}", lower.put);
     assert_eq!(lower.caps.slots, kept.gets / 2 + 32);
+    assert_eq!((plan.owner.put.ahead, lower.put.ahead), (33, 33));
 }
 
 fn published_beside_gets(offered: usize) -> (u64, Vec<UploadOutcome>) {

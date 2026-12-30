@@ -851,6 +851,10 @@ impl Requests {
                 peer_small_puts: self.peer_small_puts,
                 run_waiters: self.puts,
                 commands: self.commands,
+                ahead: match config.put.ahead {
+                    0 => 0,
+                    _ => 1 + self.session_puts,
+                },
                 ..config.put
             },
             follow: FollowConfig {
@@ -1366,6 +1370,7 @@ impl Plan {
             ..owner(config.endpoint, &requests, AttachShape::batch(kind))
         };
         caps.put.ahead = AttachShape::facts(kind).put_ahead;
+        let caps = requests.counted(caps);
         let spare = form.spare(config.keys_max);
         let layout =
             layout(config.keys_max, largest as u64, spare, most).map_err(refused(&ENTRIES))?;
