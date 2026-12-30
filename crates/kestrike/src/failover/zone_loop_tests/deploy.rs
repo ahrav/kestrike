@@ -143,8 +143,9 @@ struct Zone {
     /// An entry of another shard the owner's host reports after its entry of the record's shard.
     sibling: Option<VolumeEntry>,
     serving: Serving,
-    /// The attempt of the owner's tenure that the standby's entry nominates for the takeover fence.
-    nominates: Option<u32>,
+    /// The attempt of the owner's tenure that the standby's entry nominates for the takeover fence, and the age of its
+    /// refusal.
+    nominates: Option<(u32, Option<u64>)>,
 }
 
 fn deadline() -> NonZeroU32 {
@@ -240,8 +241,8 @@ impl Zone {
 
     fn standby_entry(&self) -> VolumeEntry {
         let record = self.record();
-        if let Some(attempts) = self.nominates {
-            return nominating(&ShardRecord { attempts, ..record }, FRESH_US);
+        if let Some((attempts, age_us)) = self.nominates {
+            return nominating(&ShardRecord { attempts, ..record }, age_us);
         }
         VolumeEntry {
             shard: record.shard,
@@ -3317,7 +3318,7 @@ fn an_admitted_action_sends_no_request_once_its_owner_s_standby_nominates_the_ow
         zone.fixture.zone.phased(command).unwrap();
         zone.step();
         assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
-        zone.nominates = Some(zone.record().attempts - below);
+        zone.nominates = Some((zone.record().attempts - below, FRESH_US));
         zone.step();
         let ended = client.read::<VolumeRecord>(active).unwrap();
         let ended = ended.value().ended(host(OWNER));
@@ -3338,17 +3339,26 @@ fn an_admitted_action_sends_no_request_once_its_owner_s_standby_nominates_the_ow
     }
 }
 
+/// A nomination older than the silent window fences no owner, so the gate admits the handoff beside it.
 #[test]
 fn a_handoff_of_an_owner_that_its_standby_nominates_is_refused_owner_not_serving() {
-    let mut zone = Zone::new();
-    zone.open(100);
-    zone.rebuild(Vec::new());
-    zone.step();
-    zone.nominates = Some(zone.record().attempts);
-    zone.fixture.zone.phased(zone.handoff(7)).unwrap();
-    zone.step();
-    let decisions = &zone.fixture.zone.deployed().unwrap().decisions;
-    assert_eq!(*decisions, [Decision::Refused(Reason::OwnerNotServing)]);
+    for stands in [true, false] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let outlived = zone.fixture.zone.bounds.silent_us() + 1;
+        let age_us = if stands { FRESH_US } else { Some(outlived) };
+        zone.nominates = Some((zone.record().attempts, age_us));
+        zone.fixture.zone.phased(zone.handoff(7)).unwrap();
+        zone.step();
+        let decisions = &zone.fixture.zone.deployed().unwrap().decisions;
+        let expected = match stands {
+            true => Decision::Refused(Reason::OwnerNotServing),
+            false => Decision::Accepted,
+        };
+        assert_eq!(*decisions, [expected], "stands {stands}");
+    }
 }
 
 #[test]
