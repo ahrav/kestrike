@@ -444,7 +444,7 @@ fn a_listing_s_refused_gate_names_the_sibling_file_that_holds_its_declaration() 
         top,
         &[
             ("crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
-            ("crates/k/src/lib.rs", b"include!(\"mod.rs\");\n"),
+            ("crates/k/src/lib.rs", b"::core::include!(\"mod.rs\");\n"),
             ("crates/k/src/mod.rs", tree.as_bytes()),
             ("crates/k/src/known.rs", b"#[test]\nfn t() {}\n"),
         ],
@@ -475,8 +475,8 @@ fn a_listing_opens_the_sibling_of_an_inline_module_for_the_build_that_compiles_t
     let scratch = Scratch::new("witness-sibling-selected");
     let top = &scratch.0;
     let root = concat!(
-        "#[cfg(target_arch = \"aarch64\")]\nmod arm {\n    include!(\"returned.rs\");\n}\n",
-        "mod on {\n    include!(\"body.rs\");\n}\n",
+        "#[cfg(target_arch = \"aarch64\")]\nmod arm {\n    ::core::include!(\"returned.rs\");\n}\n",
+        "mod on {\n    ::core::include!(\"body.rs\");\n}\n",
     );
     written(
         top,

@@ -346,7 +346,10 @@ fn a_read_from_one_root_refuses_a_lone_carriage_return_in_each_source_it_reads()
             ("crates/k/tests/clean.rs", "#[test]\r\nfn t() {}\r\n"),
             ("crates/own/src/lib.rs", "#[test]\nfn t() {}\n"),
             ("crates/own/src/main.rs", "// note\rfn main() {}\n"),
-            ("crates/joined/src/lib.rs", "include!(\"body.rs\");\n"),
+            (
+                "crates/joined/src/lib.rs",
+                "::core::include!(\"body.rs\");\n",
+            ),
             (
                 "crates/joined/src/body.rs",
                 "// note\r#[test]\nfn hidden() {}\n",
@@ -527,22 +530,22 @@ fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
         &[
             (
                 "crates/gated/src/lib.rs",
-                "#[cfg(any())]\ninclude!(\"body.rs\");\n",
+                "#[cfg(any())]\n::core::include!(\"body.rs\");\n",
             ),
             ("crates/gated/src/body.rs", body),
             (
                 "crates/spanned/src/lib.rs",
-                "#[cfg(any(\n    unix,\n    windows,\n))]\n/// The body.\ninclude!(\"body.rs\");\n",
+                "#[cfg(any(\n    unix,\n    windows,\n))]\n/// The body.\n::core::include!(\"body.rs\");\n",
             ),
             ("crates/spanned/src/body.rs", body),
             (
                 "crates/inner/src/lib.rs",
-                "#![allow(dead_code)]\n\ninclude!(\"body.rs\");\n",
+                "#![allow(dead_code)]\n\n::core::include!(\"body.rs\");\n",
             ),
             ("crates/inner/src/body.rs", body),
             (
                 "crates/absent/src/lib.rs",
-                "#[cfg(any())]\ninclude!(\"body.rs\");\n#[test]\nfn own() {}\n",
+                "#[cfg(any())]\n::core::include!(\"body.rs\");\n#[test]\nfn own() {}\n",
             ),
         ],
     );
@@ -593,7 +596,10 @@ fn a_read_from_one_root_opens_no_file_for_an_include_with_an_escaped_literal() {
     let top = planted(
         "reader-escaped-include",
         &[
-            ("crates/escaped/src/lib.rs", "include!(\"a\\x2ers\");\n"),
+            (
+                "crates/escaped/src/lib.rs",
+                "::core::include!(\"a\\x2ers\");\n",
+            ),
             (
                 "crates/escaped/src/a.rs",
                 "#[test]\nfn t() {\n    assert!(real())\n}\n",
@@ -626,7 +632,7 @@ fn an_attributed_include_inside_a_macro_call_faults_no_lookup_of_its_package() {
 
     for (open, close) in [("(", ")"), ("[", "]")] {
         let root = format!(
-            "discard!{open}\n#[cfg(any())]\ninclude!(\"body.rs\");\n{close};\n\
+            "discard!{open}\n#[cfg(any())]\n::core::include!(\"body.rs\");\n{close};\n\
              #[test]\nfn own() {{}}\nmod below;\n"
         );
         let top = planted(
@@ -1177,7 +1183,7 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
     let sole = format!("mod cases {{\n    {}}}\n{main}", table("sole::case"));
     let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
     let worker = format!(
-        "{linux}\nmod cases {{\n    {}    mod contract {{\n        include!(\"part.rs\");\n    }}\n}}\n{main}",
+        "{linux}\nmod cases {{\n    {}    mod contract {{\n        ::core::include!(\"part.rs\");\n    }}\n}}\n{main}",
         table("worker::case")
     );
     let stub = format!(
@@ -1186,7 +1192,7 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
     );
     let attributed = format!("#[cfg(unix)]\n{}", table("attributed::case"));
     let spliced = format!(
-        "mod cases {{\n    include!(\"part.rs\");\n    {}}}\n{main}",
+        "mod cases {{\n    ::core::include!(\"part.rs\");\n    {}}}\n{main}",
         table("spliced::case")
     );
     let top = planted(

@@ -685,7 +685,7 @@ fn the_sibling_file_of_a_last_scope_is_opened_by_the_build_that_compiles_the_sco
     let scratch = Scratch::new("lane-sibling-left-out");
     let source = scratch.0.join("src");
     std::fs::create_dir(&source).unwrap();
-    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    include!(\"wide_part.rs\");\n    include!(\"absent.rs\");\n}\nmod narrow {\n    #![cfg(target_arch = \"aarch64\")]\n    include!(\"narrow_part.rs\");\n    include!(\"absent.rs\");\n}\n";
+    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    ::core::include!(\"wide_part.rs\");\n    ::core::include!(\"absent.rs\");\n}\nmod narrow {\n    #![cfg(target_arch = \"aarch64\")]\n    ::core::include!(\"narrow_part.rs\");\n    ::core::include!(\"absent.rs\");\n}\n";
     let returned: &[u8] = b"// note\r#[test]\nfn held() {}\n";
     written(
         &scratch,
@@ -741,7 +741,7 @@ fn a_gate_the_lane_cannot_weigh_is_refused_with_the_file_that_holds_its_declarat
     written(
         &scratch,
         &[
-            ("src/lib.rs", b"include!(\"mod.rs\");\n"),
+            ("src/lib.rs", b"::core::include!(\"mod.rs\");\n"),
             ("src/mod.rs", tree.as_bytes()),
             ("src/known.rs", known.as_bytes()),
         ],
@@ -781,7 +781,7 @@ fn the_lookups_of_one_root_read_each_sibling_once_and_share_one_charge() {
     let scratch = Scratch::new("lane-sibling-shared");
     let source = scratch.0.join("src");
     std::fs::create_dir(&source).unwrap();
-    let text = "mod a {\n    include!(\"part.rs\");\n    mod x {\n        #[test]\n        fn t() {}\n    }\n}\nmod b {\n    include!(\"first.rs\");\n}\nmod c {\n    include!(\"second.rs\");\n}\nmod d {\n    include!(\"third.rs\");\n}\n";
+    let text = "mod a {\n    ::core::include!(\"part.rs\");\n    mod x {\n        #[test]\n        fn t() {}\n    }\n}\nmod b {\n    ::core::include!(\"first.rs\");\n}\nmod c {\n    ::core::include!(\"second.rs\");\n}\nmod d {\n    ::core::include!(\"third.rs\");\n}\n";
     let half = vec![b' '; (4 << 20) + 1];
     written(
         &scratch,
@@ -881,7 +881,7 @@ fn a_last_scope_is_counted_and_spliced_by_the_build_that_compiles_it_alone() {
         let padding = "/".repeat(3 << 20);
         let wide = format!("{padding}\n");
         let text = format!(
-            "mod cpu {{\n    #![cfg(target_arch = \"{}\")]\n    include!(\"wide.rs\");\n{padding}\n}}\nmod cpu {{\n    #[test]\n    fn t() {{}}\n{padding}\n}}\n",
+            "mod cpu {{\n    #![cfg(target_arch = \"{}\")]\n    ::core::include!(\"wide.rs\");\n{padding}\n}}\nmod cpu {{\n    #[test]\n    fn t() {{}}\n{padding}\n}}\n",
             other(arch).name()
         );
         written(
@@ -1352,7 +1352,7 @@ fn an_included_file_is_read_without_its_interpreter_line_as_the_compiler_reads_i
     for package in &packages {
         std::fs::create_dir_all(package.join("src")).unwrap();
     }
-    let root = b"//! docs\ninclude!(\"part.rs\");\n";
+    let root = b"//! docs\n::core::include!(\"part.rs\");\n";
     let ghost =
         b"#!/usr/bin/env tool \"\nconst HEAD: &str = \"\n;\n#[test]\nfn ghost() {}\n// \";\n";
     written(

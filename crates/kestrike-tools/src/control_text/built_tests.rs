@@ -120,7 +120,8 @@ fn returns() -> Vec<Made> {
         add("a root", "t", &[(LIB, text)], Start::Library, lenient);
         let files = [(LIB, "mod m;\n"), ("src/m.rs", text)];
         add("a module file", "m::t", &files, Start::Library, lenient);
-        let files = [(LIB, "include!(\"cases.rs\");\n"), ("src/cases.rs", text)];
+        let included = "::core::include!(\"cases.rs\");\n";
+        let files = [(LIB, included), ("src/cases.rs", text)];
         add(
             "an included file",
             "t",
@@ -136,7 +137,7 @@ fn returns() -> Vec<Made> {
             Lenient::Absent,
         );
         let files = [
-            (LIB, "include!(\"mods.inc\");\n"),
+            (LIB, "::core::include!(\"mods.inc\");\n"),
             ("src/mods.inc", "#[path = \"named.rs\"]\nmod m;\n"),
             ("src/named.rs", text),
         ];
@@ -348,7 +349,7 @@ fn interpreter_lines() -> Vec<Made> {
             lenient: Lenient::Absent,
             ..refused(made(&what, "n::t", &[("src/unit.rs", &*inline)]))
         });
-        let included = make("include!(\"cases.rs\");\n", &other);
+        let included = make("::core::include!(\"cases.rs\");\n", &other);
         let files = [(LIB, &*included), ("src/cases.rs", &*live)];
         let what = form("an include of a root");
         rows.push(refused(made(&what, "n::t", &files)));
@@ -419,7 +420,7 @@ fn interpreter_lines() -> Vec<Made> {
     });
     // The included file's text ends the compiler's comment in the reader's text of the root,
     // which then stands as code between the attribute and the function.
-    let alone = "#!/usr/bin/env tool r#\"\n#[should_panic(expected = \"built\")]\n/* \"#\ninclude!(\"gap.rs\");\n// */\n#[test]\nfn t() {\n    assert!(true, \"decoy\");\n    panic!(\"built\")\n}\n";
+    let alone = "#!/usr/bin/env tool r#\"\n#[should_panic(expected = \"built\")]\n/* \"#\n::core::include!(\"gap.rs\");\n// */\n#[test]\nfn t() {\n    assert!(true, \"decoy\");\n    panic!(\"built\")\n}\n";
     rows.push(Made {
         lenient: Lenient::Untold,
         ..refused(made(
@@ -436,7 +437,7 @@ fn interpreter_lines() -> Vec<Made> {
 
 /// The rows of an include in a root: a name that the compiler decodes, an included file with an
 /// interpreter line of its own, a root that the crate's other root includes, and a call whose
-/// name the crate gives to a macro that drops its input.
+/// name the crate can give to another macro.
 fn includes() -> Vec<Made> {
     let line = format!("#!/usr/bin/env tool #[should_panic(expected = \"decoy\")]\n{BARE}");
     let bare_main = format!("{line}fn main() {{}}\n");
@@ -450,27 +451,28 @@ fn includes() -> Vec<Made> {
         ..read(row)
     };
     let escaped = [
-        (LIB, "include!(\"n\\x61med.rs\");\n"),
+        (LIB, "::core::include!(\"n\\x61med.rs\");\n"),
         ("src/named.rs", BUILT),
         ("src/n\\x61med.rs", DECOY),
     ];
     let commented = [
         (
             LIB,
-            "/*\ninclude!(\"other.rs\");\ninclude!(\"\n*/\ninclude!(\"named.rs\");\n",
+            "/*\n::core::include!(\"other.rs\");\n::core::include!(\"\n*/\n::core::include!(\"named.rs\");\n",
         ),
         ("src/named.rs", BUILT),
         ("src/other.rs", DECOY),
     ];
-    let held = "const A: u8 = 0;\nmod m {\n    include!(\"main.rs\");\n}\n";
+    let held = "const A: u8 = 0;\nmod m {\n    ::core::include!(\"main.rs\");\n}\n";
     let holding = held.replace("main.rs", "lib.rs") + "fn main() {}\n";
-    let ahead = format!("mod m {{\n    include!(\"lib.rs\");\n{BUILT}// \"\n}}\nfn main() {{}}\n");
+    let ahead =
+        format!("mod m {{\n    ::core::include!(\"lib.rs\");\n{BUILT}// \"\n}}\nfn main() {{}}\n");
     let two = format!(
         "#!/usr/bin/env tool r#\"\n#[cfg(test)]\n{}// \"#\n#[cfg(not(test))]\n{}fn main() {{}}\n",
         module("m", BUILT),
         module("m", DECOY)
     );
-    let cases = "const A: u8 = 0;\ninclude!(\"cases.rs\");\n";
+    let cases = "const A: u8 = 0;\n::core::include!(\"cases.rs\");\n";
     let below = format!(
         "#!/usr/bin/env tool /*\n{}",
         BUILT.replace("#[test]", "// */\n#[test]")
@@ -522,7 +524,7 @@ fn includes() -> Vec<Made> {
             ..made(
                 "an interpreter line of main.rs that opens a literal, which lib.rs includes",
                 "m::t",
-                &[(LIB, "include!(\"main.rs\");\n"), (MAIN, &*two)],
+                &[(LIB, "::core::include!(\"main.rs\");\n"), (MAIN, &*two)],
             )
         },
     ];
@@ -531,9 +533,19 @@ fn includes() -> Vec<Made> {
     let renamed = quiet("quiet") + "pub(crate) use quiet as include;\n";
     let exported = format!("#[macro_export]\n{taken}");
     let imported = module("names", &renamed) + "use names::include;\n";
+    let named = "#![no_std]\nmacro_rules! named {\n    ($n:ident) => {\n        extern crate self as $n;\n    };\n}\nnamed!(std);\nmod names;\n";
+    // The compiler's module stands behind other code on its line, where no reader looks.
+    let hidden = format!("const A: u8 = 0; {}", module("m", BUILT));
+    let other = module("m", DECOY);
     for (form, head, call, names) in [
         ("a macro of the root", &*taken, "include!", ""),
         ("an import of the root", &*imported, "include!", ""),
+        (
+            "a macro that a module's file exports",
+            "mod names;\n",
+            "include!",
+            &*exported,
+        ),
         (
             "a macro that an attribute brings in",
             "#[macro_use]\nmod names;\n",
@@ -547,22 +559,25 @@ fn includes() -> Vec<Made> {
             &*renamed,
         ),
         (
+            "an alias of `std` that a macro makes",
+            named,
+            "::std::include!",
+            &*exported,
+        ),
+        (
             "an alias of the crate",
             "extern crate self as core;\nmod names;\n",
             "::core::include!",
             &*exported,
         ),
         (
-            "an alias of the crate behind a direction mark",
-            "extern crate self as\u{200e}core;\nmod names;\n",
+            "an alias of the crate by a raw name behind a direction mark",
+            "extern crate self as\u{200e}r#core;\nmod names;\n",
             "::core::include!",
             &*exported,
         ),
     ] {
-        // The compiler's module stands behind other code on its line, where no reader looks.
-        let hidden = format!("const A: u8 = 0; {}", module("m", BUILT));
         let root = format!("{head}{call}(\"other.rs\");\n{hidden}");
-        let other = module("m", DECOY);
         let files = [
             (LIB, &*root),
             ("src/other.rs", &*other),
@@ -579,6 +594,70 @@ fn includes() -> Vec<Made> {
     ];
     let form = "an include by the standard library's path beside a macro of its name";
     rows.push(read(made(form, "t", &files)));
+    // The compiler reads the file's first expression and passes over the rest.
+    let valued = "const X: u8 =\n::core::include!(\"other.rs\");\n";
+    let root = format!("#![allow(incomplete_include)]\n{valued}{hidden}");
+    let files = [(LIB, &*root), ("src/other.rs", &*format!("5\n;\n{other}"))];
+    let form = "an include in the place of a constant's value";
+    rows.push(made(form, "m::t", &files));
+    rows
+}
+
+/// The rows of a macro's input in which the compiler reads the `r` ahead of a quote into the
+/// token ahead of it, and the literal behind it as a plain one, whose `\"` does not end it. The
+/// mask takes a raw literal there, which ends at that quote, and a comment that the compiler's
+/// literal holds opens in it. The comment hides the compiler's function and ends inside a
+/// literal of the compiler's, whose text then stands as code.
+fn literals() -> Vec<Made> {
+    let file = |tokens: &str, live: &str, shown: &str| {
+        format!(
+            "macro_rules! quiet {{\n    ($($t:tt)*) => {{}};\n}}\nquiet!({tokens}\"\\\" /* \");\n{live}const S: &str = r#\"*/ );\n{shown}\"#;\n// \"\n"
+        )
+    };
+    let refused = |row: Made| Made {
+        strict: Strict::Fault("the file holds a raw literal whose prefix the compiler reads"),
+        ..row
+    };
+    let mut rows = Vec::new();
+    for (what, tokens) in [
+        ("a string's suffix", "\"a\"r"),
+        ("a raw string's suffix", "r#\"a\"#br"),
+        ("a character's suffix", "'a'cr"),
+        ("a lifetime with a combining mark", "'x\u{301}r"),
+        ("a number's suffix with a middle dot", "1x\u{b7}br"),
+    ] {
+        let root = file(tokens, BUILT, DECOY);
+        let form = format!("an `r` that ends {what} ahead of a string");
+        rows.push(refused(made(&form, "t", &[(LIB, &*root)])));
+    }
+    let text = file("\"a\"r", BUILT, DECOY);
+    let form = |place: &str| format!("an `r` that ends a string's suffix, in {place}");
+    let files = [(LIB, "mod m;\n"), ("src/m.rs", &*text)];
+    rows.push(refused(made(&form("a module file"), "m::t", &files)));
+    // The root is checked ahead of this splice, so the included file is checked at its read.
+    let within = module("m", "::core::include!(\"cases.rs\");\n");
+    let files = [(LIB, &*within), ("src/cases.rs", &*text)];
+    let what = form("a file that an inline module includes");
+    rows.push(refused(made(&what, "m::t", &files)));
+    rows.push(Made {
+        start: Start::Target("probe"),
+        lenient: Lenient::Absent,
+        ..refused(made(
+            &form("a target's root"),
+            "t",
+            &[("tests/probe.rs", &*text)],
+        ))
+    });
+    let listed = format!("const L: [&str; 3] = [\"a\",\"r\",\"\\\" /* \"];\n{BUILT}// */ \"\n");
+    rows.push(Made {
+        strict: Strict::Built,
+        lenient: Lenient::Built,
+        ..made(
+            "a string that holds an `r` alone between two others",
+            "t",
+            &[(LIB, &*listed)],
+        )
+    });
     rows
 }
 
@@ -595,6 +674,7 @@ pub(crate) fn rows() -> Vec<Made> {
     rows.extend(paths());
     rows.extend(interpreter_lines());
     rows.extend(includes());
+    rows.extend(literals());
     rows
 }
 

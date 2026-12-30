@@ -436,7 +436,10 @@ fn a_root_whose_text_with_its_includes_passes_the_limit_is_refused_with_its_path
 #[test]
 fn a_root_within_the_limit_once_spliced_reads_whatever_the_order_of_its_includes() {
     let limit: usize = 8 << 20;
-    let (grow, shrink) = ("include!(\"grow\");", "include!(\"a_part_with_no_text\");");
+    let (grow, shrink) = (
+        "::core::include!(\"grow\");",
+        "::core::include!(\"a_part_with_no_text\");",
+    );
     for calls in [[grow, shrink], [shrink, grow]] {
         let scratch = Scratch::new("root-sum-order");
         let package = scratch.0.join("package");
@@ -466,7 +469,7 @@ fn a_placed_root_refuses_a_sibling_with_a_lone_carriage_return_ahead_of_a_line_e
     let package = scratch.0.join("package");
     let source = package.join("src");
     fs::create_dir_all(&source).unwrap();
-    fs::write(source.join("lib.rs"), "include!(\"body.rs\");\n").unwrap();
+    fs::write(source.join("lib.rs"), "::core::include!(\"body.rs\");\n").unwrap();
     let body = source.join("body.rs");
     fs::write(&body, "#[test]\r\nfn t() {}\r\n").unwrap();
     let read = ("lib.rs", "#[test]\nfn t() {}\n\n".to_owned());
@@ -506,14 +509,15 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
     fs::write(source.join("returned.rs"), "// note\rfn hidden() {}\n").unwrap();
     let lib = source.join("lib.rs");
     for (open, close) in [("(", ")"), ("[", "]")] {
-        let inert =
-            format!("discard!{open}\n#[cfg(any())]\ninclude!(\"returned.rs\");\n{close};\n");
-        fs::write(&lib, format!("{inert}include!(\"body.rs\");\n")).unwrap();
+        let inert = format!(
+            "discard!{open}\n#[cfg(any())]\n::core::include!(\"returned.rs\");\n{close};\n"
+        );
+        fs::write(&lib, format!("{inert}::core::include!(\"body.rs\");\n")).unwrap();
         let read = ("lib.rs", format!("{inert}#[test]\nfn t() {{}}\n\n"));
         assert_eq!(placed_text(&package).expect(open), Some(read.clone()));
         assert_eq!(crate_roots(&package).expect(open), [read], "{open}");
     }
-    let held = "mod held {\n    #[cfg(any())]\n    include!(\"body.rs\");\n}\n";
+    let held = "mod held {\n    #[cfg(any())]\n    ::core::include!(\"body.rs\");\n}\n";
     fs::write(&lib, held).unwrap();
     let written = Some(("lib.rs", held.to_owned()));
     assert_eq!(placed_text(&package).unwrap(), written);
@@ -554,18 +558,18 @@ fn a_root_preserves_an_attributed_include_inside_a_macro_definition() {
     fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
     fs::write(source.join("returned.rs"), "// note\rfn hidden() {}\n").unwrap();
     let lib = source.join("lib.rs");
-    let rules = "() => {\n    #[cfg(any())]\n    include!(\"returned.rs\");\n};\n";
+    let rules = "() => {\n    #[cfg(any())]\n    ::core::include!(\"returned.rs\");\n};\n";
     for defined in [
         format!("macro_rules! unused {{\n{rules}}}\n"),
         format!("macro_rules ! r#try\n{{\n{rules}}}\n"),
         format!("mod held {{\nmacro_rules! unused {{\n{rules}}}\n}}\n"),
     ] {
-        fs::write(&lib, format!("{defined}include!(\"body.rs\");\n")).unwrap();
+        fs::write(&lib, format!("{defined}::core::include!(\"body.rs\");\n")).unwrap();
         let read = ("lib.rs", format!("{defined}#[test]\nfn t() {{}}\n\n"));
         assert_eq!(placed_text(&package).expect(&defined), Some(read.clone()));
         assert_eq!(crate_roots(&package).expect(&defined), [read], "{defined}");
     }
-    let plain = "macro_rules! unused {\n() => {\n    include!(\"returned.rs\");\n};\n}\n";
+    let plain = "macro_rules! unused {\n() => {\n    ::core::include!(\"returned.rs\");\n};\n}\n";
     fs::write(&lib, plain).unwrap();
     let read = ("lib.rs", plain.to_owned());
     assert_eq!(placed_text(&package).unwrap(), Some(read));
@@ -586,12 +590,12 @@ fn a_placed_root_leaves_an_include_whose_literal_holds_a_backslash_as_written() 
     let package = scratch.0.join("package");
     let source = package.join("src");
     fs::create_dir_all(&source).unwrap();
-    let root = "include!(\"a\\x2ers\");\ninclude!(\"plain.rs\");\n";
+    let root = "::core::include!(\"a\\x2ers\");\n::core::include!(\"plain.rs\");\n";
     fs::write(source.join("lib.rs"), root).unwrap();
     fs::write(source.join("a.rs"), "#[test]\nfn real() {}\n").unwrap();
     fs::write(source.join("a\\x2ers"), "#[test]\nfn decoy() {}\n").unwrap();
     fs::write(source.join("plain.rs"), "#[test]\nfn t() {}\n").unwrap();
-    let kept = "include!(\"a\\x2ers\");\n#[test]\nfn t() {}\n\n";
+    let kept = "::core::include!(\"a\\x2ers\");\n#[test]\nfn t() {}\n\n";
     let read = ("lib.rs", kept.to_owned());
     assert_eq!(placed_text(&package).unwrap(), Some(read));
     let opened = "#[test]\nfn decoy() {}\n\n#[test]\nfn t() {}\n\n";
@@ -617,13 +621,13 @@ fn a_placed_root_imports_a_sibling_at_the_scope_of_a_module_alone() {
     fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
     fs::write(source.join("returned.rs"), "// note\rfn hidden() {}\n").unwrap();
     let opaque = concat!(
-        "keep! {\ninclude!(\"returned.rs\");\n}\n",
-        "fn outer() {\ninclude!(\"returned.rs\");\n}\n",
-        "mod held {\nfn inner() {\ninclude!(\"returned.rs\");\n}\n}\n",
+        "keep! {\n::core::include!(\"returned.rs\");\n}\n",
+        "fn outer() {\n::core::include!(\"returned.rs\");\n}\n",
+        "mod held {\nfn inner() {\n::core::include!(\"returned.rs\");\n}\n}\n",
     );
     let modules =
         |inner: &str, body: &str| format!("mod first {{\nmod second {{\n{inner}}}\n}}\n{body}");
-    let call = "include!(\"body.rs\");\n";
+    let call = "::core::include!(\"body.rs\");\n";
     let root = format!("{opaque}{}", modules(call, call));
     fs::write(source.join("lib.rs"), root).unwrap();
     let read = format!("{opaque}{}", modules(call, "#[test]\nfn t() {}\n\n"));
@@ -632,7 +636,7 @@ fn a_placed_root_imports_a_sibling_at_the_scope_of_a_module_alone() {
     assert_eq!(selected(&package, &first).unwrap(), first);
     let second = selected(&package, &format!("\n{call}")).unwrap();
     assert_eq!(second, "\n#[test]\nfn t() {}\n\n");
-    let inner = "\nfn inner() {\ninclude!(\"returned.rs\");\n}\n";
+    let inner = "\nfn inner() {\n::core::include!(\"returned.rs\");\n}\n";
     assert_eq!(selected(&package, inner).unwrap(), inner);
     let roots = crate_roots(&package).unwrap();
     let [(_, text)] = &roots[..] else {
@@ -657,9 +661,10 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
     let package = scratch.0.join("crates/k");
     let source = package.join("src");
     fs::create_dir_all(source.join("held")).unwrap();
-    let listed = "include!(\"listing.rs\");\n";
-    let root =
-        format!("mod held {{\n{listed}}}\nmod plain {{\ninclude!(\"body.rs\");\n}}\n{listed}");
+    let listed = "::core::include!(\"listing.rs\");\n";
+    let root = format!(
+        "mod held {{\n{listed}}}\nmod plain {{\n::core::include!(\"body.rs\");\n}}\n{listed}"
+    );
     fs::write(source.join("lib.rs"), root).unwrap();
     fs::write(source.join("listing.rs"), "mod child;\n").unwrap();
     fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
@@ -668,7 +673,7 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
     let beside = "#[test]\nfn t() {\n    beside()\n}\n";
     fs::write(source.join("child.rs"), beside).unwrap();
     let read = format!(
-        "mod held {{\n{listed}}}\nmod plain {{\ninclude!(\"body.rs\");\n}}\nmod child;\n\n"
+        "mod held {{\n{listed}}}\nmod plain {{\n::core::include!(\"body.rs\");\n}}\nmod child;\n\n"
     );
     assert_eq!(placed_text(&package).unwrap(), Some(("lib.rs", read)));
     assert_eq!(
@@ -676,7 +681,7 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
         format!("\n{listed}")
     );
     assert_eq!(
-        selected(&package, "\ninclude!(\"body.rs\");\n").unwrap(),
+        selected(&package, "\n::core::include!(\"body.rs\");\n").unwrap(),
         "\n#[test]\nfn t() {}\n\n"
     );
     let k = OsStr::new("k");
@@ -715,7 +720,7 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
     fs::create_dir_all(&source).unwrap();
     let (lib, part) = (source.join("lib.rs"), source.join("part.rs"));
     let k = OsStr::new("k");
-    let held = "mod held {\ninclude!(\"part.rs\");\n}\n";
+    let held = "mod held {\n::core::include!(\"part.rs\");\n}\n";
     for (root, body, moved) in [
         (
             held,
@@ -723,7 +728,7 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
             "held::moved",
         ),
         (
-            "include!(\"part.rs\");\n#[test]\nfn next() {}\n}\n",
+            "::core::include!(\"part.rs\");\n#[test]\nfn next() {}\n}\n",
             "mod wrapped {\n",
             "wrapped::next",
         ),
@@ -772,11 +777,11 @@ fn a_strict_splice_opens_each_sibling_file_once_whatever_the_count_of_its_includ
     fs::write(&listing, "mod child;\n").unwrap();
     fs::write(&body, "#[test]\nfn t() {}\n").unwrap();
     let (held, plain) = (
-        "\ninclude!(\"listing.rs\");\n",
-        "\ninclude!(\"body.rs\");\n",
+        "\n::core::include!(\"listing.rs\");\n",
+        "\n::core::include!(\"body.rs\");\n",
     );
     let modules = format!("mod held {{{held}}}\nmod plain {{{plain}}}\n");
-    let text = format!("{modules}include!(\"listing.rs\");\n");
+    let text = format!("{modules}::core::include!(\"listing.rs\");\n");
     let mut opens = Vec::new();
     let mut opened = |path: &Path| opens.push(path.to_owned());
     let read = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut opened).unwrap();
@@ -813,8 +818,8 @@ fn a_strict_splice_charges_each_sibling_file_it_reads_spliced_or_left_as_written
         fs::write(source.join(name), &list).unwrap();
     }
     let (first, second) = (
-        "\ninclude!(\"first.rs\");\n",
-        "\ninclude!(\"second.rs\");\n",
+        "\n::core::include!(\"first.rs\");\n",
+        "\n::core::include!(\"second.rs\");\n",
     );
     let text = format!("mod a {{{first}}}\nmod b {{{second}}}\n");
     let read = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut |_| {}).unwrap();
@@ -850,10 +855,10 @@ fn a_sibling_inside_an_inline_module_is_opened_where_the_walk_selects_the_module
     fs::write(&returned, "// note\r#[test]\nfn hidden() {}\n").unwrap();
     fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
     let root = concat!(
-        "#[cfg(target_arch = \"left_out\")]\nmod off {\n    include!(\"returned.rs\");\n}\n",
-        "#[cfg(protocol_contract)]\nmod contract {\n    include!(\"returned.rs\");\n}\n",
-        "mod broken {\n    include!(\"returned.rs\");\n}\n",
-        "#[cfg(test)]\nmod on {\n    include!(\"body.rs\");\n}\n",
+        "#[cfg(target_arch = \"left_out\")]\nmod off {\n    ::core::include!(\"returned.rs\");\n}\n",
+        "#[cfg(protocol_contract)]\nmod contract {\n    ::core::include!(\"returned.rs\");\n}\n",
+        "mod broken {\n    ::core::include!(\"returned.rs\");\n}\n",
+        "#[cfg(test)]\nmod on {\n    ::core::include!(\"body.rs\");\n}\n",
         "#[test]\nfn live() {}\n",
     );
     fs::write(source.join("lib.rs"), root).unwrap();
@@ -890,7 +895,7 @@ fn a_gate_the_reader_cannot_weigh_names_the_sibling_file_that_holds_its_declarat
     let source = scratch.0.join("crates/k/src");
     fs::create_dir_all(&source).unwrap();
     let wide = "#[cfg(feature = \"wide\")]\n";
-    let root = format!("include!(\"mod.rs\");\n{wide}mod own;\n");
+    let root = format!("::core::include!(\"mod.rs\");\n{wide}mod own;\n");
     fs::write(source.join("lib.rs"), root).unwrap();
     let tree =
         format!("{wide}mod gated;\n#[cfg(test)]\nmod known;\nmod outer {{\n{wide}mod inner;\n}}\n");
@@ -1076,7 +1081,8 @@ fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
 
     let limit: usize = 8 << 20;
     let k = OsStr::new("k");
-    let root = "include!(\"gone.rs\");\ninclude!(\"body.rs\");\n#[test]\nfn t() {}\n";
+    let root =
+        "::core::include!(\"gone.rs\");\n::core::include!(\"body.rs\");\n#[test]\nfn t() {}\n";
     let kinds = [
         ("absent", "No such file or directory"),
         ("directory", "is no regular file"),
@@ -1129,7 +1135,8 @@ fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
         };
         found.push((kind, told));
         let lenient = crate_roots(&package).unwrap();
-        let written = "include!(\"gone.rs\");\n#[test]\nfn kept() {}\n\n#[test]\nfn t() {}\n";
+        let written =
+            "::core::include!(\"gone.rs\");\n#[test]\nfn kept() {}\n\n#[test]\nfn t() {}\n";
         assert_eq!(lenient, [("lib.rs", written.to_owned())], "{kind}");
         if kind == "denied" {
             fs::set_permissions(&gone, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1151,7 +1158,7 @@ fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
     let scratch = Scratch::new("sibling-unread-module");
     let source = scratch.0.join("crates/k/src");
     fs::create_dir_all(&source).unwrap();
-    let within = "mod m {\n    include!(\"gone.rs\");\n    #[test]\n    fn t() {}\n}\n";
+    let within = "mod m {\n    ::core::include!(\"gone.rs\");\n    #[test]\n    fn t() {}\n}\n";
     fs::write(source.join("lib.rs"), within).unwrap();
     let mut reader = Reader::new(&scratch.0);
     let refused = reader
@@ -1208,7 +1215,8 @@ fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_fe
     let source = scratch.0.join("crates/k/src");
     fs::create_dir_all(&source).unwrap();
     let (lib, part) = (source.join("lib.rs"), source.join("part.rs"));
-    let root = "include!(\"part.rs\"); #[cfg(any())]\nmod gone {\n    #[test]\n    fn t() {}\n}\n";
+    let root =
+        "::core::include!(\"part.rs\"); #[cfg(any())]\nmod gone {\n    #[test]\n    fn t() {}\n}\n";
     fs::write(&lib, root).unwrap();
     let k = OsStr::new("k");
     fs::write(&part, "fn helper() {}\n// end").unwrap();

@@ -29,14 +29,16 @@
 //! What a strict lookup refuses, by the two ways of the paragraph above. With the file's
 //! path: a source with a carriage return and no line feed behind it; a source whose
 //! interpreter line opens a comment or a literal that ends below it, since the compiler
-//! discards the line and what it opens; a module with no path
+//! discards the line and what it opens; a source in which the compiler reads the `r` ahead
+//! of a quote into the token ahead of it, as into the suffix of a literal, and the reader
+//! opens a raw literal there; a module with no path
 //! attribute for which both of its default files stand; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of
 //! states or of bytes; a sibling file that a root includes at a scope the lookup takes
 //! and that the reader cannot take as the build does, which is one it cannot read,
 //! one whose delimiters do not close within it, one that ends in a line comment with no
-//! line feed, and one whose interpreter line opens a comment or a literal that ends below
-//! it; and, with the root's path, an include of a sibling file that stands under an outer
+//! line feed, and one with such an interpreter line or such an `r`; and, with the root's path,
+//! an include of a sibling file that stands under an outer
 //! attribute. The lookup asks for the sibling
 //! of each include it would take ahead of the include's own attributes, so a sibling it
 //! cannot read is refused under a `cfg` that leaves its include out of the build as well.
@@ -54,15 +56,19 @@
 //! splice reads, where it stands inside an inline module and the masked code of its sibling
 //! file holds the token `mod`, where it stands inside another delimiter than the brace of
 //! an inline module, where its sibling leaves a block comment open at its end, where its
-//! file name holds a backslash, which the lookup's pattern for an include takes and a
-//! strict splice leaves, where the root can give the call's name to another macro than the
-//! standard library's, and where it is written in a form that pattern does not take: a
-//! call that does not open its line, a call written otherwise than `include!("<name>");`
-//! behind an optional `::`, `core::` or `std::`, and a file name that holds a `/`. A test
+//! file name holds a backslash, where it stands in the place of an expression, where the root
+//! gives the name `core` to another crate, and where it is written otherwise than
+//! `::core::include!("<name>");` at its line's start, with no `/` in the file name: a file
+//! that the root does not spell can give every other name of the call to another macro. A test
 //! that such a file alone declares is refused as one that its target does not declare. An
 //! include inside an inline module is read only where the lookup's walk selects that
 //! module: in a module that the build leaves out, or that the cited name's way does not
 //! enter, the sibling is not opened and refuses nothing.
+//!
+//! A strict lookup reads a crate of the edition 2021 or a later one, whose manifest names no
+//! dependency `core`: an earlier edition reads `cr"` as a name and a plain string and `::core`
+//! as a module of the root, and such a dependency takes the name `::core`. It takes the
+//! `include!` of a list of the build script for the standard library's macro.
 
 #[cfg(test)]
 pub(crate) mod built_tests;

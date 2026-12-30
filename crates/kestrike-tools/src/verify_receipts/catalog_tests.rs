@@ -2998,14 +2998,23 @@ const KERNEL_SOURCES: [(&str, &str); 9] = [
             "[[test]]\nname = \"storage_unit\"\npath = \"src/storage_unit.rs\"\n",
         ),
     ),
-    ("crates/k/src/lib.rs", "include!(\"mod.rs\");\n"),
-    ("crates/k/src/net_unit.rs", "include!(\"mod.rs\");\n"),
-    ("crates/k/src/failover_unit.rs", "include!(\"mod.rs\");\n"),
-    ("crates/k/src/storage_unit.rs", "include!(\"mod.rs\");\n"),
+    ("crates/k/src/lib.rs", "::core::include!(\"mod.rs\");\n"),
+    (
+        "crates/k/src/net_unit.rs",
+        "::core::include!(\"mod.rs\");\n",
+    ),
+    (
+        "crates/k/src/failover_unit.rs",
+        "::core::include!(\"mod.rs\");\n",
+    ),
+    (
+        "crates/k/src/storage_unit.rs",
+        "::core::include!(\"mod.rs\");\n",
+    ),
     (
         "crates/k/src/worker.rs",
         concat!(
-            "include!(\"mod.rs\");\n",
+            "::core::include!(\"mod.rs\");\n",
             "// (\"bundle::in_a_comment\", agree),\n",
             "const NAMED: &str = \"bundle::by_a_constant\";\n",
             "const CASES: [(&str, fn()); 2] = [\n",

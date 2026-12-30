@@ -16,8 +16,10 @@
 //!
 //! The text is the reader's. A lookup from one root, which an admission rests on, refuses a
 //! file whose text it cannot hold as the compiler reads it: one with a carriage return that no
-//! line feed follows, and one whose interpreter line opens a comment or a literal that ends
-//! below it. It takes a module's file and an included sibling where it reads the name as the
+//! line feed follows, one whose interpreter line opens a comment or a literal that ends
+//! below it, and one in which the compiler reads the `r` ahead of a quote into the token ahead
+//! of it, where the reader opens a raw literal. It takes a module's file and an included sibling
+//! where it reads the name as the
 //! compiler does, and otherwise takes no function through them. A root holds each sibling that
 //! the reader splices in the place of its `include!` call. The sibling's own interpreter line is
 //! blank there, as the compiler discards the first line of an included file that opens with `#!`

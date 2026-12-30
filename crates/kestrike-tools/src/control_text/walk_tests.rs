@@ -1043,7 +1043,7 @@ fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the
     );
     let limit: usize = 8 << 20;
     let eighth = limit / 8;
-    let call = "include!(\"part.rs\");";
+    let call = "::core::include!(\"part.rs\");";
     let held = format!("mod named {{\n{call}\n}}\n");
     let pathed = "#[path = \"file.rs\"]\nmod named;\n";
     let lengths = |text: String, names: &[&str]| {
