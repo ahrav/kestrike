@@ -467,17 +467,22 @@
 //!   and bytes as a new write, while that leaves time ahead of the step's
 //!   deadline. It ends at the first attempt that ends `Published` with the
 //!   same session read ahead of its submit and behind its completion, as
-//!   stated below, or at that limit, with the ending of its last attempt
-//!   that ended `Published`, or of its last attempt where none did, as its
-//!   answer, and its reply states the count of its attempts as `attempts`
+//!   stated below; at an attempt that ends `Stopped` or `Contained`; at a
+//!   submit the table refuses for another cause than want of a free
+//!   entry; or at that limit. Its answer is the ending of its last attempt
+//!   that ended `Published`, or of its last attempt where none did: the
+//!   put fact and its `us` are of that attempt, which need not be the
+//!   last. Its reply states the count of its attempts as `attempts`
 //!   and, for a put that did not publish,
 //!   the owner's status of its latest attempt that ended `Failed` as
 //!   `refused`, whatever the last attempt's ending: an attempt the limit
-//!   cut says nothing of the owner. An attempt is one
-//!   request the word waited out to its ending: a submit the table refused
+//!   cut says nothing of the owner. An attempt is one turn of the word at
+//!   its put, to one ending: a submit the table refused
 //!   for want of a free entry, and a request that ended with nothing sent,
 //!   are offered again after 1 ms inside the attempt and counted with it,
-//!   and the word rests 5 ms between two attempts. Where the client still
+//!   an attempt that drew such refusals alone among them,
+//!   and the word rests 5 ms between two attempts, whatever the first of
+//!   them ended as. Where the client still
 //!   holds the session of an owner that is gone, the first attempt behind
 //!   the change goes out on that session and ends undecided, and a later
 //!   one is served once the client holds a session of the owner that
@@ -496,10 +501,19 @@
 //!   that ended `Published` and whose two reads differ, `put` rests 5 ms
 //!   and puts the same object again, as behind an attempt that did not
 //!   publish, until one attempt holds one session at both reads, and the
-//!   service states that attempt's owner. Such a put writes its object
-//!   twice. Where the step's limit leaves no time for that, within the
-//!   rest behind the second read or ahead of the first later attempt that
-//!   publishes so, the service states the endpoint and no session.
+//!   service states that attempt's owner. A further attempt is a new
+//!   write. Where it publishes, it costs the rest and one more put of the
+//!   object. It need not publish: an owner can refuse it, as one whose
+//!   index shard's fill serials are spent does, and `put` then puts again
+//!   until the step's limit and answers with the attempt that published.
+//!   More than one further attempt can publish, and the session that both
+//!   reads hold in the end need not be another owner's. Where the word
+//!   ends ahead of an attempt that publishes with one session at both
+//!   reads, the service keeps the put with its endpoint and no session:
+//!   at a stop, a containment, a submit the table refuses for another
+//!   cause than want of a free entry, and at the step's limit, which asks
+//!   a limit that ends within the rest behind the second read or ahead of
+//!   the first later attempt that publishes so.
 //! - `get` reads the fill set and each object a `put` of this start
 //!   published, writes nothing, and passes where each get ended `Complete`
 //!   with the object's exact bytes. It starts no read at or behind the
