@@ -4296,8 +4296,9 @@ fn a_stand_in_takes_one_kill_by_its_unit_s_name_where_its_case_fails_early_or_en
 }
 
 /// Under the system's service manager, a stop of a unit that was launched under the launch's own words reaches
-/// the command's limit over a main process that takes the stop signal and does not end. The stop fails inside
-/// that limit with the words of a stop at its limit and calls no release. The process took the stop signal once,
+/// the command's limit over a main process that takes the stop signal and does not end. The stop fails once
+/// that limit has passed, and ahead of a second one, with the words of a stop at its limit and calls no release.
+/// The process took the stop signal once,
 /// is the unit's main process as before and runs, so no signal ended it. The census reads the unit as live,
 /// deactivating. The read of the unit's launch that a stop makes, taken ahead of the stop, shows the launch's stop
 /// policy in the service manager's own print of its two properties. The case then ends its own stand-in and waits
@@ -4306,12 +4307,18 @@ fn a_stand_in_takes_one_kill_by_its_unit_s_name_where_its_case_fails_early_or_en
 /// The stand-in is a shell under the unit name of a run that this process alone names. It ends one way, on every
 /// path of the case: SIGKILL to each process of that unit, by the unit's name, through the service manager
 /// ([`StandIn`]). The case sends no signal by a process ID. Where a premise is not met, the case prints one
-/// `skipped:` line that names it and shows nothing.
+/// `skipped:` line that names it and shows nothing; where `KESTRIKE_REQUIRE_BODY` is set, as a run that must
+/// reach the body sets it, the case fails there with the premise in its words. Behind its last assertion the
+/// case prints one `ran:` line with its unit's name.
 #[test]
 fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_keeps_its_unit_listed()
 {
     use std::os::unix::fs::MetadataExt;
     if let Some(premise) = unmanaged() {
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {premise}"
+        );
         eprintln!("skipped: {premise}");
         return;
     }
@@ -4409,4 +4416,5 @@ fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_kee
         Ok(Policy::Unkilled),
         "the stop policy that the service manager holds for the launched unit"
     );
+    eprintln!("ran: {unit}");
 }

@@ -3623,31 +3623,6 @@ impl super::super::cell::units::Units for Shown {
     }
 }
 
-/// A wipe over a state directory whose owner did not end at its stop reads that owner's unit as active, by its
-/// row and its stop job, and removes nothing. No command holds the owner lock, so the lock holds nothing back.
-#[test]
-fn a_wipe_beside_an_owner_that_outlived_its_stop_reads_its_unit_as_active_and_removes_nothing() {
-    use super::super::cell::units::{outlived, unit_name};
-    use super::commands::{unused, wiped};
-    let _live = crate::bind::fixture::Live::enter();
-    let cycle = custody::Cycle::new();
-    let (base, dir) = (cycle.base(), cycle.state.as_path());
-    std::fs::remove_file(dir.join("mappings")).unwrap();
-    let held = std::fs::File::open(dir).unwrap();
-    let unit = unit_name(&base, 1);
-    let boot = Some(FIRST_BOOT);
-    let mut units = Shown(Ok(outlived(&unit)));
-    let why = unused(&held, &base, &mut units, boot).err();
-    let active = format!("the unit {unit} in state deactivating is still active");
-    assert_eq!(why, Some(active));
-    let entries = || std::fs::read_dir(dir).unwrap().count();
-    let before = entries();
-    let mut out = Vec::new();
-    assert_eq!(wiped(&held, &base, &mut units, boot, &mut out), 1);
-    assert!(out.is_empty(), "no line");
-    assert_eq!(entries(), before, "the wipe removed an entry");
-}
-
 #[test]
 fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_mark_of_this_boot()
 {
@@ -3711,6 +3686,14 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     assert_eq!(
         why,
         format!("the unit {unit} in state active is still active")
+    );
+    // An owner that did not end at its stop: its unit's row reads deactivating, with its stop job, and no
+    // command holds the owner lock.
+    let outlived = super::super::cell::units::outlived(&unit);
+    let why = refused(&mut Shown(Ok(outlived)), boot);
+    assert_eq!(
+        why,
+        format!("the unit {unit} in state deactivating is still active")
     );
     let why = refused(&mut Shown(Err("systemctl answered 1".to_owned())), boot);
     let unread = format!(
@@ -3794,7 +3777,7 @@ fn noted(notes: &mut impl std::io::Read) -> Result<char, std::io::ErrorKind> {
 /// for the wipe case's membership clones its child behind the case's last hold, and the case passes.
 #[test]
 fn a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case() {
-    const READS: usize = 11;
+    const READS: usize = 13;
     let case = concat!(
         "storage::device::spdk::hardware_tests::gated::commands_tests::",
         "a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case",

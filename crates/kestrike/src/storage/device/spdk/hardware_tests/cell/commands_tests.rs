@@ -5261,7 +5261,10 @@ fn a_failed_start_s_cleanup_reads_its_deadline_behind_the_census_that_shows_its_
     };
     let mut readings = [0, 100_000_000].into_iter();
     let late = ceased(&mut units, &base, 1, &mut || readings.next()).unwrap_err();
-    assert!(late.contains("inside the limit"), "{late}");
+    assert_eq!(
+        late,
+        format!("the unit {UNIT} was not seen ended inside the limit")
+    );
     assert_eq!(units.stopped, [UNIT]);
 }
 
@@ -5474,13 +5477,21 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
     assert_eq!(asked, 1);
 
     let mut outliving = live(u32::MAX);
-    kept(
+    let listed = format!(
+        "the owner of the unit {UNIT} did not end inside the limit of start's stop (the unit stayed listed \
+         past the limit): start sent it no kill and asked no second stop: start releases nothing while \
+         the unit {UNIT} may run"
+    );
+    assert_eq!(
         run(Ok(Unit::Own), &mut outliving, 30_000_000),
-        "inside the limit",
+        (Err(listed), 0)
     );
     assert_eq!(outliving.stopped, [UNIT]);
     let mut stuck = Stuck(Vec::new());
-    kept(run(Ok(Unit::Own), &mut stuck, 1_000), "systemctl stop");
+    let refused = format!(
+        "systemctl stop {UNIT}: exit status: 1: start releases nothing while the unit {UNIT} may run"
+    );
+    assert_eq!(run(Ok(Unit::Own), &mut stuck, 1_000), (Err(refused), 0));
     assert_eq!(stuck.0, [UNIT]);
 
     let unknown = Unlaunched::Unknown("systemd-run: unfinished at the limit".to_owned());
@@ -5523,9 +5534,13 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
     let mut unknown = Listed(vec![unnamed], Vec::new());
     kept(run(Ok(Unit::Past), &mut unknown, 1_000), "an active unit");
     assert!(unknown.1.is_empty(), "a row that names no unit");
-    kept(
+    let unread = format!(
+        "the end of the unit {UNIT} was not read inside the limit: a row of the units' listing names no \
+         unit: start releases nothing while the unit {UNIT} may run"
+    );
+    assert_eq!(
         run(Ok(Unit::Own), &mut unknown, 30_000_000),
-        "inside the limit",
+        (Err(unread), 0)
     );
     assert_eq!(unknown.1, [UNIT], "the stop goes to the start's own unit");
     assert_eq!(stood.after(), stood.before, "no record removed or written");
@@ -6742,9 +6757,10 @@ impl Units for Outliving {
 /// Nothing is released under an owner that may still run. A unit whose stop request is unfinished at the limit,
 /// and a unit that stays listed past the limit behind a request that returned, each leave `stopped` with the
 /// words of a stop at its limit: they name the unit and say that the owner did not end and that stop sent it no
-/// kill. A request that the manager refuses inside the limit keeps its own words. None of the three calls the
-/// release, and each unit is asked once. Behind a unit that ended, the release is called once, in a window of
-/// its own.
+/// kill. A request that the manager refuses inside the limit keeps its own words. A unit that the first listing
+/// shows at the limit takes no request, and its line claims none. None of them calls the release, and each unit
+/// that is asked is asked once, with the end of the command's one window as its limit. Behind a unit that ended,
+/// the release is called once, in a window of its own.
 #[test]
 fn stop_releases_nothing_behind_a_unit_that_outlives_its_wait_and_in_a_window_of_its_own_behind_one_that_ended()
  {
@@ -6802,6 +6818,65 @@ fn stop_releases_nothing_behind_a_unit_that_outlives_its_wait_and_in_a_window_of
     );
     assert_eq!(refused, Err(kept));
     assert_eq!(stuck.0, [UNIT], "one stop request");
+
+    // A unit that the first listing shows at the limit takes no request, and its line claims none: it does not
+    // say that an owner outlived a stop. The clock reads on, so a release that was due would have its window.
+    let mut first_late = Fake {
+        live: vec![UNIT.to_owned()],
+        stopped: Vec::new(),
+        lingering: u32::MAX,
+    };
+    let unasked = stopped(
+        &base,
+        state,
+        &mut first_late,
+        &mut stepping(60_000_000),
+        release,
+    );
+    let listed_late = format!(
+        "the unit was listed at or past the limit, and no stop request of this stop stands for it: stop \
+         releases nothing while the unit {UNIT} may run"
+    );
+    assert_eq!(unasked, Err(listed_late));
+    assert!(
+        first_late.stopped.is_empty(),
+        "a unit first listed at the limit is asked no stop: {:?}",
+        first_late.stopped
+    );
+
+    // The stop request is given the end of the command's one window, 60 s behind the first reading of the clock,
+    // and no second window opens for it.
+    struct Limited(Vec<(String, u64)>);
+    impl Units for Limited {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            Ok(super::units::outlived(UNIT))
+        }
+
+        fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+            self.0.push((unit.to_owned(), limit_us));
+            Err(format!(
+                "systemctl stop {unit}: systemctl: unfinished at the limit"
+            ))
+        }
+
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+            Ok(Policy::Unkilled)
+        }
+    }
+    let mut limited = Limited(Vec::new());
+    let unfinished = stopped(
+        &base,
+        state,
+        &mut limited,
+        &mut stepping(30_000_000),
+        release,
+    );
+    assert_eq!(unfinished, did_not_end(&cause));
+    assert_eq!(
+        limited.0,
+        [(UNIT.to_owned(), 90_000_000)],
+        "one request, to the end of the window that opened at 30 s"
+    );
     assert_eq!(
         released.take(),
         Vec::<u64>::new(),
@@ -6823,7 +6898,8 @@ fn stop_releases_nothing_behind_a_unit_that_outlives_its_wait_and_in_a_window_of
 }
 
 /// Where the end of the state directory's units is unread, stop releases nothing and says that the end was not
-/// read: behind a listing that fails, and behind a row that names no unit, which may be the owner's.
+/// read: behind a listing that fails, behind a row that names no unit, which may be the owner's, in a listing
+/// inside the limit and in one at the limit, and behind a clock that gave the wait no window and read afterwards.
 #[test]
 fn stop_releases_nothing_where_the_end_of_its_units_is_unread() {
     let scratch = Scratch::new();
@@ -6862,9 +6938,28 @@ fn stop_releases_nothing_where_the_end_of_its_units_is_unread() {
         "stop released behind a row that names no unit"
     );
 
-    let unclocked = stopped(&base, state, &mut unnamed, &mut || None::<u64>, release);
+    let mut readings = 0_u64;
+    let mut first_unread = || {
+        readings += 1;
+        (readings > 1).then_some(readings * 1_000)
+    };
+    let unclocked = stopped(&base, state, &mut unnamed, &mut first_unread, release);
     assert_eq!(unclocked, unread("the clock"));
-    assert_eq!(released.get(), 0, "stop released with no clock");
+    assert_eq!(
+        released.get(),
+        0,
+        "stop released behind a wait that the clock gave no window, though the clock then read"
+    );
+
+    let mut late = Listed(unnamed.0.clone(), Vec::new());
+    let unplaced_late = stopped(&base, state, &mut late, &mut stepping(60_000_000), release);
+    assert_eq!(unplaced_late, unread(cause));
+    assert!(late.1.is_empty(), "{:?}", late.1);
+    assert_eq!(
+        released.get(),
+        0,
+        "stop released behind a row that names no unit in a listing at the limit"
+    );
 }
 
 /// `Printed` lists each of its units at every census and answers the read of a unit's launch from the lines that
@@ -7043,6 +7138,53 @@ fn stop_asks_nothing_of_a_unit_whose_launch_was_not_read_and_releases_nothing_be
         1,
         "the release behind a unit that was read as another directory's"
     );
+}
+
+/// A unit whose stop request returned and whose row stays is told beside another unit's failed request: its end
+/// was not seen behind its request. Both keep the release away, and each is asked once.
+#[test]
+fn stop_tells_a_unit_whose_end_was_not_seen_beside_another_unit_s_failed_request() {
+    const SECOND: &str = "made-run-1-4-2";
+    struct Pair(Vec<String>);
+    impl Units for Pair {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            let row = |unit: &str| Live {
+                unit: unit.to_owned(),
+                state: Some("active".to_owned()),
+                named: true,
+            };
+            Ok(vec![row(UNIT), row(SECOND)])
+        }
+
+        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+            self.0.push(unit.to_owned());
+            match unit {
+                UNIT => Ok(Stopped::Ended),
+                _ => Err(format!("systemctl stop {unit}: exit status: 1")),
+            }
+        }
+
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+            Ok(Policy::Unkilled)
+        }
+    }
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let state = held_id(&base.state);
+    let released = std::cell::Cell::new(0_u32);
+    let release = |_| {
+        released.set(released.get() + 1);
+        (true, None)
+    };
+    let mut units = Pair(Vec::new());
+    let stop = stopped(&base, state, &mut units, &mut stepping(1_000), release);
+    let line = format!(
+        "systemctl stop {SECOND}: exit status: 1: stop releases nothing while the unit {SECOND} may run; \
+         its end was not seen behind its stop request: stop releases nothing while the unit {UNIT} may run"
+    );
+    assert_eq!(stop, Err(line));
+    assert_eq!(units.0, [UNIT, SECOND], "one stop request for each unit");
+    assert_eq!(released.get(), 0, "stop called the release");
 }
 
 /// Stop tells each row of the listing that names no unit, where the wait kept the first alone. Two units whose

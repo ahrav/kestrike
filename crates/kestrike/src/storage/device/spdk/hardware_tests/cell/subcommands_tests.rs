@@ -87,14 +87,14 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
             (owner, Started::Binary),
         )
         .unwrap();
-        let at = binary
+        let binary_at = binary
             .iter()
             .position(|said| said == "/x/kestrike-measure")
             .unwrap();
-        assert_eq!(binary[at + 1..], [word.to_owned()], "{owner}");
+        assert_eq!(binary[binary_at + 1..], [word.to_owned()], "{owner}");
         let case =
             units::cased_words("unit", launch, "/x/kestrike-test", (owner, Started::Case)).unwrap();
-        let at = case
+        let case_at = case
             .iter()
             .position(|said| said == "/x/kestrike-test")
             .unwrap();
@@ -105,8 +105,9 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
             "--ignored",
             "--nocapture",
         ];
-        assert_eq!(case[at + 1..], libtest.map(str::to_owned), "{owner}");
-        assert_eq!(binary[..at], case[..at], "{owner}");
+        assert_eq!(case[case_at + 1..], libtest.map(str::to_owned), "{owner}");
+        // Every word ahead of the executable, the unit's properties among them, is the same in both forms.
+        assert_eq!(binary[..binary_at], case[..case_at], "{owner}");
     }
     assert_eq!(started(), Started::Case);
 }

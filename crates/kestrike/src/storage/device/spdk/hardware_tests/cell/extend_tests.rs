@@ -914,8 +914,9 @@ fn unended_through_a_stop_of_its_unit(by: By, case: &str) -> Unended {
     }
 }
 
-/// A stop that reaches its limit over an owner that takes the stop signal and does not end exits 1 inside that
-/// limit. It asks the manager once, the manager sends the one stop signal and no kill, and the release is not
+/// A stop that reaches its limit over an owner that takes the stop signal and does not end exits 1 once that
+/// limit has passed, and ahead of a second one. It asks the manager once, the manager sends the one stop signal
+/// and no kill, and the release is not
 /// called though the owner lock is free. The line of the command names the unit and says that the owner did not
 /// end, that stop sent it no kill and that it released nothing.
 ///

@@ -1079,6 +1079,10 @@ pub(crate) fn awaited_by(
 pub(crate) const LISTED_PAST: &str = "the unit stayed listed past the limit";
 /// The reading of a unit whose stop request returned and whose row was still listed when another request failed.
 const UNSEEN: &str = "its end was not seen behind its stop request";
+/// The reading of a unit that a listing at or past the limit shows and for which no stop request of the wait
+/// stands: the wait had not read its launch, or its request was answered as not loaded.
+const UNASKED: &str =
+    "the unit was listed at or past the limit, and no stop request of this stop stands for it";
 
 /// A unit that [`quiesced`] took as launched over its state directory and did not see ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1087,7 +1091,8 @@ pub(crate) struct Alive {
     /// The reading that leaves the unit unended: the failure of its stop request, [`LISTED_PAST`], or the words of
     /// a unit whose end was not seen behind its request.
     pub(crate) cause: String,
-    /// Whether the limit had passed at that reading.
+    /// Whether the limit had passed at that reading over a unit whose stop request stood: the owner outlived
+    /// the stop. It is false for a unit that a late listing shows and that no request of the wait stands for.
     pub(crate) late: bool,
     /// The words of the unit's stop policy where the read ahead of its stop request showed another one than the
     /// launch's ([`Policy::Other`]): under it the service manager may kill the unit's owner.
@@ -1240,11 +1245,14 @@ pub(crate) fn quiesced_by(
                 true => "the cycle's units were listed at or past the limit",
                 false => "a unit of the cycle stayed active past the limit",
             };
-            let alive = live.iter().filter(|live| live.named).map(|live| Alive {
-                unit: live.unit.clone(),
-                cause: LISTED_PAST.to_owned(),
-                late: true,
-                policy: policy_of(&under, &live.unit),
+            let alive = live.iter().filter(|live| live.named).map(|live| {
+                let asked = asked.contains(&live.unit);
+                Alive {
+                    unit: live.unit.clone(),
+                    cause: (if asked { LISTED_PAST } else { UNASKED }).to_owned(),
+                    late: asked,
+                    policy: policy_of(&under, &live.unit),
+                }
             });
             let rows = live.iter().filter(|live| !live.named);
             let rows = rows.map(|live| unnamed(&live.unit));
