@@ -595,33 +595,6 @@ A former that the preempt deposed ends by itself. Its stream ends with the first
 shows another pair holding and its tenure ends with a cause. The owner drains nothing behind that, so its driver's stop
 reads unfinished and its end record reads failed: no clean end rests on such a former.
 
-### `late`
-
-In the form `refused` the former's disk tries the named extents once more as its tenure hands the driver back. It does so
-only behind a Report that listed no registration of its own pair. It writes one block to each extent, and behind the four
-terminals it reads each extent whose write ended. The word of such a block is the stream's with the tag `late` and four
-zero bytes. The disk waits one second for the terminals of the writes and one more for those of the reads, then the rig
-stops the driver. A former that a status deposed ahead of any such Report tries nothing and leaves no record.
-
-`late` runs on the former's host behind the second host's open. It asks the disk for nothing: it waits for
-`cell-late.<start>` inside `KESTRIKE_CELL_LIMIT_S` and prints `LATE <record>`. It exits 1 with no line where no record
-comes, where its Report lists a registration of this host's pair or has no time, where a write or a read of an extent is
-absent, was not sent, was submitted ahead of that Report or has no terminal inside the limit, and where the record is of
-another session, start record or extent. A write or a read that the device accepted, whole or in part, is exit 1 with the
-line, whatever became of the others: the registration was gone and the device still took its command. The kind of a
-refusal stands in the record and is not judged. In the forms `self` and `foreign` a former tries nothing behind its
-tenure, and `late` prints `LATE none` with exit 0. It exits 2 where `pending` does, and in the form `refused` on the
-second host, whose start left a `cell-successor.<start>`.
-
-`cell-late.<start>` opens as `cell-pending.<start>` does, with the `ask` of the last ask that the disk took. Its other
-members:
-
-| Member | Value |
-| --- | --- |
-| `gone` | the first Report behind the gate pass that listed no registration of the own pair, as `lost` of `cell-fence.<start>` states one |
-| `limit_us` | how long the disk waited for the terminals of the writes, and again for those of the reads |
-| `extents` | for each named extent its `range`, its `write` and its `read`, each `null` where the driver took none. A driver that was asked for its stop, that is lost or that still held a write of the stream was given none. A command has `submitted_us`, the reading of `CLOCK_MONOTONIC` ahead of its submit, and `terminal`: the raw `status` with its generic `code`, `null` for a status of another type, or the word `none` where no terminal came inside the limit |
-
 On this cell the restart binds behind the host's reboot, so no write of the former is on its way at the own
 preempt. That reboot between the two starts is a condition that the cell supplies: the check does not read it. A
 cycle of `self` shows the fence's commands in their order, and no end of a command by that preempt. Where
@@ -687,6 +660,33 @@ arm that judged it. In both arms the check's one report,
 `cell-check.<start>`, holds `takeover`: the `form`; the judged start's `fence`, or `null`; and the lists
 `pending`, `overwrite` and `readback` of every start's record up to the judged one, each `null` where a record of
 the kind was refused.
+
+### `late`
+
+In the form `refused` the former's disk tries the named extents once more as its tenure hands the driver back. It does so
+only behind a Report that listed no registration of its own pair. It writes one block to each extent, and behind the four
+terminals it reads each extent whose write ended. The word of such a block is the stream's with the tag `late` and four
+zero bytes. The disk waits one second for the terminals of the writes and one more for those of the reads, then the rig
+stops the driver. A former that a status deposed ahead of any such Report tries nothing and leaves no record.
+
+`late` runs on the former's host behind the second host's open. It asks the disk for nothing: it waits for
+`cell-late.<start>` inside `KESTRIKE_CELL_LIMIT_S` and prints `LATE <record>`. It exits 1 with no line where no record
+comes, where its Report lists a registration of this host's pair or has no time, where a write or a read of an extent is
+absent, was not sent, was submitted ahead of that Report or has no terminal inside the limit, and where the record is of
+another session, start record or extent. A write or a read that the device accepted, whole or in part, is exit 1 with the
+line, whatever became of the others: the registration was gone and the device still took its command. The kind of a
+refusal stands in the record and is not judged. In the forms `self` and `foreign` a former tries nothing behind its
+tenure, and `late` prints `LATE none` with exit 0. It exits 2 where `pending` does, and in the form `refused` on the
+second host, whose start left a `cell-successor.<start>`.
+
+`cell-late.<start>` opens as `cell-pending.<start>` does, with the `ask` of the last ask that the disk took. Its other
+members:
+
+| Member | Value |
+| --- | --- |
+| `gone` | the first Report behind the gate pass that listed no registration of the own pair, as `lost` of `cell-fence.<start>` states one |
+| `limit_us` | how long the disk waited for the terminals of the writes, and again for those of the reads |
+| `extents` | for each named extent its `range`, its `write` and its `read`, each `null` where the driver took none. A driver that was asked for its stop, that is lost or that still held a write of the stream was given none. A command has `submitted_us`, the reading of `CLOCK_MONOTONIC` ahead of its submit, and `terminal`: the raw `status` with its generic `code`, `null` for a status of another type, or the word `none` where no terminal came inside the limit |
 
 ## The clock's word
 
