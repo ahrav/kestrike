@@ -446,3 +446,122 @@ fn a_joined_get_whose_seat_comes_too_late_for_the_shaped_egress_ends_request_pre
         "500 us carry 250,000 bytes"
     );
 }
+
+/// Turns that poll both clients until a read command that `seen` does not name is pending at the device, where
+/// the turn that finds it holds it; the command's token.
+fn next_read_held(scene: &mut Scene<'_, '_>, seen: &[CommandToken]) -> CommandToken {
+    let mut found = None;
+    for _ in 0..400 {
+        scene.turn_then(
+            &mut [
+                (Actor::Client(0), &mut |clients, _, now| {
+                    let _ = clients[0].poll(now);
+                }),
+                (Actor::Client(1), &mut |clients, _, now| {
+                    let _ = clients[1].poll(now);
+                }),
+            ],
+            &mut |control, _| {
+                let fresh = (pending_reads(control).into_iter())
+                    .find(|token| !seen.contains(token) && control.try_hold(*token).is_ok());
+                found = found.or(fresh);
+            },
+        );
+        if found.is_some() {
+            break;
+        }
+    }
+    found.expect("premise: a read command became pending at the device")
+}
+
+/// The joined GET stands first in the list of the large records, and client 0's GET of the same key, which
+/// found the published version and no seat, waits behind it with no version. When the seat comes one of the
+/// two starts its read, and the case holds that read's first command at the device, so the other still waits.
+/// A second PUT then replaces the key. The read that started holds its right and reads the first upload's
+/// version; the GET that still waits is read when the next seat comes. The joined GET reads the version it
+/// joined, so it was the one that started, and the GET behind it reads the replacement, as a GET with no
+/// version does. An owner whose retry asked for the seat as a GET that never waited (`Seats::asks` with `waited`
+/// false) would find the list not empty, put the joined GET behind the second and start the second GET's read:
+/// that GET would read the first upload's version, and the joined GET would end `RequestPressure`.
+#[test]
+fn a_joined_get_at_the_head_of_its_list_starts_its_read_ahead_of_the_get_that_waits_behind_it() {
+    scene(&PRINCIPALS, |mut scene| {
+        let waiting = waiting(&mut scene);
+        let behind = get(&mut scene, 0, 30_000_000);
+        for _ in 0..400 {
+            if scene.owner.get_waits() == [2, 0] {
+                break;
+            }
+            drive(&mut scene, 1);
+        }
+        assert_eq!(
+            (
+                scene.owner.get_waits(),
+                scene.clients[1].outcome(waiting.id),
+                scene.clients[0].outcome(behind),
+            ),
+            ([2, 0], None, None),
+            "premise: the second GET waits behind the joined GET in one list, both undecided"
+        );
+        for token in &waiting.held {
+            scene.control.release(*token);
+        }
+        let first = next_read_held(&mut scene, &waiting.held);
+        assert_eq!(
+            scene.owner.get_waits(),
+            [1, 0],
+            "premise: the seat came, one of the two GETs started its read, and the other still waits"
+        );
+        let replacement = replaced(&mut scene);
+        assert_ne!(replacement, waiting.joined);
+        assert_eq!(
+            (
+                scene.owner.get_waits(),
+                scene.clients[1].outcome(waiting.id),
+                scene.clients[0].outcome(behind),
+            ),
+            ([1, 0], None, None),
+            "premise: the key was replaced while one read stood at the device and the other GET waited"
+        );
+        scene.control.release(first);
+        let (mut read, mut read_behind, mut stood) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..2_000 {
+            drive(&mut scene, 1);
+            while let Some(fragment) = scene.clients[1].take(waiting.id) {
+                read.extend_from_slice(fragment.bytes());
+            }
+            while let Some(fragment) = scene.clients[0].take(behind) {
+                read_behind.extend_from_slice(fragment.bytes());
+            }
+            while let Some(fragment) = scene.clients[0].take(waiting.standing) {
+                stood.extend_from_slice(fragment.bytes());
+            }
+            let decided = scene.clients[1].outcome(waiting.id).is_some()
+                && scene.clients[0].outcome(behind).is_some()
+                && scene.clients[0].outcome(waiting.standing).is_some();
+            if decided {
+                break;
+            }
+        }
+        assert_eq!(
+            (
+                scene.clients[1].outcome(waiting.id),
+                version(&read, &waiting.joined, &replacement),
+                scene.clients[0].outcome(behind),
+                version(&read_behind, &waiting.joined, &replacement),
+            ),
+            (
+                Some(Outcome::Complete),
+                "the version it joined",
+                Some(Outcome::Complete),
+                "the replacement"
+            ),
+            "the joined GET, first in its list, started its read first; the GET behind it read when its seat came"
+        );
+        assert_eq!(
+            (scene.clients[0].outcome(waiting.standing), stood),
+            (Some(Outcome::Complete), payload(1000, 1)),
+            "the standing GET read its own object"
+        );
+    });
+}
