@@ -19,7 +19,7 @@
 //!   three fields every line carries, in their order, and its kind's own. A part of a line that a write left
 //!   stands on a line that ends in a carriage return (LINES-WHOLE of `record`), whatever its text reads as,
 //!   and is passed over. So are the part behind the last line feed and a line of a kind the reader does not
-//!   read: a `cut` and any kind a later writer adds.
+//!   read.
 //! - END-BY-FORM: every `end` line whose `label=` word matches the labels' form (`label_form` of `record`)
 //!   is the end of its child. A word of [`LABELS`] reads as its label. Any other word of that form reads
 //!   as [`EndLabel::Unknown`], which preserves the word, and its line is the newest end where it is the
@@ -53,8 +53,10 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
+use super::super::binder::{Trusted, escaped_path, owned};
 use super::super::held_directory::HeldDirectory;
 use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
@@ -550,7 +552,8 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
     tail(state, bound).map(|tail| read(&tail))
 }
 
-/// The newest child of the record in `state`, a hold of the state directory. `None` for a record with no
+/// The newest child of the record in `state`, a hold of the state directory that `named` names. `None` for
+/// a record with no
 /// child ([`runs`]), and for one whose last whole `start` line reads as no child: the children ahead of
 /// such a line are older than the process it started, and none of them is the newest. The record is the
 /// directory's entry of the record's name, whatever the directory's path names by then, opened and read
@@ -558,14 +561,56 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
 /// [`TAIL_BYTES`] at the most, from behind the first line of a tail that begins behind the record's first
 /// byte.
 ///
+/// Behind the open and ahead of any byte read from it, the opened file is held to the rule of a state
+/// directory's record ([`owned`], under the [`Trusted`] of the held directory): root or the directory's
+/// owner owns it, and neither its group nor others can write it. The check reads the opened file's owner
+/// and mode at that look, and no more: it says nothing of an owner or a mode the file had earlier, of
+/// another name the file has, or of who wrote the bytes it holds. The caller signals the process this
+/// record names, so it takes no record that fails the rule at the look. [`recorded`] and [`newest`]
+/// hold no such rule: they read by the path and act on nothing.
+///
 /// # Errors
 ///
-/// As [`newest`].
-pub(super) fn newest_run(state: &HeldDirectory) -> io::Result<Option<Run>> {
+/// As [`newest`]; and `InvalidData` that carries [`Exposed`], with the record's path under `named`, its
+/// owner and its mode, for a record that fails the rule.
+pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Option<Run>> {
     let record = state.regular(OsStr::new(RECORD_NAME), false)?;
+    let entry = record.metadata()?;
+    if !owned(&entry, Trusted::of_held(state)?) {
+        let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
+        let path = named.join(RECORD_NAME);
+        let exposed = Exposed { path, owner, mode };
+        return Err(io::Error::new(io::ErrorKind::InvalidData, exposed));
+    }
     let (mut runs, newest) = children(&last(record, TAIL_BYTES)?);
     Ok(runs.pop().filter(|_| newest))
 }
+
+/// The refusal of [`newest_run`] for a supervisor's record that fails the rule of a state directory's
+/// record: the record's path under the name its caller gave the directory, its owner and its permission
+/// bits. Its line is the tail of a line that names the supervisor's record, as the kill's refusal
+/// prints it. The line is this module's own: the binder's refusal of the same rule names the mappings
+/// record, which this record is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Exposed {
+    pub(super) path: PathBuf,
+    pub(super) owner: u32,
+    pub(super) mode: u32,
+}
+
+impl fmt::Display for Exposed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { path, owner, mode } = self;
+        let path = escaped_path(path);
+        write!(
+            f,
+            "\"{path}\" is user {owner}'s, with mode {mode:04o}: a kill reads a record that root or its \
+             state directory's owner owns and no other user can write"
+        )
+    }
+}
+
+impl std::error::Error for Exposed {}
 
 /// The record's last `bound` bytes at the most. A tail that begins behind the record's first byte is given
 /// from behind its first line feed: its first line is left out, a whole line among them where the tail

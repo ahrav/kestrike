@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -294,11 +294,12 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     shard can read
     available throughout. Where the exit is over, the hold was written either beside the loss of the shard's
     active volume or while the exit ran, and the receipt does not say which. The
-    exit is over in three states: the shard record names another owner than the `cause:` line; page 0 holds a
-    session's fence of the record's generation, by step U2's split; or the loop holds no release for this cause
-    and the active volume reads lost. Step 4's Precondition there lists the three, and its Target proof states
-    the two proofs, the lost volume and, over a volume that reads available, the state that ended the exit, each
-    with the release by the receipt's own `cause:` and `attempt:` lines.
+    exit is over in three states: the shard record names another owner than the `cause:` line, or a
+    standby while page 0 reads unfenced; page 0 holds a session's fence of the record's generation, by step U2's
+    split; or the loop holds no release for this cause and the active volume reads lost. Step 4's
+    Precondition there lists the three, and its Target proof states the two proofs, the lost volume and, over a
+    volume that reads available, the state that ended the exit, each with the release by the receipt's own
+    `cause:` and `attempt:` lines.
   - The same cause with `phase: open` and `attempt:` above `create_attempts_max` (default 3): the loop retired
     each volume it created under the receipt and sends no further create. Decode coverage page 0 as step U2
     does. A `fence:` whose quotient is the receipt's `generation:` with remainder 0 is this replacement's page

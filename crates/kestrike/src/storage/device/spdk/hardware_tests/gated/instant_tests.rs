@@ -721,7 +721,7 @@ fn held_to_its_start(cycle: &Cycle, hold: &dyn Fn() -> Result<(), String>) {
 /// Publishes in the cycle's state directory the start record of the start `ordinal` and a report of that
 /// start through the kernel's node, which states that record's digest and a record that did not replay:
 /// what a start that made its reading at its bind step leaves ahead of its owner.
-fn read_by(cycle: &mut Cycle, ordinal: u64) {
+pub(super) fn read_by(cycle: &mut Cycle, ordinal: u64) {
     cycle.started(ordinal);
     let (base, dir) = (cycle.base(), cycle.state.as_path());
     let report = Report {
@@ -989,8 +989,8 @@ fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
 /// A gated start hands its owner's unit both words under the event arm with a named instant and neither under
 /// the control arm or with no instant. It exits 2 ahead of its launch for a word that neither reader of the
 /// instant's variable takes, under either arm, for `root-slot-landed`, and beside a writes record of another
-/// cycle. The unit unsets each name that a reader of the start reads: the crash reader's three, the endings
-/// record's, the arm's and the clock's.
+/// cycle. The unit unsets each name that a reader of the start reads: the crash reader's four, the endings
+/// record's, the capture ceiling's, the takeover's, the arm's and the clock's.
 #[test]
 fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_otherwise() {
     let host = Host::system();
@@ -1002,6 +1002,8 @@ fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_othe
     cycle.manifested();
     let mut names = Given::names();
     names.push(Reader::name(instants::ENDINGS));
+    names.push(Reader::name(super::ceiling::CEILING));
+    names.push(Reader::name(super::takeover::TAKEOVER));
     names.push(Reader::name(ARM));
     names.push(Reader::name(super::clock::CLOCK));
     let rows = [

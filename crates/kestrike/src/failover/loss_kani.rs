@@ -522,7 +522,7 @@ mod verification {
             && record.cut == 0
             && record.ancestry.as_slice().is_empty();
         let next = record.generation.get() + 1;
-        let reference = if owner != HostEvidence::Lost || !unserved {
+        let reference = if owner != HostEvidence::Lost || !unserved || record.standby.is_some() {
             Decision::Retain
         } else if next >= u64::from(u32::MAX) {
             Decision::Hold(None)
@@ -543,11 +543,21 @@ mod verification {
         kani::cover!(
             decision == Decision::Retain && owner == HostEvidence::Lost && record.cut != 0
         );
+        kani::cover!(
+            decision == Decision::Retain
+                && unserved
+                && owner == HostEvidence::Lost
+                && record.standby.is_some()
+        );
         kani::cover!(matches!(decision, Decision::Provision(_)));
         kani::cover!(matches!(decision, Decision::Hold(Some(_))));
         kani::cover!(decision == Decision::Hold(None));
         if decision != Decision::Retain {
-            assert!(owner == HostEvidence::Lost && record.checkpoint.is_none());
+            assert!(
+                owner == HostEvidence::Lost
+                    && record.checkpoint.is_none()
+                    && record.standby.is_none()
+            );
         }
     }
 

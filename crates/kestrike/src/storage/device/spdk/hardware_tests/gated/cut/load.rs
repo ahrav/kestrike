@@ -361,7 +361,7 @@ pub(crate) fn run(given: &Given) -> Result<(), String> {
         receive_reserve: BATCH,
         batch: BATCH,
     };
-    let valid = (endpoint.validate::<ClientRequest>(packets.config()))
+    let valid = (endpoint.validate::<ClientRequest>(packets.config(), 0))
         .map_err(|error| format!("endpoint: {error:?}"))?;
     let EndpointMemory {
         receive: pool,

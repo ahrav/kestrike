@@ -32,6 +32,7 @@ use super::sim::{Plane, layout};
 use crate::failover::evidence::Pair;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::activation::{Activation, RECORD_LEN};
+use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::page_coverage::{
     Entry, FenceRefused, Interval, Progress, Withdraw, decode_entries, encode_entries,
 };
@@ -1283,4 +1284,100 @@ fn an_open_exit_ends_as_a_volume_loss_only_behind_a_fence_or_under_another_owner
         (lost.value().phase, lost.value().cause),
         (Phase::Open, Cause::Loss)
     );
+}
+
+fn past_its_bump() -> (Shared, Option<WriterHeld>) {
+    let (store, raised) = replaced();
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    owner.bump(&read).unwrap();
+    super::takeover::tests::rewrite_volume(&store, |held| {
+        let bounds = bounds_of(limits());
+        let pair = super::fresh::tests::own();
+        *held = held.enroll(holder().host, pair, &bounds).unwrap().unwrap();
+    });
+    let record = shard_now(&store);
+    assert_eq!((record.attempts, record.standby), (1, None));
+    assert_eq!(page_now(&store).fence, EARLIER);
+    (store, raised)
+}
+
+#[test]
+fn no_seal_and_no_start_is_written_over_a_record_that_names_a_standby() {
+    use super::takeover::tests::{d_host, designate};
+    let (store, _raised) = past_its_bump();
+    designate(&store, Some(d_host()));
+    let before = (receipt_now(&store), versions(&store));
+    assert_eq!(seal(&store), Err(ReconcileError::Conflict));
+    assert_eq!((receipt_now(&store), versions(&store)), before);
+    designate(&store, None);
+    assert_eq!(seal(&store), Ok(PageZero::Sealed));
+
+    let unstarted = completed();
+    let mut owner = client(&unstarted);
+    let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    owner.bump(&read).unwrap();
+    designate(&unstarted, Some(d_host()));
+    let before = (receipt_now(&unstarted), versions(&unstarted));
+    assert_eq!(start(&unstarted), Ok(None));
+    assert_eq!((receipt_now(&unstarted), versions(&unstarted)), before);
+    designate(&unstarted, None);
+    let started = start(&unstarted).unwrap().expect("a start");
+    assert_eq!(started.phase, Phase::Open);
+}
+
+fn enrolls(store: &Shared, standby: super::records::Host) {
+    use super::records::{ERA, EventKind};
+    use super::takeover::tests::{instance_of, rewrite_volume, successor_record};
+    rewrite_volume(store, |held| {
+        held.push(EventKind::Attach, standby, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(instance_of(standby));
+        let key = held.attach_key(standby).unwrap().encode();
+        let pair = successor_record(standby, key, 0x5d).pair();
+        let bounds = bounds_of(limits());
+        *held = held.enroll(standby, pair, &bounds).unwrap().unwrap();
+    });
+}
+
+fn names(store: &Shared, standby: super::records::Host) {
+    use super::standbys::{Population, Zone, tests::roomy};
+    use crate::storage::store_tests::target_now;
+    let gate = StandbyGate::qualified();
+    let target = target_now(store, shard());
+    let slot = reconciler(store).reserve(
+        &gate,
+        &Population { cap: 1 },
+        &bounds_of(limits()),
+        Zone(1),
+        shard(),
+        target,
+        &roomy(standby),
+        |_| None,
+        |_, _, host| host != standby,
+    );
+    let active = shard_now(store).active;
+    let named = reconciler(store).designate(&gate, &slot.unwrap(), active);
+    assert_eq!(named.unwrap().value().standby, Some(standby));
+}
+
+#[test]
+fn the_fence_that_lets_a_standby_be_named_refuses_the_seal_that_read_page_0_ahead_of_it() {
+    use super::takeover::tests::{d_host, fence_page_zero_of};
+    for behind in [page_key(), Key::Shard(shard())] {
+        let (store, _raised) = past_its_bump();
+        enrolls(&store, d_host());
+        let inner = store.clone();
+        let hook = hooked(&store, behind, Point::AfterRead, move || {
+            fence_page_zero_of(&inner, shard(), GENERATION);
+            names(&inner, d_host());
+        });
+        let sealed = seal_through(hook, &store);
+        let refused = match behind {
+            Key::Shard(_) => ReconcileError::Store(StoreError::Refused(Refusal::Condition)),
+            _ => ReconcileError::Conflict,
+        };
+        assert_eq!(sealed, Err(refused), "{behind:?}");
+        assert_eq!(shard_now(&store).standby, Some(d_host()), "{behind:?}");
+        assert_eq!(page_now(&store).fence, OWN, "{behind:?}");
+    }
 }

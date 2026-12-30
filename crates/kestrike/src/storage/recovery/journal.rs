@@ -88,6 +88,19 @@ pub(crate) struct ReturnWords {
     /// The calls of slot service in a row whose walk of the retired set covered no position. Service reads and writes
     /// it under the pool gate.
     pub(crate) unwalked: AtomicU8,
+    /// The evicted slots that left the order with their block certified and wait on a reader in grace, and a block at
+    /// or below that of each, which means nothing at a count of zero. Service writes both under the pool gate.
+    pub(crate) behind: AtomicU64,
+    pub(crate) behind_from: AtomicU64,
+}
+
+impl ReturnWords {
+    /// The block at or above which a removal's slot can still be on its way back though the certified end passed it, or
+    /// `None` where no evicted slot waits on a reader alone.
+    pub(crate) fn held_from(&self) -> Option<u64> {
+        let held = self.behind.load(Ordering::Relaxed) != 0;
+        held.then(|| self.behind_from.load(Ordering::Relaxed))
+    }
 }
 
 const ATOMIC: u8 = 1;

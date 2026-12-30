@@ -90,7 +90,7 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 /// strict JSON parsing error of the file `relative` under `top`, and for a parse that finds no
 /// room, whose reason is the refused reservation. A parse that finds no room, and a fault of
 /// `reader` that is one of [`Fault::found_no_room`], is a crash of [`Crash::no_room`].
-fn read_strict(
+pub(super) fn read_strict(
     top: &Path,
     relative: &str,
     reader: impl FnOnce(&Path) -> Result<String, Fault>,
@@ -112,7 +112,7 @@ fn read_strict(
     }
 }
 
-fn limited(file: &Path) -> Result<String, Fault> {
+pub(super) fn limited(file: &Path) -> Result<String, Fault> {
     read_text(file)
 }
 

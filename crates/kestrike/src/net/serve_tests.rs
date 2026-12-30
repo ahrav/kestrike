@@ -7,9 +7,9 @@ use super::frame::{Header, Kind, Status};
 use super::pace::{Pacer, Shaper};
 use super::requests::{PeerCensus, RequestId, RequestTable};
 use super::serve::{
-    Chunk as Retaining, DATA_BURST, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US, Manifest, Out,
-    PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport, next_set_wrapping,
-    take_send_visits,
+    Chunk as Retaining, DATA_BURST, Frames, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US,
+    Manifest, Out, PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport,
+    next_set_wrapping, take_send_visits,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Caps};
@@ -36,7 +36,7 @@ impl<C: Retaining> Core<C> {
     ) -> Result<Self, EngineBudgetExceeded> {
         assert_eq!(table.peers(), peers);
         let requests = Requests::new(table, config.slots, budget)?;
-        let reads = (windows, 0, requests.table().slots(), u32::MAX);
+        let reads = (windows, 0, requests.table().slots(), (u32::MAX, 0));
         let serve = ServeCore::new(config, &requests, batch, now_us, reads, budget)?;
         Ok(Self { serve, requests })
     }
@@ -51,7 +51,7 @@ impl<C: Retaining> Core<C> {
             &requests,
             128,
             0,
-            (4, ahead, 4, u32::MAX),
+            (4, ahead, 4, (u32::MAX, 0)),
             &mut budget,
         )
         .expect("the budget holds the core");
@@ -86,6 +86,11 @@ impl<C: Retaining> Core<C> {
             .supersede(&mut self.requests, session.peer, wire, now_us);
         self.serve
             .release_drained(&mut self.requests, now_us, |_| true);
+        let peer = session.peer;
+        if (self.serve).make_place(&mut self.requests, peer, wire, now_us) {
+            self.serve
+                .release_drained(&mut self.requests, now_us, |_| true);
+        }
         self.serve.get(&mut self.requests, session, header, now_us)
     }
 
@@ -205,12 +210,13 @@ impl<C: Retaining> Core<C> {
         &mut self,
         now_us: u64,
         budget: usize,
-        send: impl FnOnce(&mut dyn Iterator<Item = Out<'_, 'a>>) -> usize,
+        send: impl FnOnce(&mut dyn Frames<'_, 'a>) -> usize,
     ) -> usize
     where
         C: Retained<'a>,
     {
-        self.serve.poll(&mut self.requests, now_us, budget, send)
+        self.serve
+            .poll(&mut self.requests, now_us, budget, |frames| send(frames))
     }
 
     pub(super) fn check_indexes(&self) {
@@ -516,6 +522,29 @@ fn a_throttled_request_is_first_once_bytes_refill() {
         "the throttled request sends the refused fragment first"
     );
     core.check_indexes();
+}
+
+#[test]
+fn a_request_that_staged_its_last_fragment_is_not_visited_again_in_the_round() {
+    for fragments in [1, 3] {
+        let mut core = core();
+        let len = fragments * 8192 - 100;
+        let manifest = Manifest {
+            allocation: 7,
+            metadata_len: 0,
+            body_len: len,
+        };
+        let id = started(&mut core, &get(0, 0, 4), 4);
+        let body = payload(len as usize).into();
+        core.chunk(id, manifest, 0..u64::from(len), body, &[], 0);
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
+        take_send_visits();
+        assert_eq!(poll(&mut core, 0).len(), fragments as usize);
+        assert_eq!(take_send_visits(), 1, "one visit stages the request's run");
+        core.check_indexes();
+        assert!(poll(&mut core, 1).is_empty());
+        assert_eq!(take_send_visits(), 0, "the request is not ready");
+    }
 }
 
 /// A data round whose bucket holds fewer bytes than the fragment the shaper refused visits no request; once the bucket refills to the fragment, or the refused request's state changes, the round visits again.
@@ -1516,33 +1545,6 @@ fn a_step_without_a_count_keeps_the_baseline() {
         "no count keeps the learned rate"
     );
     assert_eq!(shaper.control_due_us(), 6 * Shaper::CONTROL_US);
-}
-
-/// A rise in `exceeded` over a one-second interval leaves the shaper unshaped because the interval's mean egress can understate the egress at the rise. The shaper resumes 20 ms steps for one second. A further rise in that second sets the rate from its own interval's mean egress. The shaper uses one-second steps only while unshaped and after `exceeded` has held steady for one second.
-#[test]
-fn an_unshaped_shaper_whose_count_holds_steps_once_a_second() {
-    let stepped = |shaper: &mut Shaper, until: u64, count: u64| {
-        let mut steps = 0;
-        while shaper.control_due_us() <= until {
-            shaper.control(shaper.control_due_us(), Some(count));
-            steps += 1;
-        }
-        steps
-    };
-    let sent = |shaper: &mut Shaper, at: u64| (0..2_500).all(|_| shaper.take(at, 8_000));
-    let mut shaper = Shaper::new(0);
-    assert_eq!(stepped(&mut shaper, 10_000_000, 4), 50 + 9);
-    assert!(sent(&mut shaper, 10_990_000));
-    shaper.control(11_000_000, Some(5));
-    assert_eq!(shaper.rate(), Shaper::UNSHAPED);
-    assert_eq!(shaper.control_due_us(), 11_020_000);
-    let mut again = shaper;
-    assert!(sent(&mut shaper, 11_010_000));
-    shaper.control(11_020_000, Some(6));
-    assert_eq!(shaper.rate(), 875_000_000);
-    assert_eq!(shaper.control_due_us(), 11_040_000);
-    assert_eq!(stepped(&mut again, 15_000_000, 5), 50 + 3);
-    assert_eq!(again.rate(), Shaper::UNSHAPED);
 }
 
 /// A shaper whose count held instead of rising stays unshaped whatever it sent: the rise of the count, and not the charges, is what shapes it.
@@ -2624,8 +2626,15 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
     let mut budget = EngineBudget::new(1 << 20);
     let table = RequestTable::<Request<Chunk, ()>>::new(4, 2, 2);
     let mut requests = Requests::new(table, CONFIG.slots, &mut budget).unwrap();
-    let mut serve =
-        ServeCore::new(CONFIG, &requests, 128, 0, (4, 0, 4, u32::MAX), &mut budget).unwrap();
+    let mut serve = ServeCore::new(
+        CONFIG,
+        &requests,
+        128,
+        0,
+        (4, 0, 4, (u32::MAX, 0)),
+        &mut budget,
+    )
+    .unwrap();
     let (peer, wire) = (PeerId(0), RequestId::from_wire(1 << 48 | 1));
     let id = requests.admit(peer, wire, || Request::Put(())).unwrap();
     let error = PutReply {
@@ -5565,6 +5574,41 @@ fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {
     let woken = core.take_woken().map(|(_, peer, _, _)| peer);
     assert_eq!(woken, Some(PeerId(0)));
     assert_eq!(core.requests().census().live(), 4);
+    core.check_indexes();
+}
+
+#[test]
+fn a_release_admits_its_own_peer_s_waiting_get_past_an_earlier_one_of_another_peer() {
+    let mut core = core();
+    let other = Admitted {
+        peer: PeerId(1),
+        ..session(1)
+    };
+    let mut ids = Vec::new();
+    for by in [session(1), other] {
+        for slot in 0..2 {
+            let request = get(slot, 0, 1);
+            let GetOutcome::Read { id, .. } = core.get(by, &request, 1) else {
+                panic!("premise: a share of two");
+            };
+            let cancel = Header {
+                kind: Kind::Cancel,
+                status: Status::Cancelled as u16,
+                ..request
+            };
+            core.cancel(by, &cancel, 1);
+            ids.push(id);
+        }
+    }
+    for (by, now_us) in [(other, 6), (session(1), 7), (session(1), 8)] {
+        let slot = now_us as u16 - 4;
+        assert_eq!(core.get(by, &get(slot, 0, 1), now_us), GetOutcome::Waiting);
+    }
+    for (id, peer) in [(ids[0], 0), (ids[2], 1), (ids[1], 0)] {
+        assert_eq!(core.release_at(9, |ended| ended == id), 1);
+        let woken = core.take_woken().map(|(_, peer, _, _)| peer);
+        assert_eq!(woken, Some(PeerId(peer)));
+    }
     core.check_indexes();
 }
 

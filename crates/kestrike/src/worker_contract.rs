@@ -979,9 +979,12 @@ fn milestone_instances(scratch: &Scratch) -> Result<(), String> {
         let output = format!("{}-{}-{}", form.0, form.1, form.2);
         printed(scratch.at_milestone(form, extra, &output)?, COUNTS)
     };
-    let parsed = |name: &str, milestone: &protocol::Milestone, witness: &protocol::Witness| {
-        (milestone.name.as_str(), milestone.boundary) == (name, 2)
-            && (witness.milestone.as_str(), witness.holds, witness.boundary) == (name, true, 2)
+    let parsed = |(name, boundary): (&str, u64),
+                  milestone: &protocol::Milestone,
+                  witness: &protocol::Witness| {
+        (milestone.name.as_str(), milestone.boundary) == (name, boundary)
+            && (witness.milestone.as_str(), witness.holds, witness.boundary)
+                == (name, true, boundary)
             && (witness.upload, witness.armed) == (None, false)
     };
     for (profile, name) in [("c4", "turn-1"), ("h5-put", "script-3")] {
@@ -991,17 +994,19 @@ fn milestone_instances(scratch: &Scratch) -> Result<(), String> {
             .ok_or_else(|| format!("the branch parsed as diverged: {branched}"))?;
         drift_refused(&branched, &[], &["child", "problem"], Branch::parse)?;
         let clean = branch.reproduced && branch.problems.is_empty();
-        if !parsed(name, &branch.milestone, &branch.witness) || !clean {
+        if !parsed((name, 2), &branch.milestone, &branch.witness) || !clean {
             return Err(format!("the branch parsed as {branch:?}: {branched}"));
         }
     }
-    for (profile, name) in [("c4", "turn-1"), ("c4", "script-5")] {
+    // The third boundary is c4's second advance, the first with its sixth step complete.
+    for (profile, name, boundary) in [("c4", "turn-1", 2), ("c4", "script-5", 3)] {
         let explored = forked(("--explore", profile, name), &[])?;
         let explore = Explore::parse(&explored)
             .map_err(|error| format!("{error:?}: {explored}"))?
             .ok_or_else(|| format!("the exploration parsed as diverged: {explored}"))?;
         drift_refused(&explored, &[], &["node", "leaf", "problem"], Explore::parse)?;
-        if !parsed(name, &explore.milestone, &explore.witness) || !explore.problems.is_empty() {
+        let named = parsed((name, boundary), &explore.milestone, &explore.witness);
+        if !named || !explore.problems.is_empty() {
             return Err(format!("the exploration parsed as {explore:?}: {explored}"));
         }
     }

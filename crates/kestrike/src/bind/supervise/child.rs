@@ -98,6 +98,7 @@ pub(super) struct Child {
     pub(super) words: Vec<OsString>,
     /// The phase of the newest status the shell took from the child.
     pub(super) phase: Option<Phase>,
+    pub(super) reports_late: Option<u32>,
     /// The withdrawal label of the child's last `status` line of the record, and `None` for a line that
     /// carried none.
     pub(super) withdrawal: Option<Withdrawal>,
@@ -183,6 +184,7 @@ pub(super) fn launch(
             statuses: Some(statuses),
             words,
             phase: None,
+            reports_late: None,
             withdrawal: None,
             unpublished: None,
             versioned: false,

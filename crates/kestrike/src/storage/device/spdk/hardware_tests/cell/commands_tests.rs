@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::Value;
 
-use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
-use super::binding::{Check, OwnerLock, Record, Recorded};
+use super::binding::{Check, OwnerLock, Record, Recorded, acquired_once_free, lifecycle_once_free};
 use super::binding_tests::{
     Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, beside_a_kernel_bind, locked,
     on_driver, planted, renew, stated,
@@ -1009,7 +1008,7 @@ fn an_unread_clock_during_a_parting_poll_does_not_admit_a_second_resolution() {
         stop_asked: &|| false,
         pause: &|_, _| panic!("an unread clock admits no wait"),
     };
-    let exit = owned(&base, 1, |lock| {
+    let exit = owned(&base, 1, None, |lock| {
         taken(state, 1, boot, false).unwrap();
         hand.parted(
             boot.to_owned(),
@@ -1322,7 +1321,7 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
             pause: &|_, _| {},
         };
         let parted = || {
-            owned(&base, 1, |lock| {
+            owned(&base, 1, None, |lock| {
                 taken(state, 1, boot, false).unwrap();
                 hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
             })
@@ -1444,7 +1443,7 @@ fn an_ebs_owner_publishes_status_one_while_the_real_node_read_is_still_held() {
         stop_asked: &|| false,
         pause: &|_, _| panic!("the read has started"),
     };
-    let exit = owned(&base, 1, |lock| {
+    let exit = owned(&base, 1, None, |lock| {
         taken(state, 1, boot, false).unwrap();
         hand.parted(
             boot.to_owned(),
@@ -2002,7 +2001,7 @@ fn an_owner_whose_lock_holds_another_directory_than_its_state_path_enters_no_ten
     started(&scratch.anchored(), 1);
     let other = Scratch::new();
     let elsewhere = OwnerLock::acquire(other.path()).unwrap();
-    let refused = super::commands::entered(&base, 1, elsewhere).map(drop);
+    let refused = super::commands::entered(&base, 1, elsewhere, None).map(drop);
     assert_eq!(
         refused.map_err(|refused| refused.code),
         Err("lock".to_owned())
@@ -2011,7 +2010,7 @@ fn an_owner_whose_lock_holds_another_directory_than_its_state_path_enters_no_ten
         assert!(!dir.join(record_name("tenure", 1)).exists());
     }
     let own = acquired_once_free(dir).unwrap();
-    assert!(super::commands::entered(&base, 1, own).is_ok());
+    assert!(super::commands::entered(&base, 1, own, None).is_ok());
     assert!(dir.join(record_name("tenure", 1)).exists());
 }
 
@@ -2132,7 +2131,7 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
     let (dir, base) = (scratch.path(), base(scratch.path()));
     started(&scratch.held_at(dir), 1);
     let open = open_record(&base, 1, &opened(Opened::Warm));
-    let won = owned(&base, 1, |lock| {
+    let won = owned(&base, 1, None, |lock| {
         state::publish(
             &scratch.held_at(dir),
             &record_name("open", 1),
@@ -2140,7 +2139,11 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
         )
         .unwrap();
         let serving = || -> bool { panic!("a second owner ran a tenure beside the winner") };
-        assert_eq!(owned(&base, 1, |_| serving()), 1, "while the winner serves");
+        assert_eq!(
+            owned(&base, 1, None, |_| serving()),
+            1,
+            "while the winner serves"
+        );
         let read = |kind| state::read(dir, &record_name(kind, 1)).unwrap();
         assert_eq!((read("open"), read("end")), (Some(open.clone()), None));
         drop(lock);
@@ -2157,14 +2160,14 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
         (Some(open), Some(end_record(&base, 1, Ended::Clean)))
     );
     let mut ran = false;
-    let lost = owned(&base, 1, |_| {
+    let lost = owned(&base, 1, None, |_| {
         ran = true;
         true
     });
     assert_eq!((lost, ran), (1, false), "a second owner of start 1");
     assert_eq!(records(), before);
     std::fs::remove_file(dir.join(record_name("tenure", 1))).unwrap();
-    let lost = owned(&base, 1, |_| {
+    let lost = owned(&base, 1, None, |_| {
         ran = true;
         true
     });
@@ -2176,7 +2179,7 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
         let (dir, base) = (alone.path(), super::exercise_tests::base(alone.path()));
         started(&alone.held_at(dir), 1);
         std::fs::write(dir.join(record_name(kind, 1)), b"{}\n").unwrap();
-        let lost = owned(&base, 1, |_| {
+        let lost = owned(&base, 1, None, |_| {
             ran = true;
             true
         });
@@ -2189,7 +2192,7 @@ fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
     }
     started(&scratch.held_at(dir), 2);
     let held = OwnerLock::acquire(dir).unwrap();
-    let lost = owned(&base, 2, |_| {
+    let lost = owned(&base, 2, None, |_| {
         ran = true;
         true
     });
@@ -3590,8 +3593,23 @@ fn the_owner_s_input_check_on_low_cpus() {
         "a ready record of the ordinal and no tenure record"
     );
     std::fs::remove_file(state.join("cell-ready.1")).unwrap();
+    let hold = state.join(record_name("hold", 1));
+    std::fs::write(&hold, b"").unwrap();
+    assert_eq!(
+        owner(&vars),
+        (2, 0),
+        "a hold record of the ordinal and no tenure record"
+    );
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let kind = |binder: super::binding::Binder, _: Option<&str>| {
+        Ok(Box::new(binder) as Box<dyn super::commands::Owner>)
+    };
+    let fixture = super::commands::owner_with(&var, (euid(), (0, &host)), &kind);
+    assert_eq!(fixture, 2, "the fixture owner's command beside it");
+    assert!(!state.join(record_name("tenure", 1)).exists());
+    std::fs::remove_file(hold).unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
-    drop(entered(&base, 1, lock).unwrap());
+    drop(entered(&base, 1, lock, None).unwrap());
     assert_eq!(owner(&vars), (2, 0), "an ordinal whose owner has run");
 }
 
@@ -5132,7 +5150,7 @@ fn an_owner_past_the_scan_budget_clears_its_mark_and_hands_back_unless_a_later_s
     assert!(custody_held(dir, BOOT), "a later start keeps the mark");
     assert!(dir.join(record_name("took", 1)).exists());
     let lock = acquired_once_free(dir).unwrap();
-    let unentered = entered(&base(dir), 2, lock).unwrap_err();
+    let unentered = entered(&base(dir), 2, lock, None).unwrap_err();
     assert_eq!(unentered.code, "history", "the owner's entry");
     assert!(!dir.join(record_name("tenure", 2)).exists());
 }
@@ -6261,7 +6279,7 @@ fn the_owner_of_the_last_start_enters_once() {
     started(&scratch.anchored(), 2);
     let code = |ordinal| {
         let lock = acquired_once_free(dir).unwrap();
-        let entry = entered(&base, ordinal, lock);
+        let entry = entered(&base, ordinal, lock, None);
         entry.map(drop).map_err(|refused| refused.code)
     };
     assert_eq!(code(1), Err("superseded".to_owned()));
@@ -6275,38 +6293,126 @@ fn the_owner_of_the_last_start_enters_once() {
     );
 }
 
-/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
-/// command writes it. Where it is the one owner record that stands of the last start, an owner of that start
-/// has run: a second owner is refused at its entry and leaves no tenure record, whether the entry is empty,
-/// ends in a cut line or is a link to no entry. With no such entry the owner enters.
+/// The step of an owner's command runs once, under the owner lock and ahead of the start's tenure record, for the
+/// owner that the entry admits. A step that fails leaves no tenure record, and an owner that is refused takes no step.
+/// An owner with no step publishes what an owner publishes with one that does nothing: the tenure record ahead of its
+/// tenure, and the end record behind it.
 #[test]
-fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_its_endings_entry() {
+fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_owner_that_enters() {
+    use std::cell::{Cell, RefCell};
+
+    use super::commands::Step;
     let _quiet = super::binding::spawn_quiet();
-    let entry = |endings: Option<Effect>| {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    started(&scratch.anchored(), 1);
+    started(&scratch.anchored(), 2);
+    let runs = Cell::new(0);
+    let step = || {
+        runs.set(runs.get() + 1);
+        assert!(OwnerLock::acquire(dir).is_err(), "the entry holds the lock");
+        assert!(!dir.join("cell-tenure.2").exists());
+        match runs.get() {
+            1 => Err("the step".to_owned()),
+            _ => Ok(()),
+        }
+    };
+    let entry = |ordinal| {
+        let lock = acquired_once_free(dir).unwrap();
+        let entry = entered(&base, ordinal, lock, Some(&step)).map(drop);
+        entry.map_err(|refused| refused.code)
+    };
+    assert_eq!((entry(1), runs.get()), (Err("superseded".to_owned()), 0));
+    assert_eq!((entry(2), runs.get()), (Err("step".to_owned()), 1));
+    assert!(!dir.join("cell-tenure.2").exists());
+    assert_eq!((entry(2), runs.get()), (Ok(()), 2));
+    assert!(dir.join("cell-tenure.2").is_file());
+    assert_eq!((entry(2), runs.get()), (Err("entered".to_owned()), 2));
+
+    let published = |step: Step<'_>| {
+        let scratch = Scratch::new();
+        let base = self::base(scratch.path());
+        started(&scratch.anchored(), 1);
+        let names = || {
+            let entries = std::fs::read_dir(scratch.path()).unwrap();
+            let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            let names = names.filter(|name| name.starts_with("cell-"));
+            names.collect::<std::collections::BTreeSet<_>>()
+        };
+        let within = RefCell::new(None);
+        let exit = owned(&base, 1, step, |_| {
+            *within.borrow_mut() = Some(names());
+            true
+        });
+        (exit, within.take().unwrap(), names())
+    };
+    let named = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let none = published(None);
+    assert_eq!(
+        none,
+        (
+            0,
+            named(&["cell-start.1", "cell-tenure.1"]),
+            named(&["cell-end.1", "cell-start.1", "cell-tenure.1"])
+        )
+    );
+    assert_eq!(published(Some(&|| Ok(()))), none);
+}
+
+/// A gated owner writes ten of these records of its start behind that start's tenure record, the fixture owner
+/// writes its hold record there, and no other command writes one of the eleven. Where one of them is the one owner
+/// record that stands of the last start, an owner of that start has run: a second owner is refused at its entry and
+/// leaves no tenure record, whether the entry is empty, ends in a cut line or is a link to no entry. With no such
+/// entry, and beside its staging name alone, the owner enters. Beside a tenure record the entry changes no answer, as
+/// an owner that was killed ahead of its open record leaves the two.
+#[test]
+fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
+    let _quiet = super::binding::spawn_quiet();
+    let entry = |laid: Option<(&str, Effect)>| {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
         started(&scratch.anchored(), 1);
-        if let Some(lay) = endings {
-            lay(&dir.join(record_name("endings", 1)));
+        if let Some((kind, lay)) = laid {
+            lay(&dir.join(record_name(kind, 1)));
         }
         let lock = OwnerLock::acquire(dir).unwrap();
-        let entry = entered(&base, 1, lock).map(drop);
+        let entry = entered(&base, 1, lock, None).map(drop);
         let code = entry.map_err(|refused| refused.code);
         (code, dir.join(record_name("tenure", 1)).is_file())
     };
-    assert_eq!(entry(None), (Ok(()), true), "no endings entry");
+    assert_eq!(entry(None), (Ok(()), true), "no such entry");
     let refused = || (Err("entered".to_owned()), false);
     let empty: Effect = |at| std::fs::write(at, b"").unwrap();
+    // The records of a takeover's form and of a start's instant stand ahead of the start's tenure record and show no
+    // entered tenure.
+    for kind in ["takeover", "armed"] {
+        assert_eq!(entry(Some((kind, empty))), (Ok(()), true), "{kind}");
+    }
     let cut: Effect = |at| std::fs::write(at, b"{\"form\":1,\"run\":\"made").unwrap();
     // The link names no entry, so no read through it succeeds. An admission that follows the link, or that
     // counts the name only where a read of the entry succeeds, takes the link for no entry and admits a
     // second owner.
     let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
-    assert_eq!(
-        [empty, cut, dangling].map(|lay| entry(Some(lay))),
-        [refused(), refused(), refused()],
-        "an empty entry, one that ends in a cut line and a link to no entry"
-    );
+    let staging: Effect = |at| std::fs::write(at.with_extension("1.tmp"), b"").unwrap();
+    let killed: Effect = |at| {
+        std::fs::write(at.with_file_name(record_name("tenure", 1)), b"").unwrap();
+        std::fs::write(at, b"").unwrap();
+    };
+    for kind in super::exercise_tests::ENTERED {
+        assert_eq!(
+            [empty, cut, dangling].map(|lay| entry(Some((kind, lay)))),
+            [refused(), refused(), refused()],
+            "{kind}: an empty entry, one that ends in a cut line and a link to no entry"
+        );
+        let staged = entry(Some((kind, staging)));
+        assert_eq!(staged, (Ok(()), true), "{kind}: its staging name");
+        let beside = entry(Some((kind, killed)));
+        assert_eq!(
+            beside,
+            (refused().0, true),
+            "{kind}: beside a tenure record"
+        );
+    }
 }
 
 /// `asked_again` is the entry of an owner of start `ordinal` in a directory that `lay` fills: the entry's
@@ -6319,7 +6425,7 @@ fn asked_again(
     let (dir, base) = (scratch.path(), base(scratch.path()));
     lay(dir);
     let lock = OwnerLock::acquire(dir).unwrap();
-    let entry = entered(&base, ordinal, lock).map(drop);
+    let entry = entered(&base, ordinal, lock, None).map(drop);
     let entry = entry.map_err(|refused| (refused.code, refused.reason));
     (entry, dir.join(record_name("tenure", ordinal)).is_file())
 }
@@ -6434,7 +6540,7 @@ fn an_empty_start_history_admits_no_owner_at_its_entry_behind_its_attach_or_at_i
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
         let lock = || acquired_once_free(dir).unwrap();
-        let entry = entered(&base, ordinal, lock()).unwrap_err();
+        let entry = entered(&base, ordinal, lock(), None).unwrap_err();
         assert_eq!(entry.code, "history", "the entry of ordinal {ordinal}");
         let tenure = dir.join(record_name("tenure", ordinal));
         assert!(!tenure.exists(), "ordinal {ordinal}: no tenure record");
@@ -7573,7 +7679,7 @@ fn a_state_path_that_held_dir_refuses_under_the_owner_lock_ends_the_owner_and_st
     state::publish(dir, super::record::IDENTITY, identity.as_bytes()).unwrap();
     let owner = |base: &super::inputs::Base| {
         let entered = std::cell::Cell::new(false);
-        let exit = owned(base, 1, |_| {
+        let exit = owned(base, 1, None, |_| {
             entered.set(true);
             true
         });
@@ -7722,7 +7828,7 @@ fn owner_refusal_child(root: &Path) {
         false => root.join("state"),
     };
     super::owner_tests::put(&root.join("held"), b"").unwrap();
-    let exit = owned(&base(&given), 1, |_| {
+    let exit = owned(&base(&given), 1, None, |_| {
         super::owner_tests::put(&root.join("entered"), b"").unwrap();
         true
     });
@@ -8277,7 +8383,7 @@ fn the_owner_s_hand_back_behind_a_moved_link_on_low_cpus() {
         let serve = |exercise: &Exercise,
                      (ordinal, (serial, _), _): (u64, (&str, &str), &_),
                      binder: &dyn Owner| {
-            owned(&exercise.base, ordinal, |lock| {
+            owned(&exercise.base, ordinal, None, |lock| {
                 let (instance, boot) = binder.host().instance_and_boot().unwrap();
                 let binding = binder
                     .admitted(&lock, (&instance, &boot), serial, None)
@@ -9377,7 +9483,7 @@ fn an_owner_refused_at_its_entry_frees_the_owner_lock_ahead_of_a_stalled_diagnos
         let dir = root.join("state");
         let lock = OwnerLock::acquire(&dir).unwrap();
         super::owner_tests::put(&root.join("held"), b"").unwrap();
-        let entry = entered(&base(&dir), 1, lock);
+        let entry = entered(&base(&dir), 1, lock, None);
         let code = entry.map(drop).map_err(|refused| refused.code);
         super::owner_tests::put(&root.join("ended"), format!("{code:?}").as_bytes()).unwrap();
         return;
@@ -9416,7 +9522,7 @@ fn an_owner_refused_behind_its_attach_frees_the_owner_lock_ahead_of_a_stalled_di
         let dir = root.join("state");
         let base = base(&dir);
         let lock = OwnerLock::acquire(&dir).unwrap();
-        let lock = entered(&base, 1, lock).unwrap();
+        let lock = entered(&base, 1, lock, None).unwrap();
         filled_to(&dir, SCAN_ENTRIES - OWNER_REMAINDER + 1);
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let torn = std::cell::Cell::new(0);
@@ -9999,17 +10105,21 @@ impl Cell {
     }
 
     fn second_start(&self, open: &OpenRecord) {
+        self.start_at(2, open);
+    }
+
+    fn start_at(&self, ordinal: u64, open: &OpenRecord) {
         let (base, held) = (&self.exercise.base, self.held());
-        let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
-        state::publish(&held, &record_name("start", 2), start.as_bytes()).unwrap();
-        let open = open_record(base, 2, open);
-        state::publish(&held, &record_name("open", 2), open.as_bytes()).unwrap();
-        tenured(&held, base, 2);
+        let start = start_record(base, ordinal, "b1", (2_000_000, None, None), true);
+        state::publish(&held, &record_name("start", ordinal), start.as_bytes()).unwrap();
+        let open = open_record(base, ordinal, open);
+        state::publish(&held, &record_name("open", ordinal), open.as_bytes()).unwrap();
+        tenured(&held, base, ordinal);
         let ready = super::inputs::Base {
             state: held,
             ..base.clone()
         };
-        readied(&ready, 2, &loaded_digest()).unwrap();
+        readied(&ready, ordinal, &loaded_digest()).unwrap();
     }
 
     fn held_at(&self, path: &Path) -> std::path::PathBuf {
@@ -10643,14 +10753,14 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
     let lock = OwnerLock::acquire(dir).unwrap();
     let tenure = dir.join(record_name("tenure", 1));
     filled_to(dir, SCAN_ENTRIES - OWNER_RESERVE + 1);
-    let refused = entered(&base, 1, lock).unwrap_err();
+    let refused = entered(&base, 1, lock, None).unwrap_err();
     assert_eq!(refused.code, "history", "one entry past the reserve");
     assert!(!tenure.exists(), "a refused owner writes no tenure record");
     assert_eq!(counted(dir), SCAN_ENTRIES - OWNER_RESERVE + 1);
     assert!(dir.join(OWNER_LOCK).is_file(), "the owner lock's file");
     std::fs::remove_file(dir.join(format!("foreign-{}", SCAN_ENTRIES - OWNER_RESERVE))).unwrap();
     let lock = acquired_once_free(dir).expect("the refusal freed the lock");
-    assert!(entered(&base, 1, lock).is_ok(), "at the reserve");
+    assert!(entered(&base, 1, lock, None).is_ok(), "at the reserve");
     assert!(tenure.is_file(), "the tenure record");
 
     assert_eq!(OWNER_REMAINDER, OWNER_RESERVE - 2, "less the tenure record");
@@ -10673,7 +10783,7 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
         let base = super::exercise_tests::base(dir);
         started(&scratch.anchored(), 1);
         let lock = acquired_once_free(dir).unwrap();
-        let lock = entered(&base, 1, lock).unwrap();
+        let lock = entered(&base, 1, lock, None).unwrap();
         filled_to(dir, entries);
         let teardowns = std::cell::Cell::new(0);
         let teardown = |()| -> Result<(), String> {
@@ -13105,7 +13215,7 @@ fn stalled_native_child(root: &Path) {
     let reset = unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
     assert_ne!(reset, libc::SIG_ERR, "{row}: SIGTERM's default action");
     let owner = || {
-        super::commands::owner_held(&base, 1, |lock| {
+        super::commands::owner_held(&base, 1, None, |lock| {
             taken(state, 1, boot, false).unwrap();
             let logged = match row.as_str() {
                 "dpdk" | "forward" | "overflow" => std::iter::repeat_with(port)
@@ -13561,7 +13671,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
     let served = &source[source.find("\nfn served(").unwrap()..];
     let served = &served[..served.find("\n}\n").unwrap()];
     let whole = concat!(
-        ") -> i32 {\n    owner_held(&exercise.base, ordinal, |lock| {\n",
+        ") -> i32 {\n    owner_held(&exercise.base, ordinal, None, |lock| {\n",
         "        tenure(exercise, (ordinal, lock), loaded, shape, binder)\n    })",
     );
     assert!(served.ends_with(whole), "served's body: {served}");
@@ -18646,7 +18756,7 @@ fn owner_cleanup(blocked_end: bool) -> String {
             stop_asked: &|| false,
             pause: &|delay, _| std::thread::sleep(delay),
         };
-        owned(&exercise.base, ordinal, |lock| {
+        owned(&exercise.base, ordinal, None, |lock| {
             let dir = exercise.base.state.as_path();
             for blocked in [&took, &end].into_iter().take(1 + usize::from(blocked_end)) {
                 std::fs::create_dir(dir.join(blocked)).unwrap();
@@ -21374,7 +21484,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
             put("parted", &format!("false {released} {marked}"));
             false
         };
-        let exit = owned(&base, 1, |lock| {
+        let exit = owned(&base, 1, None, |lock| {
             if row == "untaken" {
                 return untaken(lock);
             }
@@ -21543,7 +21653,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     let scope = [
         ") -> i32 {\n    let _said = super::said::Deferred::begin();\n",
         "OwnerLock::acquire(&base.state)",
-        "entered(base, ordinal, lock)",
+        "entered(base, ordinal, lock, step)",
         "tenure(lock)",
         "end_published(base, ordinal, ended)",
         "Err(why) => failed(",
@@ -21555,7 +21665,10 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     assert!(places.is_sorted(), "{places:?}");
     assert_eq!(owned.matches("_said").count(), 1, "{owned}");
     let held = body("\npub(crate) fn owner_held<");
-    assert_eq!(held.matches(" owned(base, ordinal, tenure)").count(), 1);
+    assert_eq!(
+        held.matches(" owned(base, ordinal, step, tenure)").count(),
+        1
+    );
     assert_eq!(source.matches(" fn owned<").count(), 1, "commands.rs");
     assert_eq!(source.matches(" owned(").count(), 1, "commands.rs");
     let served = body("\nfn served(");
@@ -22648,6 +22761,128 @@ fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_e
     }
 }
 
+/// The name of an entry of the state directory, with what lays it there.
+type Laid = (&'static str, Effect);
+
+/// `misjudged` is what is wrong with two checks of a warm cycle whose last start is `last` and whose directory holds
+/// the entry that `laid` lays: one with a caller's publisher and one with none, each beside an earlier report under the
+/// final name. The caller holds the spawn guard, so a check that never ends keeps it from no other case.
+fn misjudged(last: u64, laid: Option<Laid>) -> Vec<String> {
+    let cell = Cell::beside(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    if last > 1 {
+        mem.session = OWN + 2;
+        cell.start_at(
+            last,
+            &OpenRecord {
+                generation: Some(mem.session >> 32),
+                session: Some(mem.session),
+                ..opened(Opened::Warm)
+            },
+        );
+    }
+    let name = record_name("check", last);
+    let entry = || state::read(cell.dir(), &name).unwrap().unwrap();
+    let earlier = "an earlier report\n";
+    state::publish(&cell.held(), &name, earlier.as_bytes()).unwrap();
+    if let Some((name, lay)) = laid {
+        lay(&cell.dir().join(name));
+    }
+    // The report of the printed result, or no byte where none was printed.
+    let built = |out: &str| {
+        let result = tagged(out, "RESULT");
+        let built = |result| super::commands::check_report(&cell.exercise, last, &result, 0);
+        result.map(built).unwrap_or_default()
+    };
+    let mut wrong = Vec::new();
+    let mut handed = Vec::new();
+    let mut hold = |_: &Path, name: &str, report: &[u8], _: Put| {
+        handed.push((name.to_owned(), String::from_utf8(report.to_vec()).unwrap()));
+        Ok(())
+    };
+    let (exit, out) = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut hold));
+    let through = (exit, handed, entry());
+    let expected = (0, vec![(name.clone(), built(&out))], earlier.to_owned());
+    if through != expected {
+        wrong.push(format!("with a publisher: {through:?}"));
+    }
+    cell.connects.set(0);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    let expected = match laid {
+        Some(_) => (2, 0, String::new(), earlier.to_owned()),
+        None => (0, 1, out.clone(), built(&out)),
+    };
+    let own = (exit, cell.connects.get(), out, entry());
+    if own != expected {
+        wrong.push(format!("with no publisher: {own:?}"));
+    }
+    wrong
+}
+
+/// With no publisher, `check` refuses a cycle in which a start left the record of a takeover's form: it exits 2
+/// ahead of its connection, prints nothing, and the report that stood under the final name keeps its bytes. The
+/// entry counts at the name of any start, one above the last among them, and by that name alone, whatever its type, and
+/// so does a name with no ordinal. A record of the recording disk with no form record beside it counts as well, for each
+/// of its four kinds: the cycle lost its form's record. A caller's publisher gets the name and the bytes over such a
+/// cycle as over any other, and with no such entry the check writes its own report. The refusal names the lowest such
+/// start, and a listing that
+/// fails refuses as well. A start's ordinal can be any number, so the guard's cost follows the directory's entries: a
+/// walk over the ordinals up to `u64::MAX` gives no answer inside the ten seconds.
+#[test]
+fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_keeps_its_bytes() {
+    let file: Effect = |at| std::fs::write(at, b"{}\n").unwrap();
+    let directory: Effect = |at| std::fs::create_dir(at).unwrap();
+    let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
+    let (first, last) = ("cell-takeover.1", "cell-takeover.18446744073709551615");
+    let rows: [(&str, u64, Option<Laid>); 14] = [
+        ("one start and its entry", 1, Some((first, file))),
+        ("two starts and the first one's", 2, Some((first, file))),
+        ("one start and no entry", 1, None),
+        ("two starts and no entry", 2, None),
+        ("a directory at the name", 1, Some((first, directory))),
+        ("a dangling link at the name", 1, Some((first, dangling))),
+        ("above the last start", 1, Some(("cell-takeover.2", file))),
+        ("no ordinal", 1, Some(("cell-takeover.x", file))),
+        ("the greatest ordinal's entry", u64::MAX, Some((last, file))),
+        ("the greatest ordinal, no entry", u64::MAX, None),
+        ("a pending record alone", 1, Some(("cell-pending.1", file))),
+        ("a fence record alone", 1, Some(("cell-fence.1", file))),
+        (
+            "an overwrite record alone",
+            1,
+            Some(("cell-overwrite.1", file)),
+        ),
+        (
+            "a readback record alone",
+            1,
+            Some(("cell-readback.1", file)),
+        ),
+    ];
+    let mut failed = Vec::new();
+    // Another case can hold the guard for long, so the wait for it stands ahead of each row's ten seconds.
+    let _quiet = super::binding::spawn_quiet();
+    for (row, last, laid) in rows {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(misjudged(last, laid)));
+        match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(wrong) => failed.extend(wrong.into_iter().map(|wrong| format!("{row}, {wrong}"))),
+            Err(none) => failed.push(format!("{row}, no answer: {none}")),
+        }
+    }
+    assert_eq!(failed, Vec::<String>::new());
+    let scratch = Scratch::new();
+    let refused = |dir: &Path| super::commands::formless(dir).unwrap_err();
+    for start in [3, 2] {
+        file(&scratch.path().join(record_name("takeover", start)));
+    }
+    let stands =
+        "cell-takeover.2 stands: the crash exercise's check judges the cycle of a takeover";
+    assert_eq!(refused(scratch.path()), stands);
+    let unlisted = refused(&scratch.path().join(first));
+    assert!(unlisted.starts_with("the takeover records: "), "{unlisted}");
+}
+
 #[test]
 fn a_control_check_behind_an_event_check_of_one_replace_start_exits_2_and_the_first_report_stands()
 {
@@ -22930,7 +23165,7 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         false => "cold-open",
     };
     serde_json::json!({
-        "form": 2,
+        "form": 3,
         "run": cell.exercise.base.run,
         "cycle": cell.exercise.base.cycle,
         "ordinal": 1,
@@ -22943,6 +23178,8 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         "seed": cell.exercise.seed,
         "keys": cell.exercise.keys,
         "queue": null,
+        "ceiling_ns": 1_000_000,
+        "recovery": null,
     })
 }
 
@@ -23131,6 +23368,8 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         "seed",
         "keys",
         "queue",
+        "ceiling_ns",
+        "recovery",
     ];
     let ceiling = |turn_us: Value| serde_json::json!({"cause": "time-ceiling", "turn_us": turn_us});
     let grant =
@@ -23144,7 +23383,18 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         }
         queue
     };
-    let changed: [(&str, Value); 33] = [
+    let changed: [(&str, Value); 39] = [
+        ("ceiling_ns", Value::Null),
+        ("ceiling_ns", "plan".into()),
+        ("recovery", 17.into()),
+        (
+            "recovery",
+            serde_json::json!({"installed": 7, "replayed": 17}),
+        ),
+        (
+            "recovery",
+            serde_json::json!({"installed": 7, "omitted": 0, "replayed": null}),
+        ),
         ("queue", 2.into()),
         ("queue", serde_json::json!([2, 1, 128, 96])),
         ("queue", serde_json::json!({})),
@@ -23152,7 +23402,8 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         ("queue", granted("pairs", Some("1".into()))),
         ("queue", granted("depth", Some(96.into()))),
         ("form", 1.into()),
-        ("form", 3.into()),
+        ("form", 2.into()),
+        ("form", 4.into()),
         ("run", "made-run-2".into()),
         ("cycle", 5.into()),
         ("ordinal", 2.into()),
@@ -23273,6 +23524,11 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         noted(line(&short).as_bytes());
         let code = judged(&cell, &mut mem, &row("one pair granted of two"));
         assert_eq!(code, expected, "{open:?}: a stated grant");
+        let mut restarted = whole.clone();
+        restarted["recovery"] = serde_json::json!({"installed": 7, "omitted": 0, "replayed": 17});
+        noted(line(&restarted).as_bytes());
+        let code = judged(&cell, &mut mem, &row("a restart's three counts"));
+        assert_eq!(code, expected, "{open:?}: a stated recovery");
     }
 }
 
@@ -23295,6 +23551,51 @@ fn check_takes_a_gated_start_s_record_of_form_1_with_its_twelve_members_and_no_q
         for (what, line) in [
             ("form 1 with a queue", queued),
             ("form 2 with none", unqueued),
+        ] {
+            assert_ne!(line, before, "{what}");
+            noted(&line);
+            let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+            assert_eq!((exit, out.as_str()), (2, ""), "{open:?}: {what}");
+        }
+        noted(&before);
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "{open:?}: {out}");
+        let result = tagged(&out, "RESULT").unwrap_or_else(|| panic!("{open:?}: {out}"));
+        let expected = match open {
+            Opened::Warm => "opened warm",
+            _ => "opened cold",
+        };
+        assert_eq!(result["reason_code"], expected, "{open:?}");
+    }
+}
+
+/// `check` reads a record of form 2 by its thirteen members: beside a warm or a cold open it judges the literal
+/// line, and it exits 2 where that line gains `ceiling_ns`, gains `ceiling_ns` and `recovery`, or states form 3
+/// over the thirteen. The literal line keeps the reading of form 2 independent of the record writer, which writes
+/// form 3.
+#[test]
+fn check_takes_a_gated_start_s_record_of_form_2_with_its_thirteen_members() {
+    for open in [Opened::Warm, Opened::Cold] {
+        let (cell, mut mem) = gated_cell(open);
+        cell.pattern_published();
+        let base = &cell.exercise.base;
+        let before = format!(
+            "{{\"checkpoint_named\":false,\"cycle\":{},\"first_publish\":{{\"cause\":\"cold-open\",\"turn_us\":7}},\"form\":2,\"keys\":{},\"ordinal\":1,\"owner\":\"gated\",\"played\":[\"attachment-listing\"],\"queue\":null,\"run\":\"{}\",\"seed\":{},\"seeded\":[\"shard-0\"],\"why\":\"both owners stand\"}}\n",
+            base.cycle, cell.exercise.keys, base.run, cell.exercise.seed,
+        );
+        let noted = |line: &str| {
+            state::publish(&cell.held(), &record_name("gated", 1), line.as_bytes()).unwrap();
+        };
+        let ceiling = before.replace(
+            "\"checkpoint_named\":",
+            "\"ceiling_ns\":1000000,\"checkpoint_named\":",
+        );
+        let recovered = ceiling.replace("\"run\":", "\"recovery\":null,\"run\":");
+        let third = before.replace("\"form\":2", "\"form\":3");
+        for (what, line) in [
+            ("form 2 with a ceiling", ceiling),
+            ("form 2 with a ceiling and a recovery", recovered),
+            ("form 3 with thirteen members", third),
         ] {
             assert_ne!(line, before, "{what}");
             noted(&line);
@@ -24690,7 +24991,7 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
         cause: Some(cause.to_owned()),
     };
     started(&scratch.held_at(dir), 1);
-    assert_eq!(owned(&base, 1, |_| parted(false, lost)), 1);
+    assert_eq!(owned(&base, 1, None, |_| parted(false, lost)), 1);
     let caused = concat!(
         "{\"cause\":\"Exit::Rerun(ControllerEvent): DeviceRequest\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
         "\"run\":\"made-run-1\",\"status\":1}\n"
@@ -24699,20 +25000,23 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
     assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
 
     started(&scratch.held_at(dir), 2);
-    assert_eq!(owned(&base, 2, |_| false), 1);
+    assert_eq!(owned(&base, 2, None, |_| false), 1);
     assert_eq!(end(2), Some(failed(2)), "a tenure that hands no cause");
 
     started(&scratch.held_at(dir), 3);
-    assert_eq!(owned(&base, 3, |_| parted(false, &"c".repeat(257))), 1);
+    assert_eq!(
+        owned(&base, 3, None, |_| parted(false, &"c".repeat(257))),
+        1
+    );
     assert_eq!(end(3), Some(failed(3)), "a cause above the record's bound");
 
     started(&scratch.held_at(dir), 4);
-    assert_eq!(owned(&base, 4, |_| parted(false, "")), 1);
+    assert_eq!(owned(&base, 4, None, |_| parted(false, "")), 1);
     assert_eq!(end(4), Some(failed(4)), "an empty cause");
 
     started(&scratch.held_at(dir), 5);
     let open = open_record(&base, 5, &opened(Opened::Warm));
-    let exit = owned(&base, 5, |lock| {
+    let exit = owned(&base, 5, None, |lock| {
         let held = scratch.held_at(dir);
         state::publish(&held, &record_name("open", 5), open.as_bytes()).unwrap();
         drop(lock);
