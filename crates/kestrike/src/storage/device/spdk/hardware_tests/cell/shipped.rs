@@ -228,6 +228,7 @@ pub(super) struct Seats {
     pub lines: LaidLines,
     pub changes: bool,
     pub prepares: Prepares,
+    pub ttl_ms: u32,
 }
 
 impl Seats {
@@ -243,6 +244,7 @@ impl Seats {
             lines: LaidLines::Cache,
             changes: false,
             prepares: Prepares::Authority,
+            ttl_ms: super::peer::TTL_MS,
         }
     }
 }
@@ -1901,6 +1903,7 @@ where
             "laid_lines": seats.lines.word(),
             "changed_byte": seats.changes,
             "large_prepares": seats.prepares.word(),
+            "ttl_s": seats.ttl_ms / 1000,
             "node": seats.node,
         }),
         work,
