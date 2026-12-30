@@ -36,6 +36,7 @@ pub(super) struct Rewrite {
     slots: u32,
     released: bool,
     unwritten: bool,
+    unsent: bool,
     submitting: bool,
     quarantined: bool,
 }
@@ -57,6 +58,7 @@ impl Rewrite {
             slots: if ranges[0].is_some() { 2 } else { 1 },
             released: false,
             unwritten: false,
+            unsent: false,
             submitting: false,
             quarantined: false,
         }
@@ -395,7 +397,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         if let Some(held) = self.rewrites.held[index].as_mut() {
             held.submitting = false;
-            held.unwritten = unsent;
+            held.unwritten = refused.is_some_and(lost);
+            held.unsent = unsent;
         }
         if let Some(record) = self.reads.get_mut(slot, entry.read.generation) {
             record.unmapped = false;
@@ -505,6 +508,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let [first, last] = self.rewrite_over(index);
         if entry.unwritten {
             self.rewrite_unwritten(&entry, false);
+        } else if entry.unsent {
+            self.storage.pool().failed_writes.end_rewrite(entry.span);
+            self.rewrite_gave_up(&entry, true);
         } else {
             self.storage.pool().failed_writes.end_rewrite(entry.span);
             let len = (entry.ranges.iter().flatten())

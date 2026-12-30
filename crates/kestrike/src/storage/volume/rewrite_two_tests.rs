@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use super::super::device::sim::{Fault, SimControl};
-use super::super::device::{CommandToken, DeviceRange, Operation};
+use super::super::device::{CommandToken, DeviceRange, Operation, RefusalReason, SubmitRefusal};
 use super::super::failed_read_leaves_tests::{UNRECOVERED, held};
 use super::super::lease::ExtentLease;
 use super::super::maintain_tests::{generous, watermarks};
@@ -433,4 +433,79 @@ fn the_second_command_is_not_sent_where_the_serving_clock_fails_behind_the_first
     assert_eq!(dev.volume.write_held, 0, "both write slots came back");
     drop(lease);
     dev.volume.close();
+}
+
+#[test]
+fn a_second_command_that_a_full_queue_refuses_is_a_rewrite_given_up_and_its_object_stays() {
+    let storage = storage();
+    let buffers = arena_with(8, 4);
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, LEN);
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    BetweenTwo::install(&mut dev, |control| {
+        control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            code: None,
+        });
+        Some(0)
+    });
+    let hit = ask(&mut dev, &lease, u64::MAX);
+    let mut ends = Ends::default();
+    steps(&mut dev, 8, &mut ends);
+    assert_eq!(writes(&dev), sent + 1, "premise: the queue took the first");
+    assert!(ends.complete(hit, &bytes(LEN, 1)), "{:?}", ends.done);
+    let after = report(&dev);
+    assert_eq!(
+        (after.begun, after.rewrites, after.given_up),
+        (2, 1, 1),
+        "a rewrite that sent one half has not rewritten its record"
+    );
+    assert_eq!((after.failed, after.off), (0, false));
+    assert_eq!(dev.volume.write_held, 0, "both write slots came back");
+    let bar = UNITS * PAGE_TOUCHES;
+    let left = bar - u32::from(count(&dev, &lease));
+    assert!((bar / 8..=bar / 8 + 1).contains(&left), "{left} to its bar");
+    for _ in 0..8 {
+        let _ = storage.maintain(&mut generous());
+    }
+    assert!(!missing(&storage, 1), "no device write failed");
+    for _ in 0..left {
+        read_once(&mut dev, &lease);
+    }
+    assert_eq!(report(&dev).rewrites, 2, "the next bar sends both");
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn a_device_lost_at_the_second_command_leaves_the_rewrite_failed() {
+    let storage = storage();
+    let buffers = arena_with(8, 4);
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, LEN);
+    primed(&mut dev, &lease);
+    BetweenTwo::install(&mut dev, |control| {
+        control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::DeviceGone,
+            code: None,
+        });
+        Some(0)
+    });
+    let hit = ask(&mut dev, &lease, u64::MAX);
+    let mut ends = Ends::default();
+    steps(&mut dev, 8, &mut ends);
+    assert_eq!(ends.status(hit), Some(ReadStatus::Lost));
+    assert_eq!(ends.bytes.get(&hit), None);
+    let after = report(&dev);
+    assert_eq!(
+        (after.rewrites, after.failed, after.given_up, after.off),
+        (1, 1, 0, true)
+    );
+    assert!(dev.volume.is_lost());
+    drop(lease);
 }
