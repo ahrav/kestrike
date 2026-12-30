@@ -3571,7 +3571,8 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** one of the section's two cases. For the first, a wave restarted the host that the shard
   record names as owner, and the gate reads `Halted` with `progress-unverified` or `takeover`, or a `Rollback`'s
-  wave reads `Held` with `owner-not-serving`, `no-standby` or `enrolling` for the shard's owner. For the other, the return by [RB-rollback](RB-rollback.md) is decided. For each: the earlier artifact is the one that
+  wave reads `Held` with `owner-not-serving`, `no-standby` or `enrolling` for the shard's owner, or `Verifying`
+  with `busy` or `host-cap` while `gate.abandoned` lists that restart. For the other, the return by [RB-rollback](RB-rollback.md) is decided. For each: the earlier artifact is the one that
   [RB-rollback](RB-rollback.md) returns the zone to; no other host of the zone stands inside this step;
   `{approver}`, not the requester, agrees.
 - **Target proof:** five reads of one host, all made right before the act.
@@ -3606,8 +3607,8 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
   Required access: on every build but a lab build it reads `TBD - BLOCKS EXECUTION`. Stop and start no unit of
   another owner, and give no unit an `ExecStart` of its own. An owner whose every start ends takes the file at its
   supervisor's next start of a child, within the supervisor's backoff of 8 s at the most
-  ([RB-activation](RB-activation.md) step 1). An owner that parked does not end: its supervisor waits on it for
-  the park's life, and the file reaches it behind a restart of its unit alone.
+  ([RB-activation](RB-activation.md) step 1). An owner that parked, or that hangs in its start, does not
+  end: its supervisor waits on it, and the file reaches it behind a restart of its unit alone.
   That restart is a stop and a start of an owner process: on a lab host the unit's restart that
   [RB-activation](RB-activation.md) states, and for a production owner `TBD - BLOCKS EXECUTION`, as the stop of
   [step T2](#step-t2-stop-the-stalled-owner-process). An owner of the other case that serves takes the file at its

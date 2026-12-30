@@ -2507,7 +2507,7 @@
              "On this tree the path is `/usr/local/bin/kestrike-owner`, the `ExecStart` of the unit.",
              "The shell that makes the rename is the one of Required access: on every build but a lab build it reads `TBD - BLOCKS EXECUTION`.",
              "Stop and start no unit of another owner, and give no unit an `ExecStart` of its own.",
-             "An owner that parked does not end: its supervisor waits on it for the park's life, and the file reaches it behind a restart of its unit alone.",
+             "An owner that parked, or that hangs in its start, does not end: its supervisor waits on it, and the file reaches it behind a restart of its unit alone.",
              "That restart is a stop and a start of an owner process: on a lab host the unit's restart that [RB-activation](RB-activation.md) states, and for a production owner `TBD - BLOCKS EXECUTION`, as the stop of [step T2](#step-t2-stop-the-stalled-owner-process).",
              "An owner of the other case that serves takes the file at its next end: restart no unit for it."]},
   {"case": "a_committed_blocker_gives_an_owner_that_no_rollback_restarts_the_earlier_build_in_its_host_s_file",
