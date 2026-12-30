@@ -2282,6 +2282,9 @@ every reach:
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A
+  region goes on to 65,539 blocks on `nvme` and on `hdd`, and to 65,539 or
+  262,147 where a volume's rate or its passes ask for it
+  ([The delta region of a volume](#the-delta-region-of-a-volume)). A
   PUT's publication, an invalidation, an eviction and an expiry are each a
   change. The log seals a block when the next record no longer fits it. It
   also seals a block whose oldest record has reached the age the plan gives
@@ -3130,13 +3133,16 @@ Two rules for a planner follow from the two bounds:
   commands on an EBS volume (`CapturePolicy::in_runs` in
   `crates/kestrike/src/storage/recovery/capture_policy.rs`; `UNIT_ENTRIES` in
   `crates/kestrike/src/failover/records.rs`). The roll stops fills while
-  its pass runs. At 4,096 keys or more the layout holds 16,387 delta blocks
-  whatever the keys, so there the share of changes that an owner refuses
-  for its passes grows with its keys times its changes a second times the
-  device's answer time; below 4,096 keys the blocks grow with the keys, and
-  the share does not grow with them. This page gives a pass no length in
-  seconds, since the plan holds no answer time of a device. A roll that has
-  not withdrawn the tenure inside 10 seconds resumes it in place.
+  its pass runs. The least region of an EBS volume holds 16,387 delta
+  blocks from 4,096 keys on, that of the other kinds 65,539 from 16,384 keys
+  on, and a longer one stands where the volume's rate or its passes ask for
+  it ([The delta region of a volume](#the-delta-region-of-a-volume)). Over a
+  region of one length the share of changes that an owner refuses for its
+  passes grows with its keys times its changes a second times the device's
+  answer time, and a longer region lowers it. While the blocks still grow
+  with the keys, the share does not grow with them. This page gives a pass no
+  length in seconds, since the plan holds no answer time of a device. A roll
+  that has not withdrawn the tenure inside 10 seconds resumes it in place.
 - **The time a suffix step takes bounds the changes a second.** A suffix
   step reserves the log 2,048 blocks above its head, and
   the owner sends a step ahead of its period once the head stands within
@@ -3490,9 +3496,10 @@ document gives the time in which an owner is dark across a restart.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
   of owners.
 - Rest more objects on a larger volume once the keys bind.
-- Record more than 16,387 delta blocks of changes in a tenure that takes
-  each block once, as a tenure does behind a write of its metadata area that
-  ended without a success the device posted
+- Record more blocks of changes than its delta region holds, 16,387, 65,539
+  or 262,147 by the volume, in a tenure that takes each block once, as a
+  tenure does behind a write of its metadata area that ended without a
+  success the device posted
   ([How a tenure ends](#how-a-tenure-ends)).
 - Release an invalidated key's entry: coverage never shrinks, and a
   saturated page refuses its keys for the shard's life.
