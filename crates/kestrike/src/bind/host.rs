@@ -153,11 +153,13 @@ pub trait Kernel {
     /// # Errors
     ///
     /// As [`run`](Self::run), `InvalidInput` for an instant the
-    /// implementation's deadline for a run or further ahead, and `Other`
+    /// implementation's deadline for a run or further ahead of the clock
+    /// as this call reads it ahead of the program's start, and `Other`
     /// where the wait ended ahead of
     /// `at`: in both the program got no input.
     fn run_at(&self, program: &str, args: &[&str], input: &str, at: Instant) -> io::Result<String> {
-        finish_at(self, self.start(program, args)?, input, at)
+        let ahead = self.now();
+        finish_at(self, self.start(program, args)?, input, at, ahead)
     }
 
     /// Starts `program` as [`start`](Self::start) does, for a listing run:
@@ -471,7 +473,14 @@ pub trait Kernel {
         input: &str,
         at: Instant,
     ) -> io::Result<String> {
-        finish_at(self, self.start_listing(program, args, None)?, input, at)
+        let ahead = self.now();
+        finish_at(
+            self,
+            self.start_listing(program, args, None)?,
+            input,
+            at,
+            ahead,
+        )
     }
 
     /// Sends `hop` one empty datagram through `netdev`, so the kernel
@@ -574,7 +583,12 @@ pub trait Started {
 /// finishes it. The program is started ahead of the wait, and the tool
 /// runner counts a run's deadline from its start ([`LIMITS`]): an instant
 /// that lies that deadline or further ahead leaves the run no time, and is
-/// refused ahead of the wait. A wait that ends ahead of `at`, as
+/// refused ahead of the wait. The deadline is counted from `ahead`, the
+/// kernel's clock as its caller read it ahead of the program's start: the
+/// start itself takes time, so a reading behind it would pass an instant
+/// that lies the whole deadline behind the run's start, or behind that by
+/// less than the start took. The wait is counted from the clock as it
+/// reads behind the start. A wait that ends ahead of `at`, as
 /// [`SysfsKernel`]'s does
 /// where its `poll` fails, gives the program no input ahead of the
 /// instant. In either case the program reads an empty input and is
@@ -583,21 +597,22 @@ pub trait Started {
 /// # Errors
 ///
 /// As [`Fed::finish`], `InvalidInput` for an instant a run's deadline or
-/// further ahead, and `Other` for a wait that ended ahead of `at`.
+/// further ahead of `ahead`, and `Other` for a wait that ended ahead of `at`.
 fn finish_at<K: Kernel + ?Sized>(
     kernel: &K,
     started: Box<dyn Started + '_>,
     input: &str,
     at: Instant,
+    ahead: Instant,
 ) -> io::Result<String> {
-    let wait = at.saturating_duration_since(kernel.now());
-    if wait >= LIMITS.total {
+    if at.saturating_duration_since(ahead) >= LIMITS.total {
         let _ended = started.feed("").finish();
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the run's instant lies its deadline or further ahead, and the run got no input",
         ));
     }
+    let wait = at.saturating_duration_since(kernel.now());
     if !wait.is_zero() {
         kernel.settle(wait);
         if kernel.now() < at {
