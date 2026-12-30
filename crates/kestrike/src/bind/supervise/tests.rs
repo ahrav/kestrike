@@ -4868,8 +4868,10 @@ fn three_reruns(told: &[String]) -> bool {
 
 /// The count of attempts in the one entry of `report`, where that entry reads as a refusal, and `None` for
 /// any other report. The supervisor's agent sums the volume's recovery attempts over its boot
-/// (ATTEMPTS-SINCE-BOOT of `agent`), so the count tells which start's refusal a report carries: 1 the
-/// first start's, 2 the second's, 3 the third's.
+/// (ATTEMPTS-SINCE-BOOT of `agent`) and writes that sum into the entry it seals, whichever status of the
+/// volume the entry is of. So the count tells how many refusals the agent had counted at that seal, 1, 2 or
+/// 3, and does not tell which start's status the report carries: the three refusals' entries are equal but
+/// for this count.
 fn refusal_count(report: &HostReport) -> Option<u32> {
     match &*report.entries {
         [entry] if refusal(entry) => entry.recovery.attempts,
@@ -5090,18 +5092,19 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// then 2 s. So the agent's one row of the volume holds a refusal's entry from the first end on: the first
 /// child's until the second's replaces it, and the second's until the third's does, each while it is fresh.
 /// The script reads each change of the report file through one reader of the report, on past the row's
-/// firing, until the record holds the third end and a report behind the three that fire the row carries
-/// the third refusal's entry. The reports are one boot's from its first seal with no gap in their
-/// sequence, and from the first that carries an entry on each carries one refusal's entry, the builder's
-/// but for its count of attempts. That count, which the supervisor's agent sums over its boot, is read
-/// and tells the refusals apart ([`refusal_count`]): the reports show the first, the second and the third
-/// refusal, in that order, and the record's first three ends are reruns of exit 3. The catalog's test
-/// evaluator, given each report's contract view under the catalog's own row, fires once over every report
-/// read: on the third report that carries a refusal, whichever of the three counts the timers give that
-/// report. A later report carries the third refusal's count. The refusal is a bump that the client did not
-/// send: a store request the class refused ends no cycle, so an owner's process behind it exits as the
-/// rerun the stub exits with. The seal is a test build's, under the crate-test gate; outside the tests a lab
-/// build alone seals, and no build of a deployment does.
+/// firing, until the record holds the third end and a report behind the three that fire the row carries the
+/// count 3. The reports are one boot's from its first seal with no gap in their sequence, and from the first
+/// that carries an entry on each carries one refusal's entry, the builder's but for its count of attempts.
+/// That count, which the supervisor's agent sums over its boot and writes into whichever entry of the volume
+/// it seals, is read ([`refusal_count`]): over the reports it reads 1, 2 and 3 in that order, so the agent
+/// counted three refusals, and the record's first three ends are reruns of exit 3. The three refusals'
+/// entries are equal but for that count, so no assertion tells which start's status a report carries. The
+/// catalog's test evaluator, given each report's contract view under the catalog's own row, fires once over
+/// every report read: on the third report that carries a refusal, whichever of the three counts the timers
+/// give that report. A later report carries the count 3. The refusal is a bump that the client did not send:
+/// a store request the class refused ends no cycle, so an owner's process behind it exits as the rerun the
+/// stub exits with. The seal is a test build's, under the crate-test gate; outside the tests a lab build
+/// alone seals, and no build of a deployment does.
 ///
 /// Under the plant that withholds each end's final status the children write their `Starting` status alone
 /// and exit the same way: the record's first three ends are the same reruns, the reports the script read,
