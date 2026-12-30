@@ -984,6 +984,26 @@ impl Operation {
         shown
     }
 
+    fn state_lengths<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
+        let (
+            Engine::Put { id, .. },
+            Request::Put {
+                metadata_len,
+                body_len,
+                ttl_ms,
+                ..
+            },
+        ) = (&self.engine, self.request)
+        else {
+            return;
+        };
+        let prepared = client.prepare(*id, metadata_len, body_len, ttl_ms);
+        let total = u64::from(metadata_len) + u64::from(body_len);
+        if prepared.is_ok() && FragmentGeometry::fragments(total) == 1 {
+            let _ = self.progress(client);
+        }
+    }
+
     /// Offers a waiting operation to `client`, the engine client of the endpoint it stands at, at `turn`, with the engine's wait ending at the operation's deadline. An admitted operation keeps `turn` as its admission, and an invalidate the epoch of the session that sent its INVALIDATE beside its request field; the engine's pressure leaves it waiting at this endpoint, a get or a put with the room it was refused for and an invalidate as unsent; and a refusal for no session or no route, with no send call that reported a frame of it taken, leaves it waiting for the router to stand it at a later endpoint of its slot, at an earlier one that holds the slot's route where it [`revisits`](Self::revisits), or to end it, and carries what the session policy is shown. An invalidate whose client has spent its request numbers is refused alike, with nothing sent, and is left for the router to stand at a later endpoint or to end; that refusal carries nothing for the policy.
     ///
     /// A GET COUNTS ONCE A CAUSE: a get the engine refuses adds one to `counted` under the refusal's cause where no engine refused this get for that cause before, at this endpoint or at another, and nothing where one did. One get can count under more than one cause, and an offer that is not made counts nothing.
@@ -1070,6 +1090,7 @@ impl Operation {
             Ok(engine) => {
                 self.engine = engine;
                 self.admission = Some(turn);
+                self.state_lengths(client);
                 Offered::Admitted
             }
             Err(refused) => refused,
