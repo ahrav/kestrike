@@ -619,7 +619,6 @@ where
     let Ok(started) = contain(&mut now_us) else {
         return unwound(unused(clock, connect, single));
     };
-    let began = contain(|| steps.now_us()).ok().flatten();
     let starting = Status {
         ended: announce.ended,
         ..Status::idle(shard, holder.volume, announce.run, Phase::Starting)
@@ -766,6 +765,7 @@ where
             spare.map(|single| single.admit),
         ),
     };
+    let began = contain(|| steps.now_us()).ok().flatten();
     let fencer = fencer.dated(steps, began);
     let reached = Reached::of(&record, execution);
     let selected = (role, reached);
