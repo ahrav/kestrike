@@ -5709,10 +5709,10 @@ not establish.
 
 The table `RUNS` of
 `crates/kestrike/src/storage/volume/suffix_chain_replay_tests.rs` drives 24 of
-the same traces from their initial state to their last, 283 steps: every run
-above that takes a `recover` or a `load` and none of `startPass`, `publishPass`,
-`fallBack` and the planned exit. Its table `DROPS` drives two more, which take
-`fallBack`, as
+the same traces from their initial state to their last, 283 steps: every one of
+those thirty-six that takes a `recover` or a `load` and none of `startPass`,
+`publishPass`, `fallBack` and the planned exit. Its table `DROPS` drives two more,
+which take `fallBack`, as
 [a drop and three planned exits](#replay-of-a-drop-and-of-three-planned-exits)
 says. Each tenure is one restart of the owner over a
 simulated device and the store double, through its fence, its warm load and its
@@ -5790,19 +5790,20 @@ them 35 of the 40 traces reach their last state in one replay or another, and
 | `coldFallbackRemovedKey`, `coldFallback` | 15, 11 | the restarts of a chain | A warm load refuses the damaged history, `fall_back` drops the checkpoint by one write of the record, and the next restart attaches cold with nothing resident, its log closed. |
 | `handoffResumeAdmitsFill` | 3 | the manifest | The machine resumes at the request's deadline and the log takes the next INSERT, whose bytes are read behind the last state. A second run over the duties and their owner refuses a fill as closed while fills are stopped, resumes on the first duties turn at or past the deadline, and publishes a fill behind it. |
 | `handoffCutExact` | 15 | the manifest | Behind the transfer's write the target fences the record, loads Y alone and opens its suffix at LSN 3. |
-| `handoffCutDamageReported` | 16 | the manifest | The target's load counts damage at LSN 2 and does not install: X and Y are what it computes, nothing is written behind the fence, and the log stays closed. |
+| `handoffCutDamageReported` | 16 | the manifest | The target's load counts damage at LSN 2 and does not install: X and Y are what it computes, the record stands as the fence left it, and the log stays closed. |
 
 Five differences stand between the model and the code on these traces, and the
 record gives both values of each. The model leaves the cut behind a drop at the
 reserved end, 3, and the code writes 0. The model gives the cold tenure the
 range 3 to 6 at once, and the code records none ahead of the tenure's first
-Publish. At `fallBack` the model's `damage` keeps the value of the last recovery,
-where the code's refused load counts damage. The machine has no single state for
-the model's `published`, and the model's one step `transfer` spans the machine's
-withdrawal, the store's write and its acknowledgment. Behind a refused load the
-model's positions, reservation and capacity stand, and the code places no log.
-Beside them the code's session lies two above the model's behind a transfer,
-since the transfer's write and the target's fence each raise the stored attempt.
+Publish. At `fallBack` the model's `damage` keeps the value it held, where the
+code's refused load counts damage. The machine has no single state for the model's
+`published`, and the model's one step `transfer` spans the write of the certify
+that the machine asked for at the stop, the machine's withdrawal, the store's
+write of the transfer and its acknowledgment. Behind a refused load the model
+gives a log its positions, a reservation and a capacity, and the code places no
+log. Beside them the code's session lies two above the model's from the target's
+fence on, since the transfer's write and that fence each raise the stored attempt.
 
 The replays above run over the store double and four delta blocks. The run over
 the duties projects the three steps of `handoffResumeAdmitsFill` onto the warm
@@ -5820,8 +5821,9 @@ nothing. The states of `fallBackUnnames` are the first eleven of `coldFallback`.
 A drop that keeps the checkpoint fails `coldFallbackRemovedKey` at state 14 on
 the checkpoint's name, ahead of the next load. A machine that ignores its
 deadline, and duties that withdraw at it, fail `handoffResumeAdmitsFill` at state
-2, and a driver that hands the log its INSERT under another version fails it at
-state 3, where the open record is sealed and read. A driver that writes no
+2, and a driver that hands the log its INSERT under another version fails it with
+the text of state 3: behind the last state the open record is sealed and its bytes
+are read. A driver that writes no
 transfer fails `handoffCutExact` at state 14 on the record's owner and standby,
 and one that hands the reader the suffix as certified to its start fails
 `handoffCutDamageReported` at state 16 on the damage.
