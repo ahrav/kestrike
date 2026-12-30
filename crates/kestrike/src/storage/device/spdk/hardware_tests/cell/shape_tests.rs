@@ -190,6 +190,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         read_buffer_bytes: None,
         fills: None,
         kept_tails: false,
+        kept_bytes: crate::storage::KeptBytes::NONE,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
     for warm in [false, true] {

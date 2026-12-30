@@ -18,6 +18,7 @@ pub struct Sizing {
     pub delta_blocks: u64,
     /// Bytes charged to the engine budget.
     pub engine_charge: usize,
+    pub kept_places: usize,
     pub engine_budget: usize,
     pub allowance: usize,
     pub headroom: usize,
@@ -41,8 +42,11 @@ impl Sizing {
         let config =
             configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?;
         let plan = Plan::starting(&config, CpuSet::empty(), None)?;
-        let charges = StorageCharges::of(&plan.storage, Some(&plan.index));
-        let engine_charge = charges.ok().and_then(|charges| charges.total());
+        let mut bare = plan.configured;
+        bare.volume.kept_tails = 0;
+        let bare = bare.validate().ok();
+        let charges = bare.and_then(|bare| StorageCharges::of(&bare, Some(&plan.index)).ok());
+        let engine_charge = charges.and_then(|charges| charges.total());
         let Some((engine_charge, rest)) = engine_charge.zip(rest(&plan.storage)) else {
             return Err(unkeyed(
                 "the plan lacks an engine charge or watermarks".to_owned(),
@@ -68,6 +72,7 @@ impl Sizing {
             layout: plan.layout,
             delta_blocks: delta_blocks(&plan.layout),
             engine_charge,
+            kept_places: plan.storage.volume().kept_tails,
             engine_budget: plan.storage.engine_budget().limit(),
             allowance: plan.allowance,
             headroom: plan.headroom,

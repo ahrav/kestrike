@@ -162,7 +162,7 @@ fn hits_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_rat
         hits_at_once(&one, 8, (0, 0)),
         Standing {
             ended: 0,
-            reads: vec![(RECORD, 16)],
+            reads: vec![(RECORD - 512, 16)],
             whole: (16, 0),
         }
     );

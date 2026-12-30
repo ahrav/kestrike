@@ -6,10 +6,35 @@ use super::allocation::AllocationId;
 use super::layout::IO_UNIT;
 
 /// The most bytes of a record's last unit that the storage keeps in memory.
-pub(crate) const KEPT_MAX: usize = 128;
-/// Each place contains one tag word followed by packed tail bytes.
-pub(crate) const PLACE_WORDS: usize = 1 + KEPT_MAX / 8;
-pub(crate) const PLACE_BYTES: usize = PLACE_WORDS * 8;
+pub(crate) const KEPT_MAX: usize = 176;
+
+/// The most bytes of a record's last unit that one place of the kept-bytes table holds: a multiple of eight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptBytes(u8);
+
+impl KeptBytes {
+    pub const NONE: Self = Self(0);
+
+    pub(crate) const fn of(most: usize) -> Self {
+        assert!(most <= KEPT_MAX && most.is_multiple_of(8));
+        Self(most as u8)
+    }
+
+    #[inline(always)]
+    pub(crate) const fn most(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The words of a place: one tag word, then the packed bytes.
+    #[inline(always)]
+    pub(crate) const fn words(self) -> usize {
+        1 + self.most() / 8
+    }
+
+    pub(crate) const fn place_bytes(self) -> usize {
+        self.words() * 8
+    }
+}
 
 const LEN_SHIFT: u32 = 32;
 const VALID: u64 = 1 << 62;
@@ -18,23 +43,24 @@ const REFUSED: u64 = VALID | BUSY;
 const STATE: u64 = VALID | BUSY;
 
 /// `kept_len` returns the final unit's record byte count when the extent has at least two units and the count is
-/// in `1..=KEPT_MAX`.
-pub(crate) fn kept_len(record_len: u64, units: u32) -> Option<u8> {
+/// in `1..=most`.
+pub(crate) fn kept_len(record_len: u64, units: u32, most: KeptBytes) -> Option<u8> {
     let ahead = u64::from(units.checked_sub(1)?) * IO_UNIT as u64;
     let last = record_len.checked_sub(ahead)?;
-    (units >= 2 && (1..=KEPT_MAX as u64).contains(&last)).then_some(last as u8)
+    (units >= 2 && (1..=most.most() as u64).contains(&last)).then_some(last as u8)
 }
 
 /// The kept-bytes table of a pool. Readers and writers synchronize through each place's atomic tag independently
 /// of the pool gate.
 #[derive(Clone, Copy)]
-pub(crate) struct Kept<'a>(pub(super) &'a [AtomicU64]);
+pub(crate) struct Kept<'a>(pub(super) &'a [AtomicU64], pub(super) KeptBytes);
 
 impl Kept<'_> {
     #[inline(always)]
     fn place(&self, slot: usize) -> Option<&[AtomicU64]> {
-        let start = slot.checked_mul(PLACE_WORDS)?;
-        self.0.get(start..start.checked_add(PLACE_WORDS)?)
+        let words = self.1.words();
+        let start = slot.checked_mul(words)?;
+        self.0.get(start..start.checked_add(words)?)
     }
 
     #[inline(always)]
@@ -57,7 +83,7 @@ impl Kept<'_> {
         let Some(place) = self.place(id.slot().0) else {
             return false;
         };
-        if len == 0 || out.len() != usize::from(len) || len as usize > KEPT_MAX {
+        if len == 0 || out.len() != usize::from(len) || len as usize > self.1.most() {
             return false;
         }
         if place[0].load(Ordering::Acquire) != Self::valid(id, len) {
@@ -75,7 +101,7 @@ impl Kept<'_> {
         let Some(place) = self.place(id.slot().0) else {
             return false;
         };
-        if bytes.is_empty() || bytes.len() > KEPT_MAX {
+        if bytes.is_empty() || bytes.len() > self.1.most() {
             return false;
         }
         let claimed = u64::from(id.incarnation()) | BUSY;
@@ -127,8 +153,8 @@ pub(crate) struct KeptTail {
 }
 
 impl KeptTail {
-    pub(crate) fn of(record_len: u64, units: u32) -> Self {
-        let len = kept_len(record_len, units).unwrap_or(0);
+    pub(crate) fn of(record_len: u64, units: u32, most: KeptBytes) -> Self {
+        let len = kept_len(record_len, units, most).unwrap_or(0);
         Self {
             start: record_len - u64::from(len),
             len,

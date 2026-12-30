@@ -409,6 +409,9 @@ impl Shape {
         super::binding::joined(&mut volume, values.write_join)?;
         volume.write_cut = values.read_buffer_bytes.unwrap_or(0);
         (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
+        if values.kept_tails {
+            volume.kept_bytes = values.kept_bytes;
+        }
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;

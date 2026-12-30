@@ -31,10 +31,10 @@ use crate::storage::device::{ARENA, MAX_COMMAND};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
-    CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, LinuxPlatform, Native,
-    NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, Released,
-    SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig, StoreLabel,
-    TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks,
+    CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, KeptBytes, LinuxPlatform,
+    Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
+    Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig,
+    StoreLabel, TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks,
 };
 
 pub const SMOKE_BOUND: BoundConfig = BoundConfig {
@@ -652,6 +652,7 @@ pub(super) fn storage_config(
         feed: FEED,
         block_roots: 0,
         kept_tails: 0,
+        kept_bytes: KeptBytes::NONE,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },
         nodes,

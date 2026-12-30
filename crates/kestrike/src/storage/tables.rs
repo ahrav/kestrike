@@ -64,7 +64,7 @@ use super::extent::{
 use super::free::{self, FreeSlots};
 use super::gate::{Gate, GateError, GateGuard};
 use super::held::Held;
-use super::kept::{Kept, PLACE_WORDS};
+use super::kept::{Kept, KeptBytes};
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
@@ -379,6 +379,7 @@ pub(crate) struct TableImage {
     block_words: Field<u64>,
     /// The sequence arena's free and live bits, 48 words per root.
     block_bits: Field<u64>,
+    kept_bytes: KeptBytes,
 }
 
 /// Offset and element count of every table, for inventory checks.
@@ -436,7 +437,7 @@ pub struct TableInventory {
     pub versions: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
     pub steps: (usize, usize),
-    /// Offset and word count of the kept-bytes table, with [`PLACE_WORDS`] words per place.
+    /// Offset and word count of the kept-bytes table, with [`KeptBytes::words`] words per place.
     pub kept: (usize, usize),
     /// Offset and count of the headroom watermark record.
     pub watermarks: (usize, usize),
@@ -1054,7 +1055,8 @@ impl TableImage {
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
         let kept = layout.field::<AtomicU64>(
-            (volume.kept_tails.checked_mul(PLACE_WORDS)).ok_or(ControlLayoutOverflow)?,
+            (volume.kept_tails.checked_mul(volume.kept_bytes.words()))
+                .ok_or(ControlLayoutOverflow)?,
         )?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
         debug_assert_eq!(
@@ -1099,6 +1101,7 @@ impl TableImage {
             block_lists,
             block_words,
             block_bits,
+            kept_bytes: volume.kept_bytes,
         })
     }
 
@@ -1390,7 +1393,8 @@ impl TableImage {
     #[inline(always)]
     pub(crate) unsafe fn kept<'a>(&self, control: &'a Mapping) -> Kept<'a> {
         // SAFETY: as for `try_lock`; the table holds only atomics.
-        Kept(unsafe { self.kept_field().as_slice(control) })
+        let table = unsafe { self.kept_field().as_slice(control) };
+        Kept(table, self.kept_bytes)
     }
 
     /// The parked-slot bitmap, readable and writable without the gate.

@@ -1433,7 +1433,7 @@ fn verify<'a>(
         (failed, last, command.tail, kept, *right)
         && command.offset == 0
         && command.first == 0
-        && let Some(len) = kept_len(verified.record_len(), expected.len_units)
+        && let Some(len) = kept_len(verified.record_len(), expected.len_units, kept.1)
         && let Some(start) = (verified.record_len() as usize).checked_sub(usize::from(len))
         && let Some(bytes) = bytes.get(start..start + usize::from(len))
     {

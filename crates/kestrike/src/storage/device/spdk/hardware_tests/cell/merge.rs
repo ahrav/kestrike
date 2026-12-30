@@ -1437,6 +1437,7 @@ impl Shaped {
             read_buffer_bytes: None,
             fills: None,
             kept_tails: false,
+            kept_bytes: crate::storage::KeptBytes::NONE,
         }
     }
 

@@ -23,7 +23,7 @@ use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
     AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
-    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, QuiesceStatus, RefusalReason,
+    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, KeptBytes, QuiesceStatus, RefusalReason,
     ReservationCommand, ReservationLimits, ServingAuthority, SubmitRefusal, TickConfig,
     ValidatedBufferConfig, Volume,
 };
@@ -76,6 +76,8 @@ pub(crate) struct Values {
     /// `kept_tails` reports whether the host's plan configures kept tails for the volume's kind, regardless of the place count.
     #[serde(skip)]
     pub(crate) kept_tails: bool,
+    #[serde(skip)]
+    pub(crate) kept_bytes: KeptBytes,
 }
 
 fn is_unset(value: &bool) -> bool {
@@ -103,6 +105,7 @@ impl Values {
             read_buffer_bytes: None,
             fills: None,
             kept_tails: false,
+            kept_bytes: KeptBytes::NONE,
         }
     }
 
@@ -251,6 +254,7 @@ impl Record {
                 read_buffer_bytes: None,
                 fills: None,
                 kept_tails: false,
+                kept_bytes: KeptBytes::NONE,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -282,6 +286,7 @@ impl Record {
                 write_buffers,
                 read_buffer_bytes,
                 kept_tails,
+                kept_bytes: row.map_or(KeptBytes::NONE, |row| row.kept_bytes),
                 best_fit: row.is_some_and(|row| row.best_fit),
                 hold_full: row.is_some_and(|row| row.hold_full),
                 ..record.values
