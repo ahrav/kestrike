@@ -528,9 +528,10 @@ pub(super) struct Control {
 }
 
 impl Control {
-    fn commanded(&self) {
+    pub(super) fn commanded(&self) {
         let (set, kept) = (Ordering::AcqRel, Ordering::Acquire);
-        let _ = (self.command).compare_exchange(0, monotonic_ns(), set, kept);
+        let now = super::loads::clock().unwrap_or(0);
+        let _ = (self.command).compare_exchange(0, now, set, kept);
     }
 }
 

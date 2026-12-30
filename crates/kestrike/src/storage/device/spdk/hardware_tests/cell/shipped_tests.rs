@@ -106,6 +106,7 @@ pub(super) struct Simulated<'a> {
     pub(super) connects: u32,
     /// The monotonic instant of each turn of the owner's clock.
     pub(super) turns: Vec<u64>,
+    pub(super) life: Option<(&'a Control, u64)>,
 }
 
 impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
@@ -150,6 +151,16 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
     }
 
     fn turn(&mut self, ticks_ns: u64) {
+        if let Some((control, slows_ns)) = self.life
+            && control.live.load(Ordering::Acquire)
+        {
+            let clock = || super::loads::clock().expect("a reading");
+            let until = clock() + slows_ns;
+            if slows_ns > 0 && control.phase.load(Ordering::Acquire) > 0 {
+                super::loads::turns::idle_until(until);
+                while clock() < until {}
+            }
+        }
         self.turns.extend(monotonic_ns());
         self.sim.service();
         self.platform.ticks(&[Some(ticks_ns)]);
@@ -168,6 +179,7 @@ pub(super) struct Ground {
     pub(super) marks: Marks,
     media: Option<Media>,
     turns: Vec<u64>,
+    pub(super) slows_ns: u64,
 }
 
 fn monotonic_ns() -> Option<u64> {
@@ -175,6 +187,11 @@ fn monotonic_ns() -> Option<u64> {
 }
 
 pub(super) fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
+    let recovery = crate::host::plan::recovery_cpus().expect("recovery processors");
+    ground_on(recovery.0, kind, store_ms)
+}
+
+pub(super) fn ground_on(recovery: CpuSet, kind: DeviceKind, store_ms: u64) -> Ground {
     let mapped = entry(kind);
     let setup = bound(&mapped);
     let instance = owner_records(&setup).binding.instance.clone();
@@ -184,9 +201,7 @@ pub(super) fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
         &mapped,
         (&setup.state, instance),
         Seats {
-            recovery: crate::host::plan::recovery_cpus()
-                .expect("recovery processors")
-                .0,
+            recovery,
             ..Seats::unplaced()
         },
         store_ms,
@@ -201,6 +216,7 @@ pub(super) fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
         marks: Marks::laid(&state).expect("the watermark file"),
         media: None,
         turns: Vec::new(),
+        slows_ns: 0,
     }
 }
 
@@ -220,7 +236,7 @@ pub(super) fn lived_keeping(
     (asks, kill): (&[Ask<'_>], bool),
     keeps: bool,
 ) -> Lived {
-    let ahead = monotonic_ns().expect("a reading");
+    let ahead = super::loads::clock().expect("a reading");
     let storage = ground
         .plan
         .storage(TestPlatform::heap(4096))
@@ -236,6 +252,7 @@ pub(super) fn lived_keeping(
         sim.media = Rc::clone(media);
     }
     ground.media = Some(Rc::clone(&sim.media));
+    let control = Control::default();
     let device = RefCell::new(Simulated {
         sim,
         lock: &ground.setup.lock,
@@ -244,9 +261,9 @@ pub(super) fn lived_keeping(
         platform: &storage.platform,
         connects: 0,
         turns: Vec::new(),
+        life: Some((&control, ground.slows_ns)),
     });
     let (card, far, wires) = Card::laid(&ground.plan);
-    let control = Control::default();
     control.kill.store(kill, Ordering::Relaxed);
     readied(load, &control, asks).expect("the load plans the life");
     let moved = || card.moved();
