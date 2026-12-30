@@ -1227,7 +1227,8 @@ fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
             counts(&scene, &before)
         );
         let token = sent[2].0;
-        let ended: Vec<_> = (sent_at(&mut scene, TWO_REFILLS).iter())
+        let window = sent_at(&mut scene, TWO_REFILLS);
+        let ended: Vec<_> = (window.iter())
             .map(|(turn, sent)| (*turn, sent.kind, sent.request, sent.status))
             .collect();
         assert_eq!(
@@ -1242,6 +1243,11 @@ fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
                 (token + 2 * REFILL_TURNS, Kind::Parked, other, 0)
             ],
             "the first request's end leaves the second request's queued answer: the first's ERROR, owed the pacer's next token behind the answer that took the last one in turn {token}, leaves with it, the second's answer leaves with the token behind it, and no PARKED frame names the first"
+        );
+        assert!(
+            answers(&window[1].1, other),
+            "the answer that stood queued across the first request's end names the second request under its key: {:?}",
+            window[1].1
         );
         assert_eq!(parked(&scene), 1, "the second request stays parked");
         let before = scene.owner.report();
@@ -1842,7 +1848,8 @@ const LOCAL: u8 = 7;
 /// the wake's turn the second request's answer stands queued ahead of the
 /// first's, and a wake that emptied the ring's oldest answer would empty
 /// the wrong one. Behind the wake no PARKED frame names the woken request,
-/// the PARKED frames that leave name the second request, beside the read's
+/// one PARKED frame leaves, the answer that stood queued for the second
+/// request, under the second's key, beside the read's
 /// DATA frames, and the second request stays parked: a further frame of it
 /// queues a new answer, which names it. The case reads which frames leave,
 /// and not which of them takes the earlier token.
@@ -1891,19 +1898,18 @@ fn a_requests_wake_leaves_the_queued_answer_of_its_peers_other_parked_request() 
             "premise: in the wake's turn an answer of each request stood queued, the second's ahead of the first's, since no frame left between the first's last answer and the wake: {held} held, sent {between:?}"
         );
         sent.extend(sent_in(&mut scene, 4 * REFILL_TURNS));
-        let answered: Vec<u64> = (sent.iter())
+        let answered: Vec<&Header> = (sent.iter())
             .filter(|sent| sent.kind == Kind::Parked)
-            .map(|sent| sent.request)
             .collect();
         let data = (sent.iter())
             .filter(|sent| (sent.kind, sent.request) == (Kind::Data, at))
             .count();
         assert!(
-            !answered.is_empty()
-                && answered.iter().all(|named| *named == other)
+            answered.len() == 1
+                && answers_under(answered[0], other, LOCAL)
                 && data > 0
                 && parked(&scene) == 1,
-            "the first request's wake leaves the second request's queued answer, which leaves beside the read's DATA, and no PARKED frame names the first: PARKED frames of {answered:?}, {data} DATA frames of the first, sent {sent:?}"
+            "the first request's wake leaves the second request's queued answer, which leaves once, under the second's key, beside the read's DATA, and no PARKED frame names the first: PARKED frames {answered:?}, {data} DATA frames of the first, sent {sent:?}"
         );
         let before = scene.owner.report();
         let duplicate = scene.get(1, other, LOCAL);
