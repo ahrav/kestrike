@@ -409,6 +409,8 @@ unsafe extern "C" {
 
     pub fn spdk_sys_eth_register_write(port_id: u16, offset: u64, value: u32) -> c_int;
 
+    pub fn spdk_sys_eth_receive_completions(port_id: u16, len: usize) -> *mut c_void;
+
     pub safe fn spdk_sys_keep_pages() -> c_int;
 }
 
