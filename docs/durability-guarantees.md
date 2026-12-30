@@ -9,7 +9,10 @@ promise that the places do not make.
 The cited places were read at commit `4848d75bf247ba07e2bcdc0b73c7409e13a826fc`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text.
-Every other place resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
+Four unquoted sources are later: POLL-WITHIN-WINDOW in `docs/sizing.md`; the removal condition in
+`Owner::cover_end`; the journal wait and the stop result in `teardown` and `stopped_whole`; and the wait for an
+unopened journal at the publication of a PUT. These resolve at `0730c6daf0825709194c48893a5e7edb92339c1a`.
+Other places resolve at the commit above unless their own words name another tree. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
 
@@ -1591,7 +1594,8 @@ object's absence is accounted to it.
   prefix model's section states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
   "in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.").
 - **The pass at the open of a cold tenure.** This point states the behavior of the commit above, and not
-  that of 2026-12-15. A tenure whose duties hold a capture policy and
+  that of 2026-12-15; the wait of a PUT's publication for an unopened journal is later, as the head of this
+  record says. A tenure whose duties hold a capture policy and
   that opens cold, over a record that names no checkpoint,
   owes its first publication from that open: the duties' settle of that open sets the capture's
   publication due, and a due publication makes a pass's start due whatever the policy's time ceiling. Duties
