@@ -7,9 +7,9 @@ use super::frame::{Header, Kind, Status};
 use super::pace::{Pacer, Shaper};
 use super::requests::{PeerCensus, RequestId, RequestTable};
 use super::serve::{
-    Chunk as Retaining, DATA_BURST, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US, Manifest, Out,
-    PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport, next_set_wrapping,
-    take_send_visits,
+    Chunk as Retaining, DATA_BURST, FEWER_AHEAD, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US,
+    Manifest, Out, PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport,
+    next_set_wrapping, take_send_visits,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Caps};
@@ -463,27 +463,75 @@ fn framed(sent: &[Sent]) -> Vec<Framed> {
         .collect()
 }
 
-/// The frames a full bucket admits from [`shaped_core`]`(fragments)`, then the frame the shaper refuses and the bytes left in the bucket: the round visits the peers in turn, each visit stages the request's START then its fragments, up to [`DATA_BURST`] frames, and the first frame whose wire bytes exceed the bucket ends the round.
-fn shaped_order(fragments: u32) -> (Vec<Framed>, Framed, u64) {
-    let (mut sent, mut next, mut bucket) = (Vec::new(), [0u32; 2], Shaper::BURST);
-    loop {
-        for (peer, next) in next.iter_mut().enumerate() {
+/// The frames of [`shaped_core`]'s two requests in the order a shaped round stages them, each request's next fragment, the bytes left in the bucket and the frames that may still go ahead for the request with fewer fragments left.
+struct Order {
+    sent: Vec<Framed>,
+    next: [u32; 2],
+    bucket: u64,
+    ahead: u8,
+}
+
+impl Order {
+    /// Stages `peer`'s next fragment, or returns it where its wire bytes exceed the bucket.
+    fn stage(&mut self, peer: usize) -> Result<(), Framed> {
+        let frame = (PeerId(peer as u16), Kind::Data, self.next[peer]);
+        if wire(8192) > self.bucket {
+            return Err(frame);
+        }
+        self.bucket -= wire(8192);
+        self.sent.push(frame);
+        self.next[peer] += 1;
+        Ok(())
+    }
+
+    /// Stages up to the frames that may still go ahead for `other`'s request while it has fewer fragments left than `peer`'s, which of two requests of one length is the one that sent more.
+    fn go_ahead(&mut self, other: usize, peer: usize, fragments: u32) -> Result<(), Framed> {
+        while self.ahead > 0 && self.next[other] < fragments && self.next[other] > self.next[peer] {
+            self.stage(other)?;
+            self.ahead -= 1;
+        }
+        Ok(())
+    }
+
+    /// Stages frames until the bucket refuses one, which it returns: the round visits the peers in turn, each visit stages up to [`DATA_BURST`] fragments of its request, and ahead of a visit and behind each of its frames but the last the other request goes up to [`FEWER_AHEAD`] frames ahead.
+    fn fill(&mut self, fragments: u32) -> Framed {
+        let mut visit = |peer: usize| -> Result<(), Framed> {
+            let other = 1 - peer;
+            self.go_ahead(other, peer, fragments)?;
             let mut burst = 0;
-            while burst < DATA_BURST && *next < fragments {
-                let frame = (PeerId(peer as u16), Kind::Data, *next);
-                if wire(8192) > bucket {
-                    return (sent, frame, bucket);
-                }
-                bucket -= wire(8192);
-                sent.push(frame);
-                *next += 1;
+            while burst < DATA_BURST && self.next[peer] < fragments {
+                self.stage(peer)?;
                 burst += 1;
+                self.ahead = FEWER_AHEAD;
+                if burst < DATA_BURST {
+                    self.go_ahead(other, peer, fragments)?;
+                }
+            }
+            Ok(())
+        };
+        loop {
+            for peer in [0, 1] {
+                if let Err(refused) = visit(peer) {
+                    return refused;
+                }
             }
         }
     }
 }
 
-/// The shaper bounds the bytes all peers' request frames take together: a full bucket stages each request's START and the fragments that fit in burst order, the request it refuses keeps its turn, a frame that goes unsent returns its bytes, and the refill at the shaped rate admits the refused fragment first.
+/// The frames a full bucket admits from [`shaped_core`]`(fragments)`, then the frame the shaper refuses and the bytes left in the bucket, as [`Order::fill`] stages them; the first frame whose wire bytes exceed the bucket ends the round.
+fn shaped_order(fragments: u32) -> (Vec<Framed>, Framed, u64) {
+    let mut order = Order {
+        sent: Vec::new(),
+        next: [0; 2],
+        bucket: Shaper::BURST,
+        ahead: 0,
+    };
+    let refused = order.fill(fragments);
+    (order.sent, refused, order.bucket)
+}
+
+/// The shaper bounds the bytes all peers' request frames take together: a full bucket stages each request's START and the fragments that fit in the round's order, the request it refuses keeps its turn, a frame that goes unsent returns its bytes, and the refill at the shaped rate admits the refused fragment first.
 #[test]
 fn a_throttled_request_is_first_once_bytes_refill() {
     let mut core = shaped_core(16);
@@ -493,7 +541,7 @@ fn a_throttled_request_is_first_once_bytes_refill() {
     assert_eq!(
         framed(&first),
         expected,
-        "the fragments that fit, in bursts"
+        "the fragments that fit, in the round's order"
     );
     assert_eq!(expected.len(), 15, "fifteen fragments fit");
     let refill_us = (wire(8192) - left).div_ceil(Shaper::FLOOR / 1_000_000);
@@ -543,8 +591,8 @@ fn a_round_below_the_refused_fragment_visits_no_request() {
         take_send_visits() >= 1,
         "a full fragment refilled, so the round visits"
     );
-    // The burst went on to the request's next fragment, which the shaper refused in turn.
-    let refused = refused.0;
+    // The request with fewer fragments left sent its last one, and the round went on to the other peer's first fragment, which the shaper refused in turn.
+    let refused = PeerId(1 - refused.0.0);
     let half = at + refill_us + wire(8192) / 2 / (Shaper::FLOOR / 1_000_000);
     assert!(poll(&mut core, half).is_empty(), "half a fragment refilled");
     assert_eq!(take_send_visits(), 0);
@@ -571,17 +619,18 @@ fn a_round_below_the_refused_fragment_visits_no_request() {
     core.check_indexes();
 }
 
-/// Burst accounting spans polls: with one fragment's bytes refilled per poll, the throttled request finishes its remaining burst before the other peer receives a full burst.
+/// Counts span polls: with one fragment's bytes refilled per poll, the request with fewer fragments left sends [`FEWER_AHEAD`] frames between two frames of the visit's request, however many polls they take, and the visit goes on at its next fragment.
 #[test]
 fn a_burst_the_shaper_splits_across_polls_still_yields() {
     let mut core = shaped_core(32);
     let at = Shaper::CONTROL_US;
     let (expected, refused, left) = shaped_order(32);
     assert_eq!(framed(&poll(&mut core, at)), expected);
+    let (burst, ahead) = (DATA_BURST as u32, u32::from(FEWER_AHEAD));
     assert_eq!(
         refused,
-        (PeerId(1), Kind::Data, DATA_BURST as u32 - 1),
-        "the full bucket ends peer 1's first burst one fragment short"
+        (PeerId(0), Kind::Data, burst + ahead - 1),
+        "the full bucket ends one fragment short of the frames that go ahead for peer 0 behind its first visit"
     );
     let per_us = Shaper::FLOOR / 1_000_000;
     let mut now = at + (wire(8192) - left).div_ceil(per_us);
@@ -590,15 +639,19 @@ fn a_burst_the_shaper_splits_across_polls_still_yields() {
         sent.extend(framed(&poll(&mut core, now)));
         now += wire(8192).div_ceil(per_us);
     }
-    let burst = DATA_BURST as u32;
-    let mut order: Vec<Framed> = vec![(PeerId(1), Kind::Data, burst - 1)];
-    order.extend((burst..2 * burst).map(|index| (PeerId(0), Kind::Data, index)));
-    order.extend((burst..2 * burst).map(|index| (PeerId(1), Kind::Data, index)));
-    order.push((PeerId(0), Kind::Data, 2 * burst));
+    let went = burst + ahead;
+    let mut order: Vec<Framed> = vec![
+        (PeerId(0), Kind::Data, went - 1),
+        (PeerId(1), Kind::Data, 0),
+    ];
+    order.extend((went..went + ahead).map(|index| (PeerId(0), Kind::Data, index)));
+    order.push((PeerId(1), Kind::Data, 1));
+    order.extend((went + ahead..went + 2 * ahead).map(|index| (PeerId(0), Kind::Data, index)));
+    order.extend((2..5).map(|index| (PeerId(1), Kind::Data, index)));
     assert_eq!(
         sent[..order.len()],
         order[..],
-        "each burst ends after DATA_BURST frames however many polls it spans"
+        "the frames that go ahead end after FEWER_AHEAD however many polls they span"
     );
     core.check_indexes();
 }
@@ -4581,16 +4634,17 @@ fn a_fragment_the_short_request_pass_stages_charges_no_retry_ahead_of_the_poll_t
                 .iter()
                 .filter(|frame| frame.0 == admitted.peer && frame.1 == Kind::Data)
                 .map(|frame| frame.2 + 1)
-                .max()
-                .expect("a fragment of each read");
-            core.ack(admitted, &ack(&get(1, 0, 16), &long, base, 16), now_us);
+                .max();
+            if let Some(base) = base {
+                core.ack(admitted, &ack(&get(1, 0, 16), &long, base, 16), now_us);
+            }
         }
     };
     let (first, refused, _) = shaped_order(16);
     assert_eq!(framed(&poll(&mut core, AT)), first);
     assert_eq!(
         refused,
-        (PeerId(1), Kind::Data, 7),
+        (PeerId(0), Kind::Data, 15),
         "premise: the shaper holds the data round at a fragment of a longer read"
     );
     receipts(&mut core, &first, AT);

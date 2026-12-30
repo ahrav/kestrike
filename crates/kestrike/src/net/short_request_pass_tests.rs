@@ -1,6 +1,8 @@
 //! One peer reads at most one fragment per request while other peers each read one extent per request. The owner runs over the simulated link and device with the serving plan's values: eight request slots, four per peer, a window of four, a batch of eight, and a pacer set to 10 million datagrams per second. The [`AttachShape::EBS`] read-response buffers hold one extent per command.
 //!
 //! Each case counts turns, frames and wire bytes. A turn spans one poll of each client and one poll of the owner at the case's clock step. The owner's transport reports a scripted allowance count.
+//!
+//! The cases over a serve core alone read the order of a poll's frames: the pass, the frames that go ahead for a read with fewer fragments left than the read at the round's cursor, and the round's own order.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -24,7 +26,7 @@ use super::pace::Shaper;
 use super::packet::{PacketLease, PacketPool};
 use super::put::PutConfig;
 use super::requests::{RequestId, RequestTable};
-use super::serve::{GetOutcome, Manifest, ReadEnd};
+use super::serve::{FEWER_AHEAD, GetOutcome, Manifest, ReadEnd};
 use super::serve_tests::{CONFIG, Core, ack, get, payload as bytes, session};
 use super::served::Request;
 use super::session::{Admitted, Caps};
@@ -614,7 +616,7 @@ fn data(peer: u16, fragments: std::ops::Range<u32>) -> impl Iterator<Item = Sent
 }
 
 #[test]
-fn every_frame_of_a_one_fragment_read_goes_ahead_and_a_longer_reads_last_fragment_keeps_its_turn() {
+fn every_frame_of_a_one_fragment_read_goes_ahead_and_so_does_a_last_fragment_with_fewer_left() {
     let mut core = shaped();
     let two = reading(&mut core, (1, 1), (8_192 + 100, 1));
     assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
@@ -622,7 +624,11 @@ fn every_frame_of_a_one_fragment_read_goes_ahead_and_a_longer_reads_last_fragmen
     let first: Vec<Sent> = data(0, 0..14).collect();
     assert_eq!(sent(&mut core, AT), first);
     receipt(&mut core, &two, (1, 2));
-    assert_eq!(sent(&mut core, AT), []);
+    assert_eq!(
+        sent(&mut core, AT),
+        [(1, Kind::Data, 1)],
+        "one fragment left against the longer read's six"
+    );
     let small = reading(&mut core, (1, 2), (SMALL, 1));
     assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
@@ -632,7 +638,7 @@ fn every_frame_of_a_one_fragment_read_goes_ahead_and_a_longer_reads_last_fragmen
     assert_eq!(sent(&mut core, AT), []);
     assert_eq!(
         sent(&mut core, AT + 33),
-        [(0, Kind::Data, 14), (0, Kind::Data, 15), (1, Kind::Data, 1)]
+        [(0, Kind::Data, 14), (0, Kind::Data, 15)]
     );
 }
 
@@ -678,11 +684,11 @@ fn the_pass_stages_eight_frames_between_two_frames_of_a_longer_read() {
     assert_eq!(sent(&mut core, AT + 16), [(1, Kind::Data, 0)]);
 }
 
-/// An unsent pass frame returns to its request. The data round resumes at the request the shaper refused.
+/// An unsent pass frame returns to its request. The data round resumes at the request the shaper refused, which has as few fragments left as the other longer read.
 #[test]
 fn an_unsent_frame_of_the_pass_leaves_the_round_at_the_request_the_shaper_refused() {
     let mut core = shaped();
-    let first = reading(&mut core, (0, 1), (20 * 8_192, 8));
+    let first = reading(&mut core, (0, 1), (21 * 8_192, 8));
     reading(&mut core, (1, 1), (20 * 8_192, 20));
     assert_eq!(sent(&mut core, AT).len(), 15);
     receipt(&mut core, &first, (8, 16));
@@ -753,4 +759,103 @@ fn with_no_longer_read_ready_one_fragment_reads_stage_in_the_rounds_order() {
         sent(&mut core, AT + 25),
         [(0, Kind::Data, 0), (1, Kind::Data, 0)]
     );
+}
+
+/// A longer read that has sent fifteen of its forty fragments, the round's cursor at it inside a visit.
+fn longer(core: &mut Core<Chunk>) {
+    reading(core, (0, 1), (40 * 8_192, 20));
+    assert_eq!(sent(core, AT).len(), 15);
+}
+
+/// Behind the pass, the round stages [`FEWER_AHEAD`] frames for the read with twelve fragments left ahead of the next frame of the read at its cursor, which has twenty-five left. A round that knows no bound sends all twelve ahead, and a round in table-slot order sends none ahead.
+#[test]
+fn a_read_with_fewer_fragments_left_goes_eight_frames_ahead_of_the_cursors_read_behind_the_pass() {
+    let mut core = shaped();
+    longer(&mut core);
+    reading(&mut core, (1, 1), (12 * 8_192, 12));
+    for slot in [2, 3] {
+        reading(&mut core, (0, slot), (100, 1));
+    }
+    let ahead = u32::from(FEWER_AHEAD);
+    let expected: Vec<Sent> = [(0, Kind::Data, 0); 2]
+        .into_iter()
+        .chain(data(1, 0..ahead))
+        .chain([(0, Kind::Data, 15)])
+        .chain(data(1, ahead..12))
+        .collect();
+    assert_eq!(sent(&mut core, AT + 400)[..expected.len()], expected);
+}
+
+/// In one poll with bytes for fifteen frames, the frames that go ahead stand behind each frame of a visit: the first fragment of the read of forty, eight of the read of twelve, the second of the forty, the last four of the twelve, the third of the forty. A round that looks only between visits sends the forty's first eight fragments first.
+#[test]
+fn the_frames_that_go_ahead_stand_behind_each_frame_of_a_visit_in_one_poll() {
+    let mut core = shaped();
+    reading(&mut core, (0, 1), (40 * 8_192, 20));
+    reading(&mut core, (1, 1), (12 * 8_192, 12));
+    let ahead = u32::from(FEWER_AHEAD);
+    let expected: Vec<Sent> = data(0, 0..1)
+        .chain(data(1, 0..ahead))
+        .chain(data(0, 1..2))
+        .chain(data(1, ahead..12))
+        .chain(data(0, 2..3))
+        .collect();
+    assert_eq!(sent(&mut core, AT), expected);
+}
+
+/// Eight frames of one-fragment reads spend the pass's count, and a ninth waits for the frame that renews it. That frame is the next of the read at the round's cursor: no frame of the read with fewer fragments left stands ahead of it.
+#[test]
+fn no_frame_goes_ahead_for_a_read_with_fewer_fragments_left_while_the_pass_has_spent_its_count() {
+    let mut core = shaped();
+    longer(&mut core);
+    let smalls = [2, 3, 4, 5, 6, 7].map(|slot| reading(&mut core, (0, slot), (100, 1)));
+    assert_eq!(sent(&mut core, AT), [(0, Kind::Data, 0); 6]);
+    for small in &smalls[..2] {
+        assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
+    }
+    assert_eq!(sent(&mut core, AT), [(0, Kind::Data, 0); 2]);
+    let waiting = &smalls[2];
+    assert_eq!(
+        core.get(waiting.peer, &waiting.get, AT),
+        GetOutcome::Duplicate
+    );
+    reading(&mut core, (1, 1), (12 * 8_192, 12));
+    let frames = sent(&mut core, AT + 400);
+    assert_eq!(frames[..2], [(0, Kind::Data, 15), (0, Kind::Data, 0)]);
+    let fewer: Vec<Sent> = data(1, 0..12).collect();
+    assert_eq!(frames[2..14], fewer);
+}
+
+/// The send takes one of three frames staged ahead for the read with fewer fragments left. The other two return as frames of the round do: they stage first in the next poll, the round goes on with that read's visit to its eighth frame, and the read's last four fragments go ahead of the sixteenth of the read the cursor then stands at.
+#[test]
+fn an_unsent_frame_that_went_ahead_stages_first_in_the_next_poll() {
+    let mut core = shaped();
+    longer(&mut core);
+    reading(&mut core, (1, 1), (12 * 8_192, 12));
+    assert_eq!(taken(&mut core, AT + 51, 1), [(1, Kind::Data, 0)]);
+    assert_eq!(
+        sent(&mut core, AT + 51),
+        [(1, Kind::Data, 1), (1, Kind::Data, 2)]
+    );
+    let next: Vec<Sent> = (1..=10)
+        .flat_map(|step| sent(&mut core, AT + 51 + 17 * step))
+        .collect();
+    let expected: Vec<Sent> = data(1, 3..12).chain([(0, Kind::Data, 15)]).collect();
+    assert_eq!(next, expected);
+}
+
+/// An unshaped core stages no frame ahead: three reads leave in table-slot order, eight frames a visit, though the third has two fragments left where the second has twenty.
+#[test]
+fn an_unshaped_core_stages_no_frame_ahead_for_a_read_with_fewer_fragments_left() {
+    let table = RequestTable::<Request<Chunk>>::new(8, 2, 8);
+    let mut core = Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    assert_eq!(core.report().shaped_bytes_per_s, Shaper::UNSHAPED);
+    reading(&mut core, (0, 1), (20 * 8_192, 20));
+    reading(&mut core, (1, 1), (20 * 8_192, 20));
+    reading(&mut core, (0, 2), (2 * 8_192, 2));
+    let frames = sent(&mut core, AT);
+    let expected: Vec<Sent> = data(0, 0..8)
+        .chain(data(1, 0..8))
+        .chain(data(0, 0..2))
+        .collect();
+    assert_eq!(frames[..18], expected);
 }
