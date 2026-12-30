@@ -268,12 +268,25 @@ pub(crate) struct Member {
     pub(crate) unit: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shift {
+    pub(crate) identity: Identity,
+    pub(crate) to: u64,
+}
+
+impl Shift {
+    fn named(&self) -> (u64, u64) {
+        (self.identity.allocation, self.identity.session)
+    }
+}
+
 /// `ReadPlaces` indexes decoded tail units by allocation slot.
 #[derive(Debug)]
 pub(crate) struct ReadPlaces {
     words: Box<[AtomicU64]>,
     others: Mutex<Vec<u64>>,
     suffix: OnceLock<Vec<Member>>,
+    shifts: OnceLock<Vec<Shift>>,
     left: OnceLock<Vec<u64>>,
 }
 
@@ -291,6 +304,7 @@ impl ReadPlaces {
             words,
             others: Mutex::new(Vec::new()),
             suffix: OnceLock::new(),
+            shifts: OnceLock::new(),
             left: OnceLock::new(),
         }
     }
@@ -328,10 +342,12 @@ impl ReadPlaces {
             unit,
         };
         self.others().extend(live.left());
-        self.took(live.members().map(member).collect());
+        self.took(live.members().map(member).collect(), live.moved().to_vec());
     }
 
-    pub(super) fn took(&self, mut members: Vec<Member>) {
+    pub(super) fn took(&self, mut members: Vec<Member>, mut shifts: Vec<Shift>) {
+        shifts.sort_unstable_by_key(Shift::named);
+        let _ = self.shifts.set(shifts);
         members.sort_unstable();
         for member in &members {
             if let Some(word) = self.word(member.allocation) {
@@ -346,16 +362,35 @@ impl ReadPlaces {
         self.suffix.get().map_or(&[], Vec::as_slice)
     }
 
-    pub(crate) fn of(&self, allocation: u64, session: u64) -> Option<TailPlace> {
+    pub(crate) fn of(&self, identity: &Identity) -> Option<TailPlace> {
+        let (read, inserted) = self.read(identity.allocation, identity.session)?;
+        let shifts = self.shifts();
+        if inserted || shifts.is_empty() {
+            return Some(read);
+        }
+        let named = (identity.allocation, identity.session);
+        let from = shifts.partition_point(|shift| shift.named() < named);
+        let mut run = shifts[from..]
+            .iter()
+            .take_while(|shift| shift.named() == named);
+        let shift = run.find(|shift| shift.identity == *identity);
+        Some(shift.map_or(read, |shift| TailPlace(shift.to)))
+    }
+
+    fn shifts(&self) -> &[Shift] {
+        self.shifts.get().map_or(&[], Vec::as_slice)
+    }
+
+    fn read(&self, allocation: u64, session: u64) -> Option<(TailPlace, bool)> {
         let word = self.word(allocation)?.load(Ordering::Relaxed);
         if word & REPLAYED != 0 {
             let named = |member: &Member| (member.allocation, member.session);
             let suffix = self.suffix();
             if let Ok(at) = suffix.binary_search_by_key(&(allocation, session), named) {
-                return TailPlace::new(suffix[at].unit);
+                return TailPlace::new(suffix[at].unit).map(|place| (place, true));
             }
         }
-        (word & NAMED != 0).then_some(TailPlace(word & UNIT))
+        (word & NAMED != 0).then_some((TailPlace(word & UNIT), false))
     }
 
     pub(super) fn installs(&self, allocation: u64, place: TailPlace) {
@@ -390,8 +425,13 @@ impl ReadPlaces {
         };
         let suffix = self.suffix().iter().filter(|&member| !installs(member));
         let suffix = suffix.map(|member| member.unit);
+        let shifted = self.shifts().iter().filter(|shift| {
+            let place = self.installed(shift.identity.allocation);
+            place.is_none_or(|place| place.0 != shift.to)
+        });
+        let shifted = shifted.map(|shift| shift.to);
         let read = rest.chain(others.iter().copied());
-        let left = read.chain(suffix).collect();
+        let left = read.chain(suffix).chain(shifted).collect();
         let _ = self.left.set(left);
     }
 

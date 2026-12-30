@@ -162,6 +162,7 @@ fn judged(
                 Record::Insert(new) => (None, Some(new)),
                 Record::Remove { identity, .. } => (Some(identity), None),
                 Record::Replace { old, new, .. } => (Some(old), Some(new)),
+                Record::Move(_) => (None, None),
             };
             reach.left_behind_the_cut +=
                 usize::from(removed.is_some_and(|old| held.contains(&old)));
