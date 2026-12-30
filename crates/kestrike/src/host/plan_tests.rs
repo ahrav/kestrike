@@ -4199,6 +4199,29 @@ fn an_owner_from_an_nvme_plan_writes_a_two_page_object_again_at_its_28th_block_a
 }
 
 #[test]
+fn an_owner_from_an_nvme_plan_writes_241_011_bytes_again_in_the_two_commands_it_reads_them_in() {
+    let counts = counted_on_an_nvme_plan(241_011, 340);
+    let (len, bar) = (241_664_u64, 59 * 14);
+    let last = counts.last().expect("a count");
+    assert_eq!(last.bytes, 340 * len, "premise: each hit reads 59 pages");
+    let ends: Vec<u64> = (counts.windows(2))
+        .filter(|pair| pair[1].rewrites > pair[0].rewrites)
+        .map(|pair| pair[1].blocks)
+        .collect();
+    assert!(ends.len() >= 2, "two bars of 826 blocks: {ends:?}");
+    let each = last.blocks / 340;
+    for pair in ends.windows(2) {
+        let apart = pair[1] - pair[0];
+        assert!((bar..bar + 2 * each).contains(&apart), "{apart} blocks");
+    }
+    let rewrites = ends.len() as u64;
+    assert_eq!(
+        (last.begun, last.rewrites, last.rewritten_bytes, last.off),
+        (rewrites, rewrites, rewrites * len, false)
+    );
+}
+
+#[test]
 fn an_owner_whose_rewrite_fails_says_once_beside_its_recovery_line_that_its_rewrites_are_off() {
     let said = || -> Vec<String> {
         let text = OPERATOR.with_borrow(|bytes| String::from_utf8(bytes.clone()));

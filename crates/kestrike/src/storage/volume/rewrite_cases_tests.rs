@@ -733,7 +733,7 @@ fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there() {
         3,
         "premise: the fourth hit waits"
     );
-    assert_eq!(dev.volume.rewrite_admits(lease.id()), None);
+    assert_eq!(dev.volume.rewrite_admits(lease.id(), 1), None);
     for token in &sent {
         dev.control.release(*token);
     }
@@ -742,7 +742,7 @@ fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there() {
     for op in reads {
         assert!(ends.complete(op, &payload), "{op:?}: {:?}", ends.done);
     }
-    assert_eq!(dev.volume.rewrite_admits(lease.id()), Some(true));
+    assert_eq!(dev.volume.rewrite_admits(lease.id(), 1), Some(true));
     drop(lease);
     settle(&mut dev.volume, &dev.control);
 }

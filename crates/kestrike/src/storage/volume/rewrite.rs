@@ -3,7 +3,9 @@
 use std::sync::atomic::Ordering;
 
 use super::super::allocation::AllocationId;
-use super::super::device::{AttachShape, CommandToken, DeviceRange, Disk, Rejected, Terminal};
+use super::super::device::{
+    AttachShape, Buffer, CommandToken, DeviceRange, Disk, Rejected, Terminal,
+};
 use super::super::extent::ExtentLocator;
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::os::Platform;
@@ -18,20 +20,63 @@ pub(super) const REWRITES: usize = 2;
 
 pub(super) const REWRITE_WAIT: u64 = 2_000;
 
+pub(super) const PARTS: usize = 2;
+
+const LAST: usize = PARTS - 1;
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Rewrite {
-    pub(super) read: ReadOp,
-    pub(super) object: AllocationId,
-    pub(super) span: ExtentLocator,
-    pub(super) range: DeviceRange,
-    pub(super) due: u64,
-    pub(super) token: Option<CommandToken>,
-    pub(super) submitting: bool,
-    pub(super) quarantined: bool,
+    read: ReadOp,
+    object: AllocationId,
+    span: ExtentLocator,
+    ranges: [Option<DeviceRange>; PARTS],
+    due: u64,
+    tokens: [Option<CommandToken>; PARTS],
+    slots: u32,
+    released: bool,
+    unwritten: bool,
+    submitting: bool,
+    quarantined: bool,
 }
 
-pub(super) struct Rewrites {
+impl Rewrite {
+    pub(super) fn of(
+        read: ReadOp,
+        (object, span): (AllocationId, ExtentLocator),
+        ranges: [Option<DeviceRange>; PARTS],
+        due: u64,
+    ) -> Self {
+        Self {
+            read,
+            object,
+            span,
+            ranges,
+            due,
+            tokens: [None; PARTS],
+            slots: if ranges[0].is_some() { 2 } else { 1 },
+            released: false,
+            unwritten: false,
+            submitting: false,
+            quarantined: false,
+        }
+    }
+
+    fn gathers(&self) -> bool {
+        self.ranges[LAST].is_none()
+    }
+
+    fn out(&self) -> bool {
+        self.tokens.iter().any(Option::is_some)
+    }
+
+    fn parts(&self) -> u32 {
+        self.ranges.iter().flatten().count() as u32
+    }
+}
+
+pub(super) struct Rewrites<'a> {
     held: [Option<Rewrite>; REWRITES],
+    buffers: [[Option<Buffer<'a>>; PARTS]; REWRITES],
     count: u8,
 }
 
@@ -42,10 +87,11 @@ enum Step {
     Gone,
 }
 
-impl Rewrites {
+impl<'a> Rewrites<'a> {
     pub(super) const fn new() -> Self {
         Self {
             held: [None; REWRITES],
+            buffers: [const { [const { None }; PARTS] }; REWRITES],
             count: 0,
         }
     }
@@ -61,12 +107,11 @@ impl Rewrites {
 
     pub(super) fn pending(&self) -> bool {
         self.any()
-            && (self.held.iter().flatten())
-                .any(|rewrite| rewrite.token.is_none() && !rewrite.submitting)
+            && (self.held.iter().flatten()).any(|rewrite| !rewrite.out() && !rewrite.submitting)
     }
 
     pub(super) fn names(&self, object: AllocationId) -> bool {
-        (self.held.iter().flatten()).any(|rewrite| rewrite.object == object)
+        (self.held.iter().flatten()).any(|rewrite| rewrite.object == object && !rewrite.released)
     }
 
     pub(super) fn of_read(&self, slot: u32) -> bool {
@@ -82,10 +127,40 @@ impl Rewrites {
         true
     }
 
-    fn take(&mut self, index: usize) -> Option<Rewrite> {
+    pub(super) fn gathering(&self, slot: u32) -> Option<usize> {
+        if !self.any() {
+            return None;
+        }
+        (self.held.iter()).position(|held| {
+            held.is_some_and(|rewrite| rewrite.read.slot == slot && rewrite.gathers())
+        })
+    }
+
+    pub(super) fn keep_first(&mut self, slot: u32, buffer: Buffer<'a>) {
+        if let Some(index) = self.gathering(slot) {
+            self.buffers[index][0] = Some(buffer);
+        }
+    }
+
+    pub(super) fn gathered(&mut self, index: usize, range: Option<DeviceRange>) -> bool {
+        match self.held[index].as_mut() {
+            Some(rewrite) if !rewrite.released && range.is_some() => {
+                rewrite.ranges[LAST] = range;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn release(&mut self, index: usize) -> Option<Buffer<'a>> {
+        self.take(index).and_then(|(_, [first, _])| first)
+    }
+
+    fn take(&mut self, index: usize) -> Option<(Rewrite, [Option<Buffer<'a>>; PARTS])> {
         let taken = self.held.get_mut(index)?.take()?;
         self.count -= 1;
-        Some(taken)
+        let buffers = self.buffers[index].each_mut().map(Option::take);
+        Some((taken, buffers))
     }
 }
 
@@ -137,16 +212,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         (self.touches.as_ref()).is_some_and(|touches| !touches.unbroken())
     }
 
-    pub(super) fn rewrite_due(&self, record: &ReadRecord<'_>) -> bool {
-        let (Some(touches), Some(id)) = (self.touches.as_ref(), record.right) else {
-            return false;
-        };
+    pub(super) fn rewrite_due(&self, record: &ReadRecord<'_>) -> Option<u32> {
+        let (touches, id) = self.touches.as_ref().zip(record.right)?;
         let object = (id.slot().0, record.expected.len_units);
-        let whole = record.whole() && record.command.tail != Tail::Kept;
-        touches.due_now(object, self.session, whole, record.command.len)
+        let two = record.first_of_two();
+        let whole = (two || record.whole()) && record.command.tail != Tail::Kept;
+        (touches.due_now(object, self.session, whole, record.command.len))
+            .then_some(1 + u32::from(two))
     }
 
-    pub(super) fn rewrite_admits(&self, object: AllocationId) -> Option<bool> {
+    pub(super) fn rewrite_admits(&self, object: AllocationId, parts: u32) -> Option<bool> {
         let waits = (0..self.reads.high_water())
             .filter_map(|slot| self.reads.slot(slot))
             .any(|read| read.right == Some(object) && matches!(read.stage, Stage::Next));
@@ -158,16 +233,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 && !self.lost
                 && !self.rewrites.full()
                 && self.storage.pool().failed_writes.has_two_free()
-                && self.rewrite_room()
+                && self.rewrite_room(parts)
                 && listed(self.storage, object),
         )
     }
 
-    fn rewrite_room(&self) -> bool {
+    fn rewrite_room(&self, parts: u32) -> bool {
         !(self.fill_waits && self.write_held > 0)
             && self.open_runs.is_empty()
-            && self.write_room() > 1
-            && self.turn_write_room() > 0
+            && self.write_room() > parts
+            && self.turn_write_room() >= parts
     }
 
     pub(super) fn rewrite_step(&mut self, now: u64, stopped: bool, most: u32) -> u32 {
@@ -178,35 +253,49 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             };
             if entry.submitting {
                 if stopped {
-                    self.rewrite_over(index);
+                    drop(self.rewrite_over(index));
                     self.free_ended(entry.read.slot);
                 }
                 continue;
             }
-            if let Some(token) = entry.token {
-                let (slot, generation) = (entry.read.slot, entry.read.generation);
+            let (slot, generation) = (entry.read.slot, entry.read.generation);
+            if entry.out() {
                 let timed_out =
                     (self.reads.get(slot, generation)).is_some_and(|record| record.deadline <= now);
-                if timed_out && !entry.quarantined && self.table.cancel(token).is_ok() {
-                    self.report.quarantines += 1;
-                    self.rewrite_unwritten(&entry, true);
-                    if let Some(held) = self.rewrites.held[index].as_mut() {
-                        held.quarantined = true;
+                if timed_out && !entry.quarantined {
+                    let mut cancelled = 0;
+                    for token in entry.tokens.into_iter().flatten() {
+                        cancelled += u64::from(self.table.cancel(token).is_ok());
+                    }
+                    if cancelled > 0 {
+                        self.report.quarantines += cancelled;
+                        self.rewrite_unwritten(&entry, true);
+                        if let Some(held) = self.rewrites.held[index].as_mut() {
+                            held.quarantined = true;
+                        }
                     }
                 }
                 continue;
             }
-            match self.rewrite_ready(&entry, now, submitted < most) {
-                Step::Wait => {}
-                Step::Submit => submitted += u32::from(self.rewrite_submit(index, entry)),
-                Step::GiveUp { waited } => self.rewrite_give_up(index, entry, waited),
-                Step::Gone => {
-                    self.rewrite_unsent(index);
-                    if let Some(touches) = self.touches.as_mut() {
-                        touches.gave_up();
-                    }
-                    self.free_ended(entry.read.slot);
+            if entry.gathers() {
+                let reads = (self.reads.get(slot, generation)).is_some_and(|record| {
+                    matches!(
+                        record.stage,
+                        Stage::Next | Stage::Reading | Stage::Verifying(_)
+                    )
+                });
+                if !reads {
+                    self.rewrite_dropped(index, entry);
+                } else if !entry.released && now.saturating_sub(entry.due) >= REWRITE_WAIT {
+                    self.rewrite_released(index, entry);
                 }
+                continue;
+            }
+            match self.rewrite_ready(&entry, now, submitted + entry.parts() <= most) {
+                Step::Wait => {}
+                Step::Submit => submitted += self.rewrite_submit(index, entry),
+                Step::GiveUp { waited } => self.rewrite_give_up(index, entry, waited),
+                Step::Gone => self.rewrite_dropped(index, entry),
             }
         }
         submitted
@@ -232,7 +321,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             .filter(|other| *other != slot)
             .filter_map(|other| self.reads.slot(other))
             .any(|read| read.right == Some(object) && read.outstanding());
-        if open || self.seconds.reads(object) || !quota || self.turn_write_room() == 0 {
+        let parts = entry.parts();
+        if open
+            || self.seconds.reads(object)
+            || !quota
+            || self.turn_write_room() < parts
+            || !self.table.has_free(parts)
+        {
             let waited = now.saturating_sub(entry.due) >= REWRITE_WAIT;
             return match waited {
                 true => Step::GiveUp { waited },
@@ -242,73 +337,135 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         Step::Submit
     }
 
-    fn rewrite_submit(&mut self, index: usize, entry: Rewrite) -> bool {
+    fn rewrite_submit(&mut self, index: usize, entry: Rewrite) -> u32 {
         let slot = entry.read.slot;
         let Some(record) = self.reads.get_mut(slot, entry.read.generation) else {
-            return false;
+            return 0;
         };
-        let Some(buffer) = record.rewrite_buffer() else {
-            return false;
+        let Some(last) = record.rewrite_buffer() else {
+            return 0;
         };
         record.unmapped = true;
+        self.rewrites.buffers[index][LAST] = Some(last);
         if let Some(held) = self.rewrites.held[index].as_mut() {
             held.submitting = true;
         }
         debug_assert!(self.scratch.is_empty(), "terminals apply before submits");
-        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
-        let result = self.table.submit_write(buffer, entry.range);
-        withdrawal.returned();
-        record.unmapped = false;
-        match result {
-            Ok(token) => {
-                if let Some(held) = self.rewrites.held[index].as_mut() {
-                    held.token = Some(token);
-                    held.submitting = false;
+        let mut submitted = 0;
+        let mut refused = None;
+        for part in 0..PARTS {
+            let Some(range) = entry.ranges[part] else {
+                continue;
+            };
+            let Some(buffer) = self.rewrites.buffers[index][part].take() else {
+                break;
+            };
+            let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
+            let result = self.table.submit_write(buffer, range);
+            withdrawal.returned();
+            match result {
+                Ok(token) => {
+                    if let Some(held) = self.rewrites.held[index].as_mut() {
+                        held.tokens[part] = Some(token);
+                    }
+                    let owner = Owner::Rewrite((index * PARTS + part) as u32);
+                    map_token(&mut self.tokens, token, owner);
+                    self.report.writes_submitted += 1;
+                    self.report.write_members += 1;
+                    self.count_turn_write();
+                    submitted += 1;
                 }
-                map_token(&mut self.tokens, token, Owner::Rewrite(index as u32));
-                self.report.writes_submitted += 1;
-                self.report.write_members += 1;
-                self.count_turn_write();
-                self.observe_recorded_loss();
-                true
-            }
-            Err(Rejected { buffer, refusal }) => {
-                record.stage = Stage::Verified(buffer);
-                self.ready.set(slot, true);
-                self.rewrite_unsent(index);
-                self.report.writes_refused += 1;
-                if let Some(touches) = self.touches.as_mut() {
-                    touches.gave_up();
+                Err(Rejected { buffer, refusal }) => {
+                    self.rewrites.buffers[index][part] = Some(buffer);
+                    self.report.writes_refused += 1;
+                    refused = Some(refusal);
+                    break;
                 }
-                if lost(refusal) {
-                    self.lose();
-                }
-                false
             }
         }
+        if let Some(held) = self.rewrites.held[index].as_mut() {
+            held.submitting = false;
+            held.unwritten = refused.is_some();
+        }
+        if let Some(record) = self.reads.get_mut(slot, entry.read.generation) {
+            record.unmapped = false;
+        }
+        if refused.is_some() && submitted == 0 {
+            let [first, last] = self.rewrite_unsent(index);
+            self.rewrite_answers(&entry, first, last);
+            if let Some(touches) = self.touches.as_mut() {
+                touches.gave_up();
+            }
+        }
+        if refused.is_some_and(lost) {
+            self.lose();
+        }
+        self.observe_recorded_loss();
+        submitted
     }
 
     fn rewrite_give_up(&mut self, index: usize, entry: Rewrite, waited: bool) {
-        self.rewrite_unsent(index);
-        let slot = entry.read.slot;
-        let Some(record) = self.reads.get_mut(slot, entry.read.generation) else {
+        let [first, _] = self.rewrite_unsent(index);
+        let last = (self.reads.get_mut(entry.read.slot, entry.read.generation))
+            .and_then(ReadRecord::rewrite_buffer);
+        self.rewrite_answers(&entry, first, last);
+        self.rewrite_gave_up(&entry, waited);
+    }
+
+    fn rewrite_gave_up(&mut self, entry: &Rewrite, waited: bool) {
+        let Some(touches) = self.touches.as_mut() else {
             return;
         };
-        if let Some(touches) = self.touches.as_mut() {
-            touches.gave_up();
-            if waited {
-                let units = record.expected.len_units;
-                touches.set_back(entry.object.slot().0, units, self.session);
-            }
-        }
-        if let Some(buffer) = record.rewrite_buffer() {
-            record.stage = Stage::Verified(buffer);
-            self.ready.set(slot, true);
+        touches.gave_up();
+        if waited {
+            touches.set_back(entry.object.slot().0, entry.span.len_units(), self.session);
         }
     }
 
-    pub(super) fn apply_rewrite(&mut self, index: u32, terminal: Terminal<'a>) {
-        let Some(entry) = self.rewrite_over(index as usize) else {
+    fn rewrite_released(&mut self, index: usize, entry: Rewrite) {
+        self.storage.pool().failed_writes.end_rewrite(entry.span);
+        self.write_held -= entry.slots;
+        if let Some(held) = self.rewrites.held[index].as_mut() {
+            (held.released, held.slots) = (true, 0);
+        }
+        self.rewrite_gave_up(&entry, true);
+    }
+
+    fn rewrite_dropped(&mut self, index: usize, entry: Rewrite) {
+        drop(self.rewrite_unsent(index));
+        if !entry.released
+            && let Some(touches) = self.touches.as_mut()
+        {
+            touches.gave_up();
+        }
+        self.free_ended(entry.read.slot);
+    }
+
+    fn rewrite_answers(
+        &mut self,
+        entry: &Rewrite,
+        first: Option<Buffer<'a>>,
+        last: Option<Buffer<'a>>,
+    ) -> bool {
+        let slot = entry.read.slot;
+        let Some(record) = self.reads.get_mut(slot, entry.read.generation) else {
+            return true;
+        };
+        if !matches!(record.stage, Stage::Rewrite(None)) {
+            return false;
+        }
+        let whole = entry.ranges[0].is_none() || first.is_some();
+        record.stage = match last.filter(|_| whole) {
+            Some(last) => Stage::Verified(last, first),
+            None => Stage::Ending(ReadStatus::Quiesced),
+        };
+        self.ready.set(slot, true);
+        true
+    }
+
+    pub(super) fn apply_rewrite(&mut self, owner: u32, terminal: Terminal<'a>) {
+        let (index, part) = (owner as usize / PARTS, owner as usize % PARTS);
+        let Some(held) = self.rewrites.held.get_mut(index).and_then(Option::as_mut) else {
             self.report.stale += 1;
             return;
         };
@@ -319,29 +476,36 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             _ => (None, false),
         };
-        let (slot, generation) = (entry.read.slot, entry.read.generation);
-        if written {
-            self.report.writes_done += 1;
-            self.storage.pool().failed_writes.end_rewrite(entry.span);
-            if let Some(touches) = self.touches.as_mut() {
-                touches.rewritten(entry.object.slot().0, entry.range.byte_len());
+        held.tokens[part] = None;
+        held.slots -= 1;
+        held.unwritten |= !written;
+        let (entry, stands) = (*held, held.out() || held.submitting);
+        self.write_held -= 1;
+        self.rewrites.buffers[index][part] = buffer;
+        match written {
+            true => self.report.writes_done += 1,
+            false => {
+                self.report.writes_failed += 1;
+                self.write_strayed = true;
             }
-        } else {
-            self.report.writes_failed += 1;
-            self.write_strayed = true;
-            self.rewrite_unwritten(&entry, false);
         }
-        let Some(record) = self.reads.get_mut(slot, generation) else {
+        if stands {
             return;
-        };
-        if matches!(record.stage, Stage::Rewrite(None)) {
-            record.stage = match buffer {
-                Some(buffer) => Stage::Verified(buffer),
-                None => Stage::Ending(ReadStatus::Quiesced),
-            };
-            self.ready.set(slot, true);
+        }
+        let [first, last] = self.rewrite_over(index);
+        if entry.unwritten {
+            self.rewrite_unwritten(&entry, false);
         } else {
-            self.free_ended(slot);
+            self.storage.pool().failed_writes.end_rewrite(entry.span);
+            let len = (entry.ranges.iter().flatten())
+                .map(|range| range.byte_len())
+                .sum();
+            if let Some(touches) = self.touches.as_mut() {
+                touches.rewritten(entry.object.slot().0, len);
+            }
+        }
+        if !self.rewrite_answers(&entry, first, last) {
+            self.free_ended(entry.read.slot);
         }
     }
 
@@ -365,15 +529,18 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
-    fn rewrite_unsent(&mut self, index: usize) {
-        if let Some(entry) = self.rewrite_over(index) {
+    fn rewrite_unsent(&mut self, index: usize) -> [Option<Buffer<'a>>; PARTS] {
+        if let Some(entry) = self.rewrites.held[index].filter(|entry| !entry.released) {
             self.storage.pool().failed_writes.end_rewrite(entry.span);
         }
+        self.rewrite_over(index)
     }
 
-    fn rewrite_over(&mut self, index: usize) -> Option<Rewrite> {
-        let entry = self.rewrites.take(index)?;
-        self.write_held -= 1;
+    fn rewrite_over(&mut self, index: usize) -> [Option<Buffer<'a>>; PARTS] {
+        let Some((entry, buffers)) = self.rewrites.take(index) else {
+            return [None, None];
+        };
+        self.write_held -= entry.slots;
         if !listed(self.storage, entry.object) {
             for slot in 0..self.reads.high_water() {
                 let Some((_, record)) = self.reads.slot_mut(slot) else {
@@ -386,7 +553,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 }
             }
         }
-        Some(entry)
+        buffers
     }
 
     fn free_ended(&mut self, slot: u32) {

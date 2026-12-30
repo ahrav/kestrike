@@ -1116,6 +1116,10 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.submit_command(Operation::Read, buffer, device, None)
     }
 
+    pub(crate) fn has_free(&self, commands: u32) -> bool {
+        self.free.len() as u32 + self.reservation_pending >= self.reservation_share + commands
+    }
+
     /// Submits a write of the start of `buffer` to `device`.
     ///
     /// # Errors

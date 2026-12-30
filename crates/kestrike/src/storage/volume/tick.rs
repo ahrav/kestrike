@@ -25,8 +25,8 @@ use std::mem;
 use std::ops::Range;
 
 use super::super::device::{
-    Admission, CommandTable, CommandToken, ControllerEvent, Disk, Failure, IO_UNIT, Operation,
-    PoolKind, Refusal, RefusalReason, SubmitRefusal, Terminal, slot_of,
+    Admission, Buffer, CommandTable, CommandToken, ControllerEvent, DeviceRange, Disk, Failure,
+    IO_UNIT, Operation, PoolKind, Refusal, RefusalReason, SubmitRefusal, Terminal, slot_of,
 };
 use super::super::failed_writes::ReadFault;
 use super::super::geometry::extent_count;
@@ -447,9 +447,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 .reads
                 .generation_of(slot)
                 .and_then(|generation| self.reads.get(slot, generation))
-                .filter(|record| matches!(record.stage, Stage::Verifying(_) | Stage::Verified(_)))
+                .filter(|record| matches!(record.stage, Stage::Verifying(_) | Stage::Verified(..)))
                 .map(|record| {
-                    let unlisted = matches!(record.stage, Stage::Verified(_))
+                    let unlisted = matches!(record.stage, Stage::Verified(..))
                         && !(record.right).is_some_and(|id| listed(self.storage, id));
                     (record.authority, unlisted)
                 });
@@ -458,14 +458,19 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     .is_ok()
             });
             let unlisted = verifying.is_some_and(|(_, unlisted)| unlisted);
-            let verdict = match self.touches.is_some() {
-                true => (self.reads.slot(slot))
-                    .filter(|record| {
-                        matches!(record.stage, Stage::Verifying(_)) && self.rewrite_due(record)
-                    })
-                    .map(|record| record.right.and_then(|id| self.rewrite_admits(id))),
-                false => None,
-            };
+            let (mut verdict, mut two, mut gathered) = (None, false, None);
+            if self.touches.is_some()
+                && let Some(record) = (self.reads.slot(slot))
+                    .filter(|record| matches!(record.stage, Stage::Verifying(_)))
+            {
+                gathered = self.rewrites.gathering(slot);
+                if gathered.is_none()
+                    && let Some(parts) = self.rewrite_due(record)
+                {
+                    two = parts == 2;
+                    verdict = Some(record.right.and_then(|id| self.rewrite_admits(id, parts)));
+                }
+            }
             let Some((generation, record)) = self.reads.slot_mut(slot) else {
                 debug_assert!(every, "a slot with work holds an operation");
                 continue;
@@ -511,10 +516,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 Stage::Verifying(_) if !authorized => {
                     record.end(ReadStatus::Quiesced);
                 }
-                Stage::Verified(_) if !authorized || closed || unlisted => {
+                Stage::Verified(..) if !authorized || closed || unlisted => {
                     record.stage = Stage::Ending(ReadStatus::Quiesced);
                 }
-                Stage::Verified(_) => {
+                Stage::Verified(..) => {
                     let mut tables = ChunkTables {
                         crcs: &mut self.crcs[slot as usize * per_read..][..per_read],
                         window_crcs: &mut self.window_crcs,
@@ -528,7 +533,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         window_crcs: &mut self.window_crcs,
                         windows: self.read_windows as usize,
                     };
-                    let hold = verdict == Some(Some(true));
+                    let hold = verdict == Some(Some(true)) || gathered.is_some();
                     let checked = verify(
                         record,
                         &mut tables,
@@ -541,6 +546,50 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     match checked {
                         Checked::Passed => {}
                         Checked::Failed(failed) => self.seconds.note(slot, failed, true),
+                        Checked::First(buffer) => {
+                            let held = record
+                                .right
+                                .zip(record.whole_span())
+                                .zip(range_of(self.descriptor, &record.command));
+                            let failed = &self.storage.pool().failed_writes;
+                            let begun = held.is_some_and(|((object, span), range)| {
+                                !self.rewrites.full()
+                                    && failed.begin_rewrite(span)
+                                    && self.rewrites.begin(Rewrite::of(
+                                        op,
+                                        (object, span),
+                                        [Some(range), None],
+                                        now,
+                                    ))
+                            });
+                            if begun {
+                                self.write_held += 2;
+                                self.rewrites.keep_first(slot, buffer);
+                                if let Some(touches) = self.touches.as_mut() {
+                                    touches.begun();
+                                }
+                            } else if let Some(layout) = record.layout {
+                                let command = record.command;
+                                let chunk = exposed(
+                                    buffer,
+                                    &command,
+                                    &layout,
+                                    &record.expected,
+                                    command.end,
+                                    &mut tables,
+                                );
+                                if let Some((range, chunk)) = chunk {
+                                    let info =
+                                        VerifiedReadInfo::new(record.expected.identity, &layout);
+                                    out.push(ReadEvent::Chunk {
+                                        op,
+                                        info,
+                                        range,
+                                        chunk,
+                                    });
+                                }
+                            }
+                        }
                         Checked::Again => {
                             record.read_again();
                             if let Some((kept, id)) = kept.zip(record.right) {
@@ -550,47 +599,41 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         }
                     }
                     if verdict == Some(Some(false))
-                        && matches!(record.stage, Stage::Ending(ReadStatus::Complete))
+                        && (matches!(record.stage, Stage::Ending(ReadStatus::Complete))
+                            || two && matches!(record.stage, Stage::Next))
                         && let Some(touches) = self.touches.as_mut()
                     {
                         touches.refused();
                     }
                     if matches!(record.stage, Stage::Rewrite(Some(_))) {
-                        let command = record.command;
-                        let range = (self.descriptor).device_range(
-                            command.start_unit,
-                            command.offset,
-                            command.len,
-                        );
-                        let begun = (record.right.zip(command.span()).zip(range)).is_some_and(
-                            |((object, span), range)| {
+                        let range = range_of(self.descriptor, &record.command);
+                        let begun = match gathered {
+                            Some(index) => self.rewrites.gathered(index, range),
+                            None => {
+                                let held = record.right.zip(record.command.span()).zip(range);
                                 let failed = &self.storage.pool().failed_writes;
-                                !self.rewrites.full()
-                                    && failed.begin_rewrite(span)
-                                    && self.rewrites.begin(Rewrite {
-                                        read: op,
-                                        object,
-                                        span,
-                                        range,
-                                        due: now,
-                                        token: None,
-                                        submitting: false,
-                                        quarantined: false,
-                                    })
-                            },
-                        );
-                        match begun {
-                            true => {
-                                self.write_held += 1;
-                                if let Some(touches) = self.touches.as_mut() {
-                                    touches.begun();
+                                let begun = held.is_some_and(|((object, span), range)| {
+                                    !self.rewrites.full()
+                                        && failed.begin_rewrite(span)
+                                        && self.rewrites.begin(Rewrite::of(
+                                            op,
+                                            (object, span),
+                                            [None, Some(range)],
+                                            now,
+                                        ))
+                                });
+                                if begun {
+                                    self.write_held += 1;
+                                    if let Some(touches) = self.touches.as_mut() {
+                                        touches.begun();
+                                    }
                                 }
+                                begun
                             }
-                            false => {
-                                if let Some(buffer) = record.rewrite_buffer() {
-                                    record.stage = Stage::Verified(buffer);
-                                }
-                            }
+                        };
+                        if !begun && let Some(buffer) = record.rewrite_buffer() {
+                            let first = gathered.and_then(|index| self.rewrites.release(index));
+                            record.stage = Stage::Verified(buffer, first);
                         }
                     }
                 }
@@ -1245,8 +1288,9 @@ enum Verdict {
 }
 
 /// What [`verify`] leaves its caller to do.
-enum Checked {
+enum Checked<'a> {
     Passed,
+    First(Buffer<'a>),
     /// The command's check failed, and the volume notes the command for one second read.
     Failed(Failed),
     /// The last chunk failed over the kept bytes, and the read takes the unit from the device.
@@ -1264,7 +1308,7 @@ fn verify<'a>(
     (op, hold): (ReadOp, bool),
     out: &mut Vec<ReadEvent<'a>>,
     (folds, hits): (&mut dyn ChunkFold, Option<&mut HitChecks>),
-) -> Checked {
+) -> Checked<'a> {
     let follows = record.extent_follows();
     let extents = record
         .sequence
@@ -1459,6 +1503,13 @@ fn verify<'a>(
         }
         return Checked::Passed;
     }
+    if hold
+        && failed.is_none()
+        && !last
+        && let Some(verifying) = take(stage, Stage::Next)
+    {
+        return Checked::First(verifying.done.into_held().into_buffer());
+    }
     let next = match failed {
         Some(status) => Stage::Ending(status),
         None if last && !follows => Stage::Ending(ReadStatus::Complete),
@@ -1503,6 +1554,10 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
     }
 }
 
+fn range_of(descriptor: &PoolDescriptor, command: &Command) -> Option<DeviceRange> {
+    descriptor.device_range(command.start_unit, command.offset, command.len)
+}
+
 fn counted(
     touches: &mut Option<Touches>,
     descriptor: &PoolDescriptor,
@@ -1538,18 +1593,23 @@ fn released<'a>(
         record.stage = Stage::Ending(ReadStatus::Quiesced);
         return;
     };
-    let Some(buffer) = record.verified_buffer() else {
-        return;
+    let last = record.command;
+    let first = Command {
+        offset: 0,
+        len: last.offset as u32,
+        first: 0,
+        end: last.first,
+        ..last
     };
-    let upto = layout.chunk_count();
-    if let Some((range, chunk)) = exposed(
-        buffer,
-        &record.command,
-        &layout,
-        &record.expected,
-        upto,
-        tables,
-    ) {
+    let (buffer, command, upto) = match record.verified_first() {
+        Some(buffer) => (buffer, first, first.end),
+        None => match record.verified_buffer() {
+            Some(buffer) => (buffer, last, layout.chunk_count()),
+            None => return,
+        },
+    };
+    if let Some((range, chunk)) = exposed(buffer, &command, &layout, &record.expected, upto, tables)
+    {
         out.push(ReadEvent::Chunk {
             op,
             info: VerifiedReadInfo::new(record.expected.identity, &layout),

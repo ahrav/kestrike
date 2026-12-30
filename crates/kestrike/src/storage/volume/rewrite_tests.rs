@@ -437,7 +437,8 @@ fn a_volume_sends_no_rewrite_ahead_of_the_call_that_starts_them() {
 }
 
 #[test]
-fn a_one_page_record_a_two_command_record_and_the_kinds_ebs_and_hdd_are_never_rewritten() {
+fn a_one_page_record_a_record_read_one_command_behind_the_other_and_the_kinds_ebs_and_hdd_are_never_rewritten()
+ {
     const TWO_COMMANDS: usize = 3 * 8_192 + 100;
     for (kind, len) in [
         (DeviceKind::Nvme, 3_000),

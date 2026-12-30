@@ -501,7 +501,13 @@ fn each_phase_states_what_the_owner_rewrote_in_place_and_the_blocks_that_its_rea
             let ended = of("ended") + of("failed") + of("abandoned");
             open = open + of("begun") - ended - (of("given_up") - of("refused"));
             assert!(open <= 2, "each rewrite that began ended: {moves}");
-            assert_eq!(of("moved_bytes"), of("ended") * 17 * 512, "{moves}");
+            let (small, large, ended) = (17 * 512, 392 * 512, of("ended"));
+            let of_two = (of("moved_bytes") - ended * small) / (large - small);
+            assert_eq!(
+                of("moved_bytes"),
+                (ended - of_two) * small + of_two * large,
+                "whole records of the two sizes: {moves}"
+            );
             assert_eq!(moves["off"], false, "{moves}");
             let blocks = |at: usize| moves["blocks_touched"][at].as_u64().expect("a count");
             assert_eq!(blocks(0), touched, "the phases meet: {moves}");

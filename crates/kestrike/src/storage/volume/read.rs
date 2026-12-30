@@ -821,7 +821,7 @@ pub(super) enum Stage<'a> {
     /// A command's bytes arrived and are being verified.
     Verifying(Verifying<'a>),
     Rewrite(Option<Buffer<'a>>),
-    Verified(Buffer<'a>),
+    Verified(Buffer<'a>, Option<Buffer<'a>>),
     /// The outcome is decided and its `Done` is not yet delivered.
     Ending(ReadStatus),
     /// `Done` was delivered; the record frees when its commands' terminals arrived.
@@ -845,10 +845,18 @@ impl<'a> ReadRecord<'a> {
         }
     }
 
+    pub(super) fn verified_first(&mut self) -> Option<Buffer<'a>> {
+        let Self { stage, .. } = self;
+        match stage {
+            Stage::Verified(_, first) => first.take(),
+            _ => None,
+        }
+    }
+
     pub(super) fn verified_buffer(&mut self) -> Option<Buffer<'a>> {
         let Self { stage, .. } = self;
         match std::mem::replace(stage, Stage::Ending(ReadStatus::Complete)) {
-            Stage::Verified(buffer) => Some(buffer),
+            Stage::Verified(buffer, _) => Some(buffer),
             other => {
                 *stage = other;
                 None
@@ -1015,6 +1023,18 @@ impl ReadRecord<'_> {
         self.sequence.is_none() && self.command.offset == 0 && !self.command.leaves(self.end)
     }
 
+    pub(super) fn whole_span(&self) -> Option<ExtentLocator> {
+        ExtentLocator::new(self.start_unit, self.expected.len_units).ok()
+    }
+
+    pub(super) fn first_of_two(&self) -> bool {
+        self.sequence.is_none()
+            && self.command.offset == 0
+            && self.command.leaves(self.end)
+            && self.ahead.len() == 1
+            && (self.ahead.last()).is_some_and(|last| !last.command.leaves(self.end))
+    }
+
     pub(super) fn read_again(&mut self) {
         self.expected.lengths = None;
         self.layout = None;
@@ -1032,7 +1052,7 @@ impl ReadRecord<'_> {
     /// The set a tick leaves the operation in: the ready set for bytes to verify, an outcome to deliver or, once the volume `closed`, a next command to end `Quiesced`; the waiting set for a kept grant whose command found no room. A `Stage::Next` record whose submit unwound waits for the proven stop.
     pub(super) fn place(&self, closed: bool) -> Place {
         match self.stage {
-            Stage::Verifying(_) | Stage::Verified(_) | Stage::Ending(_) => Place::Ready,
+            Stage::Verifying(_) | Stage::Verified(..) | Stage::Ending(_) => Place::Ready,
             Stage::Ended if self.lends() => Place::Ready,
             Stage::Next if self.unmapped => Place::Outside,
             Stage::Next if closed => Place::Ready,

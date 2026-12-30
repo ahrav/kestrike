@@ -425,7 +425,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) whole_unit: bool,
     pub(super) one_copy: bool,
     pub(super) touches: Option<super::touches::Touches>,
-    pub(super) rewrites: super::rewrite::Rewrites,
+    pub(super) rewrites: super::rewrite::Rewrites<'a>,
     pub(super) fill_waits: bool,
     pub(super) small_join: Option<u32>,
     pub(super) pages_out: Option<u32>,

@@ -1384,8 +1384,10 @@ is written once more in place: the owner sends the record that a hit has just
 read and verified back over the same range. Nothing else changes:
 no index entry, journal record, checkpoint or place. That holds a stretch
 below its count however the reads are spread, since no object gives its
-stretch more than its share. Four kinds of hits stay without it and get the
-count alone:
+stretch more than its share. A record read in two commands goes back in the
+same two: both have their write slots ahead of the first one's start, the
+place is free only behind both ends, and one that fails is a failed rewrite.
+Four kinds of hits stay without it and get the count alone:
 
 - A hit that reads one page. Its rewrite would write 7 in 100 of the bytes
   it reads.
@@ -1394,8 +1396,9 @@ count alone:
   last unit holds 128 bytes or fewer, as that of 8,192 bytes, is rewritten:
   the hit that finds its object at the bar reads that unit from the drive
   too, one page more on one hit in some 40.
-- A hit of a record longer than one command of 131,072 bytes, so the
-  largest objects stay uncured.
+- A hit of a record that it read in more than two commands of 131,072 bytes,
+  which is longer than any this plan places, and one whose second command had
+  not left when the first came back.
 - Every hit of a volume whose reads move under 7,500 bytes for each block
   they touch, which is a volume of mostly one-page hits.
 
@@ -1420,7 +1423,8 @@ bounds, and no run stands behind them. The owner does not read
 the drive's rated writes, so that rating stands as unknown until a person
 reads it from the vendor. Read the drive's `percentage_used` ahead of such a
 load and behind it. A rewrite goes only while a write slot beyond the
-fills' next is free and no fill waits, and at most two stand at once. It also
+fills' next is free, two for a record of two commands, and no fill waits, and
+at most two stand at once. It also
 takes two of the 64 entries in which the volume keeps failed ranges, and
 starts only where two are empty. A failed read's two entries clear once its
 object has left and its place has come back, which the next maintenance calls

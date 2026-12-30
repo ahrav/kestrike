@@ -240,6 +240,8 @@ mod rewrite_cases_tests;
 #[cfg(test)]
 mod rewrite_tests;
 #[cfg(test)]
+mod rewrite_two_tests;
+#[cfg(test)]
 mod root_area_tests;
 #[cfg(test)]
 mod sealed_bounds_tests;
