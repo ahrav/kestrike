@@ -866,7 +866,8 @@ A host report entry carries the fields of
 `entries.flip`, `entries.withdrawal`, `entries.registrants`, `entries.exit.status`
 and the rest), one entry for each volume: the reading of its one owner, or, on
 a drive that two owners serve, of the owner of range 0. The reading of the
-second owner stands in `second_owners`, which no alarm row reads. An alarm
+second owner stands in `second_owners`, which no alarm row reads. A report has
+no place for the owner of a third range. An alarm
 names the series (writer host, shard, volume) whose entry fired. The tool that shows an
 operator a host report (`{report_viewer}`) is the word `report` of the
 reconciler's program
@@ -885,9 +886,12 @@ holds for the host in the report's header, and prints the report as JSON
 under the contract's field names and labels: the header, the host part
 and each entry under `entries`, so `entries.exit.status` reads
 `jq '.entries[] | .exit.status'`. It prints the members that its own build
-names: a program of the build before report schema 16 prints such a report
-with exit 0 and leaves out `get_refusals`, `unanswered` and `second_owners`,
-so read a report with a program at least as new as the build that sealed it.
+names. A program whose reader ends at schema 15 refuses a report of schema 16:
+exit 1, with `Schema { found: 16 }` in the parentheses. A program that reads
+schema 16 and was built before the word printed its new members prints such a
+report with exit 0 and leaves out `get_refusals`, `unanswered` and
+`second_owners`. So read a report with a program at least as new as the build
+that sealed it.
 It prints no key, takes no file lock and
 writes nothing. It runs as `{reconciler_user}` on `{reconciler_host}`,
 since the directory file holds the keys: the command line needs a sudo
@@ -976,28 +980,29 @@ status 7, read both in the entry and take the row below.
 | Count | What was at its limit | What to do |
 | --- | --- | --- |
 | `deadline` | The host's network allowance: the owner sends at a rate held to it, and the get's bytes could not leave in time. | Give the host more allowance or fewer owners, or let the service wait longer. |
-| `peer` | The gets that the owner gives one client. A drive that stops or answers slowly counts here as well: it holds the owner's gets, and each further get finds no place. | Where `entries.served` fell while this count rose, look at the drive first. Else lower the gets that this client keeps in flight, or give the owner more: on `ebs`, provision more operations and bytes a second on the volume and state them as the owner's `volume_iops` and `volume_bytes_per_sec`, which set its gets. |
+| `peer` | The gets that the owner gives one client. A drive that stops or answers slowly counts here as well: it holds the owner's gets, and each further get finds no place. | Where `entries.served` rose more slowly between two reports of one tenure while this count rose, look at the drive first. Else lower the gets that this client keeps in flight, or give the owner more: on `ebs`, provision more operations and bytes a second on the volume and state them as the owner's `volume_iops` and `volume_bytes_per_sec`, which set its gets. |
 | `reads`, `table` | The owner's reads and read buffers, or its request table. A planned owner reaches `peer` first and should read 0 here. | Send the entry to `{escalation_owner}`. |
 | `busy` | The get's wire slot, which another request of its client still held. A get sent again while the slot is held counts again. | Nothing at the owner. |
 | `followers` | The gets that may wait for one put of a missing key. | Nothing at the owner. |
 
 **Why an owner refused puts.** `put_refusals` of an entry counts the refused
-puts of the tenure under seven causes, by the rules of `get_refusals` above. No
-alarm reads them. The status is what the client read.
+puts of the tenure under seven causes, by the rules of `get_refusals` above, in
+a report of schema 15 or later. No alarm reads them. The status is what the client read.
 
 | Count | Status | What was at its limit |
 | --- | --- | --- |
-| `journal` | 5, or 3 while the tenure's log has not opened | The journal's room, or the bound of the tenure's log. Where `entries.roll_due` reads true, the log stands at its bound and `handoff-due` fires. |
+| `journal` | 5, or 3 where the check of the room finds the tenure's log not yet open | The journal's room, or the bound of the tenure's log. Where the log stands at its bound, `entries.roll_due` reads true and `handoff-due` fires. The flag reads true behind a failed write of the metadata area as well ([RB-route-deploy](RB-route-deploy.md)). |
 | `slots` | 9 | The object slots. `volume-slot-bound` fires where units stand free beside it; read `entries.holdings`. |
 | `runs` | 9 | The runs of free units of the put's size. A sound owner at its planned load reads above 0. |
 | `retired` | 9 | The units of removed objects that no journal record has given back. No owner of the tests came there: send the entry to `{escalation_owner}`. |
 | `class`, `client` | 7 | The puts of one size class, or of one client. A sound owner at its planned load reads above 0. |
-| `other` | 3, 7, 9 or 25 | A cause with no count of its own; the contract's note of the field lists them. |
+| `other` | 3, 5, 7, 9 or 25, and the status of any other end ahead of the put's reservation | A cause with no count of its own. A full key chain reads 5 here and not in `journal`; the contract's note of the field lists the rest. |
 
 **Three more counts that no alarm of their own reads.** `entries.fills_waiting`
 is a level: the puts that the owner has taken and that wait for room. By its plan
 and its store a sound owner reads above 0 in none or in nearly all of its
-reports, and refuses nothing for it. `entries.store_silent` counts asks that
+reports. The level shows no refusal: `put_refusals.runs` counts the puts that
+waited for units and got none in time. `entries.store_silent` counts asks that
 stand in `entries.store.unknown` as well, which `store-unknown-rate` reads: go by
 [RB-store-degraded](RB-store-degraded.md). `entries.exceeded` holds the four
 times that the provider held I/O back over a limit, since the volume was
