@@ -2218,6 +2218,11 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
 /// killed child's successor reached `Serving` and parked afterwards, `supervised-restart` prints that
 /// successor with the time of its first `Serving` status at its first look, where a word that held the
 /// successor to the reading of a child that serves would find none and wait on.
+/// WAITS-HAVE-NO-BOUND: over the same record with the successor's one status of the phase `Starting`, a
+/// successor that parked before it served, the word ends with status 1 at its first look, behind the line
+/// that names the successor and its custody, with no wait. The supervisor starts no child behind a parked
+/// one, so a word that waited there for a child of the note's volume to serve would wait until its
+/// caller's deadline and name no child.
 #[test]
 fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supervised_restart_with_no_kill()
  {
@@ -2238,10 +2243,10 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
     let restart = ["supervised-restart", "--config", config];
     let bound = format!("bind {BIND} --volume {VOLUME}");
     let asked = format!("systemctl start {OWNER_UNIT}");
-    let kept = |word: &str| {
+    let kept = |word: &str, incarnation: u64| {
         format!(
-            "kestrike-owner: {word}: incarnation 1 of volume vol-0a keeps its custody and serves nothing: \
-             the supervisor starts no child until that process is ended\n"
+            "kestrike-owner: {word}: incarnation {incarnation} of volume vol-0a keeps its custody and serves \
+             nothing: the supervisor starts no child until that process is ended\n"
         )
     };
     let behind = format!("{started}{serves}{}", custody(1, 120));
@@ -2254,7 +2259,7 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
             (
                 Some(1),
                 "bind status=0 line=bound\n",
-                kept("start").as_str()
+                kept("start", 1).as_str()
             ),
             "{parked}"
         );
@@ -2269,7 +2274,7 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
         let read = stood(&files, &record, &BOUND, &restart);
         assert_eq!(
             (read.status, read.out.as_str(), read.err.as_str()),
-            (Some(1), "", kept("supervised-restart").as_str()),
+            (Some(1), "", kept("supervised-restart", 1).as_str()),
             "{parked}"
         );
         assert_eq!((read.ran.len(), read.waits), (0, 0), "{parked}");
@@ -2308,10 +2313,10 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
         "status volume=vol-0a incarnation=7 at_us=150 phase=Serving\n",
         "end volume=vol-0a incarnation=7 at_us=200 signal=9 label=none\n",
         "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=12 command=owner run\n",
-        "status volume=vol-0a incarnation=8 at_us=1310 phase=Serving\n",
     );
+    let served = "status volume=vol-0a incarnation=8 at_us=1310 phase=Serving\n";
     let kill = "kill volume=vol-0a incarnation=7 pid=41 start_us=100 before_us=180 after_us=185\n";
-    std::fs::write(&record, format!("{killed}{}", custody(8, 1400))).expect("the record");
+    std::fs::write(&record, format!("{killed}{served}{}", custody(8, 1400))).expect("the record");
     std::fs::write(&note, kill).expect("the kill file");
     let restarted = stood(&files, &record, &BOUND, &restart);
     let printed = concat!(
@@ -2327,6 +2332,18 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
         (Some(0), printed, "")
     );
     assert_eq!((restarted.ran.len(), restarted.waits), (0, 0));
+    let starting = "status volume=vol-0a incarnation=8 at_us=1310 phase=Starting\n";
+    std::fs::write(&record, format!("{killed}{starting}{}", custody(8, 1400))).expect("the record");
+    let unserved = stood(&files, &record, &BOUND, &restart);
+    assert_eq!(
+        (
+            unserved.status,
+            unserved.out.as_str(),
+            unserved.err.as_str()
+        ),
+        (Some(1), "", kept("supervised-restart", 8).as_str())
+    );
+    assert_eq!((unserved.ran.len(), unserved.waits), (0, 0));
     removed([files, state]);
 }
 
