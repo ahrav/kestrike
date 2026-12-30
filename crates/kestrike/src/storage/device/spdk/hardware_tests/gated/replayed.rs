@@ -11,8 +11,10 @@
 //! - NO-COMMAND: The count submits no device command and holds none back. A read's bytes are copied at the read's
 //!   completion, ahead of that completion's hand-over to the cache.
 //! - RESTART-ALONE: Reads are taken from [`Replayed::begun`], which a restart's vetting step calls, until the first
-//!   serving turn behind the open ends the count. Every other read passes unseen. A restart begins the count whatever
-//!   its vetted record names, since its load follows a later read of the record.
+//!   serving turn behind the open ends the count. A pick of the driver's wrapper that unwinds beside an outstanding
+//!   read of the journal, or beside an armed cut's ring, ends it too, with no figure ([`super::relay`]), and a
+//!   restart that opens warm behind it ends with the fault `replayed records`. Every other read passes unseen. A
+//!   restart begins the count whatever its vetted record names, since its load follows a later read of the record.
 //! - AHEAD-OF-A-HOLE: The count holds each record that decodes whole ahead of its suffix's first hole. Behind an
 //!   open that installed the load, those are the records that the replay had to apply.
 
