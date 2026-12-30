@@ -75,10 +75,16 @@
 //! refused panics with no closing line, and the case ends behind the runner's own stop of the port's
 //! function, which holds the process where that stop is not shown.
 //!
-//! The handler stands from the case's first act until its port's stop has returned: a `SIGTERM` during
+//! The handler stands in the case's own frame, from the case's first act until its runner has returned
+//! or unwound: across the bring-up, the body, the port's stop and the runner's release, and across the
+//! runner's fallback stop behind a body that unwound. A `SIGTERM` during
 //! the bring-up or the opening of the session ends the load ahead of its first PUT, behind the same close
 //! and stop, and a `SIGTERM` anywhere in that span, a second one among them, sets the flag and ends
-//! nothing by itself. A `SIGKILL`, as every other end that the handler does not serve, is a kill of a
+//! nothing by itself. Under its port a client case writes nothing to its standard streams, since a write
+//! that no reader takes would wait with the port up: `fill` keeps its pass lines, the close report and
+//! the closing line, `check` the close report and the `RESULT` line, and each writes them behind its
+//! runner's return, a failed case among them; `fill` fails there too, so a failed fill has run the
+//! runner's release. A `SIGKILL`, as every other end that the handler does not serve, is a kill of a
 //! process that holds a card's queues: the card can go on writing into memory that was the process's and
 //! can send such memory to the other host. So `fill` runs on a host that carries no other measured owner,
 //! no other job and no process whose memory matters, and no counted run is taken on that host behind such
@@ -472,18 +478,18 @@ fn closed(
 }
 
 /// The end of a fill whose session opened: closes the session, hands the transport to `stop`, which stops
-/// the port and says whether its DMA stop was proven, and gives the closing line with whether the case
-/// passes ([`closed`]).
+/// the port and says whether its DMA stop was proven, and gives the close report's line, which it does
+/// not write, with the closing line and whether the case passes ([`closed`]).
 fn finished<'m, D: Datagrams<'m>>(
     client: Client<'m, D>,
     now_us: u64,
     ended: &Result<Ended, String>,
     signal: &str,
     stop: impl FnOnce(D) -> Result<(), String>,
-) -> (String, bool) {
+) -> (String, (String, bool)) {
     let (report, transport) = client.close(now_us);
-    eprintln!("close {report:?}");
-    closed(ended, signal, stop(transport))
+    let stopped = stop(transport);
+    (format!("close {report:?}"), closed(ended, signal, stopped))
 }
 
 /// What a read of one key gave: its exact bytes, a miss, or the words of another end.
@@ -642,10 +648,12 @@ fn accepted(line: Option<&OpenLine>) -> Result<(Opened, (u64, u32)), Checked> {
 /// The result for the accepted open `opened` at the line's `tenure`, against the `(g, a)` of the active
 /// session, `None` where none is active, and the read of each of `keys` in order: `read` gives a key's
 /// read and the microseconds since the case's start at its end, and is asked for no key behind the first
-/// that fails a rule.
+/// that fails a rule. The words of a read that ended otherwise go to `kept`, which the case writes behind
+/// its port's stop.
 fn judged(
     (opened, tenure): (Opened, (u64, u32)),
     session: Option<(u64, u32)>,
+    kept: &mut Vec<String>,
     keys: impl Iterator<Item = u8>,
     mut read: impl FnMut(u8) -> (Read, u64),
 ) -> Checked {
@@ -672,7 +680,7 @@ fn judged(
             (Read::Miss, _) => "miss",
             (Read::OtherBytes, _) => "bytes",
             (Read::Other(ended), _) => {
-                eprintln!("check: key {n}: {ended}");
+                kept.push(format!("check: key {n}: {ended}"));
                 "read"
             }
         };
@@ -693,12 +701,13 @@ fn checked<'m, D: Datagrams<'m>>(
     pump: &mut impl Pump<'m, D>,
     load: &Load,
     wait_us: u64,
+    kept: &mut Vec<String>,
 ) -> Checked {
     let session = client.observe().active.map(|active| {
         let tenure = active.tenure;
         (tenure.generation.get(), tenure.epoch.get())
     });
-    judged(accepted, session, load.numbers(), |n| {
+    judged(accepted, session, kept, load.numbers(), |n| {
         let read = read(client, pump, load, n, wait_us);
         (read, pump.now_us())
     })
@@ -784,26 +793,52 @@ fn carried_client<'m, D: Datagrams<'m>>(
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS and the KESTRIKE_EXERCISE_* values of the module's text"]
 fn fill() {
-    // The handler stands from here until the port's stop has returned, so a `SIGTERM` during the bring-up
-    // or the opening of the session ends the load ahead of its first PUT; behind that stop the signal's
-    // earlier action is back.
-    let handler = Serving::installed_on(libc::SIGTERM).expect("SIGTERM accepts the handler");
-    let load = stated();
-    let (mappings, lock) = mappings();
-    eprintln!("fill: {load:?}");
-    let owner = [(peer(), OWNER_PORT)];
-    served_alone(&mappings, lock, (CLIENT_PORT, &owner), move |dataplane| {
-        fill_the_keys(dataplane, &load, handler)
+    let (mut kept, mut closing) = (Vec::new(), None);
+    let ran = under_the_handler(|| {
+        let load = stated();
+        let (mappings, lock) = mappings();
+        eprintln!("fill: {load:?}");
+        let owner = [(peer(), OWNER_PORT)];
+        served_alone(&mappings, lock, (CLIENT_PORT, &owner), |dataplane| {
+            let (port, ended) = fill_the_keys(dataplane, &load, &mut kept);
+            closing = Some(ended);
+            port
+        });
     });
+    // Behind the runner's return or its unwind no port of this case is up, and the signal's earlier
+    // action is back: the case writes what its body kept, once, and fails behind the runner's release.
+    for line in kept.iter().chain(closing.iter().map(|(line, _)| line)) {
+        eprintln!("{line}");
+    }
+    if let Err(unwound) = ran {
+        std::panic::resume_unwind(unwound);
+    }
+    let (line, passed) = closing.expect("the body's closing line");
+    assert!(passed, "{line}");
 }
 
-/// The body of `fill` over the bound port, with the case's `handler` of `SIGTERM`, which it drops once
-/// the port's stop has returned, behind a load and where no session opened alike.
+/// Runs `run`, a client case's work with its runner, under the load's handler of `SIGTERM`, and gives
+/// what `run` returned or the panic it unwound with. The handler is installed ahead of `run` and stands
+/// in this frame until `run` has returned or unwound, so it stands through the runner's own stop of the
+/// port, its fallback stop behind a body that unwound among them: a guard that the body held would be
+/// dropped by that unwind, ahead of the fallback stop, and a `SIGTERM` there would end a process whose
+/// port is not shown stopped. Behind the call the signal's earlier action is back.
+fn under_the_handler<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
+    let handler = Serving::installed_on(libc::SIGTERM).expect("SIGTERM accepts the handler");
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    drop(handler);
+    ran
+}
+
+/// The body of `fill` over the bound port. It writes nothing to a standard stream: its pass lines and
+/// the close report go to `kept`, in their order. It hands back the port behind its stop, whether or not
+/// that stop was proven, with the closing line and whether the case passes; the runner stops a port that
+/// is not stopped once more and holds where that stop is not shown.
 fn fill_the_keys<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     load: &Load,
-    handler: Serving,
-) -> EnaPort<'e> {
+    kept: &mut Vec<String>,
+) -> (EnaPort<'e>, (String, bool)) {
     let Dataplane {
         transport: burst,
         view,
@@ -817,9 +852,9 @@ fn fill_the_keys<'e>(
     let mut stopped = None;
     let mut stop = |burst: Burst<'_, EnaPort<'e>>| {
         let port = stopped.insert(burst.into_port());
-        port.stop().map_err(|unproven| format!("{unproven:?}"))
+        port.stop_once().map_err(|unproven| format!("{unproven:?}"))
     };
-    let (line, passed) = match carried_client(view, &releases, sources, burst, &mut pump) {
+    let closing = match carried_client(view, &releases, sources, burst, &mut pump) {
         Ok(mut client) => {
             let ended = loaded(
                 &mut client,
@@ -827,9 +862,11 @@ fn fill_the_keys<'e>(
                 load,
                 (WAIT_US, SETTLE_US),
                 Serving::requested,
-                |pass, _| eprintln!("fill: pass {pass} published"),
+                |pass, _| kept.push(format!("fill: pass {pass} published")),
             );
-            finished(client, pump.now_us(), &ended, Serving::asked(), stop)
+            let (report, closing) = finished(client, pump.now_us(), &ended, Serving::asked(), stop);
+            kept.push(report);
+            closing
         }
         // No session opened: the transport comes back, and the port is stopped as at a load's end.
         Err(burst) => {
@@ -837,10 +874,7 @@ fn fill_the_keys<'e>(
             closed(&unopened, Serving::asked(), stop(*burst))
         }
     };
-    drop(handler);
-    eprintln!("{line}");
-    assert!(passed, "{line}");
-    stopped.expect("the port, behind its stop")
+    (stopped.expect("the port, behind its stop"), closing)
 }
 
 /// Reads the keys of the module's text back through the lab owner and prints the `RESULT` line (the
@@ -853,9 +887,28 @@ fn check() {
     let (mappings, lock) = mappings();
     eprintln!("check: {load:?}");
     let owner = [(peer(), OWNER_PORT)];
-    served_alone(&mappings, lock, (CLIENT_PORT, &owner), move |dataplane| {
-        check_the_keys(dataplane, &load, started)
-    });
+    let (mut kept, mut ended) = (Vec::new(), None);
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        served_alone(&mappings, lock, (CLIENT_PORT, &owner), |dataplane| {
+            let (port, found, stopped) = check_the_keys(dataplane, &load, started, &mut kept);
+            ended = Some((found, stopped));
+            port
+        });
+    }));
+    // Behind the runner's return or its unwind no port of this case is up: the close report and the
+    // `RESULT` line are written now, whether or not the port's stop was proven, ahead of the case's
+    // failure for a stop that was not.
+    for line in &kept {
+        eprintln!("{line}");
+    }
+    if let Some((found, _)) = &ended {
+        printed(&mut std::io::stdout(), found).expect("standard output takes the RESULT line");
+    }
+    if let Err(unwound) = ran {
+        std::panic::resume_unwind(unwound);
+    }
+    let (_, stopped) = ended.expect("the body's result");
+    stopped.expect("the port's DMA stop is proven");
 }
 
 /// The load `check` reads, from the words `word` gives: the keys from 0 at the stated generation, in one
@@ -885,12 +938,15 @@ fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
 }
 
 /// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
-/// first hit's time holds the bring-up that ran ahead of the body.
+/// first hit's time holds the bring-up that ran ahead of the body. It writes nothing to a standard
+/// stream: the close report goes to `kept`, and it hands back the port behind its stop with the result
+/// and with what that stop gave, which the case reads behind its runner.
 fn check_the_keys<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     load: &Load,
     started: Instant,
-) -> EnaPort<'e> {
+    kept: &mut Vec<String>,
+) -> (EnaPort<'e>, Checked, Result<(), String>) {
     let Dataplane {
         transport: burst,
         view,
@@ -909,9 +965,9 @@ fn check_the_keys<'e>(
         Err(found) => (found, burst),
         Ok(open) => match carried_client(view, &releases, Box::default(), burst, &mut pump) {
             Ok(mut client) => {
-                let found = checked(open, &mut client, &mut pump, load, WAIT_US);
+                let found = checked(open, &mut client, &mut pump, load, WAIT_US, kept);
                 let (report, burst) = client.close(pump.now_us());
-                eprintln!("close {report:?}");
+                kept.push(format!("close {report:?}"));
                 (found, burst)
             }
             Err(burst) => (
@@ -920,10 +976,9 @@ fn check_the_keys<'e>(
             ),
         },
     };
-    printed(&mut std::io::stdout(), &found).expect("standard output takes the RESULT line");
     let mut port = burst.into_port();
-    port.stop().expect("the port's DMA stop is proven");
-    port
+    let stopped = port.stop_once().map_err(|unproven| format!("{unproven:?}"));
+    (port, found, stopped)
 }
 
 /// Runs `body` over the module's simulated owner with the client at `peer` of its two peers, of which
@@ -992,7 +1047,7 @@ fn found<'m>(
     text: &str,
 ) -> Checked {
     match accepted(OpenLine::read(text).as_ref()) {
-        Ok(open) => checked(open, client, pump, load, SIM_WAIT_US),
+        Ok(open) => checked(open, client, pump, load, SIM_WAIT_US, &mut Vec::new()),
         Err(found) => found,
     }
 }
@@ -1694,7 +1749,7 @@ fn check_gives_ok_for_the_two_admitted_opens_alone_and_names_the_rule_that_faile
     ];
     for (open, session, reads, (ok, word, reason, first_hit_us, asked)) in rows {
         let mut read = 0;
-        let found = judged(open, session, 0..reads.len() as u8, |n| {
+        let found = judged(open, session, &mut Vec::new(), 0..reads.len() as u8, |n| {
             read += 1;
             reads[usize::from(n)].clone()
         });
@@ -1779,43 +1834,49 @@ const TERM_CASE: &str =
 /// port's stop was proven, and the test owner's reading behind the session's close: no request is live,
 /// and it answered one PUT a pass up to the line's last pass and none more. A load that started a
 /// further PUT behind the signal would leave the owner one answer ahead of the closing line, and an end
-/// that skipped the stop of its port would leave that report out.
+/// that skipped the stop of its port would leave that report out. The process installs the handler
+/// through the frame that `fill` uses, so the handler stands through the stand-in's stop.
 #[test]
 fn a_load_that_no_run_ends_stops_itself_on_sigterm_and_ends_at_0() {
     if exact_child::is_child(TERM_CASE) {
-        let handler = Serving::installed_on(libc::SIGTERM).expect("SIGTERM accepts the handler");
-        simulated(1, |mut client, pump| {
-            let endless = Load {
-                passes: u32::MAX,
-                ..load_of(0, 1)
-            };
-            let waits = (SIM_WAIT_US, 0);
-            let ended = loaded(
-                &mut client,
-                pump,
-                &endless,
-                waits,
-                Serving::requested,
-                |pass, _| {
-                    if pass == 0 {
-                        exact_child::report("the first pass has ended");
-                    }
-                },
-            );
-            let (line, passed) = finished(client, pump.now_us(), &ended, Serving::asked(), |_| {
-                exact_child::report("the port stopped");
-                Ok(())
+        let ran = under_the_handler(|| {
+            simulated(1, |mut client, pump| {
+                let endless = Load {
+                    passes: u32::MAX,
+                    ..load_of(0, 1)
+                };
+                let waits = (SIM_WAIT_US, 0);
+                let ended = loaded(
+                    &mut client,
+                    pump,
+                    &endless,
+                    waits,
+                    Serving::requested,
+                    |pass, _| {
+                        if pass == 0 {
+                            exact_child::report("the first pass has ended");
+                        }
+                    },
+                );
+                let stop = |_| {
+                    exact_child::report("the port stopped");
+                    Ok(())
+                };
+                let (_, (line, passed)) =
+                    finished(client, pump.now_us(), &ended, Serving::asked(), stop);
+                exact_child::report(&line);
+                assert!(passed, "{line}");
+                pump.idle(SIM_WAIT_US);
+                let (census, answered) = (pump.owner.census(), pump.owner.answered());
+                let live = census.active + census.draining;
+                exact_child::report(&format!(
+                    "the owner answered {answered} PUTs and holds {live} requests"
+                ));
             });
-            drop(handler);
-            exact_child::report(&line);
-            assert!(passed, "{line}");
-            pump.idle(SIM_WAIT_US);
-            let (census, answered) = (pump.owner.census(), pump.owner.answered());
-            let live = census.active + census.draining;
-            exact_child::report(&format!(
-                "the owner answered {answered} PUTs and holds {live} requests"
-            ));
         });
+        if let Err(unwound) = ran {
+            std::panic::resume_unwind(unwound);
+        }
         return;
     }
     let (started, ended) = (Duration::from_secs(60), Duration::from_secs(10));
@@ -1849,6 +1910,54 @@ fn a_load_that_no_run_ends_stops_itself_on_sigterm_and_ends_at_0() {
     assert_eq!(generation, 7 + pass, "{line}");
     let read = format!("the owner answered {} PUTs and holds 0 requests", pass + 1);
     assert_eq!(owner, &read);
+}
+
+/// The case whose child lets its body unwind under the load's handler.
+const UNWIND_CASE: &str = "net::host_pair_tests::exercise::the_handler_stands_through_a_fallback_stop_behind_a_body_that_unwound";
+
+/// The handler of the process's `SIGTERM` action, as the kernel holds it.
+fn sigterm_action() -> libc::sighandler_t {
+    // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the disposition
+    // and changes nothing.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        let read = libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action);
+        assert_eq!(read, 0);
+        action.sa_sigaction
+    }
+}
+
+/// The frame of `fill` holds the load's handler across its runner ([`under_the_handler`]). In a process
+/// that runs this case alone, a stand-in for the runner calls a body that unwinds, catches the unwind as
+/// the runner does, reads the action of `SIGTERM` where the runner makes its fallback stop, and lets the
+/// unwind go on. The action there is the handler's and not the one the process had; behind the frame
+/// that earlier action is back, and the frame gives the body's panic. A frame that let its guard go
+/// ahead of its runner, as a body that held the guard does when it unwinds, would show the earlier
+/// action inside the fallback stop, where a `SIGTERM` ends a process whose port is not shown stopped.
+#[test]
+fn the_handler_stands_through_a_fallback_stop_behind_a_body_that_unwound() {
+    if exact_child::is_child(UNWIND_CASE) {
+        let before = sigterm_action();
+        let mut inside = None;
+        let ran = under_the_handler(|| {
+            let body: std::thread::Result<()> =
+                std::panic::catch_unwind(|| panic!("the body unwinds"));
+            inside = Some(sigterm_action());
+            if let Err(unwound) = body {
+                std::panic::resume_unwind(unwound);
+            }
+        });
+        let held = inside.is_some_and(|action| action != before);
+        let back = sigterm_action() == before;
+        exact_child::report(&format!("unwound={} held={held} back={back}", ran.is_err()));
+        return;
+    }
+    let child = exact_child::ExactChild::spawn(UNWIND_CASE, &[]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    let exact_child::Outcome::Completed { reports } = &outcome else {
+        panic!("the process ended at status 0: {outcome:?}");
+    };
+    assert_eq!(reports[..], ["unwound=true held=true back=true".to_owned()]);
 }
 
 /// One run of the program at `program` with `words`, to its end: its exit status and its standard
