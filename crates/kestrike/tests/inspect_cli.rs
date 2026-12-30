@@ -3287,19 +3287,23 @@ mod format_words {
 
 mod plan_word {
     use std::ffi::{OsStr, OsString};
+    use std::fs;
     use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
 
+    use kestrike::bind::{DeviceKind, Mappings, Marks, NvmeBinding, WcManifest};
     use kestrike::host::plan::sizing::Sizing;
 
-    use super::{inspect, status};
+    use super::{inspect, scratch, status};
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--volume-iops <n> --volume-bytes-per-sec <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
   for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
+  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the sizing
   exit 2: an argument, or an answer that cannot be written";
@@ -3533,13 +3537,122 @@ mod plan_word {
         assert_eq!(bytes(sum, "sum_bytes="), 4_294_967_296 + start + headroom);
     }
 
+    /// The bounds of one configuration over each kind, from the tables of `docs/sizing.md` and of the cell's case. A
+    /// line that planned every kind as `ebs`, or left the two rates out, fails here.
+    #[test]
+    fn plan_prints_the_bounds_that_a_configuration_s_start_asks_of_the_device_its_mappings_record()
+    {
+        let dir = scratch("plan-config");
+        let state = dir.join("state");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("owner.conf");
+        let words = ["--config".as_ref(), file.as_os_str()];
+        let asked = |kind: DeviceKind, rates: &str| {
+            let (serial, device) = match kind {
+                DeviceKind::Nvme => ("AWS1F2E3D4C5B6A7980", 0xcd01),
+                DeviceKind::Ebs | DeviceKind::Hdd => ("vol0123456789abcdef0", 0x8061),
+            };
+            let record = Mappings {
+                instance: "i-0123456789abcdef0".into(),
+                boot: "6f2a9a1c-0000-4000-8000-000000000001".into(),
+                wc: WcManifest {
+                    kernel: "6.1.0-wc".into(),
+                    config_sha256: "aa".repeat(32),
+                    patch: "wc-1".into(),
+                    modules: Vec::new(),
+                },
+                nvme: Some(NvmeBinding {
+                    volume: "vol-0123456789abcdef0".into(),
+                    bdf: "0000:00:1f.0".into(),
+                    nsid: 1,
+                    sector_size: 512,
+                    capacity: 64 << 30,
+                    original_driver: "nvme".into(),
+                    original_override: None,
+                    kind,
+                    serial: serial.into(),
+                    pci: (0x1d0f, device),
+                }),
+                eni: None,
+                marks: Marks::default(),
+            };
+            record.write(&state.join("mappings")).unwrap();
+            let text = format!(
+                "format=1\nstate={}\nkeys={}\nendpoint=7\nport=4000\nclient.0=11@10.0.0.11:4100\nput=11\n\
+                 hugepages=/dev/hugepages\nno_iommu=0\nregistrant_max=8\nretry_max=3\nwindow_us=10000000\n\
+                 report_deadline_us=100000\nreport_period_us=90000\nclock_error_us=1000\n\
+                 preempt_deadline_us=200000\nview_us=50000\nlisting_us=1000000\nstore_deadline_us=5000\n\
+                 listing_deadline_us=6000\nvolume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\n\
+                 attachment=i-0123456789abcdef0\n{rates}",
+                state.display(),
+                dir.join("principals").display()
+            );
+            fs::write(&file, text).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            run(&words)
+        };
+        let line = |kind: DeviceKind, rates: &str| {
+            let (ended, printed, said) = asked(kind, rates);
+            assert_eq!((ended, said.as_str()), (Some(0), ""), "{kind}: {printed}");
+            let (shape, rest) = printed.split_once(" kind=").expect("the kind");
+            let shape = shape.strip_prefix("shape=").expect("the bounds");
+            let bounds: serde_json::Value = serde_json::from_str(shape).expect("one JSON object");
+            assert_eq!(bounds.as_object().map(serde_json::Map::len), Some(17));
+            let read = ["queue_pairs", "table_depth", "read_ops"].map(|name| bounds[name].as_u64());
+            (read, rest.to_owned())
+        };
+        let ebs = line(DeviceKind::Ebs, "");
+        assert_eq!(
+            ebs,
+            (
+                [Some(1), Some(16), Some(8)],
+                "ebs body_check_threads=0\n".to_owned()
+            )
+        );
+        let nvme = line(DeviceKind::Nvme, "");
+        assert_eq!(
+            nvme,
+            (
+                [Some(2), Some(192), Some(168)],
+                "nvme body_check_threads=3\n".to_owned()
+            )
+        );
+        let rates = "volume_iops=256000\nvolume_bytes_per_sec=4194304000\n";
+        let (rated, rest) = line(DeviceKind::Ebs, rates);
+        assert_eq!((rated[1], rated[2]), (Some(192), Some(128)));
+        assert_eq!(rest, "ebs body_check_threads=1\n");
+        let (ended, printed, said) = asked(DeviceKind::Hdd, rates);
+        assert_eq!(
+            (ended, said.as_str()),
+            (Some(1), ""),
+            "a start refuses a rate of an hdd volume"
+        );
+        assert!(
+            printed.contains("a volume of kind hdd takes no stated rate"),
+            "{printed}"
+        );
+        fs::remove_file(state.join("mappings")).unwrap();
+        let (ended, printed, said) = run(&words);
+        assert_eq!(
+            (ended, printed.as_str()),
+            (Some(2), ""),
+            "no mappings name no device"
+        );
+        assert!(
+            said.starts_with("kestrike-inspect: plan: the mappings of "),
+            "{said}"
+        );
+    }
+
     #[test]
     fn plan_ends_2_for_a_command_line_outside_its_form_and_prints_no_line() {
         let refused = |sentence: &str| {
             let said = format!("kestrike-inspect: plan: {sentence}; {PLAN}\n");
             (Some(2), String::new(), said)
         };
-        let required = "--volume-bytes, --keys-max and --object-bytes are required";
+        let required =
+            "--volume-bytes, --keys-max and --object-bytes are required, or --config alone";
         assert_eq!(run(&[]), refused(required));
         let two = ["--volume-bytes", "1073741824", "--keys-max", "1024"];
         assert_eq!(run(&two.map(OsStr::new)), refused(required));
@@ -3570,11 +3683,13 @@ mod plan_word {
             run(&twice.map(OsStr::new)),
             refused("--keys-max is given twice")
         );
-        let unknown = ["--config", "/etc/kestrike/owner.conf"];
+        let unknown = ["--queue-depth", "256"];
         assert_eq!(
             run(&unknown.map(OsStr::new)),
-            refused("unknown argument --config")
+            refused("unknown argument --queue-depth")
         );
+        let both = ["--config", "/nowhere/owner.conf", "--keys-max", "1024"];
+        assert_eq!(run(&both.map(OsStr::new)), refused(required));
         let count = "needs a decimal count from 0 to 18446744073709551615";
         for outside in [
             "",

@@ -212,9 +212,9 @@ use crate::storage::{
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, Follows, HostGrant, HostShare,
     HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, KindFacts, LoadLimits, NextStart, NodeMask, PUTS_MAX,
     PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig,
-    RecoveryLimits, ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock,
-    ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
-    ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
+    RecoveryLimits, ReportShare, ReservationLimits, Rest, RunBounds, SMALL_EXTENT, SMALL_UNITS,
+    ServingClock, ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig,
+    TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -1851,6 +1851,31 @@ impl Plan {
     /// The one result of the attach shape's rule that this plan's values are taken from.
     pub fn shaped(&self) -> Shaped {
         self.shaped
+    }
+
+    /// The bounds this plan asks of its volume. An owner over a driver that keeps fewer commands than the plan asks
+    /// runs lower ones, which its volume states.
+    pub fn run_bounds(&self) -> RunBounds {
+        let Shaped { shape, .. } = self.shaped;
+        RunBounds {
+            queue_pairs: self.queue_pairs,
+            table_depth: u32::from(shape.table_depth),
+            read_ops: shape.read_ops,
+            read_commands: shape.read_commands,
+            read_ahead: shape.read_ahead,
+            metadata_commands: shape.metadata_commands,
+            write_commands: self.shaped.write_commands,
+            open_writes: self.shaped.open_writes,
+            write_join: shape.write_join,
+            buffer_bytes: shape.buffer_bytes,
+            read_buffers: self.shaped.read_buffers,
+            write_buffers: self.shaped.write_buffers,
+            maintenance_buffers: self.shaped.maintenance_buffers(),
+            submit_burst: self.tick.submit_burst,
+            terminal_burst: self.tick.terminal_burst,
+            validate_bytes: self.tick.validate_bytes,
+            events: 2 * shape.read_ops as usize + 2,
+        }
     }
 
     /// The work of one storage poll of this plan's owner: as many submits and terminals as its table holds, and
