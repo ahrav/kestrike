@@ -22,6 +22,7 @@ use spdk_sys as sys;
 
 use super::super::super::disk::{Disk, LossWord, QuiesceStatus};
 use super::super::super::identify::AttachFacts;
+use super::super::super::shape::AttachShape;
 use super::super::super::status::ControllerEvent;
 use super::super::certify;
 use super::super::holder::{Holder, SeatPhase};
@@ -399,11 +400,16 @@ impl<'l, N: Native> Drive<'l, N> {
         };
         let limits = disk.limits.over(config.queue_depth, per as u32);
         let ranges: Box<[Range]> = (ranges.into_iter())
-            .map(|(name, slice)| Range {
-                name,
-                slice,
-                slots: Slots::over(limits.depth, per as u32, limits.commands),
-                since: None,
+            .enumerate()
+            .map(|(index, (name, slice))| {
+                let first = index * (per + 1) % 2;
+                let turn = (first, AttachShape::second_pair_at(entry.kind));
+                Range {
+                    name,
+                    slice,
+                    slots: Slots::preferring(limits.depth, per as u32, limits.commands, turn),
+                    since: None,
+                }
             })
             .collect();
         if let Some(io_us) = config.timeout_io_us {

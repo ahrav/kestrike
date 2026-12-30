@@ -50,14 +50,22 @@ type Driver = SpdkDisk<'static, Scripted, Lent>;
 /// The holder's scripted driver with `pairs` queue pairs, no pair of its own and a device lock, and the
 /// mapped entry of its controller.
 fn held(case: &str, pairs: u32) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
+    held_over(case, pairs, (16, DEPTH))
+}
+
+fn held_over(
+    case: &str,
+    pairs: u32,
+    (entries, depth): (u32, u32),
+) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
     SCRIPT.take();
     let address = format!("scripted:drive-{case}");
     let namespace = NamespaceFacts {
-        max_queue_size: 16,
+        max_queue_size: entries,
         sectors: 1 << 23,
         ..facts()
     };
-    let limits = namespace.limits(DEPTH).unwrap().over(DEPTH, pairs);
+    let limits = namespace.limits(depth).unwrap().over(depth, pairs);
     let mut disk = SpdkDisk::<Scripted>::scripted_pairs(&address, limits, pairs).without_pair();
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive", 0o700);
     disk.hold(DeviceLock::acquire(&dir, BDF).unwrap());
@@ -83,8 +91,16 @@ fn held(case: &str, pairs: u32) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
 }
 
 fn lender(case: &str) -> Lender {
-    let (disk, entry) = held(case, 4);
-    let drive = Drive::over(disk, CONFIG, &entry, 2);
+    lender_over(case, (16, DEPTH))
+}
+
+fn lender_over(case: &str, (entries, depth): (u32, u32)) -> Lender {
+    let (disk, entry) = held_over(case, 4, (entries, depth));
+    let config = SpdkConfig {
+        queue_depth: depth,
+        ..CONFIG
+    };
+    let drive = Drive::over(disk, config, &entry, 2);
     let drive = drive.map_err(|(refusal, _)| refusal).unwrap();
     for range in &drive.ranges {
         let contexts = [0, drive.limits.depth - 1].map(|index| range.slots.context(index).addr());
@@ -116,7 +132,7 @@ fn owner(drive: &mut Lender, range: usize) -> Owner {
     let mut disk = Driver::seated(seat, registration, record);
     let facts = disk.facts.clone();
     disk.set_facts_as(DeviceKind::Nvme, facts);
-    let mut pages = vec![0u8; 8 * PAGE].into_boxed_slice();
+    let mut pages = vec![0u8; 200 * PAGE].into_boxed_slice();
     let base = pages.as_mut_ptr().addr();
     disk.registered = Some((base, usize::MAX - base));
     disk.medium_withheld = false;
@@ -1270,6 +1286,70 @@ fn a_drive_dropped_ahead_of_its_proven_stop_tells_every_owner_the_controller_s_l
             owner.submit(true, 1, 1),
             Err(RefusalReason::DeviceGone),
             "an owner's next pick ends its tenure"
+        );
+    }
+}
+
+#[test]
+fn two_owners_of_a_drive_take_first_pairs_of_two_parities_below_the_count_and_a_stop_drains_both_pairs()
+ {
+    let at = u64::from(crate::storage::AttachShape::second_pair_at(
+        DeviceKind::Nvme,
+    ));
+    let mut drive = lender_over("parity", (1024, 192));
+    let mut owners = [owner(&mut drive, 0), owner(&mut drive, 1)];
+    let read = |owner: &mut Owner, token: u64| {
+        assert_eq!(owner.submit(false, token, 2 * token), Ok(()));
+        stall();
+        assert_eq!(owner.pick(4), []);
+        SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair - SCRIPTED_QPAIR)
+    };
+    for (owner, (first, other)) in owners.iter_mut().zip([(0, 1), (3, 2)]) {
+        for lane in [None, Some((0, 1))] {
+            owner.disk.write_lane(lane);
+            assert_eq!(owner.submit(true, 0, 0), Ok(()));
+            assert_eq!(owner.pick(1), [(0, 0)]);
+            let sent = SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair);
+            assert_eq!(
+                sent - SCRIPTED_QPAIR,
+                first,
+                "a lone write of the fill {lane:?}"
+            );
+        }
+        for token in 0..at {
+            assert_eq!(read(owner, token), first, "{token} reads are out");
+        }
+        assert_eq!(
+            [at, at + 1].map(|token| read(owner, token)),
+            [other; 2],
+            "{at} on the first"
+        );
+        finish();
+        let ended = [owner.pick(1), owner.pick(1)].concat();
+        let of_first = ended.iter().filter(|(token, _)| *token < at).count();
+        assert_eq!(
+            (ended.len(), of_first),
+            (2, 1),
+            "one read of each pair ends"
+        );
+        assert_eq!(
+            [at + 2, at + 3].map(|token| read(owner, token)),
+            [first, other],
+            "the first pair is one short of the count, and then it holds the count again"
+        );
+        let from = calls().len();
+        assert_eq!(owner.disk.quiesce(), QuiesceStatus::Pending);
+        finish();
+        let mut tries = 0;
+        while owner.disk.quiesce() != QuiesceStatus::Stopped {
+            tries += 1;
+            assert!(tries < 100, "the stop drains");
+        }
+        assert_eq!(owner.phase(), SeatPhase::Drained);
+        let polled = pairs_of(Call::Poll, from);
+        assert!(
+            polled.contains(&first) && polled.contains(&other),
+            "the stop polls each pair that holds a command: {polled:?}"
         );
     }
 }
