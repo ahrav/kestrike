@@ -56,7 +56,9 @@ its owner alone writes; it keeps <link>.lock beside the link, renames <link>.sta
 place, and holds target/campaign-perf.lock of the checkout while it runs. It refuses a checkout whose
 Cargo configuration changes the compiler, its flags, the profile or the lock file. It publishes the
 measure executable, kestrike-tools and this check under target/campaign-perf/ once measure-symbols
-has passed the measure, and none of the three otherwise. It then builds and publishes the driver, and
+has passed the measure, and none of the three otherwise. The check it publishes is the program that
+runs it: behind a change of the check's sources, start it through the contract's build command, which
+builds it from the tree. It then builds and publishes the driver, and
 stops ahead of it with --survey. It exits 1 for a refused build, and a refused driver step leaves the
 first three published.
 `verify` makes one measure run of the workload.json and the shape.json of the directory --inputs names,
@@ -76,9 +78,11 @@ serial names another volume, or while the state root's file system holds under 9
 the measure as KESTRIKE_CELL_COMMIT the commit CAMPAIGN_PERF_BASE_COMMIT names, or else the Git tree
 id of the checkout's files, and names it with its source on its first line and in check-commit of
 the run directory. It exits 0 for a verified run, 101 by an assertion for a refused result, and 128
-where it compared no byte, where a signal ended the measure, where the run's record or its samples
-are of another launch, or where it
-could not write one of its lines to standard output.";
+where it started no measure, where a signal ended the measure, where the measure exited 2 ahead of a
+run or exited with another status than 0 over a record of exit 0, where the run's record or its
+samples are of another launch, or where it
+could not write one of its lines to standard output. A failure ahead of a run that the measure ends
+with exit 1 reads 101 as a refused result does.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {

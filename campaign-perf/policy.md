@@ -283,7 +283,8 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
 - Correctness command: `target/campaign-perf/check verify`, the check that `check build`
   publishes beside the measure, run as it stands so that every status the judge reads is
   the check's own. It makes one measure run that fails by an assertion (status
-  101) where the measure exits non-zero, where a get row of any phase reads
+  101) where the measure exits with another status than 0 and that end is none of the
+  three unknown ones below, where a get row of any phase reads
   `mismatched`, where a get row of the saturation phase reads `error`, `refused` or
   `miss`, or where that
   phase holds no hit; it exits 128, an unknown outcome that the
@@ -295,15 +296,20 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   one of its two lines to standard output, as where the reader of that output has gone:
   it writes each line through a locked standard output and ends at 128 on the first line
   before any measure starts, or on the last behind a verified run. It exits 128 as well
-  for a measure that a signal ended, and for a measure that exited with another status
-  than 0 while the reader of the check's standard output has gone: the check states each
-  such end in one line of its standard output ahead of its judgment, and a line that it
-  cannot write ends it at 128. Status 101 means a
-  refused result alone, one of the four assertions above. The saturation asks only for
+  for three ends of the measure that state no result: a signal; exit 2, the measure's
+  refusal ahead of a run; and another status than 0 over a record of this launch that
+  states exit 0, the end of a measure whose line the standard output refused, as where
+  its reader had gone. A run that a signal ended, a panic of the measured code among
+  them, reads 128: it shows nothing for or against the candidate, and a candidate whose
+  every run ends so is never kept. Status 101 comes from the assertions above alone. A failure ahead of a run that
+  the measure ends with exit 1 still fails by the first of them, since that status does
+  not tell it from a refused result. The saturation asks only for
   keys that the load filled, so a get there that ends `refused` or `miss` is one whose
   time `hit_p99_us` leaves out. The steady and restart phases give this unit no figure,
   and their tape asks for keys outside the population at the workload's miss share, so a
-  get row there is held to `mismatched` alone. The measure compares
+  get row there is held to `mismatched` alone. The driver ends at 128 and prints no
+  figure where the saturation of the samples file holds a get row that is no hit, so a
+  published check of an earlier build lets no such run reach a figure. The measure compares
   each hit chunk with its key's pattern and writes a mismatch as `mismatched` and a
   device error as `error`, so a candidate can be refused for a device fault and is never
   kept on a wrong byte of a get.
@@ -396,7 +402,11 @@ holds.
 - `check build` reads the one measure build line of the cell's start recipe (its section
   "A later build of the kind"), refuses a line of other words than the `cargo build` it
   knows, and builds the binary `kestrike-measure` with that line's arguments. It compares
-  the text of that line: it does not show that a shell runs it. Ahead of that build it
+  the text of that line: it does not show that a shell runs it. It counts a second line
+  as a measure build by its text too, where a word behind `cargo` names the binary or
+  the feature `measure`, the forms `--features` and `-F` among them; a clustered short
+  flag, `--all-features` and a feature word with shell punctuation attached stand
+  outside that reading. Ahead of that build it
   runs `cargo-config check` of the `kestrike-tools` it has built, and refuses a checkout
   whose Cargo configuration changes the compiler, its flags, the profile or the lock
   file. It holds the staged binary to `measure-symbols`, whose one line must state the
@@ -469,7 +479,10 @@ holds.
   workload writes about 66 MB.
 - `check build` publishes the measure executable, `kestrike-tools` and the check itself
   once the first two are built and `measure-symbols` has passed the measure, and none of
-  the three otherwise, also with `--survey`. It then builds the driver; a refused driver
+  the three otherwise, also with `--survey`. The check that it publishes is the program
+  that runs the build. The contract's build command builds that program from the tree; a
+  build started from `target/campaign-perf/check` publishes that file's bytes again, of
+  whatever tree they were built from. It then builds the driver; a refused driver
   step exits 1, names its cause and leaves those three published. `check build --survey`
   stops before the driver step and exits 0, for the survey's runs before the driver
   exists.

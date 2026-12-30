@@ -47,6 +47,8 @@ pub(crate) const GATE_WAIT: Duration = Duration::from_secs(120);
 
 pub(crate) const MAX_LIMIT_S: u64 = 604_800;
 
+const AHEAD_OF_A_RUN: i32 = 2;
+
 pub(crate) fn gate_wait(limit_s: u64) -> Duration {
     GATE_WAIT.min(Duration::from_secs(limit_s))
 }
@@ -240,15 +242,6 @@ pub(crate) fn verified(
     )?;
     let status = (run.command(host)?.status())
         .map_err(|error| format!("{} cannot start: {error}", run.measure.display()))?;
-    if !status.success() {
-        said(
-            out,
-            format_args!(
-                "verify: run {}: the measure ended with {status}",
-                run.launched.run
-            ),
-        )?;
-    }
     let counted = judged(&run.launched, &run.state, status)?;
     said(
         out,
@@ -266,9 +259,9 @@ pub(crate) fn judged(
     status: ExitStatus,
 ) -> Result<Saturation, String> {
     let name = &launched.run;
-    if status.code().is_none() {
+    if let Some(end) = unknown_end(launched, state, status) {
         return Err(format!(
-            "the measure run {name} ended with {status}, and its outcome is unknown; its records stand in {}",
+            "the measure run {name} {end}, and its outcome is unknown; its records stand in {}",
             state.display()
         ));
     }
@@ -282,6 +275,23 @@ pub(crate) fn judged(
     })?;
     hold(name, &counted);
     Ok(counted)
+}
+
+/// `unknown_end` returns how the measure ended where `status` gives no verdict on the run: by a signal, with
+/// exit [`AHEAD_OF_A_RUN`], or with another nonzero exit while the run's record of this launch states exit 0.
+fn unknown_end(launched: &Launched, state: &Path, status: ExitStatus) -> Option<String> {
+    match status.code() {
+        Some(0) => None,
+        None => Some(format!("ended with {status}")),
+        Some(AHEAD_OF_A_RUN) => Some(format!(
+            "exited {AHEAD_OF_A_RUN}, its refusal ahead of a run"
+        )),
+        Some(_) => {
+            let record = bounded_text(&state.join(CELL_RECORD));
+            let stands = record.is_ok_and(|text| Record::of(&text, launched).is_ok());
+            stands.then(|| format!("exited {status} over its record of exit 0"))
+        }
+    }
 }
 
 /// `recounted` counts the samples file of the bytes that the measure's judge read, by the digest in the run's record.

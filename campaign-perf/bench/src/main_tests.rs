@@ -51,6 +51,11 @@ cat > "$state/cell-samples" <<EOF
 {"phase":"refill","end_us":30013}
 EOF
 fi
+gets=3
+if [ -n "${STAND_IN_UNSERVED-}" ]; then
+  gets=4
+  sed -i "s/^{\"phase\":\"saturation\",\"end_us\":30005}\$/[10009,10009,10010,\"get\",$7,8192,\"$STAND_IN_UNSERVED\"]\n&/" "$state/cell-samples"
+fi
 echo
 digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
 samples=none
@@ -71,7 +76,7 @@ if [ -n "${STAND_IN_BYTES-}" ]; then printf '\377\n'; fi
 if [ -n "${STAND_IN_SIGNAL-}" ]; then kill -s "$STAND_IN_SIGNAL" $$; fi
 if [ -n "${STAND_IN_HOLD-}" ]; then sleep "$STAND_IN_HOLD" & fi
 if [ "${STAND_IN_EXIT-0}" != 0 ]; then exit "$STAND_IN_EXIT"; fi
-echo "verify: run $run: the saturation's 3 get rows hold 3 hits and no error row"
+echo "verify: run $run: the saturation's $gets get rows hold 3 hits and no error row"
 "#;
 
 struct Scratch(PathBuf);
@@ -488,6 +493,16 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
             "STAND_IN_UNDATED",
             "1",
             "cell-record: the record states no digest of the samples file",
+        ),
+        (
+            "STAND_IN_UNSERVED",
+            "refused",
+            "the saturation holds 4 get rows and 3 hits, and a figure needs hits alone",
+        ),
+        (
+            "STAND_IN_UNSERVED",
+            "miss",
+            "the saturation holds 4 get rows and 3 hits, and a figure needs hits alone",
         ),
         (
             "STAND_IN_SPAN",
