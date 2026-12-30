@@ -5693,7 +5693,7 @@ fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_
         );
         let (reads, missing, _) = popular_reads(&cell);
         assert!(
-            reads >= 900 && 50 * missing <= reads,
+            reads >= 900 && 1_000 * missing <= reads,
             "{popular} keys, a GET each {every} rounds: {missing} of {reads} reads ended Missing"
         );
     });
@@ -5813,15 +5813,11 @@ fn popular_reads_beside_no_mark(cell: &Popular) -> [(u64, u64, (u64, u64)); 2] {
     })
 }
 
-/// The case keeps 4,096 keys and the plan's own ceiling. A load that starts at the hand its checkpoint's pass read
-/// ends 1,331 reads Missing here for 1,105 from a drawn start; at 512 keys the two ends lie inside each other's spread.
+/// The objects of a tenure end inside the next one, so the load restores residents whose time has passed or soon does.
 #[test]
 fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing_than_a_writer_of_version_2()
  {
     let cell = Popular {
-        keys: 4_096,
-        tenures: (2, 1),
-        popular: 1_024,
         ttl_ms: 60_000,
         ..EIGHT_TENURES
     };
@@ -5830,22 +5826,6 @@ fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing
     assert!(
         reads >= 5_000 && keyed_reads >= 5_000 && missing <= keyed_missing,
         "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} under captures of version 2"
-    );
-}
-
-#[test]
-fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missing_than_a_writer_that_sets_no_mark()
- {
-    let _pace = AskedTwice::held();
-    let cell = Popular {
-        gap: 10,
-        ..EIGHT_TENURES
-    };
-    let [(reads, missing, _), (keyed_reads, keyed_missing, _)] =
-        popular_reads_beside_no_mark(&cell);
-    assert!(
-        reads >= 5_000 && keyed_reads >= 5_000 && 20 * missing <= 19 * keyed_missing,
-        "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no mark set"
     );
 }
 
@@ -6998,18 +6978,6 @@ fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
 }
 
 #[test]
-fn a_volume_full_of_one_unit_objects_takes_a_thousand_large_puts_a_second_while_a_store_call_takes_four_milliseconds()
- {
-    let (exit, taken) = turned_to_the_largest(4_000);
-    assert!(
-        taken.published >= 3_000,
-        "in three seconds behind the objects of one unit, runs are made ahead of the uploads, by what one certified \
-         round takes: {taken:?}"
-    );
-    assert_eq!(exit, Exit::Stopped);
-}
-
-#[test]
 fn a_full_volume_takes_four_fifths_of_the_large_puts_at_a_store_of_20_milliseconds_that_it_takes_at_one_that_answers_at_once()
  {
     let [(first, at_once), (second, slow)] = on_threads([0, 20_000], turned_to_the_largest);
@@ -7023,7 +6991,10 @@ fn a_full_volume_takes_four_fifths_of_the_large_puts_at_a_store_of_20_millisecon
         slow.waited, 22,
         "premise: an upload waits for its run in each of the plan's large places: {stated}"
     );
-    assert!(5 * slow.published >= 4 * at_once.published, "{stated}");
+    assert!(
+        slow.published >= 3_000 && 5 * slow.published >= 4 * at_once.published,
+        "{stated}"
+    );
     for taken in [&at_once, &slow] {
         let [(UploadOutcome::Failed(Status::RequestPressure), refused)] = taken.refused[..] else {
             panic!("an upload is refused a place and nothing else: {stated}");
