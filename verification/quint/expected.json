@@ -1,6 +1,6 @@
 {
   "java": {"url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12.1_1.tar.gz", "sha256": "ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94", "version": "21.0.12.1", "install": "8f6ea06c10a5f939894f7d1656c042894f5f85ff8936925b3aabad5c819909eb"},
-  "node": {"url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz", "sha256": "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb", "version": "v24.22.3", "install": "8036136e08d756da81a104eff4fa92f1d2e24be897310bcf40bea092355ffa4b"},
+  "node": {"url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz", "sha256": "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17", "version": "v24.24.0", "install": "8036136e08d756da81a104eff4fa92f1d2e24be897310bcf40bea092355ffa4b"},
   "apalache": {"url": "https://github.com/apalache-mc/apalache/releases/download/v0.62.1/apalache.tgz", "sha256": "38202a8c4ebeb3ab73e0fe5a7e4bb948442d46ad5de8a7fb45c9e5cac2beb2a6", "version": "0.62.1", "install": "ae657da51988260d430e9334a10cb3a828d38934a9187494202c68e026b170da"},
   "quint": {"url": "https://registry.npmjs.org/@informalsystems/quint/-/quint-0.33.0.tgz", "sha256": "530a8d6bc25533387a5aaab6023de2b4505abe06639d681260eeab6b5aa1b646", "version": "0.33.0", "install": "141e051fd5effb64555a5d6ea9ddfc8482a4554906ea5682706549e348a2f8d9"},
   "workers": 8,
