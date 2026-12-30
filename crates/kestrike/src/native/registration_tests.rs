@@ -13,7 +13,7 @@ use std::time::Duration;
 use super::dma::{DmaMode, DmaObserved, DmaPolicy, DmaPort, DmaReport, IovaMode, PosturePort};
 use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
-    ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RegistrationError,
+    ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RangeTenure, RegistrationError,
     RegistrationStep, Unregistered,
 };
 use super::watchdog::{Shared, Supervisor, Timer, Watchdog};
@@ -171,7 +171,21 @@ pub(super) struct TableCalls {
     pub(super) overlapped: AtomicBool,
 }
 
-struct Noted(Option<Arc<TableCalls>>);
+pub(super) struct Noted(Option<Arc<TableCalls>>);
+
+impl Noted {
+    /// The one-millisecond sleep widens the window for another thread's table call to overlap.
+    pub(super) fn of(calls: Option<Arc<TableCalls>>) -> Self {
+        if let Some(calls) = &calls {
+            if calls.open.fetch_add(1, Ordering::SeqCst) != 0 {
+                calls.overlapped.store(true, Ordering::SeqCst);
+            }
+            calls.ran.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Self(calls)
+    }
+}
 
 impl Drop for Noted {
     fn drop(&mut self) {
@@ -230,17 +244,8 @@ impl Fake {
         self.0.borrow_mut().table = Some(calls.clone());
     }
 
-    /// The one-millisecond sleep widens the window for another thread's table call to overlap.
     fn table_call(&self) -> Noted {
-        let calls = self.0.borrow().table.clone();
-        if let Some(calls) = &calls {
-            if calls.open.fetch_add(1, Ordering::SeqCst) != 0 {
-                calls.overlapped.store(true, Ordering::SeqCst);
-            }
-            calls.ran.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        Noted(calls)
+        Noted::of(self.0.borrow().table.clone())
     }
 
     pub(super) fn no_iommu() -> Self {
@@ -885,7 +890,7 @@ fn only_a_complete_verified_registration_earns_the_address_witness() {
     );
 }
 
-pub(super) fn watchdog() -> Watchdog {
+pub(crate) fn watchdog() -> Watchdog {
     Watchdog::standing()
 }
 
@@ -1574,6 +1579,56 @@ fn a_stop_proof_from_another_registration_retires_no_device() {
         "another registration's proof must not retire this registration's device"
     );
     assert_eq!(fake_a.calls(), FULL[..3]);
+}
+
+/// The registration retires a range lease only when the proof names the lease's exact `RangeTenure`.
+#[test]
+fn a_range_s_lease_returns_only_as_the_proof_that_names_its_own_tenure() {
+    let own = RangeTenure {
+        range: 0,
+        tenure: 2,
+    };
+    let other = |range, tenure| Some(RangeTenure { range, tenure });
+    for named in [other(1, 2), other(0, 1), other(0, 3), None, Some(own)] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let fake = Fake::iommu();
+        let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        let lease = registration.range_attached(own);
+        let proof = match named {
+            Some(tenure) => lease.drained(tenure),
+            None => lease.stopped(),
+        };
+        let returned = registration.device_stopped(proof);
+        if named == Some(own) {
+            returned.unwrap();
+            registration.unregister(&watchdog()).unwrap();
+            assert_eq!(fake.calls(), FULL);
+            assert_eq!(release(arena), Ok(Released::Complete));
+            continue;
+        }
+        let refused = returned.unwrap_err();
+        assert_eq!(
+            (refused.step, refused.retained, registration.devices()),
+            (RegistrationStep::DeviceStop, false, 1),
+            "a proof named {named:?} must not retire the lease of {own:?}"
+        );
+        let retained = registration.unregister(&watchdog()).unwrap_err();
+        assert_eq!(retained.error.step, RegistrationStep::DeviceStop);
+        assert_eq!(fake.calls(), FULL[..3], "nothing undone behind {named:?}");
+        drop(retained);
+        assert_eq!(release(arena), Err(1));
+    }
+    let (env, arena) = (Environment::detached(), new_arena());
+    let mut registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
+    let whole = registration.device_attached();
+    let refused = registration.device_stopped(whole.drained(own));
+    assert_eq!(
+        (refused.unwrap_err().step, registration.devices()),
+        (RegistrationStep::DeviceStop, 1),
+        "a lease of the whole device has no tenure for a proof to name"
+    );
 }
 
 #[test]
