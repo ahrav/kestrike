@@ -95,8 +95,8 @@ use crate::storage::{
     AttachError, AttachFacts, AttachShape, BufferArena, BufferConfig, CacheVersion, CaptureEntry,
     CapturePolicy, CpuSet, Crc32c, Disk, EngineBudget, ExtentLocator, IO_UNIT, LoadLimits,
     LoadRefusal, MetadataOutcome, PoolKind, REPORT_SERVICE_US, Readiness, ReservationLimits, Rest,
-    ServingAuthority, ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks,
-    WarmSource,
+    SMALL_UNITS, ServingAuthority, ShapeMember, ShapeRefusal, Storage, Volume as Attached,
+    VolumeWatermarks, WarmSource,
 };
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
@@ -1884,6 +1884,44 @@ fn each_mapped_kind_s_plan_stands_its_reserve_above_its_marks_at_its_most_keys_a
             ebs, raised,
             "{keys_max} keys on ebs: the reserve above the marks of the volume mapped to no kind: {shared:?}"
         );
+    }
+}
+
+/// A full volume of each kind's plan at its marks holds, with half of its retired allowance out, the slots and the
+/// units that a maintenance call may be passed on: those of every PUT of the caps, and of eight more objects of 64
+/// units, the largest.
+#[test]
+fn each_kind_s_plan_passes_maintenance_calls_at_its_marks_at_each_table_size() {
+    let sizes = [
+        (1_u64 << 37, 1_000_000_u64, 1_u64 << 33),
+        (1 << 37, 1_834_171, 1 << 33),
+        (1 << 40, 14_400_000, 1 << 36),
+    ];
+    for (volume_bytes, keys_max, engine_bytes) in sizes {
+        let plain = DeviceKind::ALL.map(|kind| (kind, None));
+        let rated = (DeviceKind::Ebs, Some((16_000, 1_000_000_000)));
+        for (kind, rates) in plain.into_iter().chain([rated]) {
+            let config = Config {
+                volume_bytes,
+                keys_max,
+                engine_bytes,
+                volume_iops: rates.map(|(operations, _)| operations),
+                volume_bytes_per_sec: rates.map(|(_, bytes)| bytes),
+                ..configured()
+            };
+            let plan = planned_on(&config, kind)
+                .unwrap_or_else(|refused| panic!("{keys_max} keys on {kind}: {refused:?}"));
+            let marks = (plan.storage.volume().maintenance).expect("the plan's watermarks");
+            let (large, small) = (plan.shaped().puts, plan.shaped().small_puts);
+            let slots = (large + small + 8) as usize;
+            let units = u64::from(large + 8) * 64 + u64::from(small) * SMALL_UNITS.min(64);
+            let retired = marks.retired_units / 2;
+            assert!(
+                marks.min_free_slots >= slots && retired >= units,
+                "{keys_max} keys on {kind}: {slots} slots and {units} units of {marks:?}"
+            );
+            assert!(marks.low_units - marks.retired_units / 2 > units);
+        }
     }
 }
 

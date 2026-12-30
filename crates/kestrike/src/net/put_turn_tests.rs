@@ -7,8 +7,8 @@ use super::datagram::HEADER_LEN;
 use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::owner::{
-    DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US,
-    OwnerConfig, RUNS, Step, TURN_STEPS,
+    DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_PREPARES,
+    MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OwnerConfig, RUNS, Step, TURN_STEPS,
 };
 use super::owner_hit_checks_tests::wrongly_tagged;
 use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload};
@@ -28,7 +28,8 @@ use crate::storage::Operation;
 use crate::storage::WorkBudget;
 use crate::storage::device::sim::Event;
 use crate::storage::owner_fixture::{
-    Shape, sequence_storage_for_puts, sequence_storage_retiring, storage_filling_watched,
+    Shape, sequence_storage_for_puts, sequence_storage_retiring, storage_filling_allowed,
+    storage_filling_watched,
 };
 use crate::storage::seeded::SplitMix64;
 
@@ -3352,6 +3353,262 @@ fn a_turn_whose_one_command_is_spent_leaves_the_other_body_s_command_its_verdict
             [(1, 0, 0), (1, 6, 1)],
             "commands sent, verdicts taken and maintenance calls. Both bodies' last fragments arrive with \
              the first turn, and nothing arrives with the second"
+        );
+    });
+}
+
+/// The slots of [`full`]'s volume and the free ones that its mark holds: 32 objects rest on it.
+const FULL_SLOTS: usize = 64;
+const FULL_FREE: usize = 32;
+
+/// Runs `body` over a volume at its marks, whose retired allowance holds more than its passes can claim: uploads of one page publish until the owner has evicted three objects.
+fn full(body: impl FnOnce(Scene<'_, '_>)) {
+    let storage = storage_filling_allowed(6, FULL_SLOTS, FULL_FREE, 16);
+    scene_roomy_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        for n in 1..=FULL_SLOTS as u8 {
+            put_page(&mut scene, n.into(), 10 + n);
+            if scene.owner.report().maintenance_evicted >= 3 {
+                return body(scene);
+            }
+        }
+        panic!("{FULL_SLOTS} uploads evicted fewer than three objects");
+    });
+}
+
+/// Publishes one page under `name` as the upload `generation`, each turn 100 us behind the one ahead.
+fn put_page(scene: &mut Scene<'_, '_>, generation: u64, name: u8) {
+    let object = payload(900, u64::from(name));
+    let published = scene.owner.put_report().published;
+    let (upload, count) = ready(scene, PEER, request(1, generation), name, &object);
+    upload_held(scene, upload, &object, count);
+    scene.turns(6);
+    assert_eq!(scene.owner.put_report().published, published + 1);
+    scene.replies(PEER);
+}
+
+/// Runs turns of `step` microseconds, each with `prepares` replays of the PREPARE that `replay` makes, behind a turn
+/// that made its maintenance call, and returns when the next `count` turns reached the stage, in microseconds.
+fn reached(
+    scene: &mut Scene<'_, '_>,
+    now: &mut u64,
+    (step, prepares, count): (u64, usize, usize),
+    replay: &impl Fn(&mut Scene<'_, '_>) -> Header,
+) -> Vec<u64> {
+    *now += MAINTAIN_REST_US;
+    turn_at(scene, *now);
+    assert_eq!(scene.owner.maintain_passed(), 0, "a rest behind the last");
+    let from = *now;
+    let mut reached = Vec::new();
+    while reached.len() < count {
+        *now += step;
+        for _ in 0..prepares {
+            let prepare = replay(scene);
+            scene.inject(OTHER, &prepare);
+        }
+        turn_at(scene, *now);
+        if scene.owner.maintain_passed() == 0 {
+            reached.push(*now - from);
+        }
+        scene.replies(OTHER);
+        assert!(*now - from < 200, "{reached:?}");
+    }
+    reached
+}
+
+/// The turn whose PREPARE is the eighth reaches the maintenance stage of a full volume, or the first turn 15 us
+/// behind the last that reached it, with no frame in it. A form without the count of PREPAREs reaches it at 15 us in
+/// each row, one without the time not at all in the rows with no PREPARE, and one that never passes in every turn.
+/// Where the volume stands under half of its mark of free slots, each turn reaches it.
+#[test]
+fn a_full_volume_reaches_the_maintenance_stage_at_the_eighth_prepare_or_at_15_us_and_in_each_turn_under_half_its_mark()
+ {
+    full(|mut scene| {
+        let at = request(1, 1);
+        let serial = scene.begin(OTHER, at, 200);
+        let replay = |scene: &mut Scene<'_, '_>| {
+            scene.frame(
+                OTHER,
+                Kind::PutPrepare,
+                at,
+                200,
+                prepare(serial, 900, 60_000),
+            )
+        };
+        let mut now = scene.turn * 100;
+        let rows: [((u64, usize), [u64; 2]); 6] = [
+            ((1, 1), [8, 16]),
+            ((1, 2), [4, 8]),
+            ((1, 3), [3, 6]),
+            ((1, 0), [15, 30]),
+            ((5, 1), [15, 30]),
+            ((20, 0), [20, 40]),
+        ];
+        for ((step, prepares), expected) in rows {
+            assert_eq!(
+                reached(&mut scene, &mut now, (step, prepares, 2), &replay),
+                expected,
+                "turns of {step} us with {prepares} PREPAREs each"
+            );
+        }
+        let taken: Vec<_> = (0..=FULL_FREE / 2)
+            .map(|_| {
+                scene
+                    .storage
+                    .reserve(Some(0), Some(900), &mut WorkBudget::new(1 << 12))
+            })
+            .collect();
+        assert!(taken.iter().all(Result::is_ok), "premise: {taken:?}");
+        assert_eq!(
+            reached(&mut scene, &mut now, (1, 0, 4), &replay),
+            [1, 2, 3, 4],
+            "fifteen free slots of a mark of 32"
+        );
+    });
+}
+
+/// Each event has the stage reached in its own turn, one microsecond behind a turn that passed it. The control turn
+/// has none and passes. An upload is under way for the cancel alone, so a drain and a withdrawal that ask for the call
+/// only through the upload they end have none to ask with.
+#[test]
+fn an_invalidate_a_cancel_a_drain_and_a_withdrawal_each_reach_a_full_volume_s_maintenance_stage_in_their_own_turn()
+ {
+    #[derive(Debug, Clone, Copy)]
+    enum Of {
+        Nothing,
+        Invalidate,
+        Cancel,
+        Drain,
+        Withdrawal,
+    }
+    let rows = [
+        (Of::Nothing, 2),
+        (Of::Invalidate, 0),
+        (Of::Cancel, 0),
+        (Of::Drain, 0),
+        (Of::Withdrawal, 0),
+    ];
+    for (of, passed) in rows {
+        full(|mut scene| {
+            let at = request(1, 1);
+            let serial = match of {
+                Of::Cancel => scene.begin(OTHER, at, 200),
+                _ => 0,
+            };
+            let mut now = scene.turn * 100;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), 0, "premise, {of:?}");
+            now += 1;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), 1, "premise, {of:?}");
+            now += 1;
+            match of {
+                Of::Nothing => {}
+                Of::Invalidate => {
+                    let newest =
+                        super::owner_tests::key(10 + scene.owner.put_report().published as u8);
+                    let removed =
+                        (scene.owner).invalidate(&newest, 4, &mut WorkBudget::new(1 << 12));
+                    assert!(removed.is_ok_and(|removed| removed.removed.is_some()));
+                }
+                Of::Cancel => {
+                    let end = scene.frame(OTHER, Kind::PutCancel, at, 200, cancel(serial));
+                    scene.inject(OTHER, &end);
+                }
+                Of::Drain => scene.owner.drain(DrainStage::Fills, now),
+                Of::Withdrawal => {
+                    use crate::failover::serving::{Cause, Event};
+                    let withdraw = Event::Withdraw(Cause::Planned);
+                    scene.owner.authority_event(withdraw, now);
+                }
+            }
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), passed, "{of:?}");
+        });
+    }
+}
+
+/// Uploads of one page follow each other on a full volume in turns of one microsecond, 60 of them. Between two calls
+/// lie at most 15 us and at most eight PREPAREs, and at each turn's end the certified era stands at most that many
+/// retirements behind the era: each is certified in the next call. The slots under way
+/// are at most those of two passes and the upload's own, so the free ones stay above 14 of a mark of 32. The volume
+/// evicts one object an upload and makes at most one call for each 15 us and each eight PREPAREs, where a call in
+/// each turn makes some 300.
+#[test]
+fn a_full_volume_certifies_and_evicts_within_its_passes_under_uploads_in_every_turn() {
+    const UPLOADS: u64 = 60;
+    full(|mut scene| {
+        let mut now = scene.turn * 100;
+        let start = (
+            now,
+            scene.owner.report(),
+            scene.owner.put_report().published,
+        );
+        let (mut last, mut longest, mut behind) = (now, 0, 0);
+        let mut least = FULL_SLOTS;
+        let mut step = |scene: &mut Scene<'_, '_>| {
+            now += 1;
+            turn_at(scene, now);
+            if scene.owner.maintain_passed() == 0 {
+                last = now;
+            }
+            longest = longest.max(now - last);
+            let eras = scene.storage.era_report().unwrap();
+            behind = behind.max(eras.era - eras.certified);
+            let domain = scene.storage.domain_report().unwrap();
+            least = least.min(domain.free_slots);
+            scene.replies(PEER)
+        };
+        for n in 0..UPLOADS {
+            let (at, name) = (request(1, 100 + n), 100 + n as u8);
+            let object = payload(900, n);
+            let mut until = |scene: &mut Scene<'_, '_>, header: &Header, body: &[u8], kind| {
+                scene.inject_edited(PEER, header, body, |_| {});
+                (0..12)
+                    .find_map(|_| step(scene).into_iter().find(|reply| reply.kind == kind))
+                    .unwrap_or_else(|| panic!("no {kind:?} for upload {n}"))
+            };
+            let begin = scene.frame(PEER, Kind::PutBegin, at, name, |_| {});
+            let serial = until(&mut scene, &begin, &[], Kind::PutAuthority).allocation;
+            let asked = scene.frame(
+                PEER,
+                Kind::PutPrepare,
+                at,
+                name,
+                prepare(serial, 900, 60_000),
+            );
+            let first = 8192 - until(&mut scene, &asked, &[], Kind::PutReady).offset as usize;
+            let upload = Upload {
+                peer: PEER,
+                at,
+                serial,
+                name,
+                first,
+            };
+            let (header, body) = piece(&mut scene, upload, &object, 0);
+            until(&mut scene, &header, &body, Kind::PutResult);
+        }
+        let (report, took) = (scene.owner.report(), now - start.0);
+        assert_eq!(scene.owner.put_report().published - start.2, UPLOADS);
+        let evicted = report.maintenance_evicted - start.1.maintenance_evicted;
+        assert!(
+            evicted.abs_diff(UPLOADS) <= 8,
+            "{evicted} evicted for {UPLOADS} uploads"
+        );
+        assert!(
+            longest < MAINTAIN_PASS_US,
+            "{longest} us behind a turn that reached the stage"
+        );
+        assert!(
+            behind <= u64::from(MAINTAIN_PASS_PREPARES),
+            "{behind} retirements uncertified"
+        );
+        let under_way = 2 * MAINTAIN_PASS_PREPARES as usize + 1;
+        assert!(least >= FULL_FREE - under_way, "{least} free slots");
+        let made = report.maintained - start.1.maintained;
+        let most = took / MAINTAIN_PASS_US + UPLOADS / u64::from(MAINTAIN_PASS_PREPARES) + 1;
+        assert!(
+            made <= most,
+            "{made} calls in {took} us, for at most {most}"
         );
     });
 }

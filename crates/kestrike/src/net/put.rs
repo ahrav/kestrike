@@ -1029,6 +1029,8 @@ pub(super) struct PutCore<'m> {
     copy: WorkBudget,
     deadlines: Deadlines,
     released: bool,
+    /// Set when an upload ends unpublished, until the owner takes it.
+    unpublished: bool,
     run_waiter: bool,
     refused_run: u64,
     /// The fills that departed since the last take: published, failed or abandoned.
@@ -1237,6 +1239,7 @@ impl<'m> PutCore<'m> {
             awaits_command: false,
             deadlines: Deadlines::new(config.puts, slots),
             released: false,
+            unpublished: false,
             run_waiter: false,
             refused_run: 0,
             departed: Departed::default(),
@@ -3523,6 +3526,7 @@ impl<'m> PutCore<'m> {
             return;
         };
         let (peer, slot) = (put.peer, RequestId::from_wire(put.request).slot());
+        self.unpublished |= !matches!(terminal, Some(Terminal::Published(_)));
         self.unstall(table.slot(), peer);
         if let Some(terminal) = terminal {
             let cached = Cached {
@@ -3623,6 +3627,11 @@ impl<'m> PutCore<'m> {
             self.peers[usize::from(peer.0)] -= 1;
             self.released = true;
         }
+    }
+
+    /// Whether an upload ended unpublished since the last call.
+    pub(super) fn take_unpublished(&mut self) -> bool {
+        std::mem::take(&mut self.unpublished)
     }
 
     pub(super) fn tick<C, P: Platform>(
