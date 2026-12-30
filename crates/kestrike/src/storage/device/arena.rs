@@ -417,8 +417,9 @@ impl<P: Platform> BufferArena<P> {
     /// `retained` speaks of the mapping alone. A call unlinks the file it made where the sizing or the map of
     /// that file fails. Behind a successful map the file keeps its name in the held directory: through a
     /// rollback, through the arena's life and behind its release. A second call over the same `HeldStart` then
-    /// ends with `Os` in phase `Map` and code `EEXIST`. No call of the arena removes the file:
-    /// `HeldStart::clear_behind` unlinks it with the directory's other entries.
+    /// ends with `Os` in phase `Map` and code `EEXIST`, unless `HeldStart::retire` unlinked the file first. No
+    /// call of the arena removes the file: `HeldStart::clear_behind` unlinks it with the directory's other
+    /// entries, and for the start of a range, where that call removes nothing, `HeldRanges::clear_behind` does.
     ///
     /// The arena takes the held file as the owner's alone, as it takes the held directory, and holds nothing
     /// against the owner's user or root. `O_EXCL` holds only that this call made the file, and mode 0600 keeps
