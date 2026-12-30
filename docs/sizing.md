@@ -234,10 +234,17 @@ objects a list of 90 in 100 missed none at 5 gets a put, for 17.2 without the
 age, and at 3 gets a put the two read alike. A volume that had run without the
 age, and so had lost and stored again objects of the list, held a list of 90 in
 100 within one filling; a list of 95 in 100 still missed 2.8 of 100 gets behind
-four. Behind a warm start, which leaves the objects in no order of their puts, a
-list of 90 in 100 missed 3.3 of 100 gets in the first filling, 0.6 in the second
-and none behind it, for 3.4, 2.9 and 2.8 without the age. One run each; no
-device ran for these figures.
+four. One run each; no device ran for these figures.
+
+A warm start orders the objects by the clock readings of their puts, so a restart
+or a kill keeps this. In the simulation of 963,800 objects, lists of 85, 90 and
+95 in 100 missed 0.01 of 100 gets in the first half filling behind one and none
+behind that, where a start that left the objects in no such order missed 2.0, 2.4
+and 3.8, and of the last list 2.8 for as long as it ran. With 54,075 objects and
+491 of them read as often as each object of a list of 90 in 100, 0.7 to 1.7 of
+100 gets missed in the second half filling behind a restart, for 0.2 with none,
+in six runs of each. The other figures are one run each, with the restart made
+inside the simulation and no device.
 
 Gets that come back to more than nine tenths of a full volume's objects lose
 some of them to eviction, but for the newest objects above. In a simulation of

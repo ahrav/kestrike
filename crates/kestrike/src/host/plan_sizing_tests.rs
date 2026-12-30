@@ -1713,6 +1713,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "In a simulation of 54,075 objects a list of 90 in 100 missed none at 5 gets a put",
     );
+    page.states(
+        "With 54,075 objects and 491 of them read as often as each object of a list of 90 in 100",
+    );
     let on = |kind| {
         let mapped = crate::host::recover_reach_tests::mapped(kind);
         let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));

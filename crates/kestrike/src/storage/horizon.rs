@@ -4,7 +4,13 @@
 //! member below the horizon lowers the horizon by one part in 2^[`MOVE`] of its age, and any other hit raises it by
 //! one part in 2^([`MOVE`] + [`RARE`]). It settles where one hit in 2^[`RARE`] is older, so a few members that are
 //! read for ever do not hold it down. The first [`LEAST_OF`] hits behind a start lower it to the least step they
-//! meet. A checkpoint does not hold it.
+//! meet.
+//!
+//! OLD-END-FIRST: a checkpoint does not hold the horizon, and behind a warm load it begins at the oldest member, so that
+//! it names none until hits on newer ones have raised it. The members that the load restored hold the steps of their
+//! ranks, so a hit reads an age from the first one on. A burst on the newest members raises it as far as its hits do.
+//! Until the horizon names a member the hand selects, and it takes the newest: the older ones hold the marks of their
+//! last reads. So the rate of the hits is read at the ends of shorter parts until it has sufficed once.
 //!
 //! FEW-HITS-SPARE: a member that stays keeps its step, so publications alone put no member beyond the horizon. To
 //! follow a list of the newest members the horizon rises by one a publication, and a round of the members takes
@@ -27,6 +33,9 @@ pub(crate) const FOLLOWED: u64 = 1 << (MOVE + RARE);
 /// The parts of a round at whose ends [`Horizon::names`] reads whether the hits suffice.
 const PARTS: u64 = 16;
 
+/// The parts behind a warm load, until the hits of one suffice.
+const LOADED_PARTS: u64 = 256;
+
 /// The bits of [`Horizon::held`] below one step.
 const FRACTION: u32 = 16;
 const ONE: u64 = 1 << FRACTION;
@@ -44,6 +53,8 @@ pub(super) struct Horizon {
     /// selection alone writes the three.
     read: [AtomicU64; 2],
     follows: AtomicBool,
+    /// Whether the hits have not sufficed since a warm load.
+    loaded: AtomicBool,
 }
 
 impl Horizon {
@@ -53,6 +64,27 @@ impl Horizon {
             hits: AtomicU64::new(0),
             read: [const { AtomicU64::new(0) }; 2],
             follows: AtomicBool::new(false),
+            loaded: AtomicBool::new(false),
+        }
+    }
+
+    /// Stands at the oldest member that a warm load restored, whose step is the first behind `before`, with the
+    /// insertion clock at `clock`.
+    pub(super) fn load(&self, before: u64, clock: u64) {
+        self.held
+            .store(before.saturating_mul(ONE), Ordering::Relaxed);
+        self.hits.store(LEAST_OF, Ordering::Relaxed);
+        self.read[0].store(clock, Ordering::Relaxed);
+        self.read[1].store(LEAST_OF, Ordering::Relaxed);
+        self.follows.store(false, Ordering::Relaxed);
+        self.loaded.store(true, Ordering::Relaxed);
+    }
+
+    /// The publications of a `round` whose hits say whether the horizon names a member.
+    fn part(&self, round: u64) -> u64 {
+        match self.loaded.load(Ordering::Relaxed) {
+            true => round / LOADED_PARTS,
+            false => round / PARTS,
         }
     }
 
@@ -82,11 +114,14 @@ impl Horizon {
             .map(|word| word.load(Ordering::Relaxed));
         let since = clock.saturating_sub(from);
         let round = u64::from(members);
-        if since > round / PARTS {
+        if since > self.part(round) {
             let hits = self.hits.load(Ordering::Relaxed);
             let follows = u128::from(hits - met) * u128::from(round)
                 >= u128::from(FOLLOWED) * u128::from(since);
             self.follows.store(follows, Ordering::Relaxed);
+            if follows {
+                self.loaded.store(false, Ordering::Relaxed);
+            }
             self.read[0].store(clock, Ordering::Relaxed);
             self.read[1].store(hits, Ordering::Relaxed);
         }
@@ -119,6 +154,7 @@ impl Horizon {
             word.store(0, Ordering::Relaxed);
         }
         self.follows.store(false, Ordering::Relaxed);
+        self.loaded.store(false, Ordering::Relaxed);
     }
 
     /// The hits since the start.
@@ -214,5 +250,57 @@ mod tests {
                 hits * u64::from(MEMBERS)
             );
         }
+    }
+
+    /// 256,000 members stand behind a load, so a 256th of a round is 1,000 publications and takes 1,024 hits. 19 hits a
+    /// put go to the newest nine tenths. The horizon rises by one step a hit.
+    #[test]
+    fn behind_a_load_it_names_the_oldest_members_from_a_256th_of_a_round_on() {
+        const MEMBERS: u32 = 256_000;
+        const LIST: u64 = 230_400;
+        let loaded = u64::from(MEMBERS);
+        let horizon = Horizon::unknown();
+        horizon.load(0, loaded);
+        let mut rng = SplitMix64::new(5);
+        for put in 1..=2_000 {
+            let clock = loaded + put;
+            for _ in 0..19 {
+                horizon.hit(clock - rng.below(LIST), clock);
+            }
+            let named = horizon.names(clock, MEMBERS);
+            assert_eq!(
+                named > 1,
+                put > 1_000,
+                "put {put}: the members below {named}"
+            );
+            assert!(
+                named <= clock - LIST,
+                "put {put} names a member of the list: {named}"
+            );
+        }
+    }
+
+    /// 54,000 members stand behind a load, all of them read, and 10,000 hits fall on the newest 256 beside 526 puts. The
+    /// hits suffice for a rate, and each raises the horizon by a fifth of a step.
+    #[test]
+    fn a_burst_on_the_newest_members_behind_a_load_names_no_more_old_ones_than_its_hits_raise_the_horizon()
+     {
+        const MEMBERS: u32 = 54_000;
+        let loaded = u64::from(MEMBERS);
+        let horizon = Horizon::unknown();
+        horizon.load(0, loaded);
+        let mut most = 0;
+        for put in 1..=526 {
+            let clock = loaded + put;
+            for hit in 0..19 {
+                horizon.hit(clock - hit, clock);
+            }
+            most = most.max(horizon.names(clock, MEMBERS));
+        }
+        assert!(
+            (1..=1_300).contains(&most),
+            "10,000 hits raise it by 2,060 steps, of which the margin of age keeps 813: it named the members below \
+             {most}. A horizon at the least step of the first 1,000 hits names all but 256"
+        );
     }
 }

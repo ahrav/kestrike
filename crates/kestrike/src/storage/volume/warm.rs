@@ -2629,7 +2629,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pool.commit_warm();
             pool.list_places();
             let clock = pool.insert_step.load(std::sync::atomic::Ordering::Relaxed);
-            storage.sweep_behind_load(clock);
+            storage.sweep_behind_load(clock, warm.installed);
         }
         access.release();
         if !committed {
