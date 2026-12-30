@@ -332,8 +332,11 @@ fn throttle_hold(view_us: u64, row: u32) -> u64 {
     (view_us >> halvings).max(1)
 }
 
+const AGAIN_FIRST_US: u64 = 10_000;
+
 fn again_holds(view_us: u64) -> (u64, u64) {
-    (throttle_hold(view_us, 1), throttle_hold(view_us, 3))
+    let first = throttle_hold(view_us, 1).min(AGAIN_FIRST_US);
+    (first, throttle_hold(view_us, 3))
 }
 
 const VIEW_RETRY_US: u64 = 1_000;
