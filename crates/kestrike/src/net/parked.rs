@@ -281,9 +281,12 @@
 //!   status, `IntegrityError` for a chunk that fails its checksum, as it
 //!   ends any read.
 //! - Each of those endings but the read of the published version leaves
-//!   the owner as one ERROR, in a send round that the serving authority
-//!   admits: under a denial of the owner's replies a round stages no frame,
-//!   and the ERROR stays due for a later poll. Where that ERROR reaches the
+//!   the owner as one ERROR, in a send that the serving authority admits.
+//!   A send that the authority denies, at the round's start or ahead of one
+//!   of its transport calls, hands the transport nothing from there on, and
+//!   an ERROR that the round handed to no transport call stays due for a
+//!   later poll, unless a CANCEL of the request, a later generation on its
+//!   wire slot or its peer's retirement clears it first. Where that ERROR reaches the
 //!   reader ahead of
 //!   an ending of its own, the reader records the owner as its decider
 //!   ([`Decider::Owner`](super::Decider::Owner)), an answering owner's own
