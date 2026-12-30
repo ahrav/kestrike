@@ -193,6 +193,37 @@ fn a_write_of_four_transfers_goes_out_as_four_parts_of_one_transfer_in_address_o
 }
 
 #[test]
+fn a_read_of_four_transfers_goes_out_as_four_parts_in_address_order_and_one_part_in_error_fails_it_behind_the_last()
+ {
+    let mut bytes = backing();
+    let base = bytes.as_ptr().addr();
+    let mut disk = hdd("long-read", 8, &mut bytes);
+    assert_eq!(disk.long_read(), 4 * TRANSFER);
+    let command = range(8 * u64::from(TRANSFER), 4 * TRANSFER, &mut bytes);
+    assert_eq!(read(&mut disk, command), Ok(()));
+    let expected = [
+        (false, 4096, 512, base, 0),
+        (false, 4608, 512, base + 262_144, 0),
+        (false, 5120, 512, base + 524_288, 0),
+        (false, 5632, 512, base + 786_432, 0),
+    ];
+    assert_eq!(
+        sent(0),
+        expected,
+        "one native read a transfer, on one qpair"
+    );
+    SCRIPT.with_borrow_mut(|script| script.status.extend([0, READ_ERROR]));
+    assert_eq!(pick(&mut disk, 3), [], "the failed part ended, one is out");
+    let failed = ended(DeviceStatus::Nvme(READ_ERROR));
+    assert_eq!(pick(&mut disk, 1), failed, "the failed part's own status");
+    assert_eq!(read(&mut disk, command), Ok(()), "the same read again");
+    let done = pick(&mut disk, 4);
+    assert_eq!(done.len(), 1, "one completion behind the fourth part");
+    let whole = done[0].status.classify(4 * TRANSFER);
+    assert_eq!(whole, Classification::Success);
+}
+
+#[test]
 fn a_part_that_posts_an_error_fails_its_command_once_behind_the_last_part_and_only_a_write_notes_a_failed_write()
  {
     let mut bytes = backing();
@@ -478,19 +509,14 @@ fn an_hdd_whose_queue_is_short_of_the_table_s_parts_sends_one_command_each_and_a
 }
 
 #[test]
-fn only_an_hdd_namespace_with_no_boundary_takes_a_write_above_one_transfer_and_none_a_read_above_it()
- {
+fn only_an_hdd_namespace_with_no_boundary_takes_a_write_or_a_read_above_one_transfer() {
     let mut bytes = backing();
     let invalid = Err(RefusalReason::InvalidRange);
     let mut disk = hdd("bounds", 8, &mut bytes);
     let five = range(0, 5 * TRANSFER, &mut bytes);
     assert_eq!(reason(write(&mut disk, five)), invalid);
+    assert_eq!(reason(read(&mut disk, five)), invalid);
     let two = range(0, 2 * TRANSFER, &mut bytes);
-    assert_eq!(
-        reason(read(&mut disk, two)),
-        invalid,
-        "a read keeps one transfer"
-    );
     let natives = SCRIPT.with_borrow(|script| script.submits.len());
     assert_eq!(natives, 0, "a refused range reaches no native call");
     drop(disk);
@@ -498,8 +524,9 @@ fn only_an_hdd_namespace_with_no_boundary_takes_a_write_above_one_transfer_and_n
     SCRIPT.take();
     let mut ebs = SpdkDisk::<Scripted>::scripted("scripted:long-ebs", limits(8, ENTRIES));
     ebs.mark_verified(memory(&mut bytes, 4096));
-    assert_eq!(ebs.long_write(), TRANSFER);
+    assert_eq!((ebs.long_write(), ebs.long_read()), (TRANSFER, TRANSFER));
     assert_eq!(reason(write(&mut ebs, two)), invalid);
+    assert_eq!(reason(read(&mut ebs, two)), invalid);
     drop(ebs);
 
     SCRIPT.take();
@@ -508,6 +535,7 @@ fn only_an_hdd_namespace_with_no_boundary_takes_a_write_above_one_transfer_and_n
     bounded.mark_verified(memory(&mut bytes, 4096));
     assert_eq!(bounded.long_write(), TRANSFER, "a boundary of 256 sectors");
     assert_eq!(reason(write(&mut bounded, two)), invalid);
+    assert_eq!(reason(read(&mut bounded, two)), invalid);
     let body = range(0, BODY, &mut bytes);
     assert_eq!(read(&mut bounded, body), Ok(()));
     assert_eq!(

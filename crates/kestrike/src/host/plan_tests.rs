@@ -78,7 +78,9 @@ use crate::storage::device::{
     DeviceAcceptance, DeviceStatus, Operation, assume_label, assume_supplies,
 };
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
-use crate::storage::owner_fixture::{LENT, set_clock, storage_watched, storage_watched_over};
+use crate::storage::owner_fixture::{
+    LENT, UNPLACED, set_clock, storage_watched, storage_watched_over,
+};
 use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
 use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use crate::storage::seeded::SplitMix64;
@@ -4077,6 +4079,11 @@ fn single_reach_over<S: Store, L: WatermarkLog>(
         script: SCRIPT,
     };
     let (disk, control) = sim_attached(sim, Rc::clone(&volume.media), facts);
+    if kind == DeviceKind::Hdd {
+        // The driver of a rotating disk takes a command of four transfers.
+        control.set_long_write(4 * sim.max_transfer);
+        control.set_long_read(4 * sim.max_transfer);
+    }
     let (record, own) = (volume.shard(), fresh_own());
     control.state_single_reach(own, record.reach);
     let connect = Admitted(move |_| Ok((disk, own, compared())));
@@ -11796,6 +11803,9 @@ mod four_sizes;
 #[path = "plan_spread_tests.rs"]
 mod spread;
 
+#[path = "plan_run_tests.rs"]
+mod runs;
+
 #[path = "plan_limit_tests.rs"]
 mod limit;
 
@@ -12018,6 +12028,8 @@ fn rested(fill: &[u32]) -> Vec<Rested> {
     rested_behind(fill, behind)
 }
 
+/// The tenures that lay the volume load as a build ahead of the order in parts did, and those that rest load as this
+/// build does. Loads by place gather the free units: laid by them, this volume's longest free run was 516 units.
 fn rested_behind(fill: &[u32], requests: BehindRest) -> Vec<Rested> {
     const STREAMS: usize = 8;
     const RUN_WAIT: u64 = 400_000;
@@ -12044,6 +12056,7 @@ fn rested_behind(fill: &[u32], requests: BehindRest) -> Vec<Rested> {
     let mut rests = Vec::new();
     for turn in 0..STREAMS + 3 {
         let idle = turn > STREAMS;
+        UNPLACED.set(!idle);
         let before = last_suffix(&volume);
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
         let (mut fetch, mut upload, mut cut) = (None, None, None::<Volume>);
@@ -12210,8 +12223,8 @@ fn one_window_a_restart(fill: &[u32]) {
     };
     assert!(
         first.kept == 63 && first.longest < 63,
-        "premise: the load keeps the run of its 63-unit resident over a longest free run that is shorter: \
-         {first:?}"
+        "premise: loads of an earlier build, which order no part by place (`UNPLACED`), left the free units apart, so \
+         this load keeps the run of its 63-unit resident over a longest free run that is shorter: {first:?}"
     );
     let window = first.kept - first.longest;
     assert!(
@@ -12268,8 +12281,8 @@ fn a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_
     };
     assert!(
         first.kept == 63 && first.longest < 63,
-        "premise: the load keeps the run of its 63-unit resident over a longest free run that is shorter: \
-         {first:?}"
+        "premise: loads of an earlier build, which order no part by place (`UNPLACED`), left the free units apart, so \
+         this load keeps the run of its 63-unit resident over a longest free run that is shorter: {first:?}"
     );
     let window = first.kept - first.longest;
     assert!(

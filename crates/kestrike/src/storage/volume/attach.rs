@@ -401,7 +401,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists).
     pub(super) write_part: u32,
     /// `pass_run` caps each checkpoint-unit command at
-    /// `max(1, min(maintenance buffer length, geometry.max_transfer(), io.bulk_room()) / UNIT_LEN)` units.
+    /// `max(1, min(maintenance buffer length, long, io.bulk_room()) / UNIT_LEN)` units, where `long` is
+    /// `max(min(long_write, long_read), geometry.max_transfer())`.
     pub(super) pass_run: u32,
     /// `journal_run` caps each suffix-block command at
     /// `max(1, min(maintenance buffer length, max(long_write, geometry.max_transfer())) / UNIT_LEN)` units.
@@ -1099,8 +1100,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             u32::try_from(composed.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
         let response_buffers = pooled.pool(PoolKind::ReadResponse).count as usize;
         let maintenance = pooled.pool(PoolKind::Maintenance).buffer_len;
-        let run_units = (maintenance.min(geometry.max_transfer()) as usize / UNIT_LEN).max(1);
-        let unit_copy = run_units * UNIT_LEN;
+        // A run goes out as one write and comes back as one read.
+        let long = (driven.long_write.min(driven.long_read)).max(geometry.max_transfer());
+        let run_units = (maintenance.min(long) as usize / UNIT_LEN).max(1);
+        let unit_copy = run_units.min(super::checkpoint::TURN_UNITS as usize) * UNIT_LEN;
         let row = AttachShape::facts(facts.kind);
         let lends_large = row.lends_large;
         let pages_out = row.pages_out;
@@ -1207,7 +1210,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             },
         )?;
         // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit command.
-        let bytes = unit_copy as u64;
+        let bytes = (run_units * UNIT_LEN) as u64;
         let pass_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
         let long = maintenance.min(driven.long_write.max(geometry.max_transfer()));
         let journal_run = (long as usize / UNIT_LEN).max(1) as u32;

@@ -326,6 +326,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
         self.live("long_write");
         self.0.long_write()
     }
+    fn long_read(&self) -> u32 {
+        self.live("long_read");
+        self.0.long_read()
+    }
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.live("reservation_limits");
         self.0.reservation_limits()

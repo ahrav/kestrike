@@ -7,11 +7,11 @@
 //! decoded on the helpers; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
 //! tick the collision check, which also groups each destination's publication pairs, and the held bitmap's marks, the
 //! allocator's hold, the slot installs, which link the members by the readings of their pairs
-//! ([`ByReading`](super::super::tables::ByReading)) or, on a single-place volume, leave their order to the order by
-//! place, the index publication, and the commit. The collision check and the marks run
+//! ([`ByReading`](super::super::tables::ByReading)) or, on a single-place volume, by slot, the order by place, over the
+//! whole list on a single-place volume and inside each part of one age on another, the index publication, and the commit. The collision check and the marks run
 //! on at most one scoped worker per lane, which takes the destinations dealt to it and its band, the installs split
 //! over one scoped worker for each lane that has an entry to install, and a publication tick runs one worker for each
-//! destination it takes, at most one per lane; the hold, the order by place and the commit run on the owner. A lane owns a slot range for the installs and a unit band
+//! destination it takes, at most one per lane; the order inside the parts sorts one share a lane and links on the owner; the hold, the order by place of a whole list and the commit run on the owner. A lane owns a slot range for the installs and a unit band
 //! for the marks, and a publication worker owns one destination's pairs.
 //!
 //! Invariants owned by this module:
@@ -109,7 +109,11 @@
 //!   [`SPARES`](super::super::recovery::checkpoint::SPARES) emptied read buffers for the owner's copies, counted in
 //!   its estimate.
 //!   On a single-place volume, each tick of the order by place pauses before a region visit once it moved
-//!   [`ORDER_RUN`] members; the tick reads the lists by place directly.
+//!   [`ORDER_RUN`] members; the tick reads the lists by place directly. On another, the tick of the last
+//!   install takes the first step in a hold behind its own. A step takes the parts that hold [`ORDER_RUN`] members in
+//!   the mean, and holds four bytes for each and, for each lane, the places of eight parts, 16 bytes a member: less
+//!   than the 24 bytes an entry of the marks' band vectors, freed by then. A step reads no stop. The next tick does,
+//!   as behind an install.
 
 use std::sync::Arc;
 
@@ -132,6 +136,8 @@ use super::super::layout::record_len;
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Rekey};
+#[cfg(test)]
+use super::super::owner_fixture::UNPLACED;
 use super::super::portable::recovery::{Recovery, Withheld, absent};
 use super::super::portable::{ClockContract, ClockReason, Reading};
 use super::super::prefetch::hint_read;
@@ -2653,23 +2659,46 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
         }
         if spent {
-            warm.stage = match by_place {
-                true => Stage::Order,
-                false => Stage::Publish,
-            };
+            warm.stage = Stage::Order;
+            if !by_place {
+                self.order();
+            }
         }
     }
 
+    /// One step of the order by place: over the whole list on a single-place volume, and inside the next parts of one
+    /// age on another, whose lanes each sort a share of them.
     fn order(&mut self) {
+        let cpus = self.storage.recovery.cpus;
         let Some((pool, mut access)) = self.admitted() else {
             return;
         };
         let Some(warm) = self.metadata.warm.as_mut() else {
             return access.release();
         };
-        let ordered = access
-            .tables()
-            .order_by_place(pool, &mut warm.walk, ORDER_RUN);
+        let mut tables = access.tables();
+        let ordered = match tables.places() {
+            #[cfg(test)]
+            0 if UNPLACED.get() => Ordered::Whole,
+            0 => {
+                let step = (ORDER_RUN, warm.split.lanes);
+                tables.order_parts(&mut warm.readings, step, |lists, dealt| {
+                    // The owner's thread takes the last share beside the workers, and any share whose worker did not
+                    // start: a share writes nothing.
+                    let last = dealt.len() - 1;
+                    let sorted = spread(
+                        dealt.clone(),
+                        |share| share < last,
+                        &cpus,
+                        |_, parts| lists.by_place(parts),
+                    );
+                    (sorted.into_iter().zip(dealt))
+                        .map(|(sorted, parts)| sorted.unwrap_or_else(|| lists.by_place(parts)))
+                        .collect()
+                })
+            }
+            _ => tables.order_by_place(pool, &mut warm.walk, ORDER_RUN),
+        };
         access.release();
         match ordered {
             Ordered::Paused => {}
