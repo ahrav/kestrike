@@ -1200,7 +1200,7 @@ impl Pool {
         } else {
             0
         };
-        self.image.extent_bound + sequence.max(self.tail_work())
+        self.image.extent_bound + sequence
     }
 
     /// The locator of extent `index` of the sequence object `id` holds, read

@@ -1002,10 +1002,8 @@ pub(super) fn lowered(
     Ok(Requests::of(shaped, clients, uploads)?.counted(config))
 }
 
-/// The work of one turn's maintenance call of an owner over `storage`: the storage's least, which is never
-/// zero, times `multiple`, the count a shape states for its kind ([`Shaped::maintain`]).
 pub(crate) fn maintain_work<P: Platform>(storage: &Storage<P>, multiple: u32) -> usize {
-    (storage.maintain_minimum()).saturating_mul(multiple as usize)
+    storage.maintain_steps(multiple as usize)
 }
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.

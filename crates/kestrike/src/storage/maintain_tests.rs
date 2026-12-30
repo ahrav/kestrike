@@ -21,7 +21,7 @@ use super::placement::PlacementConfig;
 use super::publish_tests::{PAGE, RETRIES, index_config, storage_config};
 use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
-use super::volume::VolumeWatermarks;
+use super::volume::{VolumeConfig, VolumeWatermarks};
 use super::{ConfigError, Finalization, MaintainDue, Maintained};
 use crate::index::{IndexConfig, ShardIndex};
 
@@ -83,18 +83,27 @@ pub(super) fn storage_arena(
     block_roots: usize,
     slots: usize,
 ) -> Storage<TestPlatform> {
-    let limits = vec![crate::index::shard_room(slots, shards); shards];
-    let fills = vec![2usize; shards];
-    let index = IndexConfig {
-        fills: &fills,
-        ..index_config(&limits, (1, 1), 1)
-    };
     let mut volume = crate::storage::test_volume(units * crate::storage::IO_UNIT, slots);
     volume.maintenance = marks;
     volume.block_roots = block_roots;
     if block_roots > 0 {
         volume.alloc_search_words = crate::storage::work_bound(units as u64, slots, 64);
     }
+    storage_over(volume, body_cap, shards, slots)
+}
+
+fn storage_over(
+    volume: VolumeConfig,
+    body_cap: usize,
+    shards: usize,
+    slots: usize,
+) -> Storage<TestPlatform> {
+    let limits = vec![crate::index::shard_room(slots, shards); shards];
+    let fills = vec![2usize; shards];
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&limits, (1, 1), 1)
+    };
     let config = StorageConfig {
         lease_limit: 64,
         body_cap,
@@ -196,6 +205,45 @@ fn funded_maintenance_recovers_a_full_volume() {
     assert!(blocked);
     assert_eq!(control.maintain_totals().evicted, 0);
     drop(leases);
+}
+
+#[test]
+fn a_least_call_over_shared_pages_does_the_work_of_a_call_over_none_when_no_slot_has_a_page() {
+    let calls = |shares: bool, multiple: usize| {
+        let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
+        volume.maintenance = Some(watermarks(8, 1));
+        volume.shared_tails = shares;
+        let storage = storage_over(volume, storage_config(SLOTS).body_cap, 1, SLOTS);
+        let mut next = fill_big(&storage).len() as u8;
+        let funded = storage.maintain_steps(multiple);
+        let calls: Vec<_> = (0..120)
+            .map(|call| {
+                let mut budget = WorkBudget::new(funded);
+                let report = open(storage.maintain(&mut budget));
+                let free = storage.pool_report().unwrap().ledger.unwrap().raw.free;
+                if call % 4 == 0 && free > RESERVE {
+                    next += 1;
+                    publish_big(&storage, next);
+                }
+                let steps = funded - budget.remaining();
+                ((report.evicted, report.reclaimed_bytes), steps)
+            })
+            .collect();
+        let (work, steps): (Vec<_>, Vec<_>) = calls.into_iter().unzip();
+        (funded, work, steps.into_iter().max())
+    };
+    for multiple in [1, 4] {
+        let (least, off, _) = calls(false, multiple);
+        let (over, on, most) = calls(true, multiple);
+        assert!(least < over, "premise: the least holds a page's return");
+        let evicted: usize = off.iter().map(|call| call.0).sum();
+        assert!(evicted > 16, "premise: the calls evict: {evicted}");
+        assert_eq!(on, off);
+        assert!(
+            most <= Some(least),
+            "{most:?} steps in one call over {least}"
+        );
+    }
 }
 
 /// Retired extents held by leases do not come back, so maintenance keeps

@@ -866,6 +866,7 @@ impl<P: Platform> Storage<P> {
         budget
             .preflight(self.maintain_minimum())
             .map_err(|_| MaintainError::BudgetExhausted)?;
+        let apart = self.apart_steps();
         budget
             .debit(WorkKind::CoordinationAttempt)
             .expect("the preflight covered the root attempt");
@@ -875,6 +876,7 @@ impl<P: Platform> Storage<P> {
         })?;
         let cursor = &self.maintain;
         let io_before = (budget.operations_used(), budget.bytes_used());
+        let mut held = budget.withhold(apart);
         let mut stage = MaintainStage::ALL[cursor.stage.load(Ordering::Relaxed)];
         report.started_in = stage;
         if !self.readiness.attach_unfinished() {
@@ -923,7 +925,11 @@ impl<P: Platform> Storage<P> {
                     self.fill_stage(reserve, budget, report);
                 }
                 MaintainStage::Certify => self.certify_stage(budget, report),
-                MaintainStage::Reclaim => whole &= self.reclaim_stage(budget, report),
+                MaintainStage::Reclaim => {
+                    budget.restore(held);
+                    whole &= self.reclaim_stage(budget, report);
+                    held = budget.withhold(apart);
+                }
                 MaintainStage::Expiry => {
                     (pressed, sampled) =
                         self.expiry_stage(minima[stage as usize], budget, report, removed);
@@ -941,6 +947,7 @@ impl<P: Platform> Storage<P> {
             stage = stage.next();
             cursor.stage.store(stage as usize, Ordering::Relaxed);
         }
+        budget.restore(held);
         // A clean call adds the tables its Fills run covered, one for a
         // storage without an index, and done needs the run to cover every
         // shard; each done starts a new run.
@@ -1089,14 +1096,21 @@ impl<P: Platform> Storage<P> {
         }
     }
 
-    /// The least allowance an open call accepts: the root gate attempt plus
-    /// the largest stage minimum.
+    /// An open call requires an allowance of at least the root gate attempt plus the largest stage minimum plus
+    /// [`apart_steps`](Self::apart_steps).
     pub fn maintain_minimum(&self) -> usize {
         self.stage_minima()
             .into_iter()
             .fold(0, usize::max)
-            .checked_add(1)
+            .checked_add(1 + self.apart_steps())
             .expect("validation bounds every stage minimum below usize::MAX")
+    }
+
+    pub(crate) fn maintain_steps(&self, multiple: usize) -> usize {
+        let apart = self.apart_steps();
+        (self.maintain_minimum() - apart)
+            .saturating_mul(multiple)
+            .saturating_add(apart)
     }
 
     /// Victims evicted, residents expired, short headroom stages and the
@@ -1150,7 +1164,7 @@ impl<P: Platform> Storage<P> {
         [
             1 + FILL_SERVICE_PER_RECORD,
             CERTIFY_SIGHTING + certify_minimum(self.root_image.registrations.len()),
-            self.service_minimum(),
+            self.service_minimum() - self.apart_steps(),
             removal,
             removal,
         ]

@@ -598,8 +598,14 @@ impl<P: Platform> Storage<P> {
             .visit_bound()
             .checked_mul(2)
             .and_then(|bounds| SERVICE_MINIMUM.checked_add(bounds))
-            .and_then(|minimum| minimum.checked_add(self.tail_step()))
+            .and_then(|minimum| minimum.checked_add(self.apart_steps()))
             .expect("validation bounds alloc_search_words, and so the work bound, below this sum's overflow")
+    }
+
+    /// [`service_minimum`](Self::service_minimum) reserves shared-tail work for one page return per pass and one
+    /// sweep step.
+    pub(super) fn apart_steps(&self) -> usize {
+        2 * self.pool.tail_work() + self.tail_step()
     }
 
     fn tail_step(&self) -> usize {
@@ -684,7 +690,10 @@ impl<P: Platform> Storage<P> {
         budget
             .debit_n(WorkKind::Update, SERVICE_CONTROLS - 1)
             .expect("the preflight covered the call controls");
+        let before = budget.remaining();
         let tail_units_left = self.sweep_tails(&mut access, budget);
+        let swept = before - budget.remaining();
+        let apart = self.apart_steps() - swept.min(self.tail_step());
         // A zero `pending_marks` value lets the parked set be skipped: with
         // no park counted, every flagged slot is retired.
         let parked = live.telemetry().pending_marks.load(Ordering::Relaxed);
@@ -779,12 +788,18 @@ impl<P: Platform> Storage<P> {
             owed: !closed && self.returns.unwalked.load(Ordering::Relaxed) >= UNWALKED_CALLS,
             left: false,
             stands: NO_RECORD,
+            apart,
         };
-        let held_back = if passes.parked && parked != 0 {
-            pass_decision(PARKED_PROBE) + live.visit_bound()
+        let (held_back, parks_apart) = if passes.parked && parked != 0 {
+            let page = live.tail_work();
+            (
+                pass_decision(PARKED_PROBE) + live.visit_bound() + page,
+                page,
+            )
         } else {
-            0
+            (0, 0)
         };
+        walk.apart -= parks_apart;
         let (cursor, covered) = if passes.retired && retired != 0 {
             let reached = walk.retired_pass(first, budget, held_back, &mut report);
             let row = match reached.1 {
@@ -796,6 +811,7 @@ impl<P: Platform> Storage<P> {
         } else {
             (first, unwalked(passes.retired))
         };
+        walk.apart += parks_apart;
         let (park_cursor, park_covered) = if passes.parked && parked != 0 {
             walk.park_pass(park_first, budget, &mut report)
         } else {
@@ -1140,6 +1156,7 @@ struct Walk<'w, 't> {
     left: bool,
     /// The position of the order's first slot while the walk goes ahead of the give-back, and [`NO_RECORD`] behind it.
     stands: u64,
+    apart: usize,
 }
 
 /// One pass's funding and what the pass did. `room` is the allowance the
@@ -1202,14 +1219,15 @@ impl<'b> Tally<'b> {
             / SERVICE_PER_SLOT
     }
 
-    /// Commits the `visits` a return counted, which the slot's funding
-    /// covered up to `work`, the slot's return work.
     #[inline(always)]
-    fn fund_return(&mut self, visits: usize, work: usize) {
-        debug_assert!(visits <= work, "a return past its return work");
-        let visits = visits.min(work);
-        self.room -= visits;
+    fn fund_return(&mut self, visits: usize, work: usize, apart: usize) -> usize {
+        debug_assert!(visits <= work + apart, "a return past its return work");
+        let visits = visits.min(work + apart);
+        let taken = visits.saturating_sub(self.room);
+        self.initial += taken;
+        self.room -= visits - taken;
         self.return_visits += visits;
+        taken
     }
 
     /// Adds what the pass did to `report`, counting every visited slot that
@@ -1326,7 +1344,7 @@ impl Walk<'_, '_> {
         }
         match Held::decode(self.tables.held_locator(slot)) {
             Some(Held::Sequence { .. }) => self.bound + SEQUENCE_VISIT,
-            _ => self.bound + self.pool.tail_work(),
+            _ => self.bound + self.pool.tail_work().saturating_sub(self.apart),
         }
     }
 
@@ -1371,7 +1389,7 @@ impl Walk<'_, '_> {
         held_back: usize,
         report: &mut ServiceReport,
     ) -> (usize, usize) {
-        let mut tally = Tally::new(budget, held_back, pass);
+        let mut tally = Tally::new(budget, held_back + self.apart, pass);
         let records = self.pool.records();
         let count = records.len();
         let mut cohort = PassCohort {
@@ -1555,7 +1573,7 @@ impl Walk<'_, '_> {
                     probe::event(Event::Detached { slot });
                 }
                 tally.reclaimed_bytes += extent.freed as usize * IO_UNIT;
-                tally.fund_return(extent.visits, work);
+                self.apart -= tally.fund_return(extent.visits, work, self.apart);
                 tally.partial += 1;
                 probe::event(Event::ExtentReturn {
                     slot,
@@ -1569,7 +1587,7 @@ impl Walk<'_, '_> {
             let (entries, returned) = service_slot(self.tables, pool, slot, sighted, from);
             self.released += entries;
             tally.reclaimed_bytes += returned.freed as usize * IO_UNIT;
-            tally.fund_return(returned.visits, work);
+            self.apart -= tally.fund_return(returned.visits, work, self.apart);
             tally.serviced += 1;
             return;
         }
@@ -2163,12 +2181,34 @@ mod tests {
     use super::super::test_platform::{blocked, finalize};
     use super::super::word::{ABANDONED, ANCHORED};
     use super::{
-        Outstanding, PARKED_PROBE, ReturnError, ReturnOutcome, ReturnTransfer, SERVICE_CONTROLS,
-        ServiceError, ServiceReport,
+        Outstanding, PARKED_PROBE, Pass, ReturnError, ReturnOutcome, ReturnTransfer,
+        SERVICE_CONTROLS, ServiceError, ServiceReport, Tally,
     };
 
     const PAGE: usize = 4096;
     const SLOTS: usize = 4;
+
+    #[test]
+    fn a_return_past_the_pass_s_room_takes_the_rest_of_the_steps_apart() {
+        let shown = |visits: usize| {
+            let mut budget = WorkBudget::new(100);
+            let mut tally = Tally::new(&mut budget, 40, Pass::Retired);
+            let taken = tally.fund_return(visits, 60, 40);
+            let (room, slots) = (tally.room, tally.slots());
+            drop(tally);
+            (
+                taken,
+                room,
+                slots,
+                budget.counters().visits,
+                budget.remaining(),
+            )
+        };
+        assert_eq!(shown(20), (0, 40, 0, 20, 80));
+        assert_eq!(shown(60), (0, 0, 0, 60, 40));
+        assert_eq!(shown(75), (15, 0, 0, 75, 25));
+        assert_eq!(shown(100), (40, 0, 0, 100, 0));
+    }
 
     /// One unit per slot plus the one-unit clean reserve.
     fn storage(slot_count: usize) -> Storage<TestPlatform> {
@@ -3839,7 +3879,7 @@ mod tests {
             // Two parked probes, one slot bundle and its return's three visits.
             (tally.room, tally.probes) = (tally.room - 2 * PARKED_PROBE, 2);
             tally.room -= super::SERVICE_PER_SLOT;
-            tally.fund_return(3, 10);
+            tally.fund_return(3, 10, 0);
             panic!("a pass unwinds under the gate");
         }));
         assert!(unwound.is_err());
