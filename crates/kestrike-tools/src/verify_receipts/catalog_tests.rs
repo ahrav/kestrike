@@ -3507,6 +3507,51 @@ fn a_loom_record_is_placed_by_its_own_module_in_the_library_of_the_module_s_crat
     assert_eq!(found, [binary.clone(), binary]);
 }
 
+/// Two `loom` records of one judgment are each held to the tests of their own module. Behind a
+/// record of the module `right`, which lists `m::model::same` alone, a record of the module
+/// `left` cites `m::model::own`, which `left` alone lists, and neither citation is refused: a
+/// judgment that kept the first record's tests for the job would refuse the second one's.
+#[test]
+fn two_loom_records_of_one_judgment_are_each_held_to_the_tests_of_their_own_module() {
+    let of_module = |id: &str, module: &str, test: &str| {
+        record(id, "loom", &format!("[\"{test}\"]"), "[]", "r").replacen(
+            '{',
+            &format!("{{\"module\": \"{module}\", "),
+            1,
+        )
+    };
+    let records = [
+        of_module("a", "right", "m::model::same"),
+        of_module("b", "left", "m::model::own"),
+    ];
+    let top = Scratch::new("catalog-two-modules");
+    for (name, text) in ENTRIES_SOURCES {
+        let path = top.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let inventory = json::parse(ENTRIES).unwrap();
+    let library = lane_library(&inventory);
+    let catalog = format!(
+        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        records.join(", ")
+    );
+    let quint = listing(&top, "[]");
+    let qualified = ["nightly", "fuzzed"].map(Text::from);
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge =
+        Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &qualified).running(&library);
+    let refusals = judge
+        .refusals(&json::parse(&catalog).unwrap(), &lane_jobs())
+        .unwrap();
+    let cited: Vec<String> = refusals
+        .iter()
+        .filter(|refusal| refusal.code == "nonexistent-test")
+        .map(|refusal| refusal.reason.to_string())
+        .collect();
+    assert_eq!(cited, Vec::<String>::new());
+}
+
 /// An inventory whose lanes' entries place their tests in the crate `k`: the `miri` entry in
 /// its library and the qualified lane `nightly` in the target `probe`.
 const KINDS: &str = r#"{"baseline": "b1", "loom": {},
