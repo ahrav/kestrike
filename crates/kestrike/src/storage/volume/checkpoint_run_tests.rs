@@ -4,6 +4,7 @@ use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
 use super::super::checkpoint::{
     Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, WINDOWS, publish,
 };
+use super::super::device::landing_cover::{self, Class, pair_cover};
 use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
 use super::super::device::{BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress};
 use super::super::owner::Storage;
@@ -575,8 +576,18 @@ fn read_slot(
     reader.load()
 }
 
+/// How the run's one write lands: torn at sector 20 with its failure reported, by the device's draw over a seed, or
+/// by a row of one class a unit. Under the first and the last the device holds whole units of an earlier stage
+/// below the run, so an old unit is one that decodes.
+#[derive(Debug, Clone, Copy)]
+enum Landing<'r> {
+    Torn,
+    Seeded(u64),
+    Units(&'r [Class]),
+}
+
 /// Returns the units of capture 2 whose device bytes differ from its retained bytes.
-fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
+fn torn_run(write: BlockWrite, landing: Landing<'_>) -> Vec<u32> {
     let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(BlockWrite::Sealed));
     let storage = storage(JOIN);
     let buffers = arena_maintaining(2, JOIN);
@@ -660,7 +671,7 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
             && older[3 * UNIT_LEN..] != joined(&next, 3..4)[..],
         "premise: unit 2's last four sectors and unit 3 differ from the device's bytes"
     );
-    if landing.is_none() {
+    if !matches!(landing, Landing::Seeded(_)) {
         dev.control
             .write_device(slot_start(exposed) as usize, &older);
     }
@@ -674,7 +685,7 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
     assert_eq!(at, slot_start(exposed), "premise: the run's write");
     let mut ended = Vec::new();
     match landing {
-        Some(seed) => {
+        Landing::Seeded(seed) => {
             dev.control.fault(token, Fault::UnqualifiedLanding { seed });
             for _ in 0..64 {
                 step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
@@ -683,7 +694,15 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
             let landed = Event::Landed { token, seed };
             assert!(dev.control.events().contains(&landed));
         }
-        None => {
+        Landing::Units(row) => {
+            landing_cover::land(&dev.control, token, at as usize, row, UNIT_LEN);
+            for _ in 0..64 {
+                step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
+                assert_eq!(dev.volume.take_unit_for(&mut next), None);
+            }
+            assert!(dev.control.events().contains(&Event::Lost(token)));
+        }
+        Landing::Torn => {
             dev.control.fault(token, Fault::TornWrite { sectors: 20 });
             ended.push(finish(&mut dev));
         }
@@ -789,14 +808,36 @@ fn a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refuse
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let torn = SEEDS
             .iter()
-            .filter(|&&seed| !torn_run(write, Some(seed)).is_empty())
+            .filter(|&&seed| !torn_run(write, Landing::Seeded(seed)).is_empty())
             .count();
         assert!(torn > 0, "{write:?}: some landing damages a unit");
         assert_eq!(
-            torn_run(write, None),
+            torn_run(write, Landing::Torn),
             [2, 3],
             "{write:?}: a run torn at sector 20"
         );
+    }
+}
+
+/// The rows of a pair cover give every two units of the run each pair of old, new and garbage. A draw by the sector
+/// lands a unit whole once in 6,561 draws, and a tear leaves no new unit behind an old one. An old unit is a whole
+/// unit of an earlier stage. The units that a row gives no new bytes are the run's damaged ones, each refused by
+/// itself.
+#[test]
+fn a_run_landed_by_a_pair_cover_of_its_units_leaves_the_named_checkpoint_whole_and_refuses_each_unit_that_is_not_new()
+ {
+    let rows = pair_cover(RUN as usize);
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for row in &rows {
+            let lost: Vec<u32> = (0..RUN)
+                .filter(|&unit| row[unit as usize] != Class::New)
+                .collect();
+            assert_eq!(
+                torn_run(write, Landing::Units(row)),
+                lost,
+                "{write:?} {row:?}"
+            );
+        }
     }
 }
 

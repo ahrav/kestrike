@@ -1,8 +1,11 @@
 //! The simulated disk models torn writes of a sealed 4096-byte metadata block by mixing old, new and garbage contents across eight 512-byte sectors.
 
 use super::super::checkpoint::{PossiblyNamed, StagedCheckpoint};
+use super::super::device::landing_cover::{self, Class, pair_cover};
 use super::super::device::sim::{Event, Fault, Media, SimControl, media};
-use super::super::device::{BlockWrite, CommandToken, DeviceStatus, Operation, PersistenceProfile};
+use super::super::device::{
+    BlockWrite, CommandToken, DeviceStatus, Operation, PersistenceProfile, SECTOR,
+};
 use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, PREFIX_UNITS, arena, storage_prefixed_as};
 use super::super::publication_tests::publish;
 use super::super::publish_tests::key;
@@ -96,7 +99,21 @@ pub(super) fn block_at(store: &Media, start: u64) -> Vec<u8> {
     store.borrow()[start as usize..start as usize + IO_UNIT].to_vec()
 }
 
-fn land(control: &SimControl, token: CommandToken, seed: u64) -> Vec<u8> {
+/// How a held write of one 4096-byte block lands: by the device's draw over a seed, or by a row of one class a
+/// 512-byte sector.
+#[derive(Debug, Clone, Copy)]
+enum Landing<'r> {
+    Seeded(u64),
+    Row(&'r [Class]),
+}
+
+fn land(control: &SimControl, token: CommandToken, start: u64, landing: Landing<'_>) -> Vec<u8> {
+    let seed = match landing {
+        Landing::Seeded(seed) => seed,
+        Landing::Row(row) => {
+            return landing_cover::land(control, token, start as usize, row, SECTOR);
+        }
+    };
     let new = control
         .submitted(token)
         .expect("the write is pending with its bytes");
@@ -105,8 +122,12 @@ fn land(control: &SimControl, token: CommandToken, seed: u64) -> Vec<u8> {
     new
 }
 
-fn landed(control: &SimControl, token: CommandToken, seed: u64) -> Result<(), String> {
-    match control.events().contains(&Event::Landed { token, seed }) {
+fn landed(control: &SimControl, token: CommandToken, landing: Landing<'_>) -> Result<(), String> {
+    let event = match landing {
+        Landing::Seeded(seed) => Event::Landed { token, seed },
+        Landing::Row(_) => Event::Lost(token),
+    };
+    match control.events().contains(&event) {
         true => Ok(()),
         false => Err("the device logged no landing of the held write".into()),
     }
@@ -137,7 +158,7 @@ impl Seen {
     }
 }
 
-fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> {
+fn root_landing(landing: Landing<'_>, second: bool, seen: &mut Seen) -> Result<(), String> {
     let store = media(MEDIA);
     let reset = |generation| {
         Root::reset(
@@ -169,7 +190,7 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
         return Err(format!("the RESET write went to byte {start}"));
     }
     let old = block_at(&store, start);
-    let new = land(&control, token, seed);
+    let new = land(&control, token, start, landing);
     for _ in 0..4 {
         tick(&mut volume, &control);
     }
@@ -179,7 +200,7 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
             volume.metadata_outcome()
         ));
     }
-    landed(&control, token, seed)?;
+    landed(&control, token, landing)?;
     drop(volume);
     let profile = PersistenceProfile::derive(&facts(BUFFER)).expect("the facts derive");
     let area = Area::new(profile, LAYOUT.metadata_units, BlockWrite::Sealed).expect("sealed");
@@ -206,7 +227,7 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
     }
 }
 
-fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
+fn unit_landing(landing: Landing<'_>, unit: usize, seen: &mut Seen) -> Result<(), String> {
     let store = media(MEDIA);
     let images = slot_images();
     let tenure = session_at(3, 1);
@@ -262,11 +283,11 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
         if start != expected {
             return Err(format!("unit {at}'s write went to byte {start}"));
         }
-        let new = land(&control, token, seed);
+        let new = land(&control, token, start, landing);
         for _ in 0..4 {
             tick(&mut volume, &control);
         }
-        self::landed(&control, token, seed)?;
+        self::landed(&control, token, landing)?;
         landed = Some((start, new));
     }
     drop(volume);
@@ -302,7 +323,7 @@ fn reopened(
     }
 }
 
-fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
+fn delta_landing(landing: Landing<'_>, seen: &mut Seen) -> Result<(), String> {
     let storage = suffix_storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -323,11 +344,11 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         return Err("the delta block's unit holds bytes ahead of its first write".into());
     }
     dev.control.hold(token);
-    let new = land(&dev.control, token, seed);
+    let new = land(&dev.control, token, start, landing);
     for _ in 0..4 {
         tick(&mut dev.volume, &dev.control);
     }
-    landed(&dev.control, token, seed)?;
+    landed(&dev.control, token, landing)?;
     drop(dev);
     let bytes = block_at(&store, start);
     let expected = Block {
@@ -366,28 +387,36 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     reopened(&mut volume, &control)
 }
 
+/// Lands a root write of each slot, a write of each of two checkpoint units and a delta block's write under each of
+/// `landings`, each on a fresh device, and returns what the roots, the units and the blocks then read. Each landing
+/// leaves the attach bootstrapping or its tenure open, and the next attach opens.
+fn sealed_landings(landings: &[Landing<'_>]) -> [Seen; 3] {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (mut roots, mut units, mut blocks) = (Seen::default(), Seen::default(), Seen::default());
+    for &landing in landings {
+        for second in [false, true] {
+            root_landing(landing, second, &mut roots)
+                .unwrap_or_else(|failed| panic!("{landing:x?}, root write {second}: {failed}"));
+        }
+        for unit in 0..2 {
+            unit_landing(landing, unit, &mut units)
+                .unwrap_or_else(|failed| panic!("{landing:x?}, checkpoint unit {unit}: {failed}"));
+        }
+        delta_landing(landing, &mut blocks)
+            .unwrap_or_else(|failed| panic!("{landing:x?}, delta block: {failed}"));
+    }
+    let count = landings.len() as u32;
+    assert_eq!(roots.old + roots.new + roots.row, 2 * count);
+    assert_eq!(units.old + units.new + units.row, 2 * count);
+    assert_eq!(blocks.old + blocks.new + blocks.row, count);
+    [roots, units, blocks]
+}
+
 #[test]
 fn after_each_seeded_landing_of_a_sealed_block_the_attach_opens_and_the_block_reads_old_new_or_its_row()
  {
-    let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let (mut roots, mut units, mut blocks) = (Seen::default(), Seen::default(), Seen::default());
-    for seed in SEEDS {
-        for second in [false, true] {
-            root_landing(seed, second, &mut roots)
-                .unwrap_or_else(|failed| panic!("seed {seed:#x}, root write {second}: {failed}"));
-        }
-        for unit in 0..2 {
-            unit_landing(seed, unit, &mut units).unwrap_or_else(|failed| {
-                panic!("seed {seed:#x}, checkpoint unit {unit}: {failed}")
-            });
-        }
-        delta_landing(seed, &mut blocks)
-            .unwrap_or_else(|failed| panic!("seed {seed:#x}, delta block: {failed}"));
-    }
-    let landings = SEEDS.len() as u32;
-    assert_eq!(roots.old + roots.new + roots.row, 2 * landings);
-    assert_eq!(units.old + units.new + units.row, 2 * landings);
-    assert_eq!(blocks.old + blocks.new + blocks.row, landings);
+    let seeded: Vec<Landing<'_>> = SEEDS.iter().map(|&seed| Landing::Seeded(seed)).collect();
+    let [roots, units, blocks] = sealed_landings(&seeded);
     for (seen, kind) in [(&roots, "root"), (&units, "unit"), (&blocks, "block")] {
         assert!(seen.row > 0, "{kind}: some landing is torn: {seen:?}");
         assert!(seen.new > 0, "{kind}: some landing is whole: {seen:?}");
@@ -397,6 +426,23 @@ fn after_each_seeded_landing_of_a_sealed_block_the_attach_opens_and_the_block_re
         );
     }
     println!("landings: roots {roots:?}, units {units:?}, blocks {blocks:?}");
+}
+
+/// The rows of a pair cover give every two of a block's eight sectors each pair of old, new and garbage; the seeds of
+/// the case above give the pairs that their draws hold. One row keeps the old image and one lands the block whole
+/// (WHOLE-ROWS of `landing_cover`). Every other row mixes the classes, so the block reads its row.
+#[test]
+fn after_each_landing_of_a_pair_cover_of_a_sealed_blocks_sectors_the_attach_opens_and_the_block_reads_old_new_or_its_row()
+ {
+    let rows = pair_cover(IO_UNIT / SECTOR);
+    let landings: Vec<Landing<'_>> = rows.iter().map(|row| Landing::Row(row)).collect();
+    let torn = rows.len() as u32 - 2;
+    let seen = |writes: u32| Seen {
+        old: writes,
+        new: writes,
+        row: writes * torn,
+    };
+    assert_eq!(sealed_landings(&landings), [seen(2), seen(2), seen(1)]);
 }
 
 #[test]

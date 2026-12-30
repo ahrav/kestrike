@@ -84,6 +84,10 @@ mod identify_saved_pages_tests;
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
+pub(crate) mod landing_cover;
+#[cfg(test)]
+test_module! { mod landing_cover_tests; }
+#[cfg(test)]
 pub(crate) mod loss_pairing;
 #[cfg(test)]
 test_module! { mod nic_held_return_tests; }
