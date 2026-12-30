@@ -71,8 +71,8 @@
 //!   `Opened`. From its acceptance until its machine starts or it resumes, a restart holds the capture's elective
 //!   starts, so it waits for no pass that started after its acceptance: a pass under way at the acceptance ends, a
 //!   view names the tenure's checkpoint, and the restart starts. The checkpoint for which an exit dropped a pass
-//!   stands for that exit while the view and the duties' read name its cut and the log leaves the room that
-//!   [`Duties::stands_apart`] asks. A transfer whose later view shows its target unenrolled
+//!   stands for that exit, and for a request accepted while a due roll that dropped one waits, while the view and
+//!   the duties' read name its cut and the log leaves the room that [`Duties::stands_apart`] asks. A transfer whose later view shows its target unenrolled
 //!   resumes `standby` before its acknowledged certify can withdraw the tenure. The cap in force at acceptance
 //!   bounds the deadline measured from receipt. If the deadline passes while the request waits for its first view
 //!   after acceptance or, for a restart, for the open at `Opened`, an idle pass and a reconciled read, the request
@@ -815,6 +815,14 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     #[cfg(test)]
     pub(super) fn roll_seal_asked(&self) -> bool {
         (self.rolling.as_ref()).is_some_and(|roll| roll.seal)
+    }
+
+    /// Whether the due roll dropped a pass over `cut` and has neither started nor given way to a request.
+    #[cfg(test)]
+    pub(super) fn roll_waits_over(&self, cut: u64) -> bool {
+        (self.rolling.as_ref()).is_some_and(|roll| {
+            roll.kept == Some(cut) && roll.planned.is_none() && roll.accepted.is_none()
+        })
     }
 
     /// Whether the roll holds an acknowledged certify that the machine has yet to take.
