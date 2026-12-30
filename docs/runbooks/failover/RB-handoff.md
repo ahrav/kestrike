@@ -1136,8 +1136,9 @@
   The gate releases the action at neither of the two ends of a target whose warm load ended refused. Read
   `entries.flip` of its entry first: true, it is a request to retire, on which the process parks, and
   [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) takes it. With no such request the target holds
-  where the refused load's entry (`entries.metadata` `unloadable`) reads `entries.load_cause` `clock` or `later`, or
-  names no cause: the bring-up ends held, the shard record still names the checkpoint, the target serves nothing,
+  where the refused load's entry (`entries.metadata` `unloadable`) reads `entries.load_cause` `clock` or names no
+  cause, as it does for a slot of a later version than the build reads: the bring-up ends held, the shard record
+  still names the checkpoint, the target serves nothing,
   and each next start that reaches its warm load is refused again while the cause stands. A start can refuse ahead of
   that load: at `ATTEMPTS_MAX` it asks for retirement. A load refused with the cause
   `saved` or `limit` holds the same way unless the target's composition calls the cold fallback (`decide` and
@@ -1151,7 +1152,7 @@
   up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay
   ancestry would recover, which the refused checkpoint did not hold. On this tree the crate's test build and a
   lab build under `kestrike_lab` run a composition that calls the fallback (`incarnate` of
-  `host/incarnation.rs`), and no shipped binary runs one. Read those nine fields with condition 4,
+  `host/incarnation.rs`), and no shipped binary runs one. Read those fields with condition 4,
   and follow [RB-wave](RB-wave.md) step 5 for the halt.
   The gate releases the transfer only on an entry that holds `entries.retention`, the account the target's warm
   load records, and that states `entries.read_defects` 0. An entry that reads `entries.metadata` `collided` or
