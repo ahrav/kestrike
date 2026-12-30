@@ -557,7 +557,7 @@ fn report_bound(deadline_us: u64, rate: u64) -> u32 {
 
 pub const RATE_NEED_US: u64 = 6_000;
 
-pub(crate) const FAST_OPERATIONS: u64 = 172_856;
+const FAST_OPERATIONS: u64 = 172_856;
 
 const FAST_WRITES: u32 = 61;
 

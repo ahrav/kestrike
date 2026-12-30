@@ -1396,7 +1396,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
             ..keyed(98_240)
         })
     };
-    let from = crate::storage::device::FAST_OPERATIONS;
+    let from = 172_856;
     let (fast, held) = (fastest(from), fastest(from).shaped());
     assert_eq!(fastest(from - 1).shaped(), wide.shaped());
     let fast_backed = fast
