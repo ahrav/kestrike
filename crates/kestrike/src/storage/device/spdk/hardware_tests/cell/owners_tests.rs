@@ -107,6 +107,8 @@ struct Simulated {
     plant: Plant,
     hit_waits: Arc<AtomicBool>,
     logs: Mutex<Vec<Log>>,
+    /// Who hands over the finished datagrams of each owner's lanes.
+    watch: Watch,
 }
 
 /// The seats that the holder has out, and the events of the run in their order.
@@ -332,6 +334,7 @@ impl Simulated {
             plant,
             hit_waits: Arc::default(),
             logs: Mutex::default(),
+            watch: Watch::None,
         }
     }
 
@@ -356,6 +359,7 @@ impl Simulated {
         let owner = |at: usize| {
             let seats = Seats {
                 recovery: crate::host::plan::recovery_cpus().unwrap().0,
+                watch: self.watch,
                 ..Seats::unplaced()
             };
             let state = self.setups[at].lock().unwrap().state.clone();
@@ -537,12 +541,21 @@ fn told_of(memory: SharedMemory, simulated: Simulated) -> Told {
 }
 
 fn owners_are_served(owners: u8, plant: Plant) {
+    owners_are_served_by(owners, plant, Watch::None);
+}
+
+fn owners_are_served_by(owners: u8, plant: Plant, watch: Watch) {
+    let memory = holding_mib(170 * u32::from(owners));
+    let simulated = Simulated {
+        watch,
+        ..Simulated::new(owners, plant)
+    };
     let Told {
         _memory,
         simulated,
         stands,
         record,
-    } = told(owners, plant);
+    } = told_of(memory, simulated);
     assert!(
         stands && record["exit"] == 0 && record["closed_cleanly"] == true,
         "{record:#}"
@@ -634,6 +647,15 @@ fn eight_owners_of_a_drive_serve_their_own_keys_and_miss_the_siblings_and_stop_i
 #[test]
 fn owners_whose_turns_each_end_40_ms_late_open_every_session_and_serve_their_own_keys() {
     owners_are_served(2, Plant::LateUntilAsked(Duration::from_millis(40)));
+}
+
+/// One thread hands the datagrams of both owners' lanes over and leaves each owner's at that owner's own stop. A
+/// thread that served the first owner alone, or left both at the first stop, would leave gets unanswered.
+#[test]
+fn one_watching_thread_serves_the_lanes_of_two_owners_and_leaves_each_at_its_own_stop() {
+    let cpus = crate::host::plan::recovery_cpus().unwrap().0;
+    let cpu = cpus.cpus().last().expect("a processor of this process");
+    owners_are_served_by(2, Plant::Nothing, Watch::At(cpu));
 }
 
 /// A process that waited for the refused owner, or served on without it, fails here: the sibling's seat is back, and
@@ -1145,6 +1167,21 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
         seated(&watched, 9).unwrap_err(),
         "processor 9 is named for the custody thread and for the watcher of owner 0"
     );
+    let shared = |cpu: usize| {
+        let watch = Watch::At(cpu);
+        [
+            seated_as(&ground, (2, 0), 4, (&[5, 6, 7], &[8]), watch),
+            seated_as(&ground, (2, 1), 13, (&[14, 15, 16], &[17]), watch),
+        ]
+    };
+    let stated = seated(&shared(9).iter().collect::<Vec<_>>(), 22).unwrap();
+    let watchers = [0, 1].map(|owner| stated["owners"][owner]["watcher"].clone());
+    assert_eq!(watchers, [9, 9].map(serde_json::Value::from));
+    assert_eq!(stated["processors"], 12, "one processor for both watchers");
+    assert_eq!(
+        seated(&shared(13).iter().collect::<Vec<_>>(), 22).unwrap_err(),
+        "processor 13 is named for the watcher of owner 0 and for the turn of owner 1"
+    );
     let high = [placed(&ground, 2, 0, 128, (&[5, 6, 7], &[10]))];
     assert_eq!(
         seated(&high.iter().collect::<Vec<_>>(), 20).unwrap_err(),
@@ -1303,7 +1340,8 @@ fn the_gets_of_each_of_two_owners_ask_its_youngest_laid_keys_alone() {
     }
 }
 
-/// Two watchers on one processor hand each other's frames over late, so each owner's has a place of its own.
+/// One thread may hand over the frames of two owners. A third owner would wait behind both, and a second thread on the
+/// watcher's processor would hold every hand-over back, so each is refused.
 #[test]
 fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_word_holds_where_none_does()
  {
@@ -1338,6 +1376,18 @@ fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_wor
         watches(PLACED, None),
         Ok(vec![Watch::At(22), Watch::At(23)])
     );
+    assert_eq!(
+        watches("4/5-10/11,12/22;13/14-19/20,21/22", None),
+        Ok(vec![Watch::At(22); 2])
+    );
+    let three = [
+        ("OWNERS", "3"),
+        TWO[1],
+        ("OWNERS_SEATS", "4/5-10/11/40;13/14-19/20/40;21/22-27/28/40"),
+        TWO[3],
+    ];
+    let refused = worded(&three).expect_err("one thread for three owners");
+    assert!(refused.starts_with("KESTRIKE_CELL_OWNERS_SEATS: "), "{refused}");
     assert_eq!(watches(unplaced, None), Ok(vec![Watch::None; 2]));
     assert_eq!(watches(unplaced, Some("none")), Ok(vec![Watch::None; 2]));
     assert_eq!(
@@ -1349,7 +1399,6 @@ fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_wor
         (PLACED, Some("none"), "WATCH"),
         (unplaced, Some("22"), "WATCH"),
         ("4/5-10/11,12/22;13/14-19/20,21", None, "OWNERS_SEATS"),
-        ("4/5-10/11,12/22;13/14-19/20,21/22", None, "OWNERS_SEATS"),
         ("4/5-10/11,12/11;13/14-19/20,21/23", None, "OWNERS_SEATS"),
         ("4/5-10/11,12/22-23;13/14-19/20,21/24", None, "OWNERS_SEATS"),
         ("4/5-10/11,12/;13/14-19/20,21/", None, "OWNERS_SEATS"),

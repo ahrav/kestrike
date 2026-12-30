@@ -266,6 +266,23 @@ pub(super) struct Plan {
     pub(super) listing: (u64, u64),
 }
 
+/// The processors of the checks: `picked`, the product's own choice, or, where the seat's set spans two memory nodes and
+/// that choice lies on the other one, as many of the set's highest processors on the owner's `node`, or all it has there.
+/// The checks read the owner's buffers, which lie on its node; the lane and its helpers may stand apart.
+pub(super) fn near(
+    picked: &[usize],
+    recovery: CpuSet,
+    node: Option<u32>,
+    node_of: impl Fn(usize) -> Option<u32>,
+) -> Vec<usize> {
+    let on = |cpu: &usize| node_of(*cpu) == node;
+    let own: Vec<usize> = recovery.cpus().filter(on).collect();
+    if node.is_none() || own.is_empty() || picked.iter().all(on) {
+        return picked.to_vec();
+    }
+    own[own.len().saturating_sub(picked.len())..].to_vec()
+}
+
 impl Plan {
     pub(super) fn of(
         sizes: &Sizes,
@@ -355,7 +372,12 @@ impl Plan {
             .map_err(|refused| format!("the product's plan: {refused}"))?;
         let product = match seats.owner {
             Some(_) => {
-                let checks = product.body_check_cpus().to_vec();
+                let node_of = |cpu: usize| {
+                    let cpu = u32::try_from(cpu).ok();
+                    cpu.and_then(super::binding::node_of)
+                };
+                let picked = product.body_check_cpus();
+                let checks = near(picked, seats.recovery, seats.node, node_of);
                 product.seated(seats.recovery, (&checks, None), seats.node)?
             }
             None => product,
