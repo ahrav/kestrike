@@ -65,9 +65,9 @@ fn standing_read(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<CommandToken>) {
 }
 
 /// The state every case starts from. The owner counts its GETs by bytes under a limit of one byte, so a read
-/// starts only while no other read is out, and the standing read is out. Client 1's GET parks behind client 0's
-/// upload; the upload publishes; the woken GET's read of the published version finds the seat taken, and the GET
-/// leaves the parked table for the seat list of the large records, undecided.
+/// starts only while the drive holds no other read, and it holds the standing read. Client 1's GET parks behind
+/// client 0's upload; the upload publishes; the woken GET's read of the published version finds the seat taken,
+/// and the GET leaves the parked table for the seat list of the large records, undecided.
 fn waiting(scene: &mut Scene<'_, '_>) -> Waiting {
     scene.owner.bound_gets(Some(1));
     let (standing, held) = standing_read(scene);
@@ -112,8 +112,8 @@ fn waiting(scene: &mut Scene<'_, '_>) -> Waiting {
     }
 }
 
-/// The device returns the standing read, whose GET then gives its seat back; the waiting GET's outcome and
-/// bytes, and then the standing GET's, which read its own object in every case.
+/// The device returns the standing read, whose bytes then leave the owner's count and free the seat; the
+/// waiting GET's outcome and bytes, and then the standing GET's, which read its own object in every case.
 fn seated(scene: &mut Scene<'_, '_>, waiting: &Waiting) -> (Option<Outcome>, Vec<u8>) {
     assert_eq!(
         (
