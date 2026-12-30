@@ -195,16 +195,16 @@ impl Command {
         self.status.is_some_and(Raw::granted)
     }
 
-    /// Whether the command is a Preempt-and-Abort of `own` that names `own`'s key, as a restart's is.
-    fn preempts(&self, own: &Issuer) -> bool {
-        let key = Some(own.key);
-        let itself = (self.current, self.next) == (key, key);
-        self.kind == Kind::PreemptAndAbort && self.issuer == *own && itself
+    /// Whether the command is a Preempt-and-Abort of `own` under its own key that names the key of `named`. A restart's
+    /// names its own.
+    fn preempts(&self, own: &Issuer, named: &Issuer) -> bool {
+        let keyed = (self.current, self.next) == (Some(own.key), Some(named.key));
+        self.kind == Kind::PreemptAndAbort && self.issuer == *own && keyed
     }
 
-    /// Whether the command is a Report of `own` that succeeded and shows `own` alone holding.
-    fn shows(&self, own: &Issuer) -> bool {
-        let held = |report: &Report| report.held_by(own);
+    /// Whether the command is a Report of `own` that succeeded and shows `holder` alone holding.
+    fn shows(&self, own: &Issuer, holder: &Issuer) -> bool {
+        let held = |report: &Report| report.held_by(holder);
         let read = self.kind == Kind::Report && self.issuer == *own && self.granted();
         read && self.report.as_ref().is_some_and(held)
     }
@@ -238,6 +238,13 @@ impl Report {
     }
 }
 
+/// What the last Report of `commands` listed, where it is one of `own` that shows `holder` alone holding.
+fn last_shows<'c>(commands: &'c [Command], own: &Issuer, holder: &Issuer) -> Option<&'c Report> {
+    let report = |command: &&Command| command.kind == Kind::Report;
+    let last = commands.iter().rfind(report)?;
+    last.report.as_ref().filter(|_| last.shows(own, holder))
+}
+
 impl Fence {
     /// `preempted` holds the fence to what a restart's takeover needs: a Preempt-and-Abort of `own` that names its own
     /// key and succeeded, with the last Report ahead of it and the last Report behind it each showing `own` alone
@@ -251,39 +258,66 @@ impl Fence {
     /// and its status.
     pub(super) fn preempted(&self, own: Pair) -> Result<(), String> {
         let own = Issuer::from(own);
-        let preempt = |command: &Command| command.granted() && command.preempts(&own);
-        let Some(at) = self.commands.iter().rposition(preempt) else {
-            return self.lacks("Preempt-and-Abort that names the own key and succeeded");
-        };
-        let last_shows = |commands: &[Command]| {
-            let report = |command: &&Command| command.kind == Kind::Report;
-            commands
-                .iter()
-                .rfind(report)
-                .is_some_and(|last| last.shows(&own))
-        };
-        if !last_shows(&self.commands[..at]) {
-            return self.lacks(
-                "Report ahead of its Preempt-and-Abort that shows the own pair alone holding",
-            );
-        }
-        match last_shows(&self.commands[at + 1..]) {
-            true => Ok(()),
-            false => self.lacks("last Report that shows the own pair alone holding"),
+        let lacks = [
+            "Preempt-and-Abort that names the own key and succeeded",
+            "Report ahead of its Preempt-and-Abort that shows the own pair alone holding",
+        ];
+        self.between(&own, &own, lacks).map(drop)
+    }
+
+    /// `took` holds the fence to what a takeover from a former that serves needs, on the second host: a
+    /// Preempt-and-Abort of `own` that names the key of `former` and succeeded, the last Report ahead of it showing
+    /// `former` alone holding, and the last Report behind it showing `own` alone holding with no registration of `former`
+    /// left. So the preempted key was a live registrant's, and that registrant's loss is on record. Both pairs come from
+    /// outside the record.
+    ///
+    /// # Errors
+    ///
+    /// As [`preempted`](Self::preempted).
+    pub(super) fn took(&self, own: Pair, former: &Issuer) -> Result<(), String> {
+        let own = Issuer::from(own);
+        let lacks = [
+            "Preempt-and-Abort that names the former's key and succeeded",
+            "Report ahead of its Preempt-and-Abort that shows the former's pair alone holding",
+        ];
+        let last = self.between(&own, former, lacks)?;
+        let left = |row: &Row| row.host_id == former.host_id || row.key == former.key;
+        match last.rows.iter().any(left) {
+            true => Err(self.lacks("last Report with no registration of the former")),
+            false => Ok(()),
         }
     }
 
-    fn lacks(&self, what: &str) -> Result<(), String> {
+    /// `between` finds the last Preempt-and-Abort of `own` that names the key of `named` and succeeded, and returns what
+    /// the last Report behind it listed: `own` alone holding. The last Report ahead of it shows `named` alone holding.
+    /// `lacks` words the first two of these three for the reason.
+    fn between(
+        &self,
+        own: &Issuer,
+        named: &Issuer,
+        [preempt, ahead]: [&str; 2],
+    ) -> Result<&Report, String> {
+        let preempts = |command: &Command| command.granted() && command.preempts(own, named);
+        let at = self.commands.iter().rposition(preempts);
+        let at = at.ok_or_else(|| self.lacks(preempt))?;
+        if last_shows(&self.commands[..at], own, named).is_none() {
+            return Err(self.lacks(ahead));
+        }
+        last_shows(&self.commands[at + 1..], own, own)
+            .ok_or_else(|| self.lacks("last Report that shows the own pair alone holding"))
+    }
+
+    fn lacks(&self, what: &str) -> String {
         let refused = self.commands.iter().position(|command| !command.granted());
         let named = refused.map(|at| {
             let Command { kind, status, .. } = &self.commands[at];
             let status = status.map_or("no terminal".to_owned(), |status| format!("{status:?}"));
             format!(": its command {}, {kind:?}, ended with {status}", at + 1)
         });
-        Err(format!(
+        format!(
             "the fence of start {} holds no {what}{}",
             self.of.ordinal,
             named.unwrap_or_default()
-        ))
+        )
     }
 }

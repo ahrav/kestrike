@@ -4,8 +4,10 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::super::super::cell::exercise::record_name;
 use super::block::{Differs, Ranges};
-use super::form::{EXTENTS, UNIT};
+use super::form::{EXTENTS, Form, UNIT};
+use super::store::{Listing, stated};
 use crate::storage::{Classification, DeviceStatus};
 
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
@@ -101,7 +103,8 @@ pub(super) struct Terminals {
 /// The stream of the former's writes: the extents as `[start, end)` in bytes of the device, and the first
 /// sequence number. `together` is whether a pick found the driver with an accepted write of each extent at once
 /// (LIVE-ANSWER of `disk.rs`), and says nothing of a write that is still out. `ended` is null while the stream may still
-/// submit.
+/// submit. `store_files` stands in a start on a made mark alone: the listing of this state directory's store that the
+/// disk's worker took directly ahead of the record, or, in a later record of the stream's end, ahead of the first one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Pending {
     #[serde(flatten)]
@@ -110,6 +113,31 @@ pub(super) struct Pending {
     pub(super) first: u64,
     pub(super) together: bool,
     pub(super) ended: Option<Ended>,
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) store_files: Option<Listing>,
+}
+
+impl Pending {
+    /// `listed` passes a record of a running stream that states its store as a start of the form `form` does: whole on a
+    /// made mark, and not at all elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// The record's name with what it states.
+    pub(super) fn listed(self, form: Form) -> Result<Self, String> {
+        let what = match (&self.store_files, form.made()) {
+            (Some(Some(_)), true) | (None, false) => return Ok(self),
+            (Some(None), true) => "no whole listing of the store",
+            (None, true) => "no store_files beside a word that takes a made mark",
+            (Some(_), false) => "store_files beside a word that takes no made mark",
+        };
+        let name = record_name(Self::KIND, self.of.ordinal);
+        Err(format!("{name} states {what}"))
+    }
 }
 
 /// What the stream left. `submitted` counts the writes that the driver took and those whose submit unwound.

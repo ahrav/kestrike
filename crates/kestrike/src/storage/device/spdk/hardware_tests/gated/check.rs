@@ -52,7 +52,11 @@ use super::takeover;
 /// that another writer left. A cycle that a takeover's word arms is [`super::crash`]'s to judge: this command exits
 /// 2 where the word is set, and where a start of the cycle was given a form ([`Witness::unarmed`]).
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    let caller = (0, (own_euid(), &Host::system()));
+    checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)
+}
+
+/// `checked_for` is [`check_command`] over a state directory of `owner`, for the caller and the output it is given.
+pub(crate) fn checked_for(var: Var<'_>, caller: (u32, (u32, &Host)), out: &mut impl Write) -> i32 {
     if let Err(why) = takeover::unarmed(var) {
         return usage(&why);
     }
@@ -63,7 +67,7 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
         let seams = (answers, calls);
         super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
     };
-    check_under(var, caller.0, cell, &mut Printed)
+    check_under(var, caller.0, cell, out)
 }
 
 /// `listened` puts two acts ahead of `listening`, the cell's seam behind a refused open. The cell's check runs that seam

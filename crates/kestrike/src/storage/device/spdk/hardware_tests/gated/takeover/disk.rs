@@ -675,6 +675,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
             first: stream.first,
             together: stream.together,
             ended: ended.then(left),
+            store_files: None,
         };
         self.desk.borrow_mut().put(&record);
     }

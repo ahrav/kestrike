@@ -33,7 +33,7 @@ fn former_binding() -> Binding {
     record.binding().clone()
 }
 
-fn laid(setup: &mut Setup, pair: Pair) -> LocalRecord {
+pub(super) fn laid(setup: &mut Setup, pair: Pair) -> LocalRecord {
     let binding = Binding {
         instance: SUCCESSOR_INSTANCE.to_owned(),
         ..former_binding()
@@ -43,7 +43,7 @@ fn laid(setup: &mut Setup, pair: Pair) -> LocalRecord {
     record
 }
 
-fn local<'s>(setup: &'s Setup, record: &LocalRecord) -> FreshRecords<'s> {
+pub(super) fn local<'s>(setup: &'s Setup, record: &LocalRecord) -> FreshRecords<'s> {
     FreshRecords {
         lock: &setup.lock,
         host: setup.host(),
@@ -53,11 +53,15 @@ fn local<'s>(setup: &'s Setup, record: &LocalRecord) -> FreshRecords<'s> {
     }
 }
 
-fn carried(from: &Setup, to: &Setup) {
+pub(super) fn carried(from: &Setup, to: &Setup) {
+    copied(&from.state, &to.state);
+}
+
+pub(super) fn copied(from: &std::path::Path, to: &std::path::Path) {
     use std::os::unix::fs::DirBuilderExt;
     let (source, target) = (
-        from.state.join(crate::soak::STORE_DIR),
-        to.state.join(crate::soak::STORE_DIR),
+        from.join(crate::soak::STORE_DIR),
+        to.join(crate::soak::STORE_DIR),
     );
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -69,7 +73,7 @@ fn carried(from: &Setup, to: &Setup) {
     }
 }
 
-fn words(former_session: u64) -> Words {
+pub(super) fn words(former_session: u64) -> Words {
     let listed = |at_us| Listed {
         at_us,
         volume: former_binding().volume,
@@ -86,7 +90,7 @@ fn words(former_session: u64) -> Words {
     }
 }
 
-fn taking(words: Option<Words>) -> Taking {
+pub(super) fn taking(words: Option<Words>) -> Taking {
     let wall = Cell::new(DETACHED_US + 3 * SETTLE_US);
     Taking::new(words, Rc::new(move || Some(wall.replace(wall.get() + 1))))
 }
@@ -219,7 +223,7 @@ fn issued_by(doubled: &Doubled, pair: Pair) -> Vec<ReservationCommand> {
         .collect()
 }
 
-fn successor_record(setup: &Setup, ordinal: u64) -> (serde_json::Value, Record) {
+pub(super) fn successor_record(setup: &Setup, ordinal: u64) -> (serde_json::Value, Record) {
     let name = successor::record_name(ordinal);
     let text = super::super::cell::state::read(&setup.state, &name).unwrap();
     let text = text.unwrap_or_else(|| panic!("{name} is absent"));
@@ -227,7 +231,7 @@ fn successor_record(setup: &Setup, ordinal: u64) -> (serde_json::Value, Record) 
     (value, Record::parse(&text).unwrap())
 }
 
-fn outcomes(record: &Record) -> Vec<(&str, &str)> {
+pub(super) fn outcomes(record: &Record) -> Vec<(&str, &str)> {
     (record.acts.iter())
         .map(|(act, _, outcome)| (act.as_str(), outcome.as_str()))
         .collect()
@@ -244,7 +248,7 @@ fn warm(setup: &Setup, ordinal: u64) -> Result<(), String> {
     }
 }
 
-fn played(acts: usize) -> Vec<(&'static str, &'static str)> {
+pub(super) fn played(acts: usize) -> Vec<(&'static str, &'static str)> {
     let outcome = |act: &&'static str| match *act {
         "enroll" => (*act, "seen"),
         act => (act, "ok"),

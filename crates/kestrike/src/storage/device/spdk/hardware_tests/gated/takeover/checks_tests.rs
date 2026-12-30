@@ -1119,6 +1119,7 @@ fn stream_of(of: Of) -> String {
         first: 1,
         together: true,
         ended: None,
+        store_files: None,
     })
 }
 

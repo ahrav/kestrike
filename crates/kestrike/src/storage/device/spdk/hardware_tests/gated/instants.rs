@@ -995,7 +995,7 @@ pub(super) struct Turn<'t> {
 
 thread_local! {
     /// The watch of the tenure that runs on this thread. It holds nothing unless [`watching`] installed one.
-    static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+    pub(super) static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
 }
 
 /// `Watching` removes its thread's watch at its drop, on return and on unwind.

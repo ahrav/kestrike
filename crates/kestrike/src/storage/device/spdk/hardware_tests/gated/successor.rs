@@ -234,8 +234,10 @@ fn text_of(dir: &Path, name: &str) -> Result<String, String> {
     }
 }
 
-fn digests(lock: &crate::bind::OwnerLock) -> Result<Digests, String> {
-    let dir = lock.directory().anchored().join(crate::soak::STORE_DIR);
+/// `digests` lists each file of the store of the state directory `state`, by its name and the SHA-256 of its bytes, in
+/// the order of the names.
+pub(super) fn digests(state: &Path) -> Result<Digests, String> {
+    let dir = state.join(crate::soak::STORE_DIR);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -365,7 +367,7 @@ impl Taking {
         (dir, start): (&Path, (&str, u64, u64)),
     ) -> Result<(), String> {
         if self.words.is_some() {
-            *self.carried.borrow_mut() = Some(digests(lock)?);
+            *self.carried.borrow_mut() = Some(digests(&lock.directory().anchored())?);
         }
         let bound = (crate::failover::records::VolumeId::new(&binding.volume))
             .zip(InstanceId::new(&binding.instance));

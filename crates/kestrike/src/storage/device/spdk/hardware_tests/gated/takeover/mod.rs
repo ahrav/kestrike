@@ -34,6 +34,9 @@
 //!   serves, on a mark that the exercise makes: no detach stands behind it. The start's word alone arms that
 //!   ([`Form::made`]), and the record of such a start says so by a sentence and a member that no other record holds. So a
 //!   cycle of these forms is read for the device's answer to the preempt and for no step of the product's takeover.
+//! - STORE-LISTED: nothing holds the former's store quiet in those two forms, and the successor reads a copy of it. So
+//!   each record of the former's stream states that store, at the answer to an ask and at the stream's end, beside the
+//!   listing of the copy in the successor's record. Three equal listings show one content at three instants alone.
 
 mod adapter;
 mod adapter_tests;
@@ -57,7 +60,12 @@ mod fence_tests;
 mod form;
 mod form_tests;
 
+mod hosts_tests;
+
 mod records;
+
+mod store;
+mod store_tests;
 
 mod verdict;
 

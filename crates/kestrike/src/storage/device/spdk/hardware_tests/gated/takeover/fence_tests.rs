@@ -18,7 +18,7 @@ use super::super::super::cell::rules::{Arm, Opening};
 use super::super::super::cell::sim::{CYCLE, RUN};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::hex;
-use super::super::check::{Witness, check_by, check_command, connected, listened};
+use super::super::check::{Witness, check_by, check_command, checked_for, connected, listened};
 use super::super::commands_tests::{FIRST_BOOT, rebooted};
 use super::super::crash::{STOOD, Timing, checking};
 use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
@@ -503,6 +503,103 @@ fn two_reports_of_one_pick_each_keep_the_listing_of_their_own_buffer() {
     assert_eq!(fence["serving"], 1, "a serving Report over the same buffer");
 }
 
+/// The fence of a takeover from a former that serves: a Report of the former's hold, the own Register, the
+/// Preempt-and-Abort that names the former's key, and a Report of the own hold alone. Each row takes one thing from it. A
+/// rule that read a restart's preempt, a preempt of any key, any holder ahead of it or a former that stays registered
+/// behind it would pass one of them. The sequence of a restart is none of this rule's, and this one none of a restart's.
+#[test]
+fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
+    let whole = || {
+        let report = |rows| command(Kind::Report, (None, None), Some(rows));
+        vec![
+            report(vec![row(foreign(), true)]),
+            command(Kind::Register, (None, Some(own())), None),
+            command(Kind::PreemptAndAbort, (Some(own()), Some(foreign())), None),
+            report(vec![row(own(), true)]),
+        ]
+    };
+    let former = Issuer::from(foreign());
+    let judged = |change: &dyn Fn(&mut Vec<Command>)| {
+        let mut commands = whole();
+        change(&mut commands);
+        fence(commands).took(own(), &former)
+    };
+    let refused = |what: &str| Err(format!("the fence of start 2 holds no {what}"));
+    assert_eq!(judged(&|_| ()), Ok(()));
+    let preempt = "Preempt-and-Abort that names the former's key and succeeded";
+    let ahead = "Report ahead of its Preempt-and-Abort that shows the former's pair alone holding";
+    let behind = "last Report that shows the own pair alone holding";
+    let left = "last Report with no registration of the former";
+    assert_eq!(judged(&|all| drop(all.remove(2))), refused(preempt));
+    let conflicted = |all: &mut Vec<Command>| all[2].status = Some(Raw::Nvme(262));
+    let how = ": its command 3, PreemptAndAbort, ended with Nvme(262)";
+    assert_eq!(judged(&conflicted), refused(&format!("{preempt}{how}")));
+    type Change<'c> = &'c dyn Fn(&mut Vec<Command>);
+    let changes: [(Change<'_>, &str); 12] = [
+        (&|all| all[2].next = Some(own().key.encode()), preempt),
+        (
+            &|all| all[2].current = Some(foreign().key.encode()),
+            preempt,
+        ),
+        (&|all| all[2].issuer = foreign().into(), preempt),
+        (&|all| all[2].kind = Kind::PreemptEnded, preempt),
+        (&|all| drop(all.remove(0)), ahead),
+        (
+            &|all| all[0].report.as_mut().unwrap().rows[0].holder = false,
+            ahead,
+        ),
+        (
+            &|all| all[0].report.as_mut().unwrap().rows = vec![row(own(), true)],
+            ahead,
+        ),
+        (&|all| all[0].issuer = foreign().into(), ahead),
+        (&|all| drop(all.pop()), behind),
+        (
+            &|all| all[3].report.as_mut().unwrap().rows = vec![row(foreign(), true)],
+            behind,
+        ),
+        (
+            &|all| {
+                all[3]
+                    .report
+                    .as_mut()
+                    .unwrap()
+                    .rows
+                    .push(row(foreign(), false))
+            },
+            left,
+        ),
+        (
+            &|all| {
+                let host_id = hex(&[7; 16]);
+                let moved = Row {
+                    host_id,
+                    ..row(foreign(), false)
+                };
+                all[3].report.as_mut().unwrap().rows.push(moved);
+            },
+            left,
+        ),
+    ];
+    for (at, (change, what)) in changes.into_iter().enumerate() {
+        assert_eq!(judged(change), refused(what), "row {at}");
+    }
+    // A registrant of a third host that holds nothing is no row of the former's.
+    let third = Row {
+        host_id: hex(&[7; 16]),
+        key: (3 << 32) | 3,
+        ..row(foreign(), false)
+    };
+    for at in [0, 3] {
+        let beside = |all: &mut Vec<Command>| {
+            all[at].report.as_mut().unwrap().rows.push(third.clone());
+        };
+        assert_eq!(judged(&beside), Ok(()), "command {at}");
+    }
+    assert!(fence(whole()).preempted(own()).is_err());
+    assert!(fence(restart()).took(own(), &former).is_err());
+}
+
 /// The open ends at the gate pass of the own pair alone: a gate of another pair, which a driver leaves without effect,
 /// and a call that unwinds leave its commands noted as before. A command that the driver took ahead of an unwind is
 /// noted with its later status, and one that the driver refused is not.
@@ -547,9 +644,9 @@ fn the_open_s_commands_are_noted_until_the_own_pair_s_gate_and_through_an_unwoun
 }
 
 /// What a command of a tenure gave: its exit and its output.
-type Run = (i32, String);
+pub(super) type Run = (i32, String);
 
-fn ran(command: impl FnOnce(Timing<'_>, &mut Vec<u8>) -> i32) -> Run {
+pub(super) fn ran(command: impl FnOnce(Timing<'_>, &mut Vec<u8>) -> i32) -> Run {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
     let exit = command(timing, &mut out);
@@ -615,14 +712,14 @@ fn reaching(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) -
 
 type Checked = (i32, Option<Value>, Value);
 
-fn standing(dir: &Path, kind: &str, ordinal: u64) -> Option<Value> {
+pub(super) fn standing(dir: &Path, kind: &str, ordinal: u64) -> Option<Value> {
     let text = state::read(dir, &record_name(kind, ordinal)).unwrap();
     text.map(|text| serde_json::from_str(&text).unwrap())
 }
 
 /// `without` runs `act` while the record of `kind` stands as `change` leaves it, or gone for a null value, and puts
 /// the record back behind it.
-fn without<T>(
+pub(super) fn without<T>(
     dir: &Path,
     (kind, ordinal): (&str, u64),
     change: &dyn Fn(&str) -> Option<String>,
@@ -657,6 +754,7 @@ fn closing(cycle: &Cycle, taken: usize) -> String {
         dir: dir.to_owned(),
         base: cycle.base().clone(),
         ordinal: 1,
+        form: Form::Own,
         ends: FIRST,
         clock: stepped,
         patience_us: 0,
@@ -1349,6 +1447,64 @@ fn a_later_start_that_has_stated_no_form_leaves_the_armed_check_at_the_start_tha
     let judged = [&report["ordinal"], &report["takeover"]["form"]];
     assert_eq!((exit, judged), (1, [&json!(1), &json!("self")]), "{report}");
     assert_eq!(report["no_result"], "the last start left no open record");
+}
+
+/// The command itself over an armed cycle whose judged start stands behind a killed one, under the word of a
+/// replacement. The cell's check has a publisher there and refuses no takeover's cycle by itself, and that start filled
+/// nothing, so the two seams that the command hands it are all that ends the check: it exits 2, prints nothing and leaves
+/// no report. A command that handed the bare seams would dial the owner, which has ended here, and exit 1, as a cycle of no
+/// form does. The command needs the host's PID namespace, and the case returns with no row where the process runs in
+/// another one.
+#[test]
+fn the_gated_check_s_command_ends_a_replacement_s_check_over_an_armed_cycle_at_its_own_seams() {
+    let host = super::super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the command's rows need the host's PID namespace");
+        return;
+    }
+    for (takeover, expected) in [(Some(Form::Own), 2), (None, 1)] {
+        let cycle = Cycle::new();
+        let (exercise, base) = (&cycle.exercise, cycle.base());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+        let given = Given { takeover, ..OWN };
+        let commands = |kill: &AtomicBool| {
+            let filled = fill(exercise, &given);
+            kill.store(true, Ordering::Release);
+            filled
+        };
+        let rigs = (&mut rig, &mut doubled);
+        let (_, filled, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
+        assert_eq!(filled, (0, String::new()));
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        rig.grant = Some(12);
+        let rigs = (&mut rig, &mut doubled);
+        let (second, ..) = tenure_over(&cycle, rigs, (2, &given), untouched(), |_| ());
+        assert_eq!(second.open, Opened::Warm, "{second:?}");
+        let words = [
+            ("RUN", base.run.clone()),
+            ("CYCLE", base.cycle.to_string()),
+            ("DEVICE", "/dev/nvme1n1".to_owned()),
+            ("BYTES", base.bytes.to_string()),
+            ("STATE", cycle.dir().to_str().unwrap().to_owned()),
+            ("LIMIT_S", "2".to_owned()),
+            ("WC_MANIFEST", "/etc/kestrike/wc.json".to_owned()),
+            ("WORKLOAD", exercise.workload.to_str().unwrap().to_owned()),
+            ("SEED", exercise.seed.to_string()),
+            ("KEYS", exercise.keys.to_string()),
+            ("EVENT", "replace".to_owned()),
+        ];
+        let var = |name: &str| {
+            let short = name.strip_prefix("KESTRIKE_CELL_")?;
+            let (_, value) = words.iter().find(|(word, _)| *word == short)?;
+            Some(value.into())
+        };
+        let mut out = Vec::new();
+        let exit = checked_for(&var, (own_euid(), (0, &host)), &mut out);
+        assert_eq!((exit, out.as_slice()), (expected, &[][..]), "{takeover:?}");
+        assert_eq!(standing(cycle.dir(), "check", 2), None, "{takeover:?}");
+    }
 }
 
 /// The successor of the forms `foreign` and `refused` is the second host's, and the refusal names the word. The gated

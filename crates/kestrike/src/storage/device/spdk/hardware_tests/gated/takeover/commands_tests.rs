@@ -76,6 +76,7 @@ fn answering(
                 first: 1,
                 together: true,
                 ended: None,
+                store_files: None,
             };
             if let Some(record) = streams(running) {
                 let name = record_name("pending", 1);

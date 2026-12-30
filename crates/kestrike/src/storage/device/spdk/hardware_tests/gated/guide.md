@@ -369,6 +369,20 @@ its own and its member `detach` reads `none`. [The successor's cases](#the-succe
 form a cycle holds the second host's starts to one another. Its directory holds no record of the former's form, so no
 command holds its word to the former's.
 
+The steps, in order: the former's `start`, `fill` and `pending`; the copy of its store, while it serves and its stream
+runs; `successor_prepare` and `successor_start` on the second host; `successor`, `overwrite` and `readback` there.
+
+**The former's store is not held quiet.** It serves behind the line of `pending`, and a capture of its checkpoint can
+still publish there. So three members list the store, each as `{"name", "sha256"}` for each file in the order of the
+names: `store_files` of `cell-pending.<start>` as `pending` prints it, `carried` of `cell-successor.<ordinal>`, and
+`store_files` of `cell-pending.<start>` once that record states the stream's end. The caller compares the three, and a
+cycle whose listings differ in a name or a digest, or of which one is null, is no result. No command here compares them.
+Equal listings show the same names and bytes at those three instants and no more.
+
+The caller also records how many instances hold the volume attached at the preempt, as the attachments themselves read
+in that cycle. A cycle is cited with that count, and one whose count is unread counts with neither one attachment nor
+two.
+
 The gated `start` and the owner act on the word, and `start` hands it to its owner's unit only where it is set.
 Another word exits 2 with the variable, the value and the three words, there and at `fill`, `reuse`, `kill` and
 `check`, ahead of every act of the command. `fill`, `reuse` and `kill` hold the word to no start: they act alike for
@@ -446,7 +460,8 @@ write submitted for each named extent, and prints `PENDING <record>` once four w
 together, behind a pick that offered them to the device. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, which bounds each of the two
 waits by itself, and at once behind a refused open, where the record of its ask states a stream that has ended, another session, another start record or other extents, and where it cannot sync the state
-directory ahead of its line. It exits 2 where
+directory ahead of its line. In the forms `foreign` and `refused` it exits 1 with no line as well where the record states
+no whole listing of the store, and a further `pending` gets a listing of its own. It exits 2 where
 `KESTRIKE_CELL_TAKEOVER`
 is unset or names another form than the start it asks was given, and for a workload that lies in the state
 directory.
@@ -462,6 +477,7 @@ directory.
 | `first` | the sequence number of the stream's first write |
 | `together` | whether, at a pick that offered them to the device, the driver held one accepted write on each of the four named extents together. The disk sets it by that finding alone. It stays `true` for the stream through a further ask and in the closing record, and a stream that ends with no such pick states `false`. It says nothing of whether a write was still out at the former's end. The armed check counts the record only where it reads `true` |
 | `ended` | `null` while the disk may still submit, and for good where the owner was killed or the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end at once, with each write still out as outstanding. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. |
+| `store_files` | in the forms `foreign` and `refused` alone: this state directory's `soak-store`, listed by the worker directly ahead of the record as `carried` of `cell-successor.<ordinal>` lists its copy, or `null` where it was not read whole. The first record of the stream's end has a listing of its own, and the later ones of that end repeat it. It costs the worker's thread at least two readings of the directory a tenure, each under the bounds of `carried`, and a look for an ask waits behind one |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
 write's sequence number, each a little-endian number of eight bytes. The stream ends for the tenure at the first
@@ -541,8 +557,21 @@ parser does not decode, shows no hold. Such a key has an epoch half or an incarn
 printed reason names what is missing and the first command that did not succeed. It exits 1 with no line as
 well, and asks for nothing, in three cases: the records show no earlier start of the cycle with an accepted open; a
 start behind the last such one entered its tenure and left no open record; or the last such start left an end record
-that reads clean, so nothing was taken over. For `foreign` and `refused` it exits 2: that successor runs on the second
-host.
+that reads clean, so nothing was taken over.
+
+In the forms `foreign` and `refused` the successor is the second host's owner, and `successor` runs on that host behind
+`successor_start`. It takes both pairs from `cell-successor.<start>`: its own, which it holds to the pair that this host
+issues its commands as, and the former's, as the carried records state it. It prints `SUCCESSOR <record>` where the
+fence holds a Preempt-and-Abort of its own pair that names the former's key and succeeded, the nearest Report ahead of
+it shows the former's pair alone holding, and the last Report behind it shows its own pair alone holding with no
+registration of the former left. Else it exits 1 with no line, and the reason names what is missing and the first
+command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open
+or states a played mark. Where no such record stands it exits 2: the former's host took nothing over. `overwrite` and
+`readback` run on the second host as they run behind a restart.
+
+A former that the preempt deposed ends by itself. Its stream ends with the first status that deposes it, its next Report
+shows another pair holding and its tenure ends with a cause. The owner drains nothing behind that, so its driver's stop
+reads unfinished and its end record reads failed: no clean end rests on such a former.
 
 On this cell the restart binds behind the host's reboot, so no write of the former is on its way at the own
 preempt. A cycle of `self` shows the fence's commands in their order, and no end of a command by that preempt. Where

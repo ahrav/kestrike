@@ -11,18 +11,21 @@ use std::rc::Rc;
 use super::super::super::cell::commands::told;
 use super::super::super::cell::inputs::Base;
 use super::super::instants::{ASK_PERIOD_US, line};
+use super::form::Form;
 use super::records::{Answer, Ask};
 use super::worker::{Done, Exchange, Piece, Worker};
 
 /// How long the disk waits for the terminals of its own writes when the tenure hands its driver back.
 pub(crate) const PATIENCE_US: u64 = 1_000_000;
 
-/// What arms a tenure's disk: where its records go and whose they are, the end of the tenure's shape in bytes, the
-/// clock its records state and [`PATIENCE_US`], which a case shortens where nothing runs its device at the hand-back.
+/// What arms a tenure's disk: where its records go and whose they are, the form of its start, the end of the tenure's
+/// shape in bytes, the clock its records state and [`PATIENCE_US`], which a case shortens where nothing runs its device at
+/// the hand-back.
 pub(crate) struct Armed {
     pub(crate) dir: PathBuf,
     pub(crate) base: Base,
     pub(crate) ordinal: u64,
+    pub(crate) form: Form,
     pub(crate) ends: u64,
     pub(crate) clock: fn() -> Option<u64>,
     pub(crate) patience_us: u64,
@@ -90,7 +93,7 @@ pub(super) struct Desk {
 
 /// `laid` lays the desk of a tenure that `armed` arms, with the worker that serves it once a thread runs it.
 pub(super) fn laid(armed: Armed) -> (Shared, Worker) {
-    let (exchange, worker) = Worker::new(armed.dir, armed.base, armed.ordinal);
+    let (exchange, worker) = Worker::new(armed.dir, armed.base, (armed.ordinal, armed.form));
     let desk = Desk {
         clock: armed.clock,
         patience_us: armed.patience_us,
@@ -162,7 +165,11 @@ impl Desk {
                     told(format_args!("{why}"));
                 }
             }
-            Done::Record(Ok(())) => {}
+            Done::Record(Ok(unlisted)) => {
+                if let Some(why) = unlisted {
+                    told(format_args!("the listing of the store: {why}"));
+                }
+            }
             Done::Record(Err(why)) => {
                 told(format_args!("{why}"));
                 self.unconfirmed = true;

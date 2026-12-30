@@ -22,7 +22,7 @@ use super::super::reading_tests::By;
 use super::desk::{Armed, PATIENCE_US};
 use super::desk_tests::{Barrier, asked, standing, waits};
 use super::disk_tests::{OWN, own, roomy};
-use super::form::{EXTENTS, shortened};
+use super::form::{EXTENTS, Form, shortened};
 use super::form_tests::enters;
 use crate::storage::device::sim::{SimControl, Unwind};
 use crate::storage::owner_fixture::TestPlatform;
@@ -140,6 +140,7 @@ fn handed_back(doubled: Doubled, cause: Option<&'static str>) -> Left {
             let armed = Armed {
                 dir: dir.to_path_buf(),
                 base: base.clone(),
+                form: Form::Own,
                 ordinal: 1,
                 ends: shape.bytes,
                 clock: reading,

@@ -26,7 +26,7 @@ use super::super::owner_tests::{Doubled, Run, shape};
 use super::super::reading_tests::By;
 use super::desk::Armed;
 use super::disk_tests::{OWN, asks_as, own, roomy};
-use super::form::{EXTENTS, shortened};
+use super::form::{EXTENTS, Form, shortened};
 use super::form_tests::enters;
 use super::records::Act;
 use super::worker::{AHEAD, Piece};
@@ -181,6 +181,7 @@ fn beside(
         let armed = Armed {
             dir: dir.to_path_buf(),
             base: base.clone(),
+            form: Form::Own,
             ordinal: 1,
             ends: shape.bytes,
             clock: clock_us,

@@ -39,8 +39,11 @@ use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refi
 use super::owner::{SERVICING, Tenured};
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape};
 use super::reading_tests::By;
+use super::successor::Taking;
+use super::successor_tests::local;
 use super::takeover;
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::failover::record::LocalRecord;
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -187,9 +190,36 @@ fn tenure<T: Send>(
 /// terminal at its hand-back, since nothing services the simulated device there.
 pub(super) fn tenure_over<T: Send>(
     cycle: &Cycle,
+    rigs: (&mut Sim<'_>, &mut Doubled),
+    start: (u64, &Given),
+    device: Device,
+    commands: impl FnOnce(&AtomicBool) -> T + Send,
+) -> (Tenured, T, u32) {
+    tenure_as(cycle, rigs, start, device, &Hosting::OWN, commands)
+}
+
+/// Whose tenure [`tenure_as`] runs. `taking` is the second host's takeover with that host's own record, and `None` for
+/// the cycle's first host. `turn` runs on the owner's thread ahead of each reading of its turn clock, where the owner
+/// holds none of the thread's hooks.
+pub(super) struct Hosting<'h> {
+    pub(super) taking: Option<(&'h Taking, &'h LocalRecord)>,
+    pub(super) turn: &'h dyn Fn(),
+}
+
+impl Hosting<'_> {
+    const OWN: Self = Self {
+        taking: None,
+        turn: &|| {},
+    };
+}
+
+/// `tenure_as` is [`tenure_over`] for the host of `hosting`.
+pub(super) fn tenure_as<T: Send>(
+    cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
     device: Device,
+    hosting: &Hosting<'_>,
     commands: impl FnOnce(&AtomicBool) -> T + Send,
 ) -> (Tenured, T, u32) {
     cycle.started(ordinal, given);
@@ -227,20 +257,32 @@ pub(super) fn tenure_over<T: Send>(
             commands(&kill)
         });
         let turns = PacedTicks::default();
+        let (first, plain) = (ordinal == 1 && hosting.taking.is_none(), Run::of(ordinal));
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
             keys: KEYS,
             stop: Some(&stop),
             requested: Some(&requested),
             stops_at_open: false,
-            patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            patience_us: if first { 200_000 } else { 10_000_000 },
             serving_clock: &Paced::open,
-            ticks_ns: &|| turns.read(),
+            ticks_ns: &|| {
+                (hosting.turn)();
+                turns.read()
+            },
             shape: takeover::shortened(shape(), given.takeover).unwrap(),
-            ..Run::of(ordinal)
+            local: hosting
+                .taking
+                .map(|(_, record)| local(&cycle.setup, record)),
+            successor: hosting.taking.map(|(taking, _)| taking),
+            pair: hosting
+                .taking
+                .map_or(plain.pair, |(_, record)| record.pair()),
+            ..plain
         };
         let inside = doubled.again();
-        let armed = given.takeover.map(|_| takeover::Armed {
+        let armed = given.takeover.map(|form| takeover::Armed {
+            form,
             dir: cycle.dir().to_path_buf(),
             base: cycle.base().clone(),
             ordinal,

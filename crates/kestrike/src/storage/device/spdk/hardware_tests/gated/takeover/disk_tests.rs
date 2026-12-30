@@ -245,13 +245,14 @@ pub(super) fn stepped() -> Option<u64> {
 }
 
 /// What arms a tenure of the start 1, whose start record stands and whose accepted open record stands under [`SESSION`].
-fn arms(setup: &Setup, patience_us: u64) -> Armed {
+pub(super) fn arms(setup: &Setup, patience_us: u64) -> Armed {
     let base = based(&setup.state);
     enters(&base, 1, Some(Form::Own));
     state::publish(&setup.state, "cell-open.1", accepted(&base).as_bytes()).unwrap();
     Armed {
         dir: setup.state.clone(),
         base,
+        form: Form::Own,
         ordinal: 1,
         ends: FIRST,
         clock: stepped,
