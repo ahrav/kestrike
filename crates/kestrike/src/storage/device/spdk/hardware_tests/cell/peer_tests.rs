@@ -192,9 +192,8 @@ struct Asked {
     lines: LaidLines,
     changes: bool,
     prepares: Prepares,
-    /// Whether the owner states 1 in both bytes of `put_ahead`.
-    takes_ahead: bool,
-    window: u32,
+    /// `PutConfig::ahead` and `PutConfig::ahead_large` of the owner.
+    ahead: (u32, u32),
 }
 
 const PLAIN: Asked = Asked {
@@ -207,8 +206,7 @@ const PLAIN: Asked = Asked {
     lines: LaidLines::Cache,
     changes: false,
     prepares: Prepares::Authority,
-    takes_ahead: false,
-    window: 1,
+    ahead: (0, 0),
 };
 
 /// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
@@ -260,9 +258,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     };
     let mut budget = EngineBudget::new(1 << 26);
     let mut config = OWNER;
-    if asked.takes_ahead {
-        (config.put.ahead, config.put.ahead_large) = (1, asked.window);
-    }
+    (config.put.ahead, config.put.ahead_large) = asked.ahead;
     let mut owner = Owner::start(config, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
         .expect("the owner starts over the rings");
@@ -383,23 +379,26 @@ fn an_invalidate_the_owner_drops_is_unanswered_at_its_bound() {
 
 #[test]
 fn rings_of_one_buffer_and_one_datagram_hold_both_sides_back_and_lose_nothing() {
-    let asked = Asked {
-        rings: (2, 1),
-        ..PLAIN
-    };
-    each(asked, |mut scene| {
-        ready(&mut scene);
-        for op in [Op::Fill, Op::Get] {
-            let sends: Vec<_> = (1..=6).map(|key| send(op, key, key % 2)).collect();
-            let ends: Vec<_> = (scene.answered(&sends).iter())
-                .map(|answer| answer.end_kind)
-                .collect();
-            let end = if op == Op::Get { End::Hit } else { End::Stored };
-            assert_eq!(ends, [end; 6]);
-        }
-        scene.drops_repeats_alone();
-        assert_eq!(scene.owner.report().failed, 0);
-    });
+    for ahead in [(0, 0), (2, 0)] {
+        let asked = Asked {
+            rings: (2, 1),
+            ahead,
+            ..PLAIN
+        };
+        each(asked, |mut scene| {
+            ready(&mut scene);
+            for op in [Op::Fill, Op::Get] {
+                let sends: Vec<_> = (1..=6).map(|key| send(op, key, key % 2)).collect();
+                let ends: Vec<_> = (scene.answered(&sends).iter())
+                    .map(|answer| answer.end_kind)
+                    .collect();
+                let end = if op == Op::Get { End::Hit } else { End::Stored };
+                assert_eq!(ends, [end; 6], "{ahead:?}");
+            }
+            scene.drops_repeats_alone();
+            assert_eq!(scene.owner.report().failed, 0, "{ahead:?}");
+        });
+    }
 }
 
 #[test]
@@ -532,6 +531,21 @@ fn an_owner_stopped_under_way_gets_its_buffers_back_and_each_send_an_answer() {
     });
 }
 
+fn plain(header: &Header) -> Header {
+    let timed = matches!(header.kind, Kind::PutBegin | Kind::Get);
+    Header {
+        remaining_ms: if timed { 0 } else { header.remaining_ms },
+        owner_nonce: [0; 16],
+        client_nonce: [0; 16],
+        sequence: 0,
+        request: 0,
+        allocation: u64::from(header.allocation != 0),
+        epoch: 0,
+        tag: [0; 16],
+        ..*header
+    }
+}
+
 /// Every header field and body checksum is equal but for those that name the session, the send's sequence, the request
 /// and the owner's fill serial. A frame that equals an earlier one counts once, a resend among them. An ACK ahead of the last fragment follows from how the fragments
 /// fell into the peer's turns, as an ACK's grant does, so the case compares the last ACK of a get without its grant.
@@ -564,15 +578,7 @@ fn all_forms_send_the_same_frames_for_the_same_requests() {
                 let frame = (
                     Header {
                         grant: if ack { 0 } else { header.grant },
-                        remaining_ms: if timed { 0 } else { header.remaining_ms },
-                        owner_nonce: [0; 16],
-                        client_nonce: [0; 16],
-                        sequence: 0,
-                        request: 0,
-                        allocation: 0,
-                        epoch: 0,
-                        tag: [0; 16],
-                        ..*header
+                        ..plain(header)
                     },
                     *crc,
                 );
@@ -754,12 +760,12 @@ fn a_get_is_asked_once_however_long_the_owner_stands_still() {
 /// takes. A slow host lets the peer's wait pass where the owner had lost nothing, which adds repeats and time.
 fn lost(
     scene: &mut Scene<'_, '_, '_, '_>,
-    (index, times): (u32, u32),
+    (class, index, times): (u8, u32, u32),
     wanted: impl Fn(&Answer) -> bool,
 ) -> Answer {
     for key in (1..=20).map(|at| index as u8 * 20 + at) {
         scene.loses.set((key, index, times));
-        let answer = scene.answered(&[send(Op::Fill, key, 0)])[0];
+        let answer = scene.answered(&[send(Op::Fill, key, class)])[0];
         assert_eq!(answer.end_kind, End::Stored, "fragment {index}: {answer:?}");
         assert_eq!(scene.loses.get(), (key, index, 0), "the owner lost it");
         assert!(answer.again >= times, "fragment {index}: {answer:?}");
@@ -777,7 +783,7 @@ fn a_fragment_that_the_owner_loses_goes_again_alone_and_the_fill_ends() {
     each(PLAIN, |mut scene| {
         ready(&mut scene);
         for index in 0..3 {
-            lost(&mut scene, (index, 1), |answer| answer.again == 1);
+            lost(&mut scene, (0, index, 1), |answer| answer.again == 1);
         }
         assert_eq!(
             scene.answered(&[send(Op::Fill, 1, 0)])[0].end_kind,
@@ -821,7 +827,7 @@ fn each_form_waits_three_milliseconds_ahead_of_each_repeat() {
     each(PLAIN, |mut scene| {
         ready(&mut scene);
         let took = |answer: &Answer| answer.end - answer.first_data;
-        let answer = lost(&mut scene, (2, 5), |answer| took(answer) < 45_000_000);
+        let answer = lost(&mut scene, (0, 2, 5), |answer| took(answer) < 45_000_000);
         assert!(took(&answer) >= 14_900_000, "{answer:?}");
     });
 }
@@ -919,11 +925,12 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
         (Form::Unlaid, false),
         (Form::Laid, true),
     ] {
-        for op in [Op::Get, Op::Fill] {
+        for (op, ahead) in [(Op::Get, (0, 0)), (Op::Fill, (0, 0)), (Op::Fill, (2, 0))] {
             let asked = Asked {
                 rings: (160, 64),
                 form,
                 watched,
+                ahead,
                 ..PLAIN
             };
             scene(asked, |mut scene| {
@@ -985,16 +992,21 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
                     "{form:?} {watched}: {frames}"
                 );
                 let fill = op == Op::Fill;
+                let fragments = u16::from(ahead.0 > 0 && early.wrote < instant);
                 let named = match fill {
                     true => format!(
-                        "send 0, a fill, had ahead of its planned instant: headers {frames}, raises of a count {frames}, commands at most 0"
+                        "send 0, a fill, had ahead of its planned instant: headers {frames}, raises of a count {frames}, commands at most {fragments}"
                     ),
                     false => format!(
                         "{frames} frames of send 0 were written into a posted buffer ahead of its planned instant"
                     ),
                 };
                 assert_eq!(stated.failed, Some(named), "{form:?} {watched} {op:?}");
-                let ahead = if fill { [frames, frames, 0] } else { [0; 3] };
+                let ahead = if fill {
+                    [frames, frames, fragments]
+                } else {
+                    [0; 3]
+                };
                 assert_eq!(early.ahead, ahead, "{form:?} {watched} {op:?}");
                 let phase = stated.json(told());
                 assert_eq!(phase["frames_written_ahead"], frames);
@@ -1019,22 +1031,23 @@ fn a_fill_of_three_fragments_sends_its_flagged_prepare_with_its_begin_where_the_
  {
     const AT: u64 = 5_000_000;
     const FLAGGED: u8 = 1;
-    for (prepares, takes_ahead, watched, class, with_prepare) in [
-        (Prepares::Begin, true, false, 0, true),
-        (Prepares::Begin, true, true, 0, true),
-        (Prepares::Authority, true, false, 0, false),
-        (Prepares::Begin, false, false, 0, false),
-        (Prepares::Begin, true, false, 1, false),
+    for (prepares, ahead, watched, class, with_prepare) in [
+        (Prepares::Begin, (1, 1), false, 0, true),
+        (Prepares::Begin, (2, 1), false, 0, true),
+        (Prepares::Begin, (1, 1), true, 0, true),
+        (Prepares::Authority, (1, 1), false, 0, false),
+        (Prepares::Begin, (0, 0), false, 0, false),
+        (Prepares::Begin, (2, 0), false, 0, false),
     ] {
         let asked = Asked {
             rings: (160, 64),
             form: Form::Laid,
             watched,
             prepares,
-            takes_ahead,
+            ahead,
             ..PLAIN
         };
-        let row = format!("{prepares:?} {takes_ahead} {watched} {class}");
+        let row = format!("{prepares:?} {ahead:?} {watched} {class}");
         scene(asked, |mut scene| {
             ready(&mut scene);
             scene.seen.borrow_mut().clear();
@@ -1069,6 +1082,109 @@ fn a_fill_of_three_fragments_sends_its_flagged_prepare_with_its_begin_where_the_
             assert_eq!(hit.end_kind, End::Hit, "{row}");
         });
     }
+}
+
+#[test]
+fn a_small_fill_s_data_is_taken_in_the_turn_of_its_begin_where_the_ready_states_a_count() {
+    const AT: u64 = 5_000_000;
+    const FLAGGED: u8 = 1;
+    let forms = [
+        (Form::Client, false),
+        (Form::Laid, false),
+        (Form::Unlaid, false),
+        (Form::Laid, true),
+    ];
+    let begin = (Kind::PutBegin, 0, false, 0);
+    let together = [
+        begin,
+        (Kind::PutPrepare, FLAGGED, false, 1),
+        (Kind::PutData, FLAGGED, false, 0),
+    ];
+    let apart = [
+        begin,
+        (Kind::PutPrepare, 0, true, 0),
+        (Kind::PutData, 0, true, 0),
+    ];
+    for (ahead, first, frames) in [((2, 0), 3, together), ((0, 0), 1, apart)] {
+        let sent = forms.map(|(form, watched)| {
+            let asked = Asked {
+                rings: (160, 64),
+                form,
+                watched,
+                ahead,
+                ..PLAIN
+            };
+            let row = format!("{ahead:?} {form:?} {watched}");
+            scene(asked, |mut scene| {
+                ready(&mut scene);
+                let puts = |scene: &Scene<'_, '_, '_, '_>| {
+                    let seen = scene.seen.borrow();
+                    let puts = seen.iter().filter(|(frame, _)| frame.kind.is_put());
+                    puts.copied().collect::<Vec<_>>()
+                };
+                let mut last = (0, Vec::new());
+                let begun = Instant::now();
+                while begun.elapsed() < PATIENCE {
+                    scene.seen.borrow_mut().clear();
+                    let fill = Planned {
+                        at: AT,
+                        ..send(Op::Fill, 1, 1)
+                    };
+                    let begin = scene.peer.offer(&[fill]).expect("the peer takes the phase");
+                    let instant = begin + AT;
+                    while loads::clock().expect("the monotonic clock reads") < instant + 2_000_000 {
+                        std::thread::yield_now();
+                    }
+                    scene.turn_until(|scene| !puts(scene).is_empty());
+                    let turn = puts(&scene).len();
+                    let mut answers = Vec::new();
+                    scene.turn_until(|scene| {
+                        scene.peer.take(&mut answers).expect("the peer stands")
+                    });
+                    let fill = answers[0];
+                    assert_eq!(fill.end_kind, End::Stored, "{row}: {fill:?}");
+                    let hit = scene.answered(&[send(Op::Get, 1, 1)])[0];
+                    assert_eq!(hit.end_kind, End::Hit, "{row}");
+                    let puts = puts(&scene);
+                    let named = puts.iter().map(|(frame, _)| {
+                        let serial = frame.allocation != 0;
+                        (frame.kind, frame.flags, serial, frame.grant)
+                    });
+                    last = (turn, named.collect());
+                    if last.0 != first || last.1 != frames {
+                        continue;
+                    }
+                    let instants = [instant, fill.sent, fill.first_data, fill.end];
+                    assert!(instants.is_sorted(), "{row}: {instants:?}");
+                    assert_eq!((fill.again, fill.written_ahead), (0, 0), "{row}");
+                    let laid = (fill.ahead, fill.copied);
+                    assert_eq!(laid, ([0; 3], form != Form::Laid), "{row}");
+                    let with_prepare = form != Form::Client && first > 1;
+                    let with = (fill.with_prepare, fill.with_data);
+                    assert_eq!(with, (with_prepare, first > 1), "{row}");
+                    let plain = puts.iter().map(|(frame, crc)| (plain(frame), *crc));
+                    return plain.collect::<Vec<_>>();
+                }
+                panic!("{row}: no fill inside the patience sent {first} frames in its first turn and {frames:?} in all: {last:?}");
+            })
+        });
+        for frames in &sent[1..] {
+            assert_eq!(frames, &sent[0], "{ahead:?}");
+        }
+    }
+}
+
+#[test]
+fn a_fragment_that_left_with_its_begin_and_was_lost_goes_again_alone() {
+    let asked = Asked {
+        ahead: (2, 0),
+        ..PLAIN
+    };
+    each(asked, |mut scene| {
+        ready(&mut scene);
+        let lost = lost(&mut scene, (1, 0, 1), |answer| answer.again == 1);
+        assert!(lost.end - lost.first_data >= 1_000_000, "{lost:?}");
+    });
 }
 
 /// The closed fills tell each session how the owner cuts a body, so the paced ones are sent from their laid buffers.
@@ -1125,11 +1241,19 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
     let declined = |scene: &Scene<'_, '_, '_, '_>| {
         scene.owner.report().dropped_by[DropReason::Declined as usize]
     };
-    for (class, changes) in [(0, false), (0, true), (1, false), (1, true)] {
+    for (ahead, class, changes) in [
+        ((0, 0), 0, false),
+        ((0, 0), 0, true),
+        ((0, 0), 1, false),
+        ((0, 0), 1, true),
+        ((2, 0), 1, false),
+        ((2, 0), 1, true),
+    ] {
         let asked = Asked {
             rings: (160, 64),
             form: Form::Laid,
             changes,
+            ahead,
             ..PLAIN
         };
         scene(asked, |mut scene| {
@@ -1215,8 +1339,7 @@ fn a_fill_of_three_fragments_hands_its_window_over_behind_its_prepare_at_the_ins
             form: Form::Laid,
             watched,
             prepares,
-            takes_ahead: true,
-            window,
+            ahead: (1, window),
             ..PLAIN
         };
         let row = format!("{prepares:?} {window} {watched}");

@@ -77,6 +77,7 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
         end_kind: if fill { End::Stored } else { End::Hit },
         changed: None,
         with_prepare: false,
+        with_data: false,
     }
 }
 
@@ -925,6 +926,7 @@ fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither()
         let answers: Vec<Answer> = answers
             .map(|(index, send)| Answer {
                 own: if index < 4 + 11 { 5_000 } else { 200 },
+                with_data: index < 4 + 3,
                 copied: index < 4 + copied,
                 ..answered(send, 0, 90_000)
             })
@@ -948,6 +950,12 @@ fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither()
         (&json!(200), &json!(5_000))
     );
     assert_eq!(said["fills_from_data"][0]["p99_ns"], 89_990);
+    let began: u64 = CLASSES
+        .map(|class| said["began_with_data"][(class.metadata + class.body).to_string()].as_u64())
+        .into_iter()
+        .map(|fills| fills.expect("each size of a fill states its count"))
+        .sum();
+    assert_eq!(began, 3);
     let mut many = state(500);
     assert_eq!((many.copied, many.failed.clone()), (500, None));
     let said = many.json(told());

@@ -32,10 +32,12 @@ use crate::host::fencer::Kept;
 use crate::host::owners::Holding;
 use crate::host::plan::tests::{SharedMemory, holding_mib};
 use crate::native::{ArenaRegistration, DeviceStopped, Environment, Watchdog, registration_tests};
+use crate::net::{HOLD_VERDICTS, LEAVES_HITS, VERDICT_HELD};
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{SimDisk, media};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::test_platform::Log;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
     AttachFacts, AttachShape, BufferArena, CpuSet, FormatId, HeadSlots, IO_UNIT, QueueGrant,
@@ -71,6 +73,12 @@ fn facts(capacity: u64) -> Option<AttachFacts> {
     Some(facts)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Body,
+    Hit,
+}
+
 /// One planted fault of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Plant {
@@ -81,6 +89,7 @@ enum Plant {
     Killed(usize, u32),
     /// Each turn of this owner unwinds from the phase of this number on, so its teardown unwinds as well.
     Unwinds(usize, u32),
+    UnwindsOut(usize, Check),
     /// The first undo's watchdog panics, outside every tenure.
     Outside,
     /// Every owner's commands go to the first range from the phase of this number on: the range's offset is dropped.
@@ -95,6 +104,8 @@ struct Simulated {
     head: Arc<Mutex<Option<HeadSlots>>>,
     seats: Arc<Held>,
     plant: Plant,
+    hit_waits: Arc<AtomicBool>,
+    logs: Mutex<Vec<Log>>,
 }
 
 /// The seats that the holder has out, and the events of the run in their order.
@@ -228,6 +239,16 @@ impl<'a> Device<'a, TestPlatform> for Range<'_> {
             Plant::Unwinds(at, phase) if at == self.at && index >= phase => {
                 panic!("planted in a turn of the owner");
             }
+            Plant::UnwindsOut(at, check) if at == self.at => {
+                let out = match check {
+                    Check::Body => {
+                        HOLD_VERDICTS.set(true);
+                        VERDICT_HELD.get()
+                    }
+                    Check::Hit => self.ranges.hit_waits.load(Ordering::Acquire),
+                };
+                assert!(!out, "planted in a turn of the owner with a check out");
+            }
             _ => {}
         }
         if matches!(self.ranges.plant, Plant::OffsetDropped(phase) if index >= phase) {
@@ -299,6 +320,8 @@ impl Simulated {
             head: Arc::default(),
             seats: Arc::default(),
             plant,
+            hit_waits: Arc::default(),
+            logs: Mutex::default(),
         }
     }
 
@@ -338,7 +361,9 @@ impl Ranges for Simulated {
     type Env = Environment;
 
     fn platform(&self) -> TestPlatform {
-        TestPlatform::heap(4096)
+        let platform = TestPlatform::heap(4096);
+        self.logs.lock().unwrap().push(platform.log());
+        platform
     }
 
     fn env(&self) -> Environment {
@@ -370,6 +395,9 @@ impl Ranges for Simulated {
         let setup = self.setups[at]
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if self.plant == Plant::UnwindsOut(at, Check::Hit) {
+            LEAVES_HITS.set(Some(Arc::clone(&self.hit_waits)));
+        }
         let mapped = owner.plan.mapped().clone();
         let mut local = FreshRecords {
             lock: lease.lock,
@@ -659,6 +687,38 @@ fn an_owner_whose_life_unwinds_is_named_and_its_sibling_ends_clean_behind_it() {
     );
 }
 
+fn arena_stays_mapped(check: Check) {
+    let told = told(2, Plant::UnwindsOut(1, check));
+    let logs = told.simulated.logs.lock().unwrap();
+    let standing: Vec<_> = (logs.iter().map(Log::live_bytes))
+        .filter(|&bytes| bytes > 0)
+        .collect();
+    let said = told.record["said"].to_string();
+    let [arena] = standing[..] else {
+        panic!("{check:?}: the arena of the forgotten owner alone stays mapped: {standing:?}, {said}");
+    };
+    assert!(
+        said.contains(&format!("arena: {arena} ")),
+        "{check:?}: the owner's end counts what stays mapped: {arena}, {said}"
+    );
+    assert_eq!(told.record["ended_early"]["owner"], 1, "{:#}", told.record);
+    assert_eq!(
+        told.record["owners"][0]["life"]["clean"], true,
+        "{:#}",
+        told.record
+    );
+}
+
+#[test]
+fn an_owner_that_unwinds_with_a_body_s_check_out_leaves_its_arena_mapped_beside_a_clean_sibling() {
+    arena_stays_mapped(Check::Body);
+}
+
+#[test]
+fn an_owner_that_unwinds_with_a_hit_s_check_out_leaves_its_arena_mapped_beside_a_clean_sibling() {
+    arena_stays_mapped(Check::Hit);
+}
+
 /// A panic of an owner's body outside its tenure is held by the process's loop: the owner is named as held, its arena
 /// gives no word, and its sibling ends clean. A loop that let the panic out would end this case's own thread.
 #[test]
@@ -820,6 +880,7 @@ fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
         ahead: [0; 3],
         changed: None,
         with_prepare: false,
+        with_data: false,
     }
 }
 
