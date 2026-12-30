@@ -896,6 +896,7 @@ fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_it
         "a start that refuses an entry with no processor, or that passes it over, says nothing of it"
     );
     let running = OwnerBudgets::counted(&locks).expect("the table reads");
+    let running = running.expect("a table stands");
     let listed = |name: &str, bytes, processor| Counted {
         name: name.to_owned(),
         bytes,
@@ -908,7 +909,10 @@ fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_it
     assert_eq!(refused.to_string(), unseated(1, 0, &held, C));
     drop(earlier);
     let absent = OwnerBudgets::counted(&locks.join("absent")).expect("no directory");
-    assert_eq!(absent, []);
+    assert_eq!(
+        absent, None,
+        "no directory is no table, which a table of no owner is not"
+    );
     assert!(!locks.join("absent").exists());
 }
 
@@ -1080,7 +1084,7 @@ fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_pr
         matches!(over, BudgetsRefusal::Over { .. }) && said.contains(&counted),
         "{said}"
     );
-    let running = OwnerBudgets::counted(&locks).unwrap();
+    let running = OwnerBudgets::counted(&locks).unwrap().unwrap();
     let listed: Vec<(&str, bool)> = running
         .iter()
         .map(|counted| (counted.name.as_str(), counted.ended))
@@ -1196,7 +1200,7 @@ fn a_running_owner_s_entry_reads_as_one_line_to_a_build_whose_entries_stand_alon
         "beside a running owner of each build, the second with one line and no file beside it",
     );
     assert_eq!(c.seat().processor(), 1, "processors 3 and 2 are taken");
-    let running = OwnerBudgets::counted(&locks).unwrap();
+    let running = OwnerBudgets::counted(&locks).unwrap().unwrap();
     let stated = |name: &str, bytes: u64, processor: u32| Counted {
         name: name.to_owned(),
         bytes,
@@ -1653,7 +1657,7 @@ fn a_process_of_several_owners_takes_the_processor_of_an_ended_owner_whose_files
     fs::write(locks.join("budgets.0.held"), b"/pool/\xff/0\n").unwrap();
     let a = asking(host, &locks, A, (&[9, 10, 13], AWAY), 1).expect("a running owner");
     assert_eq!(seats(&a), (13, vec![10], vec![9]));
-    let counted = OwnerBudgets::counted(&locks).unwrap();
+    let counted = OwnerBudgets::counted(&locks).unwrap().unwrap();
     let counted: Vec<_> = (counted.iter())
         .map(|entry| (entry.processor, entry.ended))
         .collect();
@@ -1860,7 +1864,7 @@ fn an_entry_grows_by_the_bytes_its_owner_keeps_mapped_and_a_later_start_counts_t
     a.grow(host, &locks, 5_192)
         .expect("a sum at the host's memory");
     assert_eq!(line("budgets.0"), format!("6192 \"3\" {A}\n"));
-    let counted = OwnerBudgets::counted(&locks).unwrap();
+    let counted = OwnerBudgets::counted(&locks).unwrap().unwrap();
     let bytes: Vec<u64> = counted.iter().map(|owner| owner.bytes).collect();
     assert_eq!(bytes, [6_192, 2_000]);
     assert_eq!(names(&locks), ["budgets.0", "budgets.1", TABLE_LOCK]);

@@ -1447,10 +1447,10 @@ mod owners_word {
     const OWNERS: &str = "give owners [--locks <dir>]
   reads the host's table of owner budgets in <dir>, /run/kestrike-bind without --locks, under the table's lock, as a start of an owner does; run it as the owners' user
   prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; one line for each ended owner whose start's files stand: ended, with the same keys, its name followed by where the files stand, and a processor that a start reads as free; then one line owners, with count and sum_bytes of the running owners and ended and ended_bytes of the ended ones, whose bytes a start counts for the node of their processor
-  an entry whose owner ended with no file standing is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, and none is made
+  an entry whose owner ended with no file standing is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, none is made, and a line on standard error names the directory, since no table was read
   exit 0: the lines are printed
   exit 1: the table does not read
-  exit 2: an argument, or an answer that cannot be written";
+  exit 2: an argument, a --locks with no path, or an answer that cannot be written";
 
     fn listed(counted: &[Counted]) -> String {
         let mut text = String::new();
@@ -1483,9 +1483,22 @@ mod owners_word {
             Ok(values) => values,
             Err(message) => return refused("owners", &format!("{message}; {OWNERS}")),
         };
+        // A value of no bytes names no directory: a shell gives it for a variable that is not set.
+        if locks.as_ref().is_some_and(|locks| locks.is_empty()) {
+            return refused("owners", &format!("--locks needs a path; {OWNERS}"));
+        }
         let locks = locks.map_or_else(|| PathBuf::from(DEVICE_LOCKS), PathBuf::from);
         match OwnerBudgets::counted(&locks) {
-            Ok(counted) => put("owners", &listed(&counted), 0),
+            Ok(Some(counted)) => put("owners", &listed(&counted), 0),
+            Ok(None) => {
+                // The count of an absent table and of a table with no owner is one line, so the diagnostic
+                // names the directory: a path that was mistyped reads as a host with no owner otherwise.
+                let _ = writeln!(
+                    io::stderr(),
+                    "kestrike-inspect: owners: no directory stands at {locks:?}: no table was read"
+                );
+                put("owners", &listed(&[]), 0)
+            }
             Err(unread) => {
                 let _ = writeln!(io::stderr(), "kestrike-inspect: owners: {unread}");
                 ExitCode::from(1)

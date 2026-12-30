@@ -5004,11 +5004,29 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
     let absent = (
         Some(0),
         "owners count=0 sum_bytes=0 ended=0 ended_bytes=0\n".to_owned(),
-        String::new(),
+        format!("kestrike-inspect: owners: no directory stands at {locks:?}: no table was read\n"),
     );
-    assert_eq!(owners(&[]), absent);
+    assert_eq!(
+        owners(&[]),
+        absent,
+        "a directory that does not stand counts no owner, and the diagnostic names it: a reading that \
+         prints the count alone gives a mistyped path the answer of a host with no owner"
+    );
     assert!(!locks.exists(), "a reading makes no directory");
+    let unnamed = inspect(&["owners".as_ref(), "--locks".as_ref(), "".as_ref()]);
+    let said = String::from_utf8_lossy(&unnamed.stderr);
+    assert!(
+        status(&unnamed) == Some(2)
+            && unnamed.stdout.is_empty()
+            && said.starts_with("kestrike-inspect: owners: --locks needs a path; give owners "),
+        "a --locks of no bytes, as an unset variable gives it, is refused and counts nothing: {said}"
+    );
     fs::DirBuilder::new().mode(0o700).create(&locks).unwrap();
+    assert_eq!(
+        owners(&[]),
+        (Some(0), absent.1.clone(), String::new()),
+        "a table that stands and names no owner counts none and says nothing more"
+    );
     let held = |name: &str, line: &str| {
         let path = locks.join(name);
         fs::write(&path, line).unwrap();
