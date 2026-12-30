@@ -3422,6 +3422,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .map(crate::failover::report::wide_count),
             exceeded: device.statistics.as_ref().map(Exceeded::of),
             grown_bytes: device.notes.grown.map(|grown| grown.now),
+            unanswered: None,
+            get_refusals: crate::failover::report::GetRefusals::UNAVAILABLE,
         })
     }
 
