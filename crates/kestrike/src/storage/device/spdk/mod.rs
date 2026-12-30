@@ -186,8 +186,8 @@ pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk
 #[cfg(test)]
 pub(crate) use disk_tests::{
     Call, Medium, Scripted, ScriptedAdmin, calls, pause, refuse_submit_as_gone, scripted_answers,
-    scripted_freed, scripted_loss, scripted_medium, scripted_range, scripted_registrants,
-    scripted_reservations, scripted_writes, scripted_written,
+    scripted_drive, scripted_freed, scripted_loss, scripted_medium, scripted_range,
+    scripted_registrants, scripted_reservations, scripted_writes, scripted_written,
 };
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
