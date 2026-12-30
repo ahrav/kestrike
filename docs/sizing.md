@@ -460,9 +460,10 @@ that [A larger owner](#a-larger-owner) gives for such a request.
 
 ## Tail pages that objects share
 
-**No plan of this tree shares tail pages, and no owner writes one.** Every
-figure of this page counts whole units for each object. This build reads
-the pages that a later build left on a volume
+**An owner on `nvme` or `hdd` holds the tables that read shared tail pages,
+and no owner writes such a page.** An owner on `ebs` holds no table. Every
+figure of this page counts whole units for each object. An owner with the
+tables serves the pages that a later build left on a volume
 ([the forms of a shared page](runbooks/failover/RB-rollback.md#the-forms-of-a-shared-page)).
 This part says what such a page holds, what it costs and when its room comes
 back.
@@ -471,8 +472,13 @@ A tail page is one unit of 4,096 bytes with a row for each of up to 64
 objects. An object whose record ends 1 to 128 bytes behind its last whole
 unit can keep those bytes in a row, where it has at most 15 whole units. So
 a body of 4,096 bytes whose header and metadata fit in 128 takes one unit
-and a row in the place of two units. The storage's memory grows by 8 bytes a
-slot and one byte a unit, for at most 64 units a slot.
+and a row in the place of two units. The tables take 8 bytes a slot and one
+byte a unit of the engine budget, for at most 64 units a slot. A warm start
+needs more for them while it loads. Where `engine_bytes` has no room for that,
+the plan leaves the tables out. On `nvme` the tables come ahead of the places
+in memory for the last bytes of each object. At 978,469 keys of 4,096 bytes on
+64 GiB the absent `engine_bytes` gives 596,755 of 985,549 slots a place, and
+an `engine_bytes` of 321,311,320 gives each slot one.
 
 - **The page's room comes back with its last object.** An object that leaves
   gives its own units back once its removal is certified. The page stays
@@ -489,9 +495,17 @@ slot and one byte a unit, for at most 64 units a slot.
 - **Behind a warm start some pages wait.** The start leaves some objects
   out, an expired one among them. The page of such an object stays taken at
   least until the store has acknowledged the new tenure's first Publish.
-- **A start with no memory for shared pages leaves their objects out.** It
-  opens warm with every other object and takes no fill until that Publish.
-  Its recovery line counts the objects at `omitted-places`.
+- **A start whose plan left the tables out refuses a volume whose objects
+  have rows.** A file with more keys or a smaller `engine_bytes` than the one
+  before it can end there. The start ends `OpenReason::SharedPages` with the
+  bytes that lack, ahead of any object, and keeps the checkpoint
+  ([what ends it](runbooks/failover/RB-blocker.md#a-plan-with-no-room-for-the-tables-of-shared-pages)).
+  A volume with no such object opens under the new file. A planned restart
+  asks ahead of its drain. It is refused there while an object of the volume
+  has a row, and the owner serves on.
+- **An owner on `ebs` leaves such objects out.** It opens warm with every
+  other object, counts the ones it leaves out at `omitted-places` in its
+  recovery line, and takes no fill until its first Publish.
 
 The rest of this part is for a maintainer of
 `crates/kestrike/src/storage/tail_page.rs`. The entry of 2026-12-29 in
@@ -599,8 +613,8 @@ of each length:
 
 | `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks | 262,147 blocks |
 | --- | --- | --- | --- | --- | --- | --- |
-| 480,000 | 1,073,741,824 | 1,110,893,447 | 1,092,986,822 | 211,820,408 | 558,240,744 | 595,989,480 |
-| 1,834,944 | 1,778,096,236 | 3,113,379,245 | 1,830,303,902 | 223,913,700 | 784,141,608 | 2,048,489,448 |
+| 480,000 | 1,073,741,824 | 1,233,576,964 | 1,215,695,683 | 211,820,408 | 558,240,744 | 595,989,480 |
+| 1,834,944 | 1,778,096,236 | 3,571,394,361 | 1,967,597,711 | 223,913,700 | 784,141,608 | 2,048,489,448 |
 
 Each cell is of a new volume. The `ebs` column is of the first region at
 480,000 keys and of the second at 1,834,944, the `nvme` column is of the third
@@ -2193,7 +2207,7 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 94,937,436 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 95,114,396 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
 stages and the capture's side list, where one on `ebs` charges 58,698,644;
 the charge grows with `keys_max`.
@@ -2468,9 +2482,9 @@ record, so a return to that build takes a new volume, which starts cold.
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to the
   prefix, and a warm start is charged for what the records of a full region
   can leave standing: for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB
-  a start asks 1,439,247,272 bytes at the most on `hdd` over 65,539 blocks
+  a start asks 1,551,808,355 bytes at the most on `hdd` over 65,539 blocks
   where 16,387 take 1,073,741,824, and on `nvme` over 262,147 blocks
-  1,879,406,094 where they take 1,073,741,824. The three budgets of an owner
+  2,130,783,072 where they take 1,073,741,824. The three budgets of an owner
   of 16,384 such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on
   `nvme`, where 2,415,919,104 on `hdd` and 2,415,919,104 on `nvme` held a
   region of 16,387 blocks. A start whose host reports less memory available
