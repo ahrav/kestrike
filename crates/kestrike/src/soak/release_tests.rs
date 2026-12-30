@@ -116,6 +116,7 @@ fn ran(case: Case) -> Ran {
     let arena = arena_with(
         TestPlatform::heap(4096),
         Some(pool),
+        DeviceKind::Ebs,
         &EBS,
         case.files.as_ref(),
     )
@@ -818,7 +819,14 @@ struct Ended {
 fn soaked(soak: &Soaked) -> Ended {
     let bounds = limits(REPORT_US, 20_000_000);
     let env = Environment::detached();
-    let arena = arena_with(TestPlatform::heap(4096), Some(bounds), &EBS, None).unwrap();
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        Some(bounds),
+        DeviceKind::Ebs,
+        &EBS,
+        None,
+    )
+    .unwrap();
     let mut storage = super::bound_tests::smoke_storage();
     let mut registration = registration_tests::registered(&env, &arena);
     let grant = (SPDK.queue_depth, 256, EBS.buffer_bytes);

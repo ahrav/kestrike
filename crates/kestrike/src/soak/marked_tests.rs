@@ -117,7 +117,13 @@ impl Attaching<'static, TestPlatform, Scripted> for Filed<'_> {
         let (storage, spare) = self.steps.build(shape)?;
         release(spare)?;
         let platform = TestPlatform::heap(4096);
-        let arena = arena_with(platform, Some(reservation_limits()), shape, self.files)?;
+        let arena = arena_with(
+            platform,
+            Some(reservation_limits()),
+            self.steps.kind,
+            shape,
+            self.files,
+        )?;
         Ok((storage, arena))
     }
 
@@ -238,7 +244,7 @@ fn a_soak_killed_behind_its_attach_leaves_its_files_and_its_mark_and_no_start_of
         let mark = fs::read_to_string(state.join(BOOT_MARK_NAME)).ok();
         assert_eq!(mark.as_deref(), Some(BOOT), "the mark stands");
         assert_eq!(names(&first), ["arena"], "the arena's file stands");
-        assert_eq!(fs::metadata(first.join("arena")).unwrap().len(), 4 * PAGE);
+        assert_eq!(fs::metadata(first.join("arena")).unwrap().len(), 6 * PAGE);
         assert_eq!(names(&owner), ["0"], "no later start has a directory");
     };
     left();
@@ -268,7 +274,7 @@ fn a_soak_killed_behind_its_attach_leaves_its_files_and_its_mark_and_no_start_of
     let refused = quiet_boot(host, lock, shown, &ahead, &pool).unwrap_err();
     let stand = format!(
         "1 file of {} bytes in length stands in {}",
-        4 * PAGE,
+        6 * PAGE,
         owner.display()
     );
     assert!(
@@ -316,7 +322,7 @@ fn an_owner_s_start_behind_a_killed_soak_proves_the_devices_gives_its_files_back
     assert_eq!(stands(), left, "a refused start gives nothing back");
 
     let lifted = owner.start(true).expect("the lifting start ends");
-    let back = "; 1 file of 8388608 bytes in length of this owner's earlier starts went back to the pool; \
+    let back = "; 1 file of 12582912 bytes in length of this owner's earlier starts went back to the pool; \
                 the next start goes on";
     assert!(lifted.ends_with(back), "{lifted}");
     assert_eq!(stands(), (None, Vec::new()));
@@ -490,7 +496,13 @@ fn parked_and_unwound() {
             let place = Place::new();
             let files = filed.then(|| place.files());
             let limits = Some(reservation_limits());
-            let arena = arena_with(TestPlatform::heap(4096), limits, &EBS, files.as_ref());
+            let arena = arena_with(
+                TestPlatform::heap(4096),
+                limits,
+                DeviceKind::Ebs,
+                &EBS,
+                files.as_ref(),
+            );
             step_parks_over(&arena.unwrap());
             let (state, pool) = (place.setup.state.clone(), place.pool.clone());
             HELD.set(Some(Box::new(move |_: &str| {
@@ -597,9 +609,15 @@ fn an_arena_refused_for_want_of_pages_names_what_stands_in_the_pool_and_no_other
             code: OsCode(code),
             region: None,
         });
-        arena_with(platform, Some(reservation_limits()), &EBS, files)
-            .map(|_| ())
-            .expect_err("the platform refuses the arena")
+        arena_with(
+            platform,
+            Some(reservation_limits()),
+            DeviceKind::Ebs,
+            &EBS,
+            files,
+        )
+        .map(|_| ())
+        .expect_err("the platform refuses the arena")
     };
     for (fail, short) in [
         ((Op::MapHuge(TwoMiB), libc::ENOMEM), true),
@@ -632,7 +650,14 @@ fn a_start_whose_directory_holds_the_arena_alone_is_refused_ahead_of_its_registr
     let place = Place::new();
     let files = place.files();
     let platform = TestPlatform::heap(4096);
-    let arena = arena_with(platform, Some(reservation_limits()), &EBS, Some(&files)).unwrap();
+    let arena = arena_with(
+        platform,
+        Some(reservation_limits()),
+        DeviceKind::Ebs,
+        &EBS,
+        Some(&files),
+    )
+    .unwrap();
     let env = Environment::detached();
     let policy = crate::native::DmaPolicy {
         allow_no_iommu: true,

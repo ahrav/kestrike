@@ -2852,7 +2852,7 @@ pub(crate) mod cycle_tests;
 mod placed_tests;
 #[cfg(test)]
 #[path = "warm_read_tests.rs"]
-mod read_tests;
+pub(crate) mod read_tests;
 #[cfg(test)]
 #[path = "warm_sim_tests.rs"]
 pub(crate) mod sim_tests;
