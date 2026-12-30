@@ -1,0 +1,6 @@
+#!/bin/sh
+# A stand-in for the output kestrike-owner of a default build, for the cases of the tool
+# `build-record` and of `kestrike-inspect formats built`. It refuses every command line as that
+# build does: one line on standard error, nothing on standard output and status 2.
+echo 'kestrike-owner: refused: this build constructs no host gate' >&2
+exit 2

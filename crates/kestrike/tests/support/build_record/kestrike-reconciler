@@ -1,0 +1,21 @@
+#!/bin/sh
+# A stand-in for the output kestrike-reconciler of a build, for the cases of the tool `build-record`
+# and of `kestrike-inspect formats built`. It answers the two words the writer starts an output
+# with: `--version` prints the name and the commit of the cases' scratch repository, and
+# `format-set` prints a set under this file's own SHA-256 with the rows of `rows` beside it.
+case "$#:$1" in
+1:--version)
+    echo 'kestrike-reconciler 4203e75750356301cee51d23affda72c71fe6414'
+    ;;
+1:format-set)
+    digest=$(/usr/bin/sha256sum "$0") || exit 2
+    echo 'format-set=1'
+    echo "executable-sha256=${digest%% *}"
+    while IFS= read -r row; do
+        printf '%s\n' "$row"
+    done < "${0%/*}/rows"
+    ;;
+*)
+    exit 2
+    ;;
+esac
