@@ -315,9 +315,9 @@ pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;
 pub use handoff::{Drained, Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
-pub use log::leave;
 #[cfg(test)]
 pub(crate) use hosted::runtime::in_reach;
+pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
