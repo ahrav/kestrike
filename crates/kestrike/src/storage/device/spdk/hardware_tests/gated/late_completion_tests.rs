@@ -6846,6 +6846,134 @@ fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_
     );
 }
 
+/// The emptied row beside the cold one of the case above. Behind a warm open whose segment clock reads
+/// untrusted, the standing check refills a missed key only where the key's last ledger row stands under another
+/// session than the open's. In both rows the scan reads other bytes in one hit and one miss, and the ledger
+/// refuses the room of that miss's refill, so every read was answered and no refill was sent. Where the ledger's
+/// last row of the missed key stands under the interrupted start's session, the refill was owed: the cycle fails
+/// with `check:1`, and the report says that the scan did not finish. Where that row stands under the open's own
+/// session, no refill of the key was owed, and the exit is judged no further.
+#[test]
+fn behind_an_emptied_open_a_refused_room_of_an_owed_refill_fails_the_cycle_on_a_hit_with_other_bytes_and_a_key_of_the_open_s_session_owes_none()
+ {
+    use super::crash_tests::Changing;
+    let given = late(SCALED_TIMEOUT_US);
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let dir = cycle.dir();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = |ordinal, boot| Started {
+        ordinal,
+        given: &given,
+        boot,
+        counts: Some(Rc::clone(&counts)),
+    };
+    // Start 1 writes the pattern under its own session and is killed.
+    let first = started(1, None);
+    let (first, sent) = tenure(&cycle, (&mut rig, &mut kept), first, &delay, |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!((first.open, sent.0), (Opened::Cold, 0), "{first:?}");
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let second = started(2, Some(NEXT_BOOT));
+    let (second, rows) = tenure(&cycle, (&mut rig, &mut kept), second, &delay, |_| {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let keys = filled(&held.expect("the fill's ledger").0);
+        let (key, missed, later) = (keys[0].0, keys[1].0, keys[keys.len() - 1].0);
+        assert!(key < missed && missed < later, "three filled keys");
+        // The cycle's records as a cycle under the segment clock states them: the clock's mark, the cold open
+        // of start 1 with a reading that was not taken, and the open of start 2 as a warm load under an
+        // untrusted reading.
+        let clocked = |ordinal: u64, reading: &str, reason: Option<&str>, load: Value| {
+            let name = record_name("open", ordinal);
+            let text = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(text.trim_end()).unwrap();
+            open["clock"] = json!({"provider": "segment", "reading": reading, "reason": reason});
+            open["load"] = load;
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+        };
+        let mark = super::super::cell::rules::Clock::mark();
+        state::publish(dir, super::super::cell::rules::CLOCK_MARK, mark.as_bytes()).unwrap();
+        clocked(1, "unread", None, Value::Null);
+        let load = json!({"installed": 0, "omitted": keys.len(), "cause": null, "reason": null});
+        clocked(2, "untrusted", Some("UnorderedWriter"), load);
+        let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
+        // One check whose scan reads other bytes in the hit of `key` and a miss of `missed`, at which another
+        // writer's row of that key's refill stands in the ledger behind the book that the check holds: the
+        // ledger refuses the room of the refill's row. It returns the check, the report that the check left
+        // and the session of the ledger's last row ahead of it, which the planted row takes.
+        let refused = || {
+            let _ = std::fs::remove_file(dir.join(record_name("check", 2)));
+            let tail = Book::open(dir, &exercise.header()).unwrap();
+            let tail = tail.and_then(|(ledger, _)| ledger.lines.last().map(|line| line.session));
+            let requests = RefCell::new(Vec::new());
+            let checked = check_through(exercise, |exercise, acts, opening| {
+                let call = Changing {
+                    call: commands::remote(exercise, acts, opening)?,
+                    miss: None,
+                    other: Some(key),
+                    sent: Some(&requests),
+                };
+                let (at, end) = (missed, End::Room);
+                Ok(Ending { call, at, end, dir })
+            });
+            let report = state::read(dir, &record_name("check", 2)).unwrap();
+            let refills = requests.borrow().iter().any(|(op, _)| *op == Op::Fill);
+            (checked, report, (tail, refills))
+        };
+        let owed = refused();
+        // A check that refills `later` under the open's session, so that the ledger's last row stands under it.
+        let refilled = check_changed(exercise, (Some(later), None));
+        let own = refused();
+        (opening, key, owed, refilled, own)
+    });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    let (opening, key, owed, refilled, own) = rows;
+    assert!(
+        opening.emptied() && opening.session.is_some(),
+        "premise: the open of start 2 reads warm under an untrusted reading of the segment clock: \
+         {opening:?}"
+    );
+    let (checked, report, placed) = owed;
+    assert!(
+        placed.0.is_some() && placed.0 != opening.session && !placed.1,
+        "premise: the row planted at the first refusal stands under the interrupted start's session, and \
+         the check sent no refill: {placed:?}"
+    );
+    assert!(
+        fails_on_bytes(checked.0, &checked.1),
+        "a refill that the emptied open owed and whose room the ledger refused leaves a scan that did not \
+         finish: the hit with other bytes fails the cycle: {checked:?}"
+    );
+    let report = report.expect("the check report");
+    let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+    assert_eq!(
+        (&report["scan"], &report["other"]),
+        (&json!("unfinished"), &json!([key])),
+        "{report}"
+    );
+    let (checked, report, placed) = own;
+    assert!(
+        placed.0 == opening.session && !placed.1,
+        "premise: the check between the rows refilled a key under the open's session, so the row planted \
+         at the second refusal stands under that session, and the check sent no refill: {placed:?}, \
+         {refilled:?}"
+    );
+    assert_eq!(
+        (checked, report),
+        ((1, Value::Null), None),
+        "the one missed key's last row stands under the open's own session, so the standing check owed no \
+         refill of it: the exit stays the standing check's, with no RESULT and no report"
+    );
+}
+
 #[test]
 fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidation_covers_with_check_2()
  {

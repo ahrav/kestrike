@@ -2515,9 +2515,12 @@ fn unfinished(
 }
 
 /// `unsent` reads whether the standing check owed a refill that it did not send, behind reads that were each
-/// answered. That check refills each key whose first read missed and whose last ledger row is a fill, behind a
-/// cold open that its rule on the open takes ([`cold_admitted`]) and under a session that the ledger's last row
-/// does not exceed, and it asks the ledger for the row's room ahead of each request. Where the ledger refuses
+/// answered. That check refills a key whose first read missed and whose last ledger row is a fill behind two
+/// opens, each under a session that the ledger's last row does not exceed. Behind a cold open that its rule on
+/// the open takes ([`cold_admitted`]) it refills each such key. Behind a warm open whose segment clock reads
+/// untrusted ([`Opening::emptied`]) it refills such a key only where that last row stands under another session
+/// than the open's and the key is not the one of the first act of the pattern that the ledger lacks
+/// ([`unwritten`]). It asks the ledger for the row's room ahead of each request. Where the ledger refuses
 /// the room of the first of them, the standing check ends with every read answered and no refill sent, as a
 /// scan with no key to refill does: the tap cannot tell the two, and this reading does. It reads the last
 /// start's open record, that start's clean stop and the ledger as the standing check read them, and only where
@@ -2531,8 +2534,11 @@ fn unsent(exercise: &Exercise, start: u64, tapped: &Reads) -> Result<bool, Strin
         return Ok(false);
     }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let (last, opening) = last_open(exercise, &exercise.snapshot()?)?;
-    if last != start || !cold_admitted(&opening, clean(dir, last, &opening, base)?, exercise.event)
+    let workload = exercise.snapshot()?;
+    let (last, opening) = last_open(exercise, &workload)?;
+    let emptied = opening.emptied();
+    if last != start
+        || !(cold_admitted(&opening, clean(dir, last, &opening, base)?, exercise.event) || emptied)
     {
         return Ok(false);
     }
@@ -2541,7 +2547,18 @@ fn unsent(exercise: &Exercise, start: u64, tapped: &Reads) -> Result<bool, Strin
         return Ok(false);
     };
     let rises = (ledger.lines.last()).is_none_or(|line| own >= line.session);
-    let owed = |(key, _): &(u64, u64)| tapped.missed.contains(key);
+    // Behind an emptied open the standing check keeps a missed key only where the key's last row stands under
+    // another session than the open's and the key is not the one of the pattern's first act with no row.
+    let cut = match emptied {
+        true => unwritten(&exercise.shaped(&workload, None)?.0, &ledger).map(|act| act.key),
+        false => None,
+    };
+    let theirs = |key: u64| {
+        let last = ledger.lines.iter().rev().find(|line| line.key == key);
+        last.is_some_and(|line| line.session != own)
+    };
+    let kept = |key: u64| !emptied || (theirs(key) && Some(key) != cut);
+    let owed = |(key, _): &(u64, u64)| tapped.missed.contains(key) && kept(*key);
     Ok(rises && filled(&ledger).iter().any(owed))
 }
 
