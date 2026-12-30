@@ -290,8 +290,8 @@ fn driven(
 ///
 /// # Errors
 ///
-/// [`Unreadied`] with the line of the first step that refused. A lift of the start's own mark that failed behind it
-/// stands at the line's end.
+/// [`Unreadied`] with the line of the first step that refused. Behind the removal of the files that a lift left, each
+/// line says what went back and what stays. A lift of the start's own mark that failed stands at the line's end.
 pub fn readied(
     several: &Several,
     site: Site<'_>,
@@ -311,25 +311,24 @@ pub fn readied(
     let earlier = lock
         .admit_over(boot, site.pool)
         .map_err(|refused| Unreadied::Marked(refused.to_string()))?;
+    let behind = |ended: Unreadied| {
+        let earlier = earlier.iter();
+        earlier.fold(ended, |ended, earlier| ended.and(earlier))
+    };
     let admitted = several.admitted(site.host, site.locks, &site.seating, site.rings);
-    let admitted = admitted.map_err(|unfit| {
-        let short = failed(unfit.to_string());
-        earlier
-            .iter()
-            .fold(short, |short, earlier| short.and(earlier))
-    })?;
+    let admitted = admitted.map_err(|unfit| behind(failed(unfit.to_string())))?;
     let laid = match (several.ground(), boot) {
         (Ground::Iommu, _) => None,
         (Ground::Files, Some(boot)) => {
             let laid = lock.lay_boot_mark(boot);
-            Some(laid.map_err(|refused| failed(refused.to_string()))?)
+            Some(laid.map_err(|refused| behind(failed(refused.to_string())))?)
         }
         (Ground::Files, None) => {
-            return Err(failed(
+            return Err(behind(failed(
                 "the host's boot id cannot be read, so no mark of the boot is laid, and this host may run \
                  without an IOMMU"
                     .to_owned(),
-            ));
+            )));
         }
     };
     let taken = || {
@@ -349,10 +348,13 @@ pub fn readied(
             held,
             earlier,
         }),
-        Err::<_, Unreadied>(ended) => Err(match laid.map(|laid| lock.lift_boot_mark(laid)) {
-            Some(Err(unlifted)) => ended.and(&unlifted),
-            _ => ended,
-        }),
+        Err::<_, Unreadied>(ended) => {
+            let ended = behind(ended);
+            Err(match laid.map(|laid| lock.lift_boot_mark(laid)) {
+                Some(Err(unlifted)) => ended.and(&unlifted),
+                _ => ended,
+            })
+        }
     }
 }
 

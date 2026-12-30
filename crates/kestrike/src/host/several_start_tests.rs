@@ -11,6 +11,7 @@ use super::{Readied, Site, Unreadied, readied};
 use crate::bind::authority_tests::Setup;
 use crate::bind::fixture::owner_dir;
 use crate::bind::mappings_tests::{eni, sample};
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
     BOOT_MARK_NAME, DEVICE_LOCKS, DeviceKind, Mappings, NvmeBinding, OWNER_PROCESSORS, OwnerLock,
     PAGED_RANGES, Seating, ahead_of,
@@ -455,4 +456,53 @@ fn a_start_tries_the_files_that_a_lift_left_again_ahead_of_the_host_s_table() {
         "the ended process's directories are gone"
     );
     assert!(!held.exists(), "and its entry counts no more");
+}
+
+/// What the second try gave back is gone whatever the start comes to, and what it left is a person's to know. Each
+/// step behind it that refuses the start says both.
+#[test]
+fn every_refusal_behind_the_second_try_says_what_went_back_and_what_stays() {
+    type Step = (&'static str, fn(&World));
+    let steps: [Step; 3] = [
+        ("cell-unstopped", |_| ()),
+        ("owner 1 in ", |world| {
+            let earlier = Mappings {
+                boot: EARLIER.to_owned(),
+                ..world.record.clone()
+            };
+            world.recorded(1, &earlier);
+        }),
+        ("the hugepage pool ", |_| ()),
+    ];
+    for (step, (refusal, plant)) in steps.into_iter().enumerate() {
+        let world = World::new(true);
+        let two = std::num::NonZeroU32::new(2).unwrap();
+        let left = |stays: bool| {
+            let lock = OwnerLock::acquire(&world.root).unwrap();
+            let left = lock.held_ranges(&world.pool, two).unwrap();
+            let range = left.range(0).unwrap().made().unwrap();
+            let laid = match stays {
+                true => fs::create_dir(range.path().join("no-file")).is_ok(),
+                false => range.mapped("arena", 4096, |_| Ok(())).is_ok(),
+            };
+            assert!(laid, "premise: the ended start's entry");
+            left.start().made().unwrap().proven().unwrap();
+            left.killed_but(u32::MAX);
+        };
+        left(false);
+        left(true);
+        plant(&world);
+        let fault = (RecordStep::Create, Scripted::Errno(libc::EIO));
+        let faults: &[_] = if step == 0 { &[fault] } else { &[] };
+        let started = || world.started(|_| Ok(())).map(drop);
+        let (refused, _) = scripted_run(faults, |_| {}, started);
+        let Err(Unreadied::Failed(line)) = refused else {
+            panic!("step {step} fails: {refused:?}");
+        };
+        let went =
+            "1 file of 4096 bytes in length of this owner's earlier starts went back to the pool";
+        assert!(line.contains(refusal), "{step}: {line}");
+        assert!(line.contains(went), "{step}: {line}");
+        assert!(line.contains(" stay: "), "{step}: {line}");
+    }
 }
