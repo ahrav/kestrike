@@ -9,7 +9,9 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use super::admission::{Admitted, Decision};
 use super::attempt::BeginError;
-use super::attempt_tests::{begin, departed, gate, invalidate, live, records, revoked, service};
+use super::attempt_tests::{
+    begin, departed, fill_serial, gate, invalidate, live, records, revoked, service,
+};
 use super::budget::WorkBudget;
 use super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::fill::Record;
@@ -1115,6 +1117,34 @@ fn every_unwind_cut_leaves_a_known_owner_or_fixed_custody() {
             );
         }
     }
+}
+
+/// A grant beside another key's malformed record word reads no word of that key and is given. The next service pass reads
+/// every word, meets the malformed one and poisons the shard's gate, so neither upload publishes behind it.
+#[test]
+fn a_neighbour_s_malformed_word_passes_a_grant_and_poisons_the_gate_at_the_next_service_pass() {
+    let storage = ready_with(2, 16, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let neighbour = filled(&storage, &mut dev, &key(1), &[1; 20]);
+    // A serial that the shard never issued.
+    let malformed = super::fill::occupied(fill_serial(9));
+    storage
+        .fill_state(SHARD, 0)
+        .store(malformed, Ordering::Relaxed);
+    let beside = filled(&storage, &mut dev, &key(2), &[2; 20]);
+    assert_eq!(gate(&storage).try_lock().err(), None);
+    assert!(matches!(
+        storage.service_fills(SHARD, TRIES, &mut budget()),
+        Err(FillServiceError::Corrupt(_))
+    ));
+    assert_eq!(gate(&storage).try_lock().err(), Some(GateError::Poisoned));
+    for fill in [neighbour, beside] {
+        let published = fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget());
+        assert_eq!(published.err(), Some(FillPublishError::Contended));
+    }
+    missing(&storage, &key(1));
+    missing(&storage, &key(2));
 }
 
 /// A panic behind the bind and ahead of the shard gate meets a fill that the publication has taken out of its drop's
