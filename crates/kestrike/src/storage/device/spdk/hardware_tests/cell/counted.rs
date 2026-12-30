@@ -500,7 +500,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             Some(other) => return Err(Reader::refused(CHANGED, other, "1")),
         },
         prepares: match reader.set(PREPARES)? {
-            None => Prepares::Authority,
+            None => Prepares::Stated,
             Some(said) => Prepares::worded(&said)
                 .ok_or_else(|| Reader::refused(PREPARES, &said, Prepares::RULE))?,
         },
@@ -976,7 +976,7 @@ pub(super) fn seated(
         watch: Watch::None,
         lines: LaidLines::Cache,
         changes: false,
-        prepares: Prepares::Authority,
+        prepares: Prepares::Stated,
         ttl_ms: TTL_MS,
     })
 }

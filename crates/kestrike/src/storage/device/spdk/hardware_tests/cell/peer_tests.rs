@@ -1246,6 +1246,8 @@ fn a_fill_of_three_fragments_sends_its_flagged_prepare_with_its_begin_where_the_
         (Prepares::Begin, (1, 1), false, 0, true),
         (Prepares::Begin, (2, 1), false, 0, true),
         (Prepares::Begin, (1, 1), true, 0, true),
+        (Prepares::Stated, (1, 1), false, 0, true),
+        (Prepares::Stated, (2, 0), false, 0, false),
         (Prepares::Authority, (1, 1), false, 0, false),
         (Prepares::Begin, (0, 0), false, 0, false),
         (Prepares::Begin, (2, 0), false, 0, false),
