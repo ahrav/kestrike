@@ -5775,6 +5775,7 @@
           "so class a stopped unit by the fields its reply shows and not by its enablement",
           "The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`.",
           "`does not decode as a watermark`",
+          "At reload, a missing name or a mismatch with the file read or published can give `entity not found` or a cause beginning `the record's name links another file` or `the record's name links no entry`. Before the table opens, zero links on the file just decoded give `the watermark file lost its last name while the start read it`.",
           "reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload",
           "An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place",
           "A run that a stop ended leaves no `Main process exited` line",
