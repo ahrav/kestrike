@@ -63,7 +63,8 @@
 //! which stand ahead of the image's line. The held lines go out ahead of
 //! each note of the units' reads, so a scan that is stopped has written the
 //! line of each record whose reads ended ahead of its last note. A note is
-//! no line of a report, and a standard error that takes none ends no scan.
+//! no line of a report, and a standard error that takes none ends no scan;
+//! one that blocks holds the scan at the note.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -1772,7 +1773,9 @@ impl<N: Fn(std::fmt::Arguments<'_>)> Notes<N> {
 }
 
 /// Writes one note of the scan to standard error. The write is a best effort: a standard error that takes no
-/// note ends no scan and changes no exit status.
+/// note ends no scan and changes no exit status. The write waits as any write does: a standard error that
+/// blocks, as a pipe that is full and unread does, holds the scan at the note, as a standard output that
+/// blocks holds it at a line.
 fn noted(note: std::fmt::Arguments<'_>) {
     let _ = writeln!(io::stderr(), "kestrike-inspect: {note}");
 }
