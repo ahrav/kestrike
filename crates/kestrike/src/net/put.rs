@@ -966,6 +966,8 @@ pub(super) struct PutCore<'m> {
     awaits_command: bool,
     /// An upload that ends in `Stage::Filling` sets `ended_unwritten`; [`take_company`](Self::take_company) clears it.
     ended_unwritten: bool,
+    /// See [`owes_progress`](Self::owes_progress).
+    progress_owed: bool,
     lanes: Box<[Lane<'m>]>,
     free: Vec<u16>,
     /// `occupied` holds one bit per table slot, set exactly while that slot holds a PUT record.
@@ -1227,6 +1229,7 @@ impl<'m> PutCore<'m> {
             short: false,
             awaits_command: false,
             ended_unwritten: false,
+            progress_owed: true,
             deadlines: Deadlines::new(slots),
             released: false,
             unpublished: false,
@@ -1577,6 +1580,12 @@ impl<'m> PutCore<'m> {
 
     pub(super) fn live(&self) -> u32 {
         self.live
+    }
+
+    /// Whether [`tick`](Self::tick), [`progress`](Self::progress) and [`take_company`](Self::take_company) can have something to do: the last `progress` began with an upload live, or one began since.
+    /// So the turn behind the one that ended the last upload runs them once more, and what that upload left for a later turn, as the word to the storage that no fill waits for room, is put away there.
+    pub(super) fn owes_progress(&self) -> bool {
+        self.progress_owed
     }
 
     pub(super) fn taken_units(&self) -> u64 {
@@ -2061,6 +2070,33 @@ impl<'m> PutCore<'m> {
         Ok(())
     }
 
+    /// Returns an error where [`tick`](Self::tick), [`progress`](Self::progress) or [`take_company`](Self::take_company) would find something to do though [`owes_progress`](Self::owes_progress) says that they have nothing.
+    #[cfg(test)]
+    pub(super) fn check_rest<P: Platform, D: Disk>(
+        &self,
+        volume: &Volume<'_, '_, P, D>,
+    ) -> Result<(), String> {
+        if self.owes_progress() {
+            return Ok(());
+        }
+        let waits = (self.pending, self.stalled, self.parked_count);
+        let lines = (self.journal_waiters, self.report.record_waiters);
+        let due = (self.deadlines.len, self.ahead_deadlines.len);
+        let left = (self.ended_unwritten, volume.rests_of_uploads());
+        let found = (
+            waits,
+            lines,
+            due,
+            self.report.room_waiters,
+            left,
+            self.fills,
+        );
+        match found {
+            ((0, 0, 0), (0, 0), (0, 0), 0, (false, true), false) => Ok(()),
+            _ => Err(format!("a turn with no upload left {found:?}")),
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn check_marked_waiters<C, P: Platform>(
         &self,
@@ -2386,6 +2422,7 @@ impl<'m> PutCore<'m> {
         self.rank_admission(table.slot());
         self.deadlines.set(table.slot(), deadline_us);
         self.live += 1;
+        self.progress_owed = true;
         self.peers[peer] += 1;
         Ok(table)
     }
@@ -3830,6 +3867,7 @@ impl<'m> PutCore<'m> {
         coverage: Option<&Fencing>,
         now_us: u64,
     ) {
+        self.progress_owed = self.live != 0;
         self.wake(volume);
         if self.report.record_waiters != 0 {
             let storage = volume.storage();

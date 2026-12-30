@@ -313,7 +313,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OBegin",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "6a8907c28794d3d09fd2ece30c35e3af13f0033e0e715d286932326b66305b4c"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "e42798ec407f51f8cf06f63cd3708247e2e003f296a3dcd104628ba882f632c3"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "0e0063da2cee1da662ad4ef9983b9a982765bfe9cdcd6b91a831678d67cdf27b"}
       ],
       "note": "`PutCore::take` routes a fresh BEGIN to `begin`, which takes the fill attempt through `begin_fill` and admits the PUT in `Authority`, and the arm answers PUT AUTHORITY. A refused BEGIN answers ERROR, which the model omits. Where `begin_fill` finds no Free record, `begin` runs `Storage::service_fills_of` on the key's shard and calls `begin_fill` once more behind a release; the model holds no fill record. A BEGIN that finds the PUT places of its peer or of the owner full first ends that peer's oldest PUT that waits for a place of its class (`yield_place`), an end the model lacks, since it holds one upload and no class."
     },
@@ -581,7 +581,7 @@
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "fn settled(&self, at: usize, generation: u64) -> bool", "digest": "7627d2da6b222ebc63b5ce0fa51f6ecdeb5f86c2718e7bfa2e5fc7ad8227fdfb"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub fn room(&self, peer: PeerId) -> Result<(), RequestPressure>", "digest": "62e7243e38b65604140077cb3355da55d9ec2d02faeb13aab74f9eeccddf4def"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub(super) fn place(&mut self, peer: PeerId, build: impl FnOnce() -> T) -> RequestId", "digest": "44c188edb0c7ecc6589120b713420b493a14d75dc9452698589778a53b119b73"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "e42798ec407f51f8cf06f63cd3708247e2e003f296a3dcd104628ba882f632c3"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "0e0063da2cee1da662ad4ef9983b9a982765bfe9cdcd6b91a831678d67cdf27b"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn get_backlogged<T>(&self, table: &RequestTable<T>, peer: PeerId) -> bool", "digest": "facd832844fc5d48182d2f3ac2555537b78dea78a6edcb7081b7ddeee471ea4c"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "28197c046dceb9d388143060008a96f08e29a6ab8947cbe6dd179a8b4a051904"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn admit_waiting<C: Chunk, F>(", "digest": "11afe6ae202057517f5676f2372158dfe3d98aee3ae587d80a76c487b1f2f0fb"}
@@ -598,7 +598,7 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "6a8907c28794d3d09fd2ece30c35e3af13f0033e0e715d286932326b66305b4c"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn settle(&mut self, peer: PeerId, wire: RequestId, cached: Option<Cached<T>>)", "digest": "0bf44952b128997648632abb910cf9f3927e96800c16bf03998f16adb819e818"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn settle_begin<C, P: Platform>(", "digest": "dfed897503db059551e1b013c164971132c37b1cbaebd3d009da3640a81b57d8"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "e42798ec407f51f8cf06f63cd3708247e2e003f296a3dcd104628ba882f632c3"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "0e0063da2cee1da662ad4ef9983b9a982765bfe9cdcd6b91a831678d67cdf27b"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "28197c046dceb9d388143060008a96f08e29a6ab8947cbe6dd179a8b4a051904"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn duplicate<C: Chunk, F>(", "digest": "cfac4c2099b741941e3d3b8090da2d1dc2bddc1ceb2406c0605e26a9ec8678dc"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask, now_us: u64) -> bool", "digest": "9d5b9838f7c68fe86015b5ebf7e8c8907d500a6dc03e7a8607f96520210337a5"}
