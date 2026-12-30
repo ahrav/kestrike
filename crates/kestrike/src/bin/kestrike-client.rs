@@ -465,9 +465,12 @@
 //!   `Contained`, a failed put of any status and a put that may have
 //!   published among them, it rests 5 ms and submits the same key, version
 //!   and bytes as a new write, while that leaves time ahead of the step's
-//!   deadline. It ends at the first `Published` or at that limit, with the
-//!   last attempt's ending as its answer, and its reply states the count
-//!   of its attempts as `attempts` and, for a put that did not publish,
+//!   deadline. It ends at the first attempt that ends `Published` with the
+//!   same session read ahead of its submit and behind its completion, as
+//!   stated below, or at that limit, with the ending of its last attempt
+//!   that ended `Published`, or of its last attempt where none did, as its
+//!   answer, and its reply states the count of its attempts as `attempts`
+//!   and, for a put that did not publish,
 //!   the owner's status of its latest attempt that ended `Failed` as
 //!   `refused`, whatever the last attempt's ending: an attempt the limit
 //!   cut says nothing of the owner. An attempt is one
@@ -489,7 +492,14 @@
 //!   completion, so an attempt that was offered again reads it ahead of
 //!   its last submit. The service states the session only
 //!   where both reads hold the same one: a session that came between the
-//!   two is one that need not have published the put.
+//!   two is one that need not have published the put. Behind an attempt
+//!   that ended `Published` and whose two reads differ, `put` rests 5 ms
+//!   and puts the same object again, as behind an attempt that did not
+//!   publish, until one attempt holds one session at both reads, and the
+//!   service states that attempt's owner. Such a put writes its object
+//!   twice. Where the step's limit leaves no time for that, within the
+//!   rest behind the second read or ahead of the first later attempt that
+//!   publishes so, the service states the endpoint and no session.
 //! - `get` reads the fill set and each object a `put` of this start
 //!   published, writes nothing, and passes where each get ended `Complete`
 //!   with the object's exact bytes. It starts no read at or behind the

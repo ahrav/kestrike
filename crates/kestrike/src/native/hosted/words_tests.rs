@@ -486,6 +486,8 @@ fn the_steps_pass_over_a_loopback_and_a_planted_wrong_read_fails_the_get_and_the
 /// THE WORDS HOLD NO REQUEST LOGIC and WHAT A STEP PASSES ON, behind an owner change: the word `put` puts again until an owner publishes, the `get` behind it passes over what a cold owner misses, and the check's arm `restart` holds the status. A service runs every step beside the link's owner; that owner is then relaunched at its address, from another boot nonce, at shard generation 2 and over an empty store; and the same service over the same runtime runs a second `put` and a `get`.
 ///
 /// No owner holds the session that the second put's first attempt goes out on, so that attempt publishes nothing: the reply reads `ok` with two attempts or more, where a word that ends at its first ending reads `failed`. The `get` reads `ok` though the relaunched owner misses the fill set and the first put's object, where a `get` that asks every object exact fails, and its last reading is the second put's object, whole. The status states both puts' owners, each formed here from endpoint 0's row, as it read ahead of the relaunch and as it reads behind the second put, and a first hit no shorter than the one rest that stands between its two attempts and no longer than the case's own clock reads around the two steps. The check holds that status under `restart` alone: `takeover` asks another endpoint, and a control refuses two owners that differ. A third `put` clears the first hit, and the status then states none.
+///
+/// The status states the second put's owner in every interleaving of the relaunch. Where the successor's READY falls between one of the word's reads of the rows and the table's taking of that read's submit, the attempt that publishes holds two readings that differ, and the word puts again until one attempt holds the successor's session at both: the case below plants that READY.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -612,7 +614,7 @@ fn a_put_whose_session_was_activated_between_the_read_of_its_row_and_its_submit_
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// THE WORDS HOLD NO REQUEST LOGIC: which endings the word `put` submits again behind, each of the thirteen outcomes written out, in the order of their numbers. It ends on `Published`, which is its pass, and on `Stopped` and `Contained`, behind which the runtime takes no request, and it submits again behind every other one. The case rejects a word that submits behind a stop or a containment.
+/// THE WORDS HOLD NO REQUEST LOGIC: which endings the word `put` submits again behind by the ending alone, each of the thirteen outcomes written out, in the order of their numbers. By its ending it ends on `Published`, which is its pass and behind which it puts again only where it did not read the attempt's session, and on `Stopped` and `Contained`, behind which the runtime takes no request, and it submits again behind every other one. The case rejects a word that submits behind a stop or a containment.
 #[test]
 fn the_put_word_submits_again_behind_each_ending_but_published_stopped_and_contained() {
     let endings = [
