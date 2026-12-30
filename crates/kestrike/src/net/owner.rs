@@ -2107,6 +2107,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         } = bundle;
         let reaped_at = volume.response_holds_ended();
         let authority_seen = (volume.authority_state(), volume.serving_token());
+        let large_places = config.put.puts.saturating_sub(config.put.small_puts);
+        volume.storage().set_large_places(large_places);
         let checks = BodyCheckers::start(checks_capacity(&config.put), &[], &ring)
             .expect("the inline checker starts no thread");
         Ok(Self {

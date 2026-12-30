@@ -6815,10 +6815,18 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
     }
 }
 
-#[test]
-fn a_volume_full_of_one_unit_objects_takes_a_thousand_large_puts_a_second_while_a_store_call_takes_four_milliseconds()
- {
-    let _memory = holding_mib(530);
+#[derive(Debug, Default)]
+struct Taken {
+    published: u64,
+    refused: Vec<(UploadOutcome, u64)>,
+    waited: u32,
+    steps: u64,
+    least_gap_us: u64,
+    full: (u64, u64, u64),
+}
+
+fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
+    let _memory = holding_mib(550);
     const SECOND: u64 = 1_000_000 / ROUND_US;
     const FILL: u64 = 140_000;
     const EACH: usize = 16;
@@ -6841,21 +6849,39 @@ fn a_volume_full_of_one_unit_objects_takes_a_thousand_large_puts_a_second_while_
     };
     let mut uploads: Vec<(Upload, Option<u64>)> = vec![(None, None); 2 * EACH];
     let (mut rounds, mut sent, mut ended) = (0_u64, 0_u64, 0_u64);
-    let (mut from, mut published, mut refused) = (None::<u64>, 0_u64, 0_u64);
+    let (mut from, mut taken) = (None::<u64>, Taken::default());
+    let mut step = (0, None::<u64>);
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         if round.storage.with_suffix(|log| log.is_open()) != Ok(true) {
             assert!(rounds < 20 * SECOND, "the suffix never opened");
             return;
         }
-        if ended >= FILL {
-            from.get_or_insert(rounds);
+        if ended >= FILL && from.is_none() {
+            from = Some(rounds);
+            let domain = round.storage.domain_report().expect("the domain reads");
+            let evicted = round.storage.maintain_totals().evicted;
+            taken.full = (evicted, domain.free_units, domain.low_units);
+            step.0 = shard_commits(&volume);
+            taken.least_gap_us = u64::MAX;
         }
-        if from.is_some_and(|from| rounds >= from + 3 * SECOND) {
-            round.stop.store(true, Ordering::Relaxed);
-            return;
+        if let Some(from) = from {
+            taken.waited = (taken.waited).max(PUTS.get().map_or(0, |puts| puts.run_waiters));
+            let steps = shard_commits(&volume);
+            if steps != step.0 {
+                let gap = (step.1).map_or(u64::MAX, |last| (rounds - last) * ROUND_US);
+                taken.least_gap_us = taken.least_gap_us.min(gap);
+                taken.steps += steps - step.0;
+                step = (steps, Some(rounds));
+            }
+            if rounds >= from + 3 * SECOND {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            }
         }
-        for (at, (upload, named)) in uploads.iter_mut().enumerate() {
+        for turn in 0..2 * EACH {
+            let at = (turn + rounds as usize) % (2 * EACH);
+            let (upload, named) = &mut uploads[at];
             let n = *named.get_or_insert_with(|| {
                 sent += 1;
                 sent - 1
@@ -6866,31 +6892,70 @@ fn a_volume_full_of_one_unit_objects_takes_a_thousand_large_puts_a_second_while_
             let Some(outcome) = put_for(client, upload, key, body, round.now).0 else {
                 continue;
             };
-            if outcome == UploadOutcome::Failed(Status::RequestPressure) {
-                continue;
+            if n >= FILL && outcome == UploadOutcome::Published {
+                taken.published += 1;
+            } else if n >= FILL {
+                match taken.refused.iter_mut().find(|(kind, _)| *kind == outcome) {
+                    Some((_, count)) => *count += 1,
+                    None => taken.refused.push((outcome, 1)),
+                }
             }
-            (*named, ended) = (None, ended + 1);
-            if n >= FILL {
-                published += u64::from(outcome == UploadOutcome::Published);
-                refused += u64::from(outcome != UploadOutcome::Published);
+            if outcome != UploadOutcome::Failed(Status::RequestPressure) {
+                (*named, ended) = (None, ended + 1);
             }
         }
     };
-    let stepping = Stepping {
-        store_us: 4_000,
-        ..LAB
-    };
+    let stepping = Stepping { store_us, ..LAB };
     let fresh = (Role::Fresh, &volume);
     let bytes = config.volume_bytes;
     let (exit, _) = tenure_under(&plan, bytes, fresh, (2, Some(stepping)), script);
     LIMITS.set(None);
     SLOTS.set(None);
-    assert_eq!(exit, Exit::Stopped);
+    let (evicted, free, low) = taken.full;
     assert!(
-        published >= 3_000,
-        "in three seconds behind {FILL} objects of one unit the volume publishes {published} large bodies and \
-         refuses {refused} for room: runs are made ahead of the uploads, by what one certified round takes"
+        evicted > 0 && free <= 2 * low,
+        "premise: a full volume: {taken:?}"
     );
+    (exit, taken)
+}
+
+#[test]
+fn a_volume_full_of_one_unit_objects_takes_a_thousand_large_puts_a_second_while_a_store_call_takes_four_milliseconds()
+ {
+    let (exit, taken) = turned_to_the_largest(4_000);
+    assert!(
+        taken.published >= 3_000,
+        "in three seconds behind the objects of one unit, runs are made ahead of the uploads, by what one certified \
+         round takes: {taken:?}"
+    );
+    assert_eq!(exit, Exit::Stopped);
+}
+
+#[test]
+fn a_full_volume_takes_four_fifths_of_the_large_puts_at_a_store_of_20_milliseconds_that_it_takes_at_one_that_answers_at_once()
+ {
+    let [(first, at_once), (second, slow)] = on_threads([0, 20_000], turned_to_the_largest);
+    let stated = format!("at once {at_once:?}, at 20 ms {slow:?}");
+    println!("{stated}");
+    assert!(
+        slow.steps > 0 && slow.least_gap_us >= 20_000 && at_once.least_gap_us < 20_000,
+        "premise: at 20 ms no two steps end inside one call: {stated}"
+    );
+    assert_eq!(
+        slow.waited, 22,
+        "premise: an upload waits for its run in each of the plan's large places: {stated}"
+    );
+    assert!(5 * slow.published >= 4 * at_once.published, "{stated}");
+    for taken in [&at_once, &slow] {
+        let [(UploadOutcome::Failed(Status::RequestPressure), refused)] = taken.refused[..] else {
+            panic!("an upload is refused a place and nothing else: {stated}");
+        };
+        assert!(
+            20 * refused <= taken.published,
+            "ten uploads stand over the places, and one in twenty ends for it at the most: {stated}"
+        );
+    }
+    assert_eq!([first, second], [Exit::Stopped, Exit::Stopped], "{stated}");
 }
 
 const CLASSED_KEYS: u64 = 524_224;
@@ -11809,6 +11874,9 @@ mod spread;
 
 #[path = "plan_run_tests.rs"]
 mod runs;
+
+#[path = "plan_turned_tests.rs"]
+mod turned;
 
 #[path = "plan_limit_tests.rs"]
 mod limit;
