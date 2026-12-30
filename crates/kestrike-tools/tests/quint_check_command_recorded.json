@@ -1150,7 +1150,7 @@
     },
     "out/identity-typecheck/identity.qnt": {
      "sha256": "bc9faf9110c3fa6e49f68802e8c1041c4d73640cd82c9bb189f1712438e68f19",
-     "bytes": 11107
+     "bytes": 12421
     },
     "out/identity-typecheck/quint.log": {
      "text": ""
