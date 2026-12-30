@@ -22,7 +22,7 @@ pub(super) mod clocked;
 mod clocked_tests;
 pub(super) mod commands;
 #[cfg(test)]
-mod commands_tests;
+pub(super) mod commands_tests;
 pub(super) mod device;
 #[cfg(test)]
 mod device_tests;

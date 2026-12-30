@@ -332,6 +332,42 @@ pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String>
     Ok(entered(dir, ordinal, base)? || left(dir, ordinal)?.is_some())
 }
 
+/// `prefix` opens the entry once. It returns at most `HEADER_LIMIT` bytes from the start of the writes record
+/// in `dir`, or `None` if the entry is absent.
+fn prefix(dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
+        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))
+}
+
+type Stated = (Instant, bool);
+
+/// `armed_in` returns the armed hold's instant and whether the hold waits for a publication, as the second line
+/// of `prefix` states them. `armed_in` returns `None` if the second line is missing, lacks a final line feed,
+/// contains invalid JSON, or yields `None` from [`super::reading::armed_by`].
+fn armed_in(prefix: &[u8]) -> Option<Stated> {
+    let mut lines = prefix.split_inclusive(|byte| *byte == b'\n').skip(1);
+    let line = lines.next()?.strip_suffix(b"\n")?;
+    let stated = serde_json::from_slice::<Value>(line).ok()?;
+    let (instant, _, behind) = super::reading::armed_by(&stated)?;
+    Some((instant, behind))
+}
+
+/// `standing_armed` returns the header of the writes record in `dir` with the result of [`armed_in`] for the
+/// same bytes. One call of [`prefix`] supplies both, so the header and the arming line come from one file.
+/// `standing_armed` returns `None` if the entry is absent.
+///
+/// # Errors
+///
+/// `standing_armed` propagates errors from [`prefix`] and returns an error if [`Header::of`] yields `None`.
+pub(crate) fn standing_armed(dir: &Path) -> Result<Option<(Header, Option<Stated>)>, String> {
+    let Some(bytes) = prefix(dir)? else {
+        return Ok(None);
+    };
+    let header =
+        Header::of(&bytes).ok_or_else(|| format!("{WRITES} opens with no header of the record"))?;
+    Ok(Some((header, armed_in(&bytes))))
+}
+
 /// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It
 /// opens the entry without following a link or waiting on a FIFO's writer, and reads at most `HEADER_LIMIT`
 /// bytes of it.
@@ -341,14 +377,7 @@ pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String>
 /// The reason, for a first line that is no header of the record, which a creation cut ahead of the header's line
 /// feed leaves, and for an entry that is no regular file or does not open or read.
 pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
-    let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
-        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
-    let Some(bytes) = read else {
-        return Ok(None);
-    };
-    Header::of(&bytes)
-        .map(Some)
-        .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
+    Ok(standing_armed(dir)?.map(|(header, _)| header))
 }
 
 pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
@@ -363,15 +392,7 @@ pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
 ///
 /// The reason, for an entry that is no regular file or does not open or read.
 pub(crate) fn arming(dir: &Path) -> Result<Option<(Instant, bool)>, String> {
-    let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
-        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
-    let second = read.as_deref().and_then(|bytes| {
-        let mut lines = bytes.split_inclusive(|byte| *byte == b'\n').skip(1);
-        lines.next()?.strip_suffix(b"\n")
-    });
-    let armed = second.and_then(|line| serde_json::from_slice::<Value>(line).ok());
-    let armed = armed.as_ref().and_then(super::reading::armed_by);
-    Ok(armed.map(|(instant, _, behind)| (instant, behind)))
+    Ok(prefix(dir)?.as_deref().and_then(armed_in))
 }
 
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that

@@ -940,6 +940,8 @@ fn held_state(exercise: &Exercise, owner: u32) -> Result<(std::fs::File, Exercis
 /// a gated owner's. The writes record stands, and its header states the run and the cycle of `base`, `last` as
 /// the start that created it, by that start's record, and `state`. Its hold was armed by a state and by no
 /// point of a crash, which waits for a publication.
+/// `powered` takes the header and the arming line by one reading of the record's prefix
+/// ([`super::hold::standing_armed`]).
 ///
 /// It does not where no open record or no writes record stands, behind the open record of another owner, for a
 /// writes record of another run, cycle or start, and for one that a point of a crash or another state armed.
@@ -959,7 +961,7 @@ pub(super) fn powered(state: State, (dir, base, last): At<'_>) -> Result<bool, S
     if !opened(dir, last, &any_launch)?.is_some_and(gated) {
         return Ok(false);
     }
-    let Some(header) = super::hold::standing(dir)? else {
+    let Some((header, armed)) = super::hold::standing_armed(dir)? else {
         return Ok(false);
     };
     let stated = (header.run.as_str(), header.cycle, header.ordinal);
@@ -967,7 +969,7 @@ pub(super) fn powered(state: State, (dir, base, last): At<'_>) -> Result<bool, S
         return Ok(false);
     }
     header.created(dir)?;
-    match super::hold::arming(dir)? {
+    match armed {
         Some((armed, pointed)) if armed == header.instant => Ok(armed == state && !pointed),
         Some((armed, _)) => Err(format!(
             "{WRITES} states {} in its header and {} in its arming line",

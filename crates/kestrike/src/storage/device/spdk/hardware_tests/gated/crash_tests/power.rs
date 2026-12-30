@@ -8,6 +8,7 @@ use std::os::unix::net::UnixStream;
 
 use super::super::super::cell::binding::{Binder, Host};
 use super::super::super::cell::commands::{Owner, exit_told, opened_by, submitted};
+use super::super::super::cell::commands_tests::Opens;
 use super::super::super::cell::exercise::{composing, open_record};
 use super::super::super::cell::owner::OpenRecord;
 use super::super::super::cell::rules::{Composition, OPENED_COLD};
@@ -1289,6 +1290,30 @@ fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_
     state::publish(dir, WRITES, writes.as_bytes()).unwrap();
     state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
     assert_eq!(powers(), Ok(true), "the records as they stood");
+}
+
+/// `powered` uses one open of `WRITES` so the header and arming line come from the same file.
+#[test]
+fn a_look_at_what_the_last_start_armed_opens_the_writes_record_once() {
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let _ = held(&cycle, &mut rig, (state, true), |kill, _| {
+        kill.store(true, Ordering::Release);
+    });
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let opens = Opens::watching(&dir.join(WRITES), libc::IN_OPEN | libc::IN_CLOSE);
+    let header = hold::standing(dir).unwrap();
+    assert!(header.is_some(), "premise: the writes record stands");
+    let one = opens.taken();
+    assert!(one >= 1, "premise: the watch counts a read of the record");
+    assert_eq!(powered(state, (dir, base, 1)), Ok(true), "the look");
+    assert_eq!(
+        opens.taken(),
+        one,
+        "the look's opens of the writes record, against those of one read of its header"
+    );
 }
 
 /// A fill that found no matching arming asks once more as the plain fill connects: where the start's open record
