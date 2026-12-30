@@ -694,7 +694,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 - **Evidence:** the configuration values, each owner's period and deadline values beside its store client's call
   deadline, the deployment's reconciler count per zone, the output of the cited case's run with the commit it
   ran on, the acceptance of REQUEST-SETTLE with the observed time and its source, the build's reading of
-  `marks_written` (for a change ahead of the one from which the fence mark's confirmation binds, with the report source that the reconciler service of the change's tree installs and the file it was read in), the output of each premise's read with its time and its host, and the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay beside `detach_settle_us` less `LISTING_HOLD_US`.
+  `marks_written` (for a change ahead of the change from which the fence mark's confirmation binds, with the report source that the reconciler service of the change's tree installs and the file it was read in), the output of each premise's read with its time and its host, and the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay beside `detach_settle_us` less `LISTING_HOLD_US`.
 
 ### Step 3: Every host runs on storage with no sequence arena
 
