@@ -2180,12 +2180,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let mapped = crate::host::recover_reach_tests::mapped(kind);
         let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));
         let plan = plan.expect("the lab configuration plans on each kind");
-        plan.owner.maintain_by_marks
+        (plan.owner.maintain_by_marks, plan.owner.held_uploads)
     };
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(by_marks),
-        [false, true, false],
-        "whether a call of a volume with room takes the least on each kind"
+        [(false, 0), (true, 4), (false, 0)],
+        "whether a call of a volume with room takes the least on each kind, and the uploads beside which a longer \
+         body's fragments wait for its write commands"
     );
     let line = crate::net::OwnerConfig::MAINTAIN_LINE;
     page.states(&format!(

@@ -284,6 +284,11 @@ pub(crate) struct KindFacts {
     /// under need (`OwnerConfig::maintain_by_marks`). A kind that states false takes `maintain` times the least
     /// in every call.
     pub(crate) maintain_by_marks: bool,
+    /// The most uploads live beside which an owner holds a longer body's fragments from its checking threads until
+    /// the body's write commands are out (`OwnerConfig::held_uploads`). The hold ends a lone large fill sooner. It
+    /// takes 181 to 502 instructions of a mean fill on `ebs`, where the owner's thread bounds a fast volume, so
+    /// that row hands over at once.
+    pub(crate) held_uploads: u32,
     /// The most PUTs a result of the kind's row holds, at most [`PUTS_MAX`].
     pub(crate) puts: u32,
     pub(crate) reads: Option<u32>,
@@ -837,6 +842,7 @@ impl AttachShape {
                 read_share: ReadShare::Lent,
                 maintain: 4,
                 maintain_by_marks: false,
+                held_uploads: 0,
                 puts: PUTS_MAX,
                 reads: None,
                 read_parts: 8,
@@ -865,6 +871,7 @@ impl AttachShape {
                 read_share: ReadShare::Kept,
                 maintain: 4,
                 maintain_by_marks: true,
+                held_uploads: 4,
                 puts: 32,
                 reads: None,
                 read_parts: 1,
@@ -893,6 +900,7 @@ impl AttachShape {
                 read_share: ReadShare::Kept,
                 maintain: 6,
                 maintain_by_marks: false,
+                held_uploads: 0,
                 puts: 32,
                 reads: Some(8),
                 read_parts: 1,

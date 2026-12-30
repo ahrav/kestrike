@@ -133,6 +133,8 @@ pub struct OwnerConfig {
     pub caller_maintains: bool,
     /// When set, a maintenance call takes the storage's maintenance minimum while the volume has room, and `maintain_work` steps under need: the last call's report reads the volume in need ([`OwnerConfig::need`]), or a PUT waits for room. When clear, every call takes `maintain_work` steps.
     pub maintain_by_marks: bool,
+    /// The most uploads live beside which the owner holds a longer body's fragments from the checking threads until the turn has rung for its write commands. With more live, fragments come in nearly every turn and their acknowledgments would wait for the hold's end. At zero each turn hands its fragments over as it takes them.
+    pub held_uploads: u32,
     pub put: PutConfig,
     /// Caps on GETs parked behind a fill in progress and the wake pass's per-turn visits.
     pub follow: FollowConfig,
@@ -250,6 +252,7 @@ mod verification {
             maintain_work: 0,
             caller_maintains: false,
             maintain_by_marks: false,
+            held_uploads: 0,
             put: PutConfig {
                 puts,
                 peer_puts,
@@ -610,9 +613,6 @@ pub(crate) const MAINTAIN_PASS_US: u64 = 15;
 
 /// A longer body defers maintenance from its PUT READY to its last write command, for at most this many microseconds, and never this many behind the stage's last turn: one for each fragment of the largest body.
 pub(crate) const MAINTAIN_BODY_US: u64 = 32;
-
-/// The owner holds a longer body's fragments from the checking threads only while at most this many uploads are live. With more, fragments come in nearly every turn and their acknowledgments would wait for the hold's end.
-pub(super) const HELD_UPLOADS: u32 = 4;
 
 /// A volume at its marks defers maintenance only while fewer than this many PUT PREPAREs came since the last turn that reached the stage. A full volume lacks one slot and its units behind each fill, so without the deferral every turn calls for the one victim.
 pub(crate) const MAINTAIN_PASS_PREPARES: u32 = 8;
@@ -4830,9 +4830,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.handed
     }
 
-    /// Ends a loop over received datagrams. It offers the uploads whose fragments the loop took and hands the fragments in `handing` to the checking threads. With at most [`HELD_UPLOADS`] uploads live, longer bodies' fragments stay until the turn has rung for its write commands, those of earlier turns among them.
+    /// Ends a loop over received datagrams. It offers the uploads whose fragments the loop took and hands the fragments in `handing` to the checking threads. With at most [`OwnerConfig::held_uploads`] uploads live, longer bodies' fragments stay until the turn has rung for its write commands, those of earlier turns among them.
     fn end_takes(&mut self, now_us: u64) {
-        let stay = self.checks.threads() > 0 && !self.hands_now && self.put.live() <= HELD_UPLOADS;
+        let stay = self.checks.threads() > 0
+            && !self.hands_now
+            && self.put.live() <= self.config.held_uploads;
         match stay {
             true => self.offer_unoffered(now_us),
             false => self.hand_over(now_us),
