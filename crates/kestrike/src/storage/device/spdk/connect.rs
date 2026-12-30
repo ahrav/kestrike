@@ -13,7 +13,7 @@
 //! registered (`hold`), since a command the controller still owns may write its buffer.
 
 use std::io::Write;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::disk::drive::{Leased, Lent};
@@ -756,12 +756,46 @@ pub(super) fn admit_within(deadline: Option<&Watchdog>, late: &str) {
     }
 }
 
+/// The signal set that holds `signal` alone.
+pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
+    // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` empties and `sigaddset`
+    // extends by `signal`; an invalid `signal` leaves the set empty.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        set
+    }
+}
+
+/// Whether a park set the terminal's signals ignored for good. Who installs or restores the action of SIGINT or SIGHUP
+/// holds the lock over it, and leaves the action as it is while the value is `true`.
+static PARKED: Mutex<bool> = Mutex::new(false);
+
+/// Locks [`PARKED`]. A caller that installs or restores the action of SIGINT or SIGHUP holds the returned lock across
+/// the change, and makes none while the value is `true`.
+pub(crate) fn signals_ignored() -> MutexGuard<'static, bool> {
+    PARKED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. SIGINT and SIGHUP stay so, since each caller
+/// of [`signals_ignored`] leaves their actions alone behind it.
+pub(crate) fn ignore_terminal_signals() {
+    let mut parked = signals_ignored();
+    *parked = true;
+    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition
+        // of `signal` alone.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
+}
+
 /// `file_size_signal_blocked` returns `true` if the call to block `SIGXFSZ` on the calling thread succeeds. While
 /// the calling thread blocks `SIGXFSZ`, `write` fails with `EFBIG` if the soft file size limit prevents it from
 /// writing even one byte. The block stays on the thread behind the call: the kernel leaves the signal of a refused
 /// write pending on the thread, and an unblock would deliver it.
 pub(crate) fn file_size_signal_blocked() -> bool {
-    let signal = crate::net::serving::only(libc::SIGXFSZ);
+    let signal = only(libc::SIGXFSZ);
     // SAFETY: `signal` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of
     // the calling thread alone.
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signal, std::ptr::null_mut()) == 0 }
@@ -879,7 +913,7 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
         noticed(why, period, ahead, open, wait)
     }
     let blocked = write_signals_blocked();
-    crate::net::serving::ignore_terminal_signals();
+    ignore_terminal_signals();
     let ahead = if blocked {
         (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take())
     } else {
