@@ -989,7 +989,12 @@ mod bind_words {
         Asked, Host, LEAST_RAN, Lost, SysfsKernel, bounded, pause, record_reads, series,
     };
 
-    const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
+    const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]
+  --ran is the time that the refused bind ran, from its start to its return, the bind that ended on identity: unverifiable what=processes-moving or what=rings-moving: seconds from 30 to 999999.999 with at most three decimals, as 44.1
+  reads the count of entered tasks, the processes line of /proc/stat, each 10 ms for 20 seconds, or for the whole seconds of --span, from 1 to 9999; starts no task, prints nothing until the series ends, and counts each start of the host, those of a running bind's check among them
+  prints four lines: series, with its readings, its milliseconds and the starts it counted; longest span with no start; window, the time of --ran over the 300 windows of the reading that refused; and span, which holds the longest span against the window: at twice the window or above, between the window and twice the window, or below the window
+  exit 0: the four lines are printed, whichever of its three texts the span line holds
+  exit 2: an argument, a series that the host did not give, whose line ends no series, or a report that cannot be written";
     const RECORD: &str = "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone";
 
     pub(super) fn refused(word: &str, sentence: &str) -> ExitCode {
@@ -1057,7 +1062,7 @@ mod bind_words {
         };
         let Some(ran) = ran.as_ref().and_then(|ran| ran.to_str()).and_then(seconds) else {
             return refused(format!(
-                "--ran needs seconds from {} with at most three decimals, as 44.1; {STARTS}",
+                "--ran needs seconds from {} to 999999.999 with at most three decimals, as 44.1; {STARTS}",
                 LEAST_RAN.as_secs()
             ));
         };

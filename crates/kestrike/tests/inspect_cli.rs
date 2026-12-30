@@ -2653,16 +2653,23 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
         "window: 100 ms, the 30000 ms the command ran over 300"
     );
     assert!(lines[3].starts_with("span: "), "{stdout}");
-    let usage = "give bind-starts --ran <seconds> [--span <seconds>]";
+    // A refused command line ends in the usage's six lines: what `--ran` is the time of, what the word
+    // reads and that it prints nothing meanwhile, its four lines and its two statuses. A usage of the
+    // first line alone leaves an operator to wait through a series with no word of it.
+    let usage = "give bind-starts --ran <seconds> [--span <seconds>]
+  --ran is the time that the refused bind ran, from its start to its return, the bind that ended on identity: unverifiable what=processes-moving or what=rings-moving: seconds from 30 to 999999.999 with at most three decimals, as 44.1
+  reads the count of entered tasks, the processes line of /proc/stat, each 10 ms for 20 seconds, or for the whole seconds of --span, from 1 to 9999; starts no task, prints nothing until the series ends, and counts each start of the host, those of a running bind's check among them
+  prints four lines: series, with its readings, its milliseconds and the starts it counted; longest span with no start; window, the time of --ran over the 300 windows of the reading that refused; and span, which holds the longest span against the window: at twice the window or above, between the window and twice the window, or below the window
+  exit 0: the four lines are printed, whichever of its three texts the span line holds
+  exit 2: an argument, a series that the host did not give, whose line ends no series, or a report that cannot be written";
+    // The sentence on `--ran` states both ends of the form, so that it is false of no time it refuses: one
+    // that named the lower end alone would say of 1000000, seven digits with no decimal, what that time meets.
+    let time = "--ran needs seconds from 30 to 999999.999 with at most three decimals, as 44.1";
     for (words, said) in [
-        (
-            &["bind-starts"][..],
-            "--ran needs seconds from 30 with at most three decimals, as 44.1",
-        ),
-        (
-            &["bind-starts", "--ran", "29.999"],
-            "--ran needs seconds from 30 with at most three decimals, as 44.1",
-        ),
+        (&["bind-starts"][..], time),
+        (&["bind-starts", "--ran", "29.999"], time),
+        (&["bind-starts", "--ran", "1000000"], time),
+        (&["bind-starts", "--ran", "44.1234"], time),
         (
             &["bind-starts", "--ran", "44.1", "--span", "0"],
             "--span needs whole seconds from 1 to 9999",
@@ -2672,6 +2679,7 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
             "--ran is given twice",
         ),
         (&["bind-starts", "44.1"], "unknown argument 44.1"),
+        (&["bind-starts", "--help"], "unknown argument --help"),
     ] {
         let refused = run(words);
         assert_eq!(status(&refused), Some(2), "{words:?}");

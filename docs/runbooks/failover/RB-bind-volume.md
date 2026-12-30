@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 175 |
+| Revision | 176 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -4952,14 +4952,25 @@ statements, and what does not:
   `span: at twice the window or above` against a window of 147 ms. Beside a shell loop that started a task each 130
   ms it printed 121 ms and `span: below the window`, and beside one each 250 ms, 242 ms and
   `span: between the window and twice the window`, 1 run each. With a time under 30 seconds, a span of 0 and no
-  time, in 4 runs, it exited 2 with one line on standard error. In its first form, which read the clock behind each
+  time, in 4 runs, it exited 2 with one line on standard error. Those 9 runs were of the form whose usage was one
+  line. In its first form, which read the clock behind each
   reading alone and `stat` with no look at the mount table, it ran 5 times the same way, with 497 readings over
-  5,009 ms in each. Its cases run the series over a planted `stat` with a scripted clock: an unchanged count gives a
+  5,009 ms in each. In the form whose usage is six lines, it ran 18 times on one aarch64 host (Linux 6.12, 96
+  processors) as an unprivileged user, beside that host's own starts. With its default span, in 8 runs, it took
+  1,955 or 1,956 readings over 20,004 to 20,010 ms. Alone, in 3 of them, it counted 81 to 495 starts, and printed
+  longest spans of 992 to 997 ms and `span: at twice the window or above` against a window of 147 ms. Beside a
+  shell loop that started a task each 130 ms it printed 122 ms and `span: below the window`, 1 run. Beside one each
+  250 ms it printed 245 ms in 4 runs: with `--ran 44.1`, `span: between the window and twice the window`, 2 runs;
+  with `--ran 36`, a window of 120 ms and `span: at twice the window or above`; and with `--ran 75`, a window of
+  250 ms and `span: below the window`, 1 run each. So one span read each of the three lines, by the time alone. For
+  10 command lines outside its form, among them no time, a time under 30 seconds, one of seven digits, one of four
+  decimals, a span of 0 and `--help`, it exited 2 with the line's sentence and the usage's six lines on standard
+  error. Its cases run the series over a planted `stat` with a scripted clock: an unchanged count gives a
   span of the series' whole length; a count that moves at two readings gives the starts between them and the longest
   span up to the reading ahead of each move; the time the clock shows between a count and the reading of the clock
   behind it is in no span; a `stat` under a mount, above 16 MiB or at a FIFO gives no count; and a wait that fails
-  ends the series with the wait's own error. It ran 0 times as root, 0 times on a cache host, 0 times with its
-  default span and 0 times behind a refused bind: no row pairs the word's span with a bind's answer, and the rule's
+  ends the series with the wait's own error. It ran 0 times as root, 0 times on a cache host and 0 times behind a
+  refused bind: no row pairs the word's span with a bind's answer, and the rule's
   rows used another sampler than the word.
 - The metadata read (step 1): its command ran once on one aarch64 host (Linux 6.12, curl 8.21.0, bash 5.2), an
   instance of the provider, as an unprivileged user in the host's own network namespace, and printed `200` and
