@@ -76,7 +76,10 @@
 //!   answer alike change neither the request, its deadline nor its
 //!   follower. A
 //!   request's wake or end empties its queued answer, so no stale answer
-//!   spends a pacing token ahead of its first DATA frame or ERROR. Each GET
+//!   spends a pacing token ahead of its first DATA frame or ERROR. A woken
+//!   GET that finds no read seat waits for one in the owner's seat lists,
+//!   and a repeat of it there draws a new answer by the rule of a waiting
+//!   read, so a PARKED frame of it can leave behind its wake. Each GET
 //!   frame the
 //!   owner takes for a request it holds parked ahead of its deadline counts
 //!   once: in [`ParkedReport::answers`] when it queued an answer, in
