@@ -910,11 +910,16 @@ For the shard of each role, the named host:
    the fields its reply shows. Where the reply shows neither, the last run's end stands in the journal alone:
    the `Main process exited` line of a run that ended by a status above 0, and the service manager's
    `Stopping` and `Stopped` lines for the unit behind a run that a stop ended. The documents count for nothing,
-   and the check is taken again once the unit reads `active`. For a shard that every survey of the last
-   `debt_max_us` read, the count this item takes from the records is never below what the loop charges a host:
-   the loop holds one debt for a volume, on the host of the record's attach event where a survey read the
-   record at `Fresh` with that one event, and otherwise on the host of its own attach record write, which the
-   count of each host covers. A host that this count
+   and the check is taken again once the unit reads `active`. Behind the last document this item takes, read
+   `replacement#<shard>` and the shard record of every shard of the zone again, the shards whose receipt read
+   absent, `Open` or `Issued` among them. Where a receipt appeared, or its phase, its volume or its generation
+   changed, or a shard record's generation changed, take this count again. For a shard that every survey of the
+   last `debt_max_us` read, and whose receipt and generation read the same on two reads of yours around a
+   survey, as the first case tells a survey between two reads, the count this item takes from the records is
+   never below what the loop charges a host at that survey: the loop holds one debt for a volume, on the host
+   of the record's attach event where a survey read the record as the first case states, and otherwise on the
+   host of its own attach record write, which the count of each host covers. A debt that the loop starts
+   behind your last read stands in the gap that the head of this proof states. A host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
    the directory omits, or one that a survey of that time left unread, the loop holds a debt up to
    `debt_max_us` after it started, also past the flip that ends the receipt, so the receipts of this read do
