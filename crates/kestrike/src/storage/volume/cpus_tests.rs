@@ -12,7 +12,7 @@ use crate::exact_child;
 /// Bounds the case's fresh process from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
-fn policy() -> Result<libc::c_int, Option<i32>> {
+pub(crate) fn policy() -> Result<libc::c_int, Option<i32>> {
     let mut mode: libc::c_int = -1;
     // SAFETY: with no flag, a null mask and a null address, `get_mempolicy` writes one `c_int` through the first
     // word, which points to `mode`.

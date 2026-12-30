@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-one-nvme-drive-takes-up-to-eight-owners",
+  "kind": "contract-change",
+  "changed": "The most owners that share one drive of the kind nvme goes from 4 to 8, and with it the most ranges a drive splits into. Three invariants change by that count. In a-owner-configuration-refuses-before-any-write the plan refuses a count above 8 on nvme where it refused one above 4; ebs, hdd and a shared volume keep 1. In a-wrong-range-is-refused-ahead-of-the-connect-or-of-every-write a range's name takes a count of 2 to 8 in its one digit, so a name of 15 digits that ends in a count of 5 to 8 and an index below it was no range and is one now, and the bind of the kind nvme refuses it; a first start reads the volume records of every other layout, which are 34 names for a range of two, 28 for a range of eight and 35 for a whole drive, where they were 8, 6 and 9. In a-range-s-stop-leaves-its-siblings-serving the drive's holder refuses a count outside 2 to 8. No name that was a range before is another range now, and no range's place at a count of 2 to 4 moves. An earlier build reads a name with a count of 5 to 8 as a whole drive's and does not read such a layout at its first start, so no disk is bound under such a name for it. No shipped program starts more than one owner over a drive.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-wrong-range-is-refused-ahead-of-the-connect-or-of-every-write",
+    "reason": "The invariant states the count and the reads of a first start, and its cases hold both to literals: every name of the seven counts gives one drive, count and index over four drive names, 140 names with none twice; a count of 9 and an index of 8 at a count of 8 are no range; and the layouts that a start reads are compared with the digits written in the case. The plan's cases hold each of eight ranges to 654 whole GiB of the drive's 5,238 and refuse 9 owners by the kind and both numbers. The drive's case lends eight ranges under a grant of 16 queue pairs and of 15, holds each to its name, its place and two pairs or one, holds that no pair is lent twice, and refuses a grant of 7."
+  }
+}

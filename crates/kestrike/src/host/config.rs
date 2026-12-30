@@ -20,6 +20,9 @@
 //! - OPTIONAL-STATES-A-RATE: the two keys of the volume's rate, `volume_iops` and `volume_bytes_per_sec`, are
 //!   absent together or present together, each a count above zero. An absent pair is read as no statement,
 //!   never as a rate, and one key without the other is refused by both keys.
+//! - OWNERS-COUNTED: The loader accepts `owners` from 1 through 255 and defaults to [`OWNERS`] (1). Owner `k`
+//!   answers at endpoint number `endpoint + k`. When `endpoint + (owners - 1)` exceeds `u32::MAX`, the loader
+//!   returns `Endpoints` with `endpoint` and `owners`, in that order.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -69,6 +72,9 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 
 /// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes.
 pub const ENGINE_BYTES: u64 = 1 << 28;
+
+/// The loader's `owners` for a file that omits the key.
+pub const OWNERS: u8 = 1;
 
 /// Why a file was refused before its lines were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,6 +282,8 @@ pub enum ConfigError {
     Periods(&'static [Key], PeriodRefusal),
     /// The file states one of these two rates of the volume without the other.
     Rates([Key; 2]),
+    /// `endpoint + (owners - 1)` exceeds `u32::MAX`. The keys are `endpoint` and `owners`, in that order.
+    Endpoints([Key; 2]),
 }
 
 /// One client of the owner: its principal, its address and its base port.
@@ -334,6 +342,9 @@ pub struct Config {
     pub volume_iops: Option<u64>,
     /// The bytes the volume is stated to transfer in a second, from the optional key `volume_bytes_per_sec`.
     pub volume_bytes_per_sec: Option<u64>,
+    /// Between 1 and 255 owners share the configured device. The loader uses [`OWNERS`] when the file omits
+    /// the key `owners`.
+    pub owners: u8,
     /// The instance ID of the owner's own attachment record, which stands in for the listing a control plane
     /// gives for the volume. The loader does not compare it with the assignment's instance: the listing's check
     /// does, where the listing is read. A run under a configured listing is no evidence that a control plane
@@ -369,7 +380,10 @@ const FIELDS: [&str; 23] = [
 ];
 
 /// The keys a file may omit, in the order [`Config::parse`] reads them after [`FIELDS`].
-const DEFAULTED: [&str; 1] = ["engine_bytes"];
+const DEFAULTED: [&str; 2] = ["engine_bytes", "owners"];
+
+/// The keys `endpoint` and `owners`, which [`ConfigError::Endpoints`] names.
+const ENDPOINTS: [Key; 2] = [Key::Field(FIELDS[3]), Key::Field(DEFAULTED[1])];
 
 /// The keys a file may leave out, in the order [`Config::parse`] reads them: the two rates stated of the volume.
 /// A file holds both or neither. One that holds neither plans the owner as one of this format planned it
@@ -593,7 +607,7 @@ impl Config {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, [engine_bytes], optional, clients) = lines(bytes)?;
+        let (fields, [engine_bytes, owners], optional, clients) = lines(bytes)?;
         let [
             _,
             state,
@@ -651,6 +665,15 @@ impl Config {
             None => ENGINE_BYTES,
             given => number((DEFAULTED[0], given))?,
         };
+        let owners = match owners {
+            None => OWNERS,
+            given => typed((DEFAULTED[1], given), |text| {
+                text.parse().ok().filter(|owners| *owners > 0)
+            })?,
+        };
+        if u32::checked_add(endpoint, u32::from(owners) - 1).is_none() {
+            return Err(ConfigError::Endpoints(ENDPOINTS));
+        }
         let [volume_iops, volume_bytes_per_sec] =
             std::array::from_fn(|index| (OPTIONAL[index], optional[index]));
         let volume_iops = rate(volume_iops)?;
@@ -704,7 +727,27 @@ impl Config {
             engine_bytes,
             volume_iops,
             volume_bytes_per_sec,
+            owners,
             attachment,
+        })
+    }
+
+    /// Returns the configuration for owner `index`. For a single owner, `owner` returns an unchanged clone.
+    /// With multiple owners, owner `index` keeps its state in the directory `owner.<index>` under `state` and
+    /// answers at endpoint number `endpoint + index`; the clone keeps every other field.
+    ///
+    /// Returns `None` when `index >= owners` or `endpoint + index` exceeds `u32::MAX`.
+    pub fn owner(&self, index: u8) -> Option<Self> {
+        if index >= self.owners {
+            return None;
+        }
+        if self.owners == OWNERS {
+            return Some(self.clone());
+        }
+        Some(Self {
+            state: self.state.join(format!("owner.{index}")),
+            endpoint: self.endpoint.checked_add(u32::from(index))?,
+            ..self.clone()
         })
     }
 

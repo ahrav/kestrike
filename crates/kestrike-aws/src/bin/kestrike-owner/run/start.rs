@@ -72,7 +72,7 @@ use std::sync::Arc;
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
     self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata,
-    NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded,
+    NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded, node_of,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -86,6 +86,7 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
+use kestrike::host::several::{self, Road, Unplanned};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, LabQualification};
 use kestrike::native::{Ended, LEFT, MarkKeeper, bring_up, short_pool};
@@ -207,6 +208,8 @@ pub(crate) struct Start<'a> {
     /// `entered` records the owner's byte budget under its configuration path in the host's table of owner
     /// budgets, or returns the refusal message.
     pub(crate) entered: &'a Entered<'a>,
+    /// `locks` is the directory of the host's table of owner budgets.
+    pub(crate) locks: &'a Path,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
@@ -275,6 +278,7 @@ pub(crate) fn on(
     let entry = OnceCell::new();
     let start = Start {
         host,
+        locks,
         identity: &|| host.shown_instance_and_boot(),
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
@@ -512,6 +516,65 @@ impl Start<'_> {
         }
     }
 
+    /// A mapping failure ends the run with [`End::Failed`]. After planning each owner's range, `of_ranges`
+    /// reports the process cost on one line of standard error, checks whole-process admission against the
+    /// host's table, and ends the run with [`End::Refused`].
+    fn of_ranges(&mut self, config: &Config, cpus: (CpuSet, u32)) -> u8 {
+        let mapped = match (self.mapped)(config) {
+            Ok(entry) => entry,
+            Err(failed) => return self.ended(End::Failed, failed),
+        };
+        let several = match several::road(config, cpus.0, &mapped) {
+            Ok(Road::Ranges(several)) => several,
+            Ok(Road::Whole) => {
+                return self.ended(End::Failed, "the configuration names one owner");
+            }
+            Err(Unplanned { owner, refused }) => {
+                let line = format!(
+                    "the configuration is refused for owner {owner} of the mapped {} device {}: {refused}",
+                    mapped.kind, mapped.bdf
+                );
+                return self.ended(End::Refused, line);
+            }
+        };
+        let cost = match several.cost() {
+            Ok(cost) => cost,
+            Err(unfit) => return self.ended(End::Failed, unfit),
+        };
+        let _ = writeln!(
+            self.err,
+            "kestrike-owner: run: {} owners of the mapped {} device {} take {} bytes of arena on {} hugepages \
+             of 2 MiB, {} bytes of budgets, {} blocks of delta region, {} units a capture pass and {} \
+             processors",
+            cost.owners,
+            mapped.kind,
+            mapped.bdf,
+            cost.arenas(),
+            cost.hugepages(),
+            cost.memory(),
+            cost.journals(),
+            cost.passes(),
+            cost.processors()
+        );
+        let (mut permitted, standing) = cpus;
+        permitted.insert(standing as usize);
+        let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
+        let seating = Seating {
+            permitted: &permitted,
+            standing,
+            controller: Some(mapped.bdf.as_str()),
+            arena: 0,
+            checks: 0,
+            bind: &bound,
+        };
+        if let Err(unfit) = several.admitted(self.host, self.locks, &seating) {
+            return self.ended(End::Failed, unfit);
+        }
+        let line = "the host's table admits the owners; this build composes no holder of the drive and no \
+                    owner of a range";
+        self.ended(End::Refused, line)
+    }
+
     /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED).
     pub(crate) fn run(mut self, words: &[OsString]) -> u8 {
         let Some((words, status)) = Words::relayed(words) else {
@@ -545,6 +608,9 @@ impl Start<'_> {
             Ok(sampled) => sampled,
             Err(failed) => return self.ended(End::Failed, failed),
         };
+        if config.owners != kestrike::host::config::OWNERS {
+            return self.of_ranges(&config, cpus);
+        }
         let (mapped, plan) = match self.plan(&config, cpus.0) {
             Ok(planned) => planned,
             Err(status) => return status,
@@ -582,6 +648,10 @@ impl Start<'_> {
             Ok(plan) => plan,
             Err(refused) => return self.ended(End::Failed, refused),
         };
+        let apart = plan.body_checks_apart(seated.node, |cpu| node_of(self.host, cpu));
+        if let Some(line) = apart {
+            let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
         let ahead = {
             let identity = (self.identity)();
             let shown = identity

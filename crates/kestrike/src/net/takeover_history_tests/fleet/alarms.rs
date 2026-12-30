@@ -580,8 +580,9 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | SingleLoss(_) => {
             return Expected::NotJudged;
         }
-        Restarts | Reaches | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause
-        | StoreUnknown(_) | PageRegressed => &[],
+        Restarts | Reaches | HostLoss | PartitionLoss | FalseSuspicion | StoreUnknown(_)
+        | PageRegressed => &[],
+        OwnerPause => &["serving-window-closed"],
         OwnerIsolation => &["self-suspect-host"],
         PartitionLossAt => &["self-suspect-host"],
         RecordRegressed => &["store-regression"],
