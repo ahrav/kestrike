@@ -3957,7 +3957,9 @@ fn open_lines(ran: &Ran) -> Vec<&str> {
 /// does. And its line is the line of the open the result carries, which is the open the caller was told of:
 /// the rule states that line itself ([`stated`]) and takes none of it from the driver's formatter. The calls of
 /// the registrant line's tag are one for an accepted open that carries its registrants, the call directly
-/// ahead of the open's, with the line the rule states ([`registrant_stated`]), and none for any other open.
+/// ahead of the open's and at the open's place in the trace, with the line the rule states
+/// ([`registrant_stated`]), and none for a refused open; an accepted open of this harness that carries no
+/// registrants fails the rule, since each comes from a fencer's sequence.
 fn one_line(ran: &Ran) -> Result<(), &'static str> {
     let whole = |offer: &Offer| {
         let feeds = offer.bytes.iter().filter(|byte| **byte == b'\n').count();
@@ -4009,9 +4011,15 @@ fn one_line(ran: &Ran) -> Result<(), &'static str> {
     let place = ran.offered.iter().position(Offer::opens);
     let ahead = place.and_then(|place| ran.offered[..place].last());
     let expected = registrant_stated(ran.volume, ran.numbered, &ending.open);
+    // Each accepted open of this harness comes from a fencer's sequence, which gives its registrants: an
+    // accepted open that carries none is owed a line it cannot print. The registrant's call shares the
+    // open's place in the trace, so no entry of the trace stands between the two.
+    let accepted = !matches!(ending.open, Opening::Refused(_));
     let stands = match (&registrants[..], &expected) {
-        ([], None) => true,
-        ([one], Some(line)) => one.bytes == line.as_bytes() && ahead == Some(*one),
+        ([], None) => !accepted,
+        ([one], Some(line)) => {
+            one.bytes == line.as_bytes() && ahead == Some(*one) && one.at == open.at
+        }
         _ => false,
     };
     match stands {
@@ -11014,16 +11022,18 @@ fn the_registrant_line_prints_each_digest_in_its_place_and_an_absent_one_as_none
 
 /// A writer that unwinds at the registrant line is still offered the open's line, and takes it: the
 /// registrant line's offer runs inside an unwind boundary of its own. An offer of the two lines under one
-/// boundary would end at the first, and the open would have no line.
+/// boundary would end at the first, and the open would have no line. The writer records each call ahead of
+/// the unwind, and the calls are exactly two, the registrant line and then the open's: a driver that
+/// offered no registrant line, or offered it twice, fails the case.
 #[test]
 fn a_writer_that_unwinds_at_the_registrant_line_is_still_offered_the_open_line() {
-    struct Bursts(Vec<u8>);
+    struct Bursts(Vec<String>);
     impl std::io::Write for Bursts {
         fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+            self.0.push(String::from_utf8_lossy(line).into_owned());
             if line.starts_with(REGISTRANT.as_bytes()) {
                 std::panic::resume_unwind(Box::new("the writer unwound at the registrant line"));
             }
-            self.0.extend_from_slice(line);
             Ok(line.len())
         }
 
@@ -11047,15 +11057,21 @@ fn a_writer_that_unwinds_at_the_registrant_line_is_still_offered_the_open_line()
     };
     let mut opens = Bursts(Vec::new());
     written(&mut opens, line);
+    let registrant = format!(
+        "registrant volume=vol-0123456789abcdef0 incarnation=3 local={} own=none holder=none\n",
+        "01".repeat(32)
+    );
     let taken = "open volume=vol-0123456789abcdef0 incarnation=3 opened cold tenure=5.4\n";
-    assert_eq!(String::from_utf8_lossy(&opens.0), taken);
+    assert_eq!(opens.0, [registrant, taken.to_owned()]);
 }
 
 /// Control of [`one_line`]'s clause on the registrant line, over the record of an accepted warm open and of a
 /// refused restart. An accepted open with no registrant line, one with two, one whose registrant line stands
 /// ahead of a line of another tag and not directly ahead of the open's, and one whose line holds another
-/// digest each fail the clause, and so does a refused open that a registrant line stands ahead of. The records
-/// as the incarnations left them pass.
+/// digest each fail the clause, and so does a refused open that a registrant line stands ahead of. A
+/// registrant line offered one entry of the trace ahead of the open's place fails it, as an offer ahead of
+/// a reading of the turn clock would stand, and so does an accepted open whose result carries no
+/// registrants and that offered no line. The records as the incarnations left them pass.
 #[test]
 fn control_a_registrant_line_out_of_its_place_fails_the_one_line_rule() {
     let clause = Err(
@@ -11081,6 +11097,21 @@ fn control_a_registrant_line_out_of_its_place_fails_the_one_line_rule() {
     let between = "a line of another tag between the registrant line and the open's";
     assert_eq!(one_line(&ran), clause, "{between}");
     ran.offered.remove(at + 1);
+    ran.offered[at].at -= 1;
+    let early = "a registrant line offered ahead of the open's place in the trace";
+    assert_eq!(one_line(&ran), clause, "{early}");
+    ran.offered[at].at += 1;
+    assert_eq!(one_line(&ran), Ok(()));
+    let mut bare = incarnation(&World::warm(false), &Link::default(), Drive::plain());
+    let carried = bare.ending.as_mut().expect("the incarnation's end");
+    carried.open = match &carried.open {
+        Opening::Warm(generation, epoch, Some(_)) => Opening::Warm(*generation, *epoch, None),
+        other => panic!("a warm open with its registrants: {other:?}"),
+    };
+    bare.opened = Some(carried.open.clone());
+    bare.offered.remove(at);
+    let unowed = "an accepted open that carries no registrants and offered no line";
+    assert_eq!(one_line(&bare), clause, "{unowed}");
     let digit = offer.bytes.len() - 2;
     ran.offered[at].bytes[digit] = match offer.bytes[digit] {
         b'0' => b'1',
