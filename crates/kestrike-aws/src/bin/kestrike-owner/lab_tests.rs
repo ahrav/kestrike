@@ -52,7 +52,7 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
 use kestrike::storage::store::{
-    FileLog, Item, Key, Outcome, Store, StoreError, Version, Write as StoreWrite,
+    FileLog, Item, Key, Outcome, Store, StoreError, Version, Watermark, Write as StoreWrite,
 };
 use kestrike::storage::{CpuSet, OpenReason, ReservationLimits};
 
@@ -553,13 +553,18 @@ pub(crate) fn seed_drive(config: &Path, nvme: &NvmeBinding) {
     let loaded = Config::load(config).expect("the lab configuration loads");
     let cpus = CpuSet::current().expect("the thread's affinity mask");
     let plan = Plan::starting(&loaded, cpus, Some(nvme)).expect("the configuration's plan");
+    seed_volume(&loaded.state, nvme, plan.layout());
+}
+
+/// Adds to the table of the cell of the state directory `state` the record of `nvme`'s volume with `layout`.
+pub(crate) fn seed_volume(state: &Path, nvme: &NvmeBinding, layout: Layout) {
     let held = VolumeRecord {
         volume: VolumeId::new(&nvme.volume).expect("a volume ID"),
         state: VolumeState::Active,
         source: CreationSource::Provisioned,
         lineage: Lineage::None,
         modification: None,
-        layout: plan.layout(),
+        layout,
         next: 0,
         forced: false,
         fence: 0,
@@ -568,7 +573,7 @@ pub(crate) fn seed_drive(config: &Path, nvme: &NvmeBinding) {
         shard: Some(Shard::new(1).expect("a shard")),
     };
     let (key, value) = (Key::Volume(held.volume), held.encode());
-    let created = Dynamo(tabled(&loaded.state)).write(&key, &StoreWrite::Create(value));
+    let created = Dynamo(tabled(state)).write(&key, &StoreWrite::Create(value));
     assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
 }
 
@@ -612,6 +617,34 @@ fn first_log(state: &Path) -> Vec<u8> {
     read_own(&log).expect("the fixture's own log")
 }
 
+/// The watermark the log at `log` holds, with that file's links, by the library's own load of a log.
+fn looked(log: &Path) -> Result<(Watermark, u64), String> {
+    let log = FileLog::new(log.to_owned());
+    let looked = log.and_then(|log| log.looked());
+    looked.map_err(|error| error.to_string())
+}
+
+/// Adds one attempt to the record of shard 1 in `table`, as a session's bump does, and returns the version
+/// the write committed.
+fn bumped(table: &Tabled) -> u64 {
+    let mut store = Dynamo(table.clone());
+    let key = Key::Shard(shard(1));
+    let held = store
+        .read(&key)
+        .expect("a read")
+        .expect("the shard's record");
+    let mut record = ShardRecord::decode(&held.value).expect("a shard record");
+    record.attempts += 1;
+    let bump = StoreWrite::Exact {
+        expect: held.version,
+        value: record.encode(),
+    };
+    match store.write(&key, &bump) {
+        Outcome::Committed(version) => version.get(),
+        other => panic!("the bump: {other:?}"),
+    }
+}
+
 /// Bytes no watermark log decodes from.
 const DAMAGED: &[u8] = b"damaged";
 
@@ -625,8 +658,11 @@ const DAMAGED: &[u8] = b"damaged";
 /// its one coverage page in the table; the layout read
 /// answers the seeded layout; the open returns a client, which a lane thread of a scope the lock outlives
 /// owns while the view it returned reads the directory's record, and names shard 1; a second open leaves the
-/// log's bytes and the table as they stood; a second seed over the standing records states the shard's
-/// record at its version again and creates no record; and an
+/// log's bytes and the table as they stood, its reads counted with its writes; a second seed over the
+/// standing records, behind a bump of the shard's record, states that record at version 2 and creates and
+/// writes no record, where a seed that printed a constant version states version 1; an empty staging entry
+/// of the log stands behind each refused mapping's open and seed, which a sweep ahead of the mapping check
+/// would remove, and the recorded mapping's open sweeps it; and an
 /// open over a damaged log is refused and leaves its bytes. The case reads and damages the log by its name
 /// only where a look taken anew finds the fixture's own regular file there ([`read_own`], [`own_file`]);
 /// [`fixture_rules`] holds the fixture's helpers to their own rules first.
@@ -727,7 +763,8 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         };
         let table = Tabled::default();
         let store = || Dynamo(table.clone());
-        let log = state.join("watermark");
+        let (log, staged) = (state.join("watermark"), state.join("watermark.tmp"));
+        std::fs::write(&staged, b"").expect("the log's staging entry");
         let seed = (seed_layout(), 1024);
         let unseeded = lab_store(&mut lock, &nvme, store()).map(drop);
         let unsown = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
@@ -753,11 +790,15 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
                 (read, shard.get(), swept.len())
             })
         });
-        let written = (read_own(&log), table.keys(), table.calls().1);
+        let written = (read_own(&log), table.keys(), table.calls());
         let second = lab_store(&mut lock, &nvme, store()).map(drop);
-        let reopened = (read_own(&log), table.keys(), table.calls().1);
+        let reopened = (read_own(&log), table.keys(), table.calls());
+        // A session's bump stands between the two seeds, so the second seed's line states version 2.
+        let version = refusal.is_none().then(|| bumped(&table));
+        let writes = table.calls().1;
         let again = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
-        let kept = table.keys();
+        let kept = (table.keys(), table.calls().1 - writes);
+        let swept = !staged.exists();
         // The log is damaged only where the row's opens returned clients and a look taken anew finds the
         // fixture's own file at its name.
         let admitted = refusal.is_none() && first.is_ok() && second.is_ok() && own_file(&log);
@@ -787,8 +828,18 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
                 reopened, written,
                 "{row}: it changes neither the log nor the table"
             );
-            assert_eq!(again, Ok(SEEDED.to_owned()), "{row}: a second seed");
-            assert_eq!(kept, written.1, "{row}: it creates no record");
+            assert_eq!(version, Some(2), "{row}: the bump between the seeds");
+            let second = SEEDED.replace("at version 1", "at version 2");
+            assert_eq!(again, Ok(second), "{row}: a second seed");
+            assert_eq!(
+                kept,
+                (written.1, 0),
+                "{row}: it creates and writes no record"
+            );
+            assert!(
+                swept,
+                "{row}: the recorded mapping's open sweeps the log's staging entry"
+            );
             let unread = damaged
                 .expect("an admitted row")
                 .expect_err("a damaged log");
@@ -819,6 +870,10 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
             (written.0, written.1, table.calls()),
             (None, Vec::new(), (1, 0)),
             "{row}: the refusals stand ahead of the log and of the store"
+        );
+        assert!(
+            !swept,
+            "{row}: a refused mapping sweeps no staging entry of the log"
         );
     }
 }
@@ -1794,9 +1849,10 @@ fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
 /// lock free it removes the store session's watermark log and the volume's local record, keeps the key file,
 /// the host key, the assignment and the mappings byte for byte, and seeds no record: it sends the table no
 /// request, so the records a seed left there stand, which are the cell's to empty, and the file store's
-/// directory stands empty. Last it writes the watermark log's first record, the bytes a log's first record
-/// holds ([`first_log`]) and not the log the seed's session left, so the session of a host that seeds
-/// nothing opens behind its reset, with the table sent nothing. The
+/// directory stands empty. Last it writes the watermark log's first record, which is loaded and held to the
+/// empty watermark under one link ([`looked`]) and is not the log the seed's session left, so the session
+/// of a host that seeds nothing opens behind its reset, with the table sent nothing; a first record that
+/// held a mark, or a log that does not read, fails the case. The
 /// assignment still verifies behind it, and a second `reset` removes that log alone and writes it again. The door's reset under another
 /// directory's lock is refused and removes nothing of either directory. A `reset` that the store
 /// directory refuses, for an entry that is no regular file, ends with status 1 and names the entry.
@@ -1854,8 +1910,8 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     );
     assert_eq!(stored(), 0, "the file store's directory stands empty");
     assert!(!state.join("authority").exists());
-    let recorded = "the reset's log is a log's first record";
-    assert_eq!(read_own(&log).as_ref(), Some(&first), "{recorded}");
+    let recorded = "the reset's log holds the empty watermark";
+    assert_eq!(looked(&log), Ok((Watermark::default(), 1)), "{recorded}");
     assert_eq!(
         (table.keys(), table.calls()),
         records,
@@ -1881,7 +1937,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
             String::new()
         )
     );
-    assert_eq!(read_own(&log).as_ref(), Some(&first), "{recorded}");
+    assert_eq!(looked(&log), Ok((Watermark::default(), 1)), "{recorded}");
     // The door's reset under the lock of another directory than the one its places were admitted for
     // removes nothing of either host and makes no store directory.
     let (other_files, other_state, _) = lab_host("reset-other", None);
@@ -1924,12 +1980,13 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// single reach, it fails with the refusal's line, and the local record, the log and both directories stand
 /// byte for byte. With both out of the way it removes the local record and the log
 /// the reset left, prints the
-/// entries removed and the seed's line ([`SEEDED`]: host 7 of the configuration's `host` line, where the file
-/// store named every owner host 1), and leaves the watermark log and three records: the shard's, which
+/// entries removed and the seed's line ([`SEEDED`]: host 7 of the configuration's `host` line, so a seed
+/// that named every owner host 1 fails), and leaves the watermark log and three records: the shard's, which
 /// names host 7 the owner of the mapped volume at generation 1 and attempt 0, its one coverage page, and the
 /// volume's, whose layout is the one a start plans from the configuration for the mapped device, so the
-/// layout read answers it and a session opens. A second seed word over the standing records removes the
-/// log, records a new one and leaves the shard's record at its version. Over a table whose shard record
+/// layout read answers it and a session opens. A second seed word over the standing records, behind a
+/// bump of the shard's record, removes the log, records a new one, states the shard's record at version 2
+/// and writes the table nothing. Over a table whose shard record
 /// names another owner, as a second host's seed finds it, the word fails behind its reset with the seed's
 /// refusal: the local record is gone, a watermark log stands, and the table's records are the other
 /// host's.
@@ -1972,8 +2029,11 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let locked = failed("refused: the state directory's lock is held");
     assert_eq!((fresh(), table.calls()), (locked, (0, 0)));
     assert_eq!(snapshot([&files, &state]), before);
-    drop(held);
+    // The table's open stands ahead of the lock: over a shut table the open's refusal is the word's, under
+    // the held lock as well. A seed word that took the lock ahead of its preparation would name the lock.
     table.set_away(false, true);
+    assert_eq!(fresh(), failed(SHUT), "under the held lock");
+    drop(held);
     assert_eq!(fresh(), failed(SHUT));
     assert_eq!(
         snapshot([&files, &state]),
@@ -2007,6 +2067,43 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let kept = "an identity the seed refuses: nothing is removed and the table is not opened";
     let stands = (snapshot([&files, &state]), table.opens(), table.calls());
     assert_eq!(stands, stood, "{kept}");
+    // Three ends of the word, each with nothing of the table written. A plan the configuration's values
+    // refuse ends it with status 2 and mappings that record no volume with status 1, both ahead of the
+    // table's open and with nothing removed. A reset that ends short, here over a directory at the
+    // supervisor's record's name, ends it with the reset's line and seeds nothing: a seed word that seeded
+    // behind every reset would leave the table's three records behind the same line.
+    let stood = (snapshot([&files, &state]), table.opens(), table.calls());
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let large = text.replace("object_bytes=253888\n", "object_bytes=300000\n");
+    assert_ne!(large, text, "the fixture's largest object");
+    std::fs::write(&path, large).expect("the configuration");
+    let (status, out, err) = fresh();
+    let unplanned = "kestrike-owner: reset: the configuration is refused for the mapped ebs device \
+                     0000:00:1f.0: the values of object_bytes are refused: ";
+    assert_eq!((status, out.as_str()), (Some(REFUSED), ""), "{err}");
+    assert!(err.starts_with(unplanned), "{err}");
+    std::fs::write(&path, text).expect("the configuration");
+    let ends = (snapshot([&files, &state]), table.opens(), table.calls());
+    assert_eq!(ends, stood, "a refused plan");
+    record(&state, None);
+    let unmapped = (snapshot([&files, &state]), table.opens(), table.calls());
+    assert_eq!(fresh(), failed("the mappings record no volume"));
+    let ends = (snapshot([&files, &state]), table.opens(), table.calls());
+    assert_eq!(ends, unmapped, "mappings with no volume");
+    record(&state, Some(&mapping(DeviceKind::Ebs, 0x8061)));
+    let taken = state.join("supervisor");
+    std::fs::create_dir(&taken).expect("a directory at the record's name");
+    let (status, out, err) = fresh();
+    let short = "kestrike-owner: reset: supervisor's records: the entry \"supervisor\" of the state directory \
+                 is no regular file";
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    assert!(err.starts_with(short), "{err}");
+    assert_eq!(
+        (table.keys().len(), table.calls()),
+        (0, (0, 0)),
+        "a reset that ended short seeds nothing"
+    );
+    std::fs::remove_dir(&taken).expect("the case's directory");
     // Keys with no pages that the shard record's create admits: the 4,000,000 entries of 1,000,000 keys
     // stand above the create's ceiling of 3,670,015. A seed word that sized its pages behind its reset
     // would print the entries it removed and the seed's refusal behind them, with status 1.
@@ -2080,14 +2177,22 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let opened = lab_store(&mut lock, &nvme, Dynamo(table.clone())).map(drop);
     assert_eq!(opened, Ok(()), "a session opens behind the seed");
     drop(lock);
+    // A session's bump stands between the two seed words: the second word's line states version 2, and it
+    // writes the table nothing. A seed word that printed a constant version would state version 1.
+    assert_eq!(bumped(&table), 2);
+    let writes = table.calls().1;
+    let second = format!(
+        "reset: 1 entries removed; {}\n",
+        SEEDED.replace("at version 1", "at version 2")
+    );
     assert_eq!(
         fresh(),
-        seeded(1),
+        (Some(DONE), second, String::new()),
         "a second seed over the standing records"
     );
     assert_eq!(
-        (table.keys(), named(&mut store).0),
-        (keys.map(str::to_owned).to_vec(), 1)
+        (table.keys(), named(&mut store).0, table.calls().1),
+        (keys.map(str::to_owned).to_vec(), 2, writes)
     );
     // Another host's record of the shard, as a second host's seed finds it: host 8 in host 7's place.
     let held = store.read(&Key::Shard(shard(1))).expect("a read");
@@ -2283,8 +2388,10 @@ fn an_act_word_refuses_every_other_command_line_and_a_configuration_with_status_
 
 /// `retire` and `abandon` run over the store their configuration names, here the double over the table of
 /// the case's state directory, and each prints one line with its records' versions. A state directory whose
-/// assignment does not verify opens no store: the table is sent no request and no watermark log is made. A
-/// held lock refuses each word with nothing changed. Behind a seed, the rows run the acts over the records
+/// assignment does not verify opens no store: the table is sent no request and no watermark log is made.
+/// Over a verified directory that holds no watermark log each word ends with status 1 and the open's
+/// refusal, reads and writes no record and makes no log. A held lock refuses each word with nothing
+/// changed. Behind a seed, the rows run the acts over the records
 /// the seed and the case left.
 #[test]
 fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
@@ -2318,6 +2425,11 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     }
     let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
     assert_eq!(status, Some(DONE));
+    // Over the verified directory with no watermark log each word ends with the open's refusal: it reads
+    // and writes no record and makes no log. A word that wrote a first log would go on to its records.
+    assert_eq!(retire("1", STRAY), failed(&format!("retire: {UNSEEDED}")));
+    assert_eq!(abandon(MADE, "0"), failed(&format!("abandon: {UNSEEDED}")));
+    assert_eq!((table.calls(), log.exists()), ((0, 0), false));
     seed_records(&state);
     let held = OwnerLock::acquire(&state).expect("the owner lock");
     let before = (snapshot([&files, &state]), table.calls());
