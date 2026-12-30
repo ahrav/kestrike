@@ -3608,6 +3608,13 @@ fn the_owner_s_input_check_on_low_cpus() {
     assert_eq!(fixture, 2, "the fixture owner's command beside it");
     assert!(!state.join(record_name("tenure", 1)).exists());
     std::fs::remove_file(hold).unwrap();
+    let other = |name: &str| match name {
+        "KESTRIKE_CELL_EXERCISE" => Some("start-old".into()),
+        name => var(name),
+    };
+    let refused = super::commands::owner_with(&other, (euid(), (0, &host)), &kind);
+    assert_eq!(refused, 2, "another exercise's word");
+    assert!(!state.join(record_name("tenure", 1)).exists());
     let lock = OwnerLock::acquire(&state).unwrap();
     drop(entered(&base, 1, lock, None).unwrap());
     assert_eq!(owner(&vars), (2, 0), "an ordinal whose owner has run");
@@ -13672,7 +13679,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
     let served = &served[..served.find("\n}\n").unwrap()];
     let whole = concat!(
         ") -> i32 {\n    owner_held(&exercise.base, ordinal, None, |lock| {\n",
-        "        tenure(exercise, (ordinal, lock), loaded, shape, binder)\n    })",
+        "        tenure(exercise, (ordinal, lock), loaded, shape, launch)\n    })",
     );
     assert!(served.ends_with(whole), "served's body: {served}");
 }
@@ -13830,7 +13837,7 @@ fn the_owner_s_tenure_records_the_digest_its_input_check_hashed() {
     assert_eq!(written, 0, "{tenure}");
     let served = body("\nfn served(");
     assert!(
-        served.contains("tenure(exercise, (ordinal, lock), loaded, shape, binder)"),
+        served.contains("tenure(exercise, (ordinal, lock), loaded, shape, launch)"),
         "{served}"
     );
     assert!(super::exercise::USAGE.contains("refuse a file of another digest"));
@@ -24761,6 +24768,7 @@ fn an_exercise_open_whose_warm_load_outlasts_the_rig_s_patience_inside_its_windo
     let order = [
         "let mut clock = clock_us;",
         "let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);",
+        "windowed.in_service = in_service;",
         "let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);",
     ];
     let places = order.map(|step| tenure.find(step).expect(step));
