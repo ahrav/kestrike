@@ -1709,13 +1709,14 @@ unsafe impl Native for Scripted {
 /// commands, runs no callback for them and writes each command again, unrung, as the library does for a status it
 /// retries; each counts in the poll's result. A [`Call::Poll`] then rings: it returns every unrung command to
 /// the queued ones, for a later poll to finish, and notes how many it released. A [`Call::Reap`] rings nothing.
-/// Either poll keeps the pair's scripted completion ring in step with the commands it reaps. With `posts` set it
-/// reaps no more commands than the ring holds posted entries and takes one entry for each, so the ring and the
-/// driver's place, which moves by the poll's return, stay in step where the return is the count of those
-/// commands. A return that a case scripts through `poll`, and the part of a return that counts `children`,
-/// take no entry from the scripted ring, and under `fanout` a command reaped past the limit takes an entry the
-/// return leaves out; behind such a poll the driver's place and the scripted ring stand apart. With `posts`
-/// unset the poll posts and takes as many entries as it returns, whatever the return counts.
+/// Either poll takes entries from the pair's scripted completion ring. With `posts` set it reaps no more
+/// commands than the ring holds posted entries and takes one entry for each, so the ring and the driver's place,
+/// which moves by a positive return, stay in step where the return is the count of those commands. A return
+/// that a case scripts through `poll`, and the part of a return that counts `children`, take no entry from the
+/// scripted ring, and under `fanout` a command reaped past the limit takes an entry the return leaves out. The
+/// driver's place, which a positive return alone moves, and the scripted ring stand apart behind a poll that
+/// took another count of entries than its return moved the place by. With `posts` unset a poll with a positive
+/// return posts and takes as many entries as it returns, whatever the return counts.
 fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
     record(call, qpair.addr());
     if SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.poll_unwinds)) {
@@ -3721,9 +3722,10 @@ fn stop_and_detach(mut disk: SpdkDisk<'_, Scripted>, address: &str) {
 /// since the last ring, so this order is the one the reserving double's pick models: it hands completions over
 /// and then releases the commands submitted since the pick before. The first pick polls because both commands
 /// stand unrung. The second finds its one command rung and polls because the script leaves `posts` unset, where
-/// the scripted `posted` answers true: a pick passes over a pair whose commands are all rung and whose completion
-/// ring shows no posted entry. A driver that polled inside a submit would release a command between two picks,
-/// and one that skipped the first pick's poll would leave both commands unrung behind it.
+/// the scripted `posted` answers true: a pick that reads no removal flag passes over a pair whose commands are
+/// all rung and whose completion ring shows no posted entry. A driver that polled inside a submit would release
+/// a command between two picks, and one that skipped the first pick's poll would leave both commands unrung
+/// behind it.
 #[test]
 fn two_submits_and_two_picks_reach_the_native_layer_as_two_submits_and_then_two_polls() {
     SCRIPT.take();
@@ -3759,11 +3761,12 @@ fn two_submits_and_two_picks_reach_the_native_layer_as_two_submits_and_then_two_
 /// then, and the pick polls because the script leaves `posts` unset, where the scripted `posted` answers true.
 /// The driver's calls on the I/O queue read reap, reap, poll, poll, and the one ring that released a command is
 /// the first ordinary poll's. A reaping pick that polled through the ordinary poll would ring the retried
-/// command at once and hand its terminal over one pick earlier. Where the cell counts every command out on a
-/// pair as rung and the pair's completion ring shows no posted entry, an ordinary pick passes over the pair, and
-/// an entry the library wrote again there waits for the pick that reads the removal flag, which polls each pair
-/// with a command out. The scripted layer retries by its script; the shipped driver's connect asks the library
-/// for no retry.
+/// command at once, and the second pick would hand its terminal over, two picks ahead of the pick that does.
+/// Where the cell counts every command out on a pair as rung and the pair's completion ring shows no posted
+/// entry, a pick that reads no removal flag passes over the pair, and while that stays so an entry the library
+/// wrote again there waits for an ordinary pick that reads the removal flag, which passes over no pair; a
+/// reaping pick that reads the flag polls through the reap and rings nothing. The scripted layer retries by its
+/// script; the shipped driver's connect asks the library for no retry.
 ///
 /// The second order stops ahead of the ring. One command is out and has finished, the library retries it inside
 /// a reaping pick, and the driver's stop is proven with no ordinary pick between. The end of the queue pair
