@@ -2709,7 +2709,8 @@ if [ -f "$dir/$name.template" ]; then
 fi
 if [ -f "$dir/$name.repoint" ]; then
   while read -r link target; do ln -sfn "$target" "$link"; done < "$dir/$name.repoint"
-  for file in $(sed -n 's/^filename=//p' "$job" | sort -u); do
+  for file in $(sed -n 's/^filename=//p' "$job" | awk '!seen[$0]++'); do
+    stat -L -c %i "$file" >> "$dir/$name.inodes" || exit 1
     printf 'written by the stand-in\n' >> "$file" || exit 1
   done
 fi
@@ -2980,6 +2981,15 @@ fn a_shape_run_s_fio_writes_the_devices_fio_run_holds_and_no_byte_of_a_file_a_na
     let doubled = [WRITTEN, WRITTEN].concat();
     assert_eq!(read(Path::new(&first)), doubled);
     assert_eq!(read(Path::new(&second)), doubled);
+    let inodes = [&first, &second].map(|file| {
+        let stat = fs::metadata(file).expect("the file's metadata reads");
+        format!("{}\n", stat.ino())
+    });
+    assert_eq!(
+        text_at(at("held", "json.inodes")),
+        inodes.concat(),
+        "the job names the devices in the order of the devices file"
+    );
     let device = |name: &str, word: &str, file: &str| {
         let stat = fs::metadata(file).expect("the file's metadata reads");
         format!(
