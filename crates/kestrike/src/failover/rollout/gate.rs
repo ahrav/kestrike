@@ -5528,7 +5528,16 @@ impl Gate {
         observation: &Observation<'_>,
         except: Option<ExitOperation>,
     ) -> Flight {
-        let others = || (self.in_flight()).filter(move |action| Some(action.id) != except);
+        let back = self.way_back();
+        let outlived = |action: &Action| {
+            let row = self.find(action.id).map(|at| &self.actions[at]);
+            back.zip(row)
+                .is_some_and(|(back, row)| back.outlives(row, observation, self.bounds.progress_us))
+        };
+        let outlived = &outlived;
+        let others = || {
+            (self.in_flight()).filter(move |action| Some(action.id) != except && !outlived(action))
+        };
         let mut hosts: Vec<Host> = others().map(|action| action.host).collect();
         hosts.extend(self.moves.keys());
         let mut own: Vec<Host> = Vec::new();

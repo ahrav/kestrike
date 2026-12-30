@@ -540,6 +540,44 @@ fn behind_a_gate_that_halts_over_the_controller_s_log_a_rollback_of_another_rele
 }
 
 #[test]
+fn an_abandoned_restart_holds_its_host_in_the_flight_until_its_owner_has_stayed_out_for_the_bound()
+{
+    for (cap, lost) in [(1, true), (2, true), (1, false), (2, false)] {
+        let name = format!("cap {cap}, the owner out {lost}");
+        let mut run = Return::new(8, cap, 0);
+        run.world.hosts.get_mut(&host(5)).unwrap().digest = Some(NEW);
+        run.tick(vec![start(A, release(1, NEW))]);
+        let action = run.landing.remove(0);
+        assert_eq!((action.host, run.admitted.len()), (host(1), 1));
+        if lost {
+            run.world.hosts.get_mut(&host(1)).unwrap().digest = Some(NEW);
+            Shape::Starting.leaves(&mut run.world, shard(1));
+        }
+        run.until(2 * BOUND_TICKS);
+        let halted = (State::Halted, Some(Reason::ProgressUnverified));
+        assert_eq!((run.admitted.len(), run.last), (1, halted), "{name}");
+        run.tick(vec![Command::Abandon { id: action.id }]);
+        let back = Release {
+            colors: vec![B, A],
+            ..release(2, OLD)
+        };
+        run.tick(vec![rollback(B, back.clone())]);
+        run.until(run.ticks + 2 * BOUND_TICKS);
+        let of_the_pair = run.admitted.iter().any(|(_, number)| *number == 5);
+        assert_eq!(of_the_pair, lost, "{name}: {:?}", run.last);
+        if !lost {
+            continue;
+        }
+        Shape::Starting.returns(&mut run.world, shard(1));
+        run.until(run.ticks + 8 * WINDOW_TICKS);
+        assert_eq!(run.last, (State::Done, None), "{name}");
+        run.tick(vec![rollback(A, back)]);
+        run.until(run.ticks + 8 * WINDOW_TICKS);
+        assert_eq!((run.last, run.on_the_build()), ((State::Done, None), 0));
+    }
+}
+
+#[test]
 fn a_rollback_held_for_an_owner_of_its_own_color_ends_behind_one_with_the_other_color_first() {
     for held in [BOUND_TICKS - 5, 4 * BOUND_TICKS] {
         let mut run = Return::new(8, 1, 5);
