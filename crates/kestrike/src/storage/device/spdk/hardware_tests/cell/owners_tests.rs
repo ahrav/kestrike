@@ -30,6 +30,7 @@ use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::host::fencer::Kept;
 use crate::host::owners::Holding;
+use crate::host::plan::tests::{SharedMemory, holding_mib};
 use crate::native::{ArenaRegistration, DeviceStopped, Environment, Watchdog, registration_tests};
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{SimDisk, media};
@@ -427,16 +428,16 @@ struct Told {
     stands: bool,
     record: serde_json::Value,
     /// Held until the simulated owners' memory is freed.
-    _memory: crate::host::plan::tests::SharedMemory,
+    _memory: SharedMemory,
 }
 
 /// `told` runs the command with `owners` simulated owners and pairs each owner's termination details with the command-generated tenure record.
 fn told(owners: u8, plant: Plant) -> Told {
-    told_of(Simulated::new(owners, plant))
+    let memory = holding_mib(170 * u32::from(owners));
+    told_of(memory, Simulated::new(owners, plant))
 }
 
-fn told_of(simulated: Simulated) -> Told {
-    let memory = crate::host::plan::tests::holding_mib(170 * simulated.setups.len() as u32);
+fn told_of(memory: SharedMemory, simulated: Simulated) -> Told {
     let (owners, plant) = (simulated.setups.len() as u64, simulated.plant);
     let (run_of, laid) = simulated.owners();
     let mut loads: Vec<Load> = (0..owners).map(load).collect();
@@ -601,10 +602,11 @@ fn a_start_in_which_one_owner_s_attach_is_refused_gives_the_sibling_s_seat_back_
 /// behind the controller's disable would owe a boot for a lock that another process holds.
 #[test]
 fn an_owner_refused_ahead_of_its_registration_ends_the_run_by_name_and_owes_no_boot() {
+    let memory = holding_mib(340);
     let simulated = Simulated::new(2, Plant::Nothing);
     let state = simulated.setups[1].lock().unwrap().state.clone();
     let _held = OwnerLock::acquire(&state).unwrap();
-    let told = told_of(simulated);
+    let told = told_of(memory, simulated);
     assert!(!told.stands && told.record["closed_cleanly"] == false);
     assert_eq!(told.record["ended_early"]["owner"], 1, "{:#}", told.record);
     let why = told.record["ended_early"]["why"].as_str().unwrap();
@@ -1150,7 +1152,7 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
 /// On a full range the oldest laid keys are evicted, and a get of one is a miss that the drive never answers.
 #[test]
 fn the_gets_of_each_of_two_owners_ask_its_youngest_laid_keys_alone() {
-    let _memory = crate::host::plan::tests::holding_mib(2_080);
+    let _memory = holding_mib(2_080);
     let product = [
         ("OWNER", "product"),
         ("SINCE_TRIM_BYTES", "0"),
@@ -1251,7 +1253,7 @@ fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_wor
 /// A load of several owners that compared every hit whole, whatever the run's word, spends the peers' processors on it.
 #[test]
 fn the_load_of_each_owner_takes_the_run_s_compare_and_reads_its_own_keys_whole() {
-    let _memory = crate::host::plan::tests::holding_mib(2_080);
+    let _memory = holding_mib(2_080);
     let compared = |word: Option<&'static str>| {
         let mut words = vec![
             ("OWNER", "product"),
