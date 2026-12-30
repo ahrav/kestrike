@@ -15,7 +15,7 @@ use crate::storage::publish_tests::{PAGE, index_config, storage_config, storage_
 use crate::storage::recovery::checkpoint::SlotLoad;
 use crate::storage::recovery::delta::BlockHole;
 use crate::storage::recovery::delta_replay::{Hole, SuffixReport};
-use crate::storage::store::{Key, Outgoing, Read};
+use crate::storage::store::{Bumped, Key, Outgoing, Read};
 use crate::storage::store_tests::{client, seed_shard, stored};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Session, Storage};
@@ -43,7 +43,8 @@ pub(super) const TRACES: [(&str, &str, usize); 4] = [
     ),
 ];
 
-/// The planned exits that [`RUNS`](super::RUNS) stops at their `stopFills`, each with its last step.
+/// Three of the planned exits that [`RUNS`](super::RUNS) stops at their `stopFills`, each with its last step. The
+/// fourth, `handoffLostDuringDrain`, is driven no further than that stop.
 const EXITS: [(&str, usize); 3] = [
     ("handoffResumeAdmitsFill", 3),
     ("handoffCutDamageReported", 16),
@@ -59,6 +60,8 @@ enum Handover {
     Faithful,
     /// A `transfer` withdraws the machine and writes no record.
     Unwritten,
+    /// The record a `transfer` committed is read with a cut one above the one it holds.
+    AnotherCut,
     /// A `recover` hands the reader each suffix as certified to its start.
     Uncertified,
     /// The first append hands the log its record under another version than the one the replay holds.
@@ -97,6 +100,22 @@ fn attached(layout: Layout, session: &Session) -> Storage<TestPlatform> {
     storage
 }
 
+/// Fences the record `read` for the next tenure, which moves its attempt alone.
+fn fence(client: &mut Client<Shared, MemLog>, read: &Read<ShardRecord>) -> Result<Bumped, String> {
+    let bumped = client
+        .bump(read)
+        .map_err(|error| format!("bump: {error:?}"))?;
+    let record = *read.value();
+    let fenced = ShardRecord {
+        attempts: record.attempts + 1,
+        ..record
+    };
+    match *bumped.committed().value() == fenced {
+        true => Ok(bumped),
+        false => Err("fenced record".into()),
+    }
+}
+
 impl Manifest {
     fn with_world<T>(&mut self, image: &mut [u8], f: impl FnOnce(&mut World<'_>) -> T) -> T {
         let mut capture = self.storage.pool().capture_lock().unwrap();
@@ -109,7 +128,7 @@ impl Manifest {
         })
     }
 
-    fn new(uncertified: u64) -> (Self, Vec<u8>) {
+    fn new(uncertified: u64) -> Result<(Self, Vec<u8>), String> {
         let store = Shared::new();
         let layout = replay_layout();
         let (_, mut seeded, _) = tenure(0, &[]);
@@ -128,12 +147,12 @@ impl Manifest {
         );
         let mut client = client(&store);
         let original = client.read(Key::Shard(shard())).unwrap();
-        let bumped = client.bump(&original).unwrap();
+        let bumped = fence(&mut client, &original)?;
         let read = bumped.committed().clone();
         let session = Session::activate(bumped).unwrap();
         let storage = attached(layout, &session);
         let named = read.value().checkpoint;
-        let holders = (read.value().owner, read.value().standby);
+        let holders = (original.value().owner, original.value().standby);
         let set = PossiblyNamed::new((shard(), session.get()), layout, named);
         let bounds = SuffixBounds {
             limits: replay_limits(uncertified),
@@ -152,9 +171,9 @@ impl Manifest {
             holders,
             moved: 0,
         };
-        world.open(&[]).unwrap();
+        world.open(&[])?;
         assert!(world.opened);
-        (world, empty_image(&layout, named.unwrap()))
+        Ok((world, empty_image(&layout, named.unwrap())))
     }
 
     fn open(&mut self, ends: &[(u64, u64)]) -> Result<(), String> {
@@ -175,6 +194,9 @@ impl Manifest {
             }
             other => return Err(format!("open: {other:?}")),
         };
+        if self.storage.with_suffix(|log| log.is_open()) != Ok(opened) {
+            return Err("admission of the log".into());
+        }
         (self.read, self.opened) = (read, opened);
         Ok(())
     }
@@ -202,7 +224,7 @@ impl Manifest {
 
     /// The write of the withdrawn owner's planned transfer over the record its certify committed, which moves the owner,
     /// the standby and the attempt alone.
-    fn transfer(&mut self, target: Host) -> Result<(), String> {
+    fn transfer(&mut self, target: Host, handover: Handover) -> Result<(), String> {
         let certified = *self.read.value();
         let outgoing = Outgoing::of(&self.session);
         let gate = StandbyGate::qualified();
@@ -215,10 +237,18 @@ impl Manifest {
             attempts: certified.attempts + 1,
             ..certified
         };
-        match *self.read.value() == handed {
-            true => Ok(()),
-            false => Err("transferred record".into()),
+        let mut record = *self.read.value();
+        record.cut += u64::from(handover == Handover::AnotherCut);
+        for (member, stands) in [
+            ("cut", record.cut == handed.cut),
+            ("suffix chain", record.ancestry == handed.ancestry),
+            ("record", record == handed),
+        ] {
+            if !stands {
+                return Err(format!("transferred {member}"));
+            }
         }
+        Ok(())
     }
 
     /// Fences the stored record for the next tenure, which moves its attempt alone, and attaches a new storage under
@@ -233,18 +263,7 @@ impl Manifest {
             }
             self.read = read;
         }
-        let bumped = self
-            .client
-            .bump(&self.read)
-            .map_err(|error| format!("bump: {error:?}"))?;
-        let read = *self.read.value();
-        let fenced = ShardRecord {
-            attempts: read.attempts + 1,
-            ..read
-        };
-        if *bumped.committed().value() != fenced {
-            return Err("fenced record".into());
-        }
+        let bumped = fence(&mut self.client, &self.read)?;
         self.read = bumped.committed().clone();
         self.session = Session::activate(bumped).map_err(|error| format!("session: {error:?}"))?;
         let layout = *self.set.layout();
@@ -283,7 +302,9 @@ impl Manifest {
             .unwrap()
     }
 
+    /// Certifies through `end` by one write of the record, which a certify at the certified end makes as well.
     fn finish_certify(&mut self, end: u64) -> Result<Certified, String> {
+        let next = self.read.version().next();
         self.read = checkpoint::certify(
             &mut self.client,
             &mut self.set,
@@ -291,6 +312,10 @@ impl Manifest {
             end,
         )
         .map_err(|error| format!("certify: {error:?}"))?;
+        let committed = Some(stored(&self.store).0);
+        if (Some(self.read.version()), committed) != (next, next) {
+            return Err("version behind a certify".into());
+        }
         self.storage.with_suffix(|log| log.certified(end)).unwrap();
         let record = *self.read.value();
         Ok(Certified::Acknowledged {
@@ -369,11 +394,12 @@ impl Drain {
     fn start(manifest: &Manifest) -> Result<Self, String> {
         let target = manifest.read.value().standby.ok_or("no standby")?;
         let request = tests::request(Request::Transfer { target }, DEADLINE, &manifest.session);
+        // The cap stands above the request's deadline, which then binds the machine.
         let mut plan = Planned::requested(
             &request,
             &manifest.session,
             0,
-            Deadline::new(u64::from(DEADLINE)).unwrap(),
+            Deadline::new(2 * u64::from(DEADLINE)).unwrap(),
         )
         .map_err(|error| format!("request: {error:?}"))?;
         expect(
@@ -461,7 +487,7 @@ impl Drain {
     fn transfer(&mut self, manifest: &mut Manifest, handover: Handover) -> Result<(), String> {
         self.withdraw(manifest)?;
         if handover != Handover::Unwritten {
-            manifest.transfer(self.target)?;
+            manifest.transfer(self.target, handover)?;
         }
         (manifest.holders, manifest.moved) = ((self.target, None), 1);
         let written = Input::Transfer(Transferred::Acknowledged);
@@ -492,11 +518,13 @@ fn phase(drain: &Option<Drain>, lost: bool, refused: bool, st: &State) -> Result
 }
 
 /// Loads the stored record's checkpoint, with its suffixes for every `name` but `base`, and compares the entries with
-/// the model's set `name`. The load of a `recover` counts damage exactly where the model reports it: one hole, at the
-/// model's first damaged block, whose payload fails its checksum, with every other block read. It is refused for that
-/// hole alone, and every other load is whole.
+/// the model's set `name` and with those that `appender` holds under their ids. The load of a `recover` counts damage
+/// exactly where the model reports it: one hole, at the model's first damaged block, whose payload fails its checksum,
+/// with every other block read. It is refused for that hole alone, and every other load is whole. A load over suffixes
+/// certified to their end reports no tail, and the one that reads them as certified to their start takes that hole for
+/// its tail.
 fn compare_rows(
-    manifest: &Manifest,
+    (manifest, appender): (&Manifest, &Replay),
     image: &[u8],
     state: &Value,
     name: &str,
@@ -514,9 +542,11 @@ fn compare_rows(
         _ => record.ancestry.as_slice().to_vec(),
     };
     let recovers = name == "recovered";
-    if recovers && handover == Handover::Uncertified {
+    let departs = recovers && handover == Handover::Uncertified;
+    if departs {
         (suffixes.iter_mut()).for_each(|suffix| suffix.certified = suffix.start);
     }
+    let certified = suffixes.iter().all(|suffix| suffix.certified == suffix.end);
     let mut reader = SlotReader::new(
         Crc32c::detect(),
         manifest.set.layout(),
@@ -532,14 +562,19 @@ fn compare_rows(
     let region = field(state, "region").as_object().ok_or("model region")?;
     let damaged = (region.values()).filter(|block| block["damaged"] == true);
     let read = damaged.filter_map(|block| block["lsn"].as_u64().filter(|&lsn| lsn >= record.cut));
-    let reported = recovers && *field(state, "damage") == true;
+    let damage = field(state, "damage").as_bool().ok_or("model damage")?;
+    let reported = recovers && damage;
     let report = &slot.suffix;
-    if reported == report.damage.is_empty() {
-        return Err("damage".into());
-    }
     let cause = BlockHole::Chunk;
     let hole = read.min().filter(|_| reported);
     let hole = Vec::from_iter(hole.map(|lsn| Hole { lsn, cause }));
+    let tails: &[Hole] = if departs { &hole } else { &[] };
+    if (certified || departs) && report.tails != tails {
+        return Err(format!("tails {:?}", report.tails));
+    }
+    if reported == report.damage.is_empty() {
+        return Err("damage".into());
+    }
     let others = report.unread.len() + report.other.len();
     if report.damage != hole || others != 0 || slot.installable() == reported {
         let found = (&report.damage, &report.unread, &report.other);
@@ -575,7 +610,9 @@ fn compare_rows(
             Ok(([key; 32], id, unit))
         })
         .collect::<Result<BTreeSet<_>, &str>>()?;
-    (actual == expected && entries.len() == expected.len())
+    let appended =
+        |entry: &CaptureEntry| appender.entries.get(&((entry.allocation >> 32) + 1)) == Some(entry);
+    (actual == expected && entries.len() == expected.len() && entries.iter().all(appended))
         .then_some(slot)
         .ok_or_else(|| format!("loaded {name} differs"))
 }
@@ -592,7 +629,8 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
     let uncertified = trace["#meta"]["suffix"]["uncertified"]
         .as_u64()
         .ok_or("fixture uncertified limit")?;
-    let (mut manifest, mut image) = Manifest::new(uncertified);
+    let (mut manifest, mut image) =
+        Manifest::new(uncertified).map_err(|error| format!("state 0: {error}"))?;
     let written = match handover {
         Handover::AnotherVersion => Driver::AnotherVersion(0),
         _ => Driver::Faithful,
@@ -642,10 +680,12 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
                 "transfer" => {
                     let drain = drain.as_mut().ok_or("no drain to withdraw")?;
                     drain.transfer(&mut manifest, handover)?;
-                    let _ = compare_rows(&manifest, &image, raw, "live", handover)?;
+                    let _ = compare_rows((&manifest, &appender), &image, raw, "live", handover)?;
                 }
                 "corrupt" => {
-                    let unit: usize = arguments.parse().map_err(|_| "corrupt unit")?;
+                    let unit = arguments.parse::<usize>().ok();
+                    let unit = unit.filter(|&unit| unit < BLOCKS as usize);
+                    let unit = unit.ok_or("corrupt unit")?;
                     let first = image.len() / IO_UNIT - BLOCKS as usize;
                     image[(first + unit) * IO_UNIT + IO_UNIT / 2] ^= 1;
                 }
@@ -662,7 +702,8 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
                 }
                 "recover" if lost || target => {
                     manifest.activate(target)?;
-                    let load = compare_rows(&manifest, &image, raw, "recovered", handover)?;
+                    let held = (&manifest, &appender);
+                    let load = compare_rows(held, &image, raw, "recovered", handover)?;
                     refused = !load.installable();
                     if !refused {
                         manifest.reopen(&load.suffix)?;
@@ -690,7 +731,8 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
                     })?;
                     if matches!(action, "publish" | "publishPass") {
                         manifest.read = read(&mut manifest.client);
-                        let _ = compare_rows(&manifest, &image, raw, "base", handover)?;
+                        let held = (&manifest, &appender);
+                        let _ = compare_rows(held, &image, raw, "base", handover)?;
                         if let Some(drain) = &mut drain {
                             drain.published = Some(*manifest.read.value());
                         }
@@ -699,13 +741,16 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
             }
             manifest.agree(raw, &after)?;
             phase(&drain, lost, refused, &after)?;
+            if refused || !manifest.opened {
+                manifest.with_world(&mut image, |world| appender.landed_units(world, &after))?;
+            }
             if refused {
                 let live = field(raw, "live").as_array().map(Vec::len);
                 if live != Some(0) || *field(raw, "owed") != 0 {
                     return Err("live set or ends of a refused load".into());
                 }
-                manifest.with_world(&mut image, |world| appender.landed_units(world, &after))?;
-                // The code places no log here, so the model's positions, reservation and capacity have no counterpart.
+                // The driver opens no log behind such a load. The closed one is its premise, and the model's positions,
+                // reservation and capacity have no counterpart.
                 let closed = manifest.storage.with_suffix(|log| !log.is_open());
                 return (closed == Ok(true))
                     .then_some(())
@@ -773,7 +818,10 @@ fn a_withdrawal_over_the_removal_pending_at_the_stop_disagrees_at_the_stop() {
 #[test]
 fn an_altered_manifest_trace_fails_at_the_state_and_the_component_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(usize, &str, Edit); 8] = [
+    let rows: [(usize, &str, Edit); 9] = [
+        (2, "state 16: region unit 0", |trace| {
+            *region(trace, 16, 0) = region(trace, 16, 3).clone();
+        }),
         (1, "state 8: checkpoint cut", |trace| {
             *var(trace, 8, "cut") = int(1);
         }),
@@ -827,6 +875,8 @@ fn a_departed_exit_fails_at_the_resume_the_transfer_and_the_damaged_load() {
     assert_eq!(drained.unwrap_err(), waits);
     let unwritten = exit("handoffCutExact", Handover::Unwritten, |_| {});
     assert_eq!(unwritten.unwrap_err(), "state 14: record owner and standby");
+    let moved = exit("handoffCutExact", Handover::AnotherCut, |_| {});
+    assert_eq!(moved.unwrap_err(), "state 14: transferred cut");
     let uncertified = exit("handoffCutDamageReported", Handover::Uncertified, |_| {});
     assert_eq!(uncertified.unwrap_err(), "state 16: damage");
     let another = exit("handoffResumeAdmitsFill", Handover::AnotherVersion, |_| {});
@@ -841,7 +891,33 @@ fn an_altered_exit_trace_fails_at_the_state_and_the_component_it_changes() {
     const HOLE: &str = "state 16: holes ([Hole { lsn: 2, cause: Chunk }], [], [])";
     const REFUSED: &str = "state 16: live set or ends of a refused load";
     let (exact, reported) = ("handoffCutExact", "handoffCutDamageReported");
-    let rows: [(&str, &str, Edit); 19] = [
+    let rows: [(&str, &str, Edit); 25] = [
+        (
+            "handoffResumeAdmitsFill",
+            "state 1: region unit 3",
+            |trace| {
+                region(trace, 1, 3)["damaged"] = true.into();
+            },
+        ),
+        (
+            "handoffResumeAdmitsFill",
+            "state 1: region unit 3",
+            |trace| {
+                region(trace, 1, 3)["command"] = int(0);
+            },
+        ),
+        (exact, "state 11: region unit 2", |trace| {
+            region(trace, 11, 2)["command"] = int(1);
+        }),
+        (exact, "state 15: model damage", |trace| {
+            *var(trace, 15, "damage") = "false".into();
+        }),
+        (reported, "state 15: corrupt unit", |trace| {
+            trace["#meta"]["suffix"]["recipe"][14] = "corrupt(4)".into();
+        }),
+        (reported, "state 15: region unit 2", |trace| {
+            region(trace, 15, 2)["session"] = int(4);
+        }),
         ("handoffResumeAdmitsFill", "state 0: phase", |trace| {
             *var(trace, 0, "phase") = "lost".into();
         }),

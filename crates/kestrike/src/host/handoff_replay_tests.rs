@@ -375,8 +375,9 @@ fn fills_stopped(duties: &TestDuties<'_>) -> bool {
 }
 
 /// Replays the suffix model's drain that returns to service over the duties and their owner. The store falls silent
-/// once fills stop, so the machine resumes on the first turn at or past the request's deadline, and one fill ends on
-/// each side of the resume, the first refused as closed.
+/// once fills stop, so the machine resumes on the first turn at or past the drain's deadline, which is the cap, below
+/// the one the request asks for. One fill ends on each side of the resume, the first refused as closed. Each variable
+/// of the model's record and tenure is held to its own value at state 0, since the fixture has others.
 fn replay_resume(json: &str) -> Result<usize, String> {
     let trace = opened::<i64>(json, suffix_module(), "suffix")?;
     if trace.meta["recipe"] != json!(["stopFills", "resumeDrain", "fill(1, 1, false)"])
@@ -384,20 +385,24 @@ fn replay_resume(json: &str) -> Result<usize, String> {
     {
         return Err("fixture recipe".into());
     }
-    let samples = Rc::new(RefCell::new([None::<(ShardRecord, u64)>; 3]));
+    let samples = Rc::new(RefCell::new([None::<(u64, (ShardRecord, u64))>; 3]));
     let observe = Rc::clone(&samples);
     let sample = move |turn: super::Turn<'_, '_>| {
         let resumed = super::super::roll_tests::resumed_reason();
         let serves = turn.owner.authority_report().state == State::Serving;
         let refused = LARGE_REFUSED.get() == Some(FillPublishError::Closed);
+        let mut samples = observe.borrow_mut();
         let at = match turn.owner.draining() {
-            None if serves && resumed == Some(Resume::Deadline) => 2,
+            // The first turn that serves behind the refused fill, whether the machine resumed by then or not.
+            None if serves && (samples[1].is_some() || resumed == Some(Resume::Deadline)) => 2,
             None if serves && resumed.is_none() && at_open(turn.duties) => 0,
             Some(DrainStage::Fills) if refused => 1,
             _ => return,
         };
-        let held = (record_of(turn.store), turn.owner.tenure().get());
-        observe.borrow_mut()[at].get_or_insert(held);
+        samples[at].get_or_insert_with(|| {
+            let held = (record_of(turn.store), turn.owner.tenure().get());
+            (turn.now, held)
+        });
     };
     let drained = || {
         requested_with(
@@ -421,15 +426,20 @@ fn replay_resume(json: &str) -> Result<usize, String> {
         })
     });
     let var = |i: usize, name: &str| &trace.states[i][format!("suffixCase::suffix::{name}")];
-    let recorded = [
-        "session",
-        "start",
-        "certified",
-        "reserved",
-        "chain",
-        "cut",
-        "named",
+    type Form = fn(&Value) -> bool;
+    let recorded: [(&str, Form); 8] = [
+        ("session", Value::is_u64),
+        ("start", Value::is_u64),
+        ("certified", Value::is_u64),
+        ("reserved", Value::is_u64),
+        ("chain", Value::is_array),
+        ("cut", Value::is_u64),
+        ("named", Value::is_boolean),
+        ("base", |set| set["#set"].is_array()),
     ];
+    if let Some((name, _)) = recorded.iter().find(|(name, form)| !form(var(0, name))) {
+        return Err(format!("state 0: form of {name}"));
+    }
     let samples = *samples.borrow();
     let turns = [
         ("serving", "no serving owner"),
@@ -437,28 +447,34 @@ fn replay_resume(json: &str) -> Result<usize, String> {
         ("serving", "no resume at the deadline"),
     ];
     for (i, (phase, unseen)) in turns.into_iter().enumerate() {
-        let sampled = samples[i].ok_or_else(|| format!("state {i}: {unseen}"))?;
+        let (_, held) = samples[i].ok_or_else(|| format!("state {i}: {unseen}"))?;
         if *var(i, "phase") != phase {
             return Err(format!("state {i}: phase"));
         }
-        let moved = recorded.iter().any(|name| var(i, name) != var(0, name));
-        if moved || Some(sampled) != samples[0] {
+        let moved = recorded
+            .iter()
+            .any(|(name, _)| var(i, name) != var(0, name));
+        if moved || samples[0].is_none_or(|(_, first)| held != first) {
             return Err(format!("state {i}: record or tenure"));
         }
     }
     let due = left.received_at.map(|at| at + OUTAGE_CAP_US);
-    let timely =
-        (due.zip(left.resumed_at)).is_some_and(|(due, at)| (due..due + ROUND_US).contains(&at));
+    let served = samples[2].map(|(at, _)| at);
+    let timely = (due.zip(left.resumed_at))
+        .is_some_and(|(due, at)| served == Some(at) && (due..due + ROUND_US).contains(&at));
     if !timely {
         return Err("state 2: turn of the resume".into());
     }
     let open = var(3, "open").as_array().map(Vec::as_slice);
     let filled = matches!(open, Some([record]) if record["kind"] == "ins");
-    let resumed = Some(ExitStatus::Resumed(Resume::Deadline));
-    if (Some(filled), true, resumed) != (left.filled, left.admission_open, left.status) {
+    if left.filled != Some(filled) {
         return Err(format!("state 3: fill {:?}", left.filled));
     }
-    Ok(3)
+    let ended = (left.admission_open, left.status);
+    let resumed = (true, Some(ExitStatus::Resumed(Resume::Deadline)));
+    (ended == resumed)
+        .then_some(3)
+        .ok_or_else(|| format!("state 3: end {ended:?}"))
 }
 
 #[test]
@@ -477,9 +493,17 @@ fn duties_that_withdraw_at_the_deadline_disagree_at_the_resume() {
 #[test]
 fn an_altered_resume_trace_fails_at_the_state_and_the_component_it_changes() {
     for (error, i, name, value) in [
+        ("state 0: phase", 0, "phase", json!("lost")),
         ("state 1: phase", 1, "phase", json!("serving")),
         ("state 2: phase", 2, "phase", json!("fillsStopped")),
         ("state 2: record or tenure", 2, "session", json!(4)),
+        ("state 1: record or tenure", 1, "start", json!(1)),
+        ("state 1: record or tenure", 1, "certified", json!(1)),
+        ("state 1: record or tenure", 1, "reserved", json!(4)),
+        ("state 1: record or tenure", 1, "chain", json!([{}])),
+        ("state 2: record or tenure", 2, "cut", json!(1)),
+        ("state 2: record or tenure", 2, "named", json!(false)),
+        ("state 2: record or tenure", 2, "base", json!([])),
         ("state 3: fill Some(true)", 3, "open", json!([])),
     ] {
         let altered = edited(RESUME, |trace| {
@@ -487,4 +511,10 @@ fn an_altered_resume_trace_fails_at_the_state_and_the_component_it_changes() {
         });
         assert_eq!(replay_resume(&altered).unwrap_err(), error);
     }
+    let absent = edited(RESUME, |trace| {
+        for i in 0..3 {
+            trace["states"][i]["suffixCase::suffix::cut"] = Value::Null;
+        }
+    });
+    assert_eq!(replay_resume(&absent).unwrap_err(), "state 0: form of cut");
 }

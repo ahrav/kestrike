@@ -10188,6 +10188,7 @@
             "storage::volume::single_reach_gate_tests::the_simulated_disk_stating_single_reach_refuses_the_medium_until_its_admission",
             "storage::volume::single_reach_gate_tests::the_ungated_pass_under_a_held_token_of_another_pair_passes_for_that_pair_and_admits_once",
             "storage::volume::single_reach_gate_tests::the_volume_s_sources_only_set_the_fence_value_and_test_its_presence",
+            "storage::volume::suffix_chain_replay_tests::a_closed_log_at_the_dropped_end_fails_at_the_cold_open",
             "storage::volume::suffix_chain_replay_tests::a_drop_that_keeps_the_checkpoint_fails_at_the_drop",
             "storage::volume::suffix_chain_replay_tests::a_dropped_history_and_the_cold_open_behind_it_replay_to_their_last_state",
             "storage::volume::suffix_chain_replay_tests::a_replay_past_a_closed_end_and_a_driver_that_departs_fail_at_their_states",

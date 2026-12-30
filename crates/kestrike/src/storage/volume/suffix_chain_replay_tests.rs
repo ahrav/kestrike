@@ -142,6 +142,8 @@ enum Driver {
     EndPastHole,
     EndAtWrite,
     LateBlockLost,
+    /// The closed log is placed at the dropped suffix's end behind the cold open.
+    PlacesDroppedEnd,
 }
 
 struct World {
@@ -357,18 +359,23 @@ impl World {
         }
     }
 
+    /// The bytes that block `b` lands with under write command `command`.
+    fn written(&self, b: &Block, command: i64) -> Box<[u8; IO_UNIT]> {
+        let block = delta::Block {
+            shard: shard(),
+            session: self.sessions[&b.session],
+            lsn: b.lsn as u64,
+        };
+        renamed(block, command as u64, &self.sealed[&b.lsn])
+    }
+
     fn landed(&self, before: &State, after: &State) {
         let lands = |b: &&Block| after.pending.iter().all(|kept| kept.lsn != b.lsn);
         for b in before.pending.iter().filter(lands) {
             let on_unit = after.region.values().find(|on| on.lsn == b.lsn);
             let command = on_unit.map_or(b.command, |on| on.command);
-            let block = delta::Block {
-                shard: shard(),
-                session: self.sessions[&b.session],
-                lsn: b.lsn as u64,
-            };
-            let unit = renamed(block, command as u64, &self.sealed[&b.lsn]);
-            self.block(b.lsn).copy_from_slice(&unit[..]);
+            self.block(b.lsn)
+                .copy_from_slice(&self.written(b, command)[..]);
         }
     }
 
@@ -439,7 +446,11 @@ impl World {
             return Err(format!("open of an unnamed record {opened:?}"));
         }
         // A log that took no place holds an empty range at 0, where the code starts the tenure's first suffix.
+        let dropped = self.dropped.as_ref().expect("premise: a drop");
         let range = |log: &mut SuffixLog| {
+            if self.driver == Driver::PlacesDroppedEnd {
+                assert!(log.place(dropped.end), "premise: a log that never opened");
+            }
             let own = log.recorded();
             (log.is_open(), own.start, own.end)
         };
@@ -447,7 +458,6 @@ impl World {
         if log != Ok((false, 0, 0)) {
             return Err(format!("log behind a cold open {log:?}"));
         }
-        let dropped = self.dropped.as_ref().expect("premise: a drop");
         if (st.start, st.reserved) != (dropped.end, dropped.end + RESERVE) {
             return Err("cold range".into());
         }
@@ -466,6 +476,10 @@ impl World {
         let named = record.checkpoint.expect("premise: a named checkpoint");
         let slot = (0..named.units).map(|at| layout().prefix_unit(named.slot, at).unwrap());
         let intact = (before.region.values()).filter(|b| b.lsn >= 0 && !b.damaged);
+        let landed = |b: &Block| self.block(b.lsn)[..] == self.written(b, b.command)[..];
+        if !intact.clone().all(landed) {
+            return Err("intact blocks ahead of the drop".into());
+        }
         let blocks = intact.map(|b| u64::from(block_unit(b.lsn as u64)));
         let units = slot.chain(blocks);
         self.dropped = Some(Dropped {
@@ -717,7 +731,7 @@ impl World {
                 return Err(named("a warm attach over an unnamed record".into()));
             }
             if st.owed != 0 {
-                return Err(named("ends of the load".into()));
+                return Err(named("owed end of a cold open".into()));
             }
             self.unopened(&storage, &ends, &st).map_err(named)?;
         } else if st.ev != "load" {
@@ -951,9 +965,19 @@ fn a_drop_that_keeps_the_checkpoint_fails_at_the_drop() {
 }
 
 #[test]
+fn a_closed_log_at_the_dropped_end_fails_at_the_cold_open() {
+    let placed = replay(run(REMOVED).json, Driver::PlacesDroppedEnd);
+    let range = "state 15: log behind a cold open Ok((false, 3, 0))";
+    assert_eq!(placed.unwrap_err(), range);
+}
+
+#[test]
 fn an_altered_drop_trace_fails_at_the_state_and_the_component_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 16] = [
+    let rows: [(&str, &str, Edit); 17] = [
+        (REMOVED, "state 14: cut", |trace| {
+            *var(trace, 14, "start") = int(2);
+        }),
         ("tombLost", "state 1: cut", |trace| {
             *var(trace, 1, "cut") = int(1);
         }),
@@ -989,7 +1013,7 @@ fn an_altered_drop_trace_fails_at_the_state_and_the_component_it_changes() {
         (REMOVED, "state 15: event", |trace| {
             *var(trace, 15, "ev") = "recover".into();
         }),
-        (REMOVED, "state 15: ends of the load", |trace| {
+        (REMOVED, "state 15: owed end of a cold open", |trace| {
             *var(trace, 15, "owed") = int(1);
         }),
         (REMOVED, "state 15: cold range", |trace| {
