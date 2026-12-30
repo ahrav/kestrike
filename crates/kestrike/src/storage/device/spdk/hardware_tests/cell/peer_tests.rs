@@ -806,7 +806,7 @@ fn a_send_due_while_its_place_is_taken_is_told_apart_from_one_the_peer_began_lat
 /// The owner stays idle for five `FetchConfig::DEFAULT_RETRY_US` intervals to test that the peer sends the GET only once.
 #[test]
 fn a_get_is_asked_once_however_long_the_owner_stands_still() {
-    each(PLAIN, |mut scene| {
+    each(FINE, |mut scene| {
         ready(&mut scene);
         let begin = scene.peer.offer(&[send(Op::Get, 1, 0)]);
         let begin = begin.expect("the peer takes the phase");
