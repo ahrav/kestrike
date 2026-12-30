@@ -2893,13 +2893,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if !self.verdicts_wait() {
             self.take_verdicts(now_us);
         }
-        self.put.take_checked(
-            &mut self.requests,
-            &mut self.serve,
-            &mut self.volume,
-            self.receive,
-            now_us,
-        );
+        if self.put.has_checked() {
+            self.put.take_checked(
+                &mut self.requests,
+                &mut self.serve,
+                &mut self.volume,
+                self.receive,
+                now_us,
+            );
+        }
         self.serve.tick(&mut self.requests, now_us);
         self.put.tick(&mut self.requests, &mut self.serve, now_us);
         self.cancel_ended();
@@ -3740,6 +3742,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     if let Some(need) = OwnerConfig::need(&report) {
                         self.maintain_pressed = need;
                     }
+                    // This call served an upload that ended unpublished ahead of it.
+                    self.put.take_unpublished();
                     self.maintain_full = self.maintain_room == 0
                         && !self.maintain_pressed
                         && report.lets_turns_pass()
@@ -3816,6 +3820,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn maintenance_waits(&mut self, now_us: u64) -> bool {
+        // A turn that took nothing over a volume that is not full asks no further term.
+        let took = self.turn_ended || self.turn_begun || self.turn_fragment;
+        let waits = (took || self.maintain_full) && self.passes_maintenance(now_us);
+        if waits {
+            self.maintain_passed += 1;
+        } else {
+            (self.maintain_passed, self.maintain_prepares) = (0, 0);
+            self.maintained_us = now_us;
+        }
+        waits
+    }
+
+    fn passes_maintenance(&mut self, now_us: u64) -> bool {
         let unpublished = self.put.take_unpublished();
         self.maintain_full &= !unpublished && self.admission == Admission::Open;
         let recent = now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US;
@@ -3827,14 +3844,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let behind = self.units_short.saturating_add(self.put.taken_units());
         let fragment = self.leaves_for_fragments() && behind <= self.largest_units;
         let few = (ends || fragment) && self.maintain_passed < MAINTAIN_PASS_TURNS;
-        let waits = (few || (self.full_passes() && recent)) && !self.put.waits_for_run();
-        if waits {
-            self.maintain_passed += 1;
-        } else {
-            (self.maintain_passed, self.maintain_prepares) = (0, 0);
-            self.maintained_us = now_us;
-        }
-        waits
+        (few || (self.full_passes() && recent)) && !self.put.waits_for_run()
     }
 
     /// Whether the volume of `domain` holds free what its uploads can claim before the next maintenance call, and as much of the retired allowance (`FloorTerms::claimed_in_passes`). A slot mark as small as its floor does not.
