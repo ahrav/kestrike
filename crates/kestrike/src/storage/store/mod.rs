@@ -26,8 +26,8 @@ pub(crate) use client::plant;
 #[cfg(test)]
 pub(crate) use client::probe::volume_decodes;
 pub use client::{
-    Alarm, Bumped, Client, Enrolled, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied,
-    Tally, Tracked, Transferred, Watch,
+    Alarm, Bumped, Client, Enrolled, Flipped, Leading, Outgoing, Read, RecordClass, StoreError,
+    Tallied, Tally, Tracked, Transferred, Watch,
 };
 pub(crate) use client::{Relost, Resends};
 pub use contract::{

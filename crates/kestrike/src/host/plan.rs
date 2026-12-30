@@ -609,7 +609,7 @@ thread_local! {
     static ADMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn split_volumes() -> bool {
+pub(crate) fn split_volumes() -> bool {
     #[cfg(test)]
     if ADMITTED.get() {
         return true;

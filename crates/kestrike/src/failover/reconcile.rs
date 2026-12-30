@@ -4913,6 +4913,7 @@ fn created(
             r.page_cap,
             r.namespace,
             r.reach,
+            r.follow.map(|follow| (follow.leader, follow.range)),
         )
     };
     (creation(held.value()) == creation(record))

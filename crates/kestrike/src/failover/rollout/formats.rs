@@ -345,7 +345,7 @@ impl FormatSet {
                 ),
                 writes: (
                     version(records::SHARD_VERSION),
-                    version(records::SHARD_CREATE_MAX.max(records::SHARD_SUCCESSOR_MAX)),
+                    version(records::SHARD_CREATE_MAX.max(records::successor_max())),
                 ),
             },
             Family::VolumeRecord => Versions {

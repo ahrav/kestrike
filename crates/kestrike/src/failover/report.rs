@@ -1393,7 +1393,7 @@ impl From<&StoreError> for StoreClass {
             StoreError::Codec(_) => Self::Codec,
             StoreError::Successor(_) => Self::Successor,
             StoreError::Flip(_) => Self::Flip,
-            StoreError::Stale(_) => Self::Stale,
+            StoreError::Stale(_) | StoreError::Follow(_) | StoreError::Follower => Self::Stale,
             StoreError::AttemptsExhausted => Self::AttemptsExhausted,
             StoreError::Regression(_) => Self::Regression,
             StoreError::Withdrawn => Self::Withdrawn,

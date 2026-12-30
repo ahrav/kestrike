@@ -711,6 +711,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 | StoreError::Successor(_)
                 | StoreError::Codec(_)
                 | StoreError::Flip(_)
+                | StoreError::Follow(_)
+                | StoreError::Follower
                 | StoreError::Absent
                 | StoreError::Unavailable,
             ) => Transferred::Refused,

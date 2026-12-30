@@ -1414,7 +1414,14 @@ fn written() -> (u64, u16) {
     if NARROW_WRITER.with(std::cell::Cell::get) {
         return (NARROW_END - 1, SINGLE_REACH_VERSION);
     }
-    (LSN_LIMIT, SHARD_SUCCESSOR_MAX)
+    (LSN_LIMIT, successor_max())
+}
+
+pub(crate) fn successor_max() -> u16 {
+    match crate::host::plan::split_volumes() {
+        true => WIDE_FOLLOW_VERSION,
+        false => SHARD_SUCCESSOR_MAX,
+    }
 }
 
 /// A shard record whose cut or a suffix end lies past `limit + 1`, one past the last LSN this build's journal
@@ -1499,7 +1506,9 @@ impl ShardRecord {
     /// [`SHARD_CREATE_MAX`], and a single-reach record has generation 1.
     pub(crate) fn creatable(&self) -> bool {
         let first = !self.single_reach() || self.generation.get() == 1;
-        self.format().0 <= SHARD_CREATE_MAX && first
+        let version = self.format().0;
+        let split = version == FOLLOW_VERSION && crate::host::plan::split_volumes();
+        (version <= SHARD_CREATE_MAX || split) && first
     }
 
     pub(crate) fn loadable(&self) -> Result<(), CodecError> {

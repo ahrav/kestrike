@@ -58,9 +58,10 @@ use super::{
     Unavailable, Version, Write,
 };
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
-    label_pending, superseded, taken_over, transferred,
+    FlipRefusal, FollowRefusal, Followee, TenureRefusal, bound, bumped, designated, dropped,
+    flipped, followed, label_committed, label_pending, superseded, taken_over, transferred,
 };
+use crate::failover::fresh::{SETTLE_ROUNDS, SETTLE_WAIT_US};
 use crate::failover::loss::{self, Cause, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
@@ -70,8 +71,8 @@ use crate::failover::records::{
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::FormatId;
 use crate::storage::checkpoint::suffix_spent;
+use crate::storage::{Fenced, FormatId};
 
 mod volume_memo;
 
@@ -95,6 +96,8 @@ pub enum StoreError {
     /// [`flipped`](crate::failover::flip::flipped) or [`superseded`](crate::failover::flip::superseded) refused the
     /// read value, ending the operation before request dispatch.
     Flip(FlipRefusal),
+    Follow(FollowRefusal),
+    Follower,
     /// The client returns `Stale` before issuing a request if any condition holds:
     /// - Retirement admission rejects the read.
     /// - Admission accepts a `Client::retire` request for the active volume.
@@ -133,6 +136,8 @@ impl StoreError {
             | Self::Codec(_)
             | Self::Successor(_)
             | Self::Flip(_)
+            | Self::Follow(_)
+            | Self::Follower
             | Self::Stale(_)
             | Self::AttemptsExhausted
             | Self::Withdrawn
@@ -147,6 +152,7 @@ impl From<TenureRefusal> for StoreError {
         match refusal {
             TenureRefusal::AttemptsExhausted => Self::AttemptsExhausted,
             TenureRefusal::Target => Self::Stale(Stale::Target),
+            TenureRefusal::Follower => Self::Follower,
         }
     }
 }
@@ -485,6 +491,19 @@ pub(crate) mod plant {
     pub(crate) fn restamp<R>(read: &mut super::Read<R>, sent_at: u64) {
         read.sent_at = Some(sent_at);
     }
+
+    pub(super) fn adopted(
+        unknown: bool,
+        read: &Result<super::Read<super::ShardRecord>, super::StoreError>,
+        leader: &super::Leading,
+    ) -> Option<super::Bumped> {
+        use crate::failover::flip::plant::{Break, planted};
+        let read = read.as_ref().ok()?;
+        let shown = super::Followee::of(&read.value) == Some(leader.0);
+        (planted(Break::AdoptsUnknown) && unknown && shown).then(|| super::Bumped {
+            committed: read.clone(),
+        })
+    }
 }
 
 /// The acknowledged success of the client's own flip: the record of `shard` holds `generation` with `E = 0`.
@@ -513,8 +532,7 @@ impl Flipped {
 
 /// The acknowledged success of the client's own `E` bump of `shard` from `attempt` to `attempt + 1` at
 /// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`] and
-/// [`Client::bump_bound`], the standby for `Client::take_over`. Only these three methods produce [`Bumped`], each
-/// from an acknowledged commit, and an attempt adopts `n` only from this value.
+/// [`Client::bump_bound`], the standby for `Client::take_over`. An attempt adopts `n` only from this value.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bumped {
     committed: Read<ShardRecord>,
@@ -576,6 +594,15 @@ impl Outgoing {
             shard: session.shard(),
             own: session.target(),
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Leading(Followee);
+
+impl Leading {
+    pub fn of(leader: &crate::storage::Session) -> Self {
+        Self(Followee::led_by(leader))
     }
 }
 
@@ -1943,6 +1970,51 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.admit()?;
         let next = taken_over(&read.value, target, successor)?;
         self.consume(read, &next)
+    }
+
+    pub fn follow(
+        &mut self,
+        _own: &Fenced,
+        read: &Read<ShardRecord>,
+        leader: &Leading,
+    ) -> Result<Bumped, StoreError> {
+        self.admit()?;
+        let next = followed(&read.value, &leader.0).map_err(StoreError::Follow)?;
+        self.consume(read, &next)
+    }
+
+    pub fn follow_from_read(
+        &mut self,
+        own: &Fenced,
+        shard: Shard,
+        leader: &Leading,
+    ) -> Result<Bumped, StoreError> {
+        let (mut wait, mut unknown, mut last) = (0, false, StoreError::Unavailable);
+        for _ in 0..SETTLE_ROUNDS {
+            self.pause(wait);
+            let read = self.read::<ShardRecord>(Key::Shard(shard));
+            #[cfg(test)]
+            if let Some(adopted) = plant::adopted(unknown, &read, leader) {
+                return Ok(adopted);
+            }
+            let error = match read.and_then(|read| self.follow(own, &read, leader)) {
+                Ok(followed) => return Ok(followed),
+                Err(error) => error,
+            };
+            wait = match error {
+                StoreError::Refused(Refusal::Condition) => 0,
+                StoreError::Unknown
+                | StoreError::Unavailable
+                | StoreError::Refused(Refusal::Unsent) => SETTLE_WAIT_US,
+                error => return Err(error),
+            };
+            unknown |= error == StoreError::Unknown;
+            last = error;
+        }
+        Err(match unknown {
+            true => StoreError::Unknown,
+            false => last,
+        })
     }
 
     /// The planned transfer write: hands the shard to `target`, the standby `read` names, by an exact-version

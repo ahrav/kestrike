@@ -3,7 +3,7 @@
 //! counter `E` from `n` to `n + 1`.
 //!
 //! - NO-REISSUE: [`Session::activate`] is the one constructor, and it consumes the store client's [`Bumped`]
-//!   witness, which only an acknowledged `E` bump or takeover produces, so each acknowledged bump yields one session. A
+//!   witness, so each acknowledged bump yields one session. A
 //!   `Session` is neither `Clone` nor `Copy`, so it moves into one serving authority. The shard record's `E` rises
 //!   with every committed bump or takeover and `g` with every flip, which resets `E` to zero, so no two acknowledged bumps share
 //!   `(g, n)` and no two tenures of a shard share a session (`NoEpochReuse`). No input comes from the medium, so a

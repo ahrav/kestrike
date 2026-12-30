@@ -65,10 +65,12 @@
 //! volume's record. A reader judges the record its read returned, so a store that returns an older record
 //! returns an older name.
 
+use core::cmp::Ordering;
+
 use super::reconcile::foreign;
 use super::records::{
-    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, NamedCheckpoint, Reach, ShardRecord,
-    TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    ATTEMPTS_MAX, Ancestry, Follow, Host, Label, LabelState, NamedCheckpoint, Reach, ShardRecord,
+    TenureBinding, Under, VolumeId, VolumeRecord, VolumeState,
 };
 use super::retire::Target;
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -84,6 +86,7 @@ pub enum FlipRefusal {
     Shared,
     /// Each volume serves at most one shard generation (`RetiredVolumeNeverReturns`).
     Active,
+    Follower,
 }
 
 /// The record a flip of `read` writes: the next generation, the spare as the active volume, the spare host as the
@@ -94,6 +97,9 @@ pub enum FlipRefusal {
 ///
 /// [`FlipRefusal::NoSpare`] before [`FlipRefusal::GenerationExhausted`].
 pub fn flipped(read: &ShardRecord) -> Result<ShardRecord, FlipRefusal> {
+    if read.follows().is_some() {
+        return Err(FlipRefusal::Follower);
+    }
     let spare = read.spare.filter(|spare| spare.0 != read.active);
     let (active, owner) = spare.ok_or(FlipRefusal::NoSpare)?;
     let generation = next_generation(read).ok_or(FlipRefusal::GenerationExhausted)?;
@@ -187,6 +193,102 @@ pub enum TenureRefusal {
     /// transfer, is of another shard than the transferring tenure's, names no checkpoint, or names its owner as the
     /// target.
     Target,
+    Follower,
+}
+
+fn unfollowing(read: &ShardRecord) -> Result<(), TenureRefusal> {
+    match read.follows() {
+        Some(_) => Err(TenureRefusal::Follower),
+        None => Ok(()),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Followee {
+    pub(super) shard: Shard,
+    pub(super) tenure: Target,
+    pub(super) active: VolumeId,
+}
+
+impl Followee {
+    pub(crate) fn of(record: &ShardRecord) -> Option<Self> {
+        let follow = record.follows()?;
+        Some(Self {
+            shard: follow.leader,
+            tenure: Target {
+                attempts: follow.under,
+                ..Target::of(record)
+            },
+            active: record.active,
+        })
+    }
+
+    pub(crate) fn led_by(session: &Session) -> Self {
+        Self {
+            shard: session.shard(),
+            tenure: session.target(),
+            active: session.active(),
+        }
+    }
+
+    fn under(&self) -> Under {
+        Under {
+            generation: self.tenure.generation,
+            attempts: self.tenure.attempts,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FollowRefusal {
+    Whole,
+    Leader(Shard),
+    Later(Under),
+    Held,
+    AttemptsExhausted,
+}
+
+pub fn followed(read: &ShardRecord, leader: &Followee) -> Result<ShardRecord, FollowRefusal> {
+    let held = Followee::of(read).ok_or(FollowRefusal::Whole)?;
+    if held.shard != leader.shard {
+        return Err(FollowRefusal::Leader(held.shard));
+    }
+    let order = leader.under().cmp(&held.under());
+    #[cfg(test)]
+    let order = plant::ordered(order, leader.under(), held.under());
+    let moved = leader.tenure.generation != held.tenure.generation;
+    let others = match order {
+        Ordering::Less => return Err(FollowRefusal::Later(held.under())),
+        Ordering::Equal => held != *leader,
+        Ordering::Greater => !moved && held.active != leader.active,
+    };
+    if others {
+        return Err(FollowRefusal::Held);
+    }
+    if !moved && read.attempts >= ATTEMPTS_MAX {
+        return Err(FollowRefusal::AttemptsExhausted);
+    }
+    let kept = match moved {
+        true => ShardRecord {
+            attempts: 0,
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..*read
+        },
+        false => *read,
+    };
+    Ok(ShardRecord {
+        generation: leader.tenure.generation,
+        active: leader.active,
+        owner: leader.tenure.owner,
+        attempts: kept.attempts + 1,
+        follow: kept.follow.map(|follow| Follow {
+            under: leader.tenure.attempts,
+            ..follow
+        }),
+        ..kept
+    })
 }
 
 /// The record a bump of `read` writes: `E` raised by one, the owner and the standby kept, every other field
@@ -196,6 +298,7 @@ pub enum TenureRefusal {
 ///
 /// [`TenureRefusal::AttemptsExhausted`] when `read`'s `E` is at [`ATTEMPTS_MAX`] or above.
 pub fn bumped(read: &ShardRecord) -> Result<ShardRecord, TenureRefusal> {
+    unfollowing(read)?;
     consumed(read, read.owner, read.standby)
 }
 
@@ -225,6 +328,7 @@ pub fn taken_over(
     target: Target,
     successor: Host,
 ) -> Result<ShardRecord, TenureRefusal> {
+    unfollowing(read)?;
     if Target::of(read) != target || read.standby != Some(successor) || read.attempts == 0 {
         return Err(TenureRefusal::Target);
     }
@@ -247,6 +351,7 @@ pub fn transferred(
     (shard, own): (Shard, Target),
     target: Host,
 ) -> Result<ShardRecord, TenureRefusal> {
+    unfollowing(read)?;
     if read.shard != shard
         || Target::of(read) != own
         || read.attempts == 0
@@ -274,6 +379,7 @@ pub fn designated(
     target: Target,
     standby: Host,
 ) -> Result<ShardRecord, TenureRefusal> {
+    unfollowing(read)?;
     if Target::of(read) != target || read.attempts == 0 || read.owner == standby {
         return Err(TenureRefusal::Target);
     }
@@ -465,12 +571,18 @@ pub fn volume_state(
 pub(crate) mod plant {
     use std::cell::Cell;
 
+    use super::{Ordering, Under};
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Break {
         KeepsCheckpoint,
         AdmitsUnnamed,
         ErasesAdopted,
         IgnoresPresence,
+        FollowsBelow,
+        ComparesUnderAlone,
+        FollowsAnyEqual,
+        AdoptsUnknown,
     }
 
     thread_local! {
@@ -480,11 +592,24 @@ pub(crate) mod plant {
     pub(crate) fn planted(plant: Break) -> bool {
         BREAK.with(Cell::get) == Some(plant)
     }
+
+    pub(super) fn ordered(order: Ordering, own: Under, held: Under) -> Ordering {
+        match (BREAK.with(Cell::get), order) {
+            (Some(Break::FollowsBelow), Ordering::Less)
+            | (Some(Break::FollowsAnyEqual), Ordering::Equal) => Ordering::Greater,
+            (Some(Break::ComparesUnderAlone), _) => own.attempts.cmp(&held.attempts),
+            _ => order,
+        }
+    }
 }
 
 #[cfg(test)]
 #[path = "flip_drop_tests.rs"]
 mod drop_tests;
+
+#[cfg(test)]
+#[path = "flip_follow_tests.rs"]
+mod follow_tests;
 
 #[cfg(test)]
 mod tests {

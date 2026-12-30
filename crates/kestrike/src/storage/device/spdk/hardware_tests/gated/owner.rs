@@ -1388,6 +1388,8 @@ fn refused(
             | StoreError::Codec(_)
             | StoreError::Successor(_)
             | StoreError::Flip(_)
+            | StoreError::Follow(_)
+            | StoreError::Follower
             | StoreError::Stale(_)
             | StoreError::AttemptsExhausted
             | StoreError::Withdrawn
