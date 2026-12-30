@@ -1286,7 +1286,7 @@ mod init {
         assert_eq!(binary(&["init".as_ref()]).status.code(), Some(2));
     }
 
-    const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       \
+    pub(super) const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       \
         kestrike-reconciler run --config <file>\n       \
         kestrike-reconciler verdict --config <file>\n       \
         kestrike-reconciler marks <file>\n       \
@@ -1297,7 +1297,8 @@ mod init {
         [--uncompared]\n       \
         kestrike-reconciler format-set\n       \
         kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-        kestrike-reconciler report --config <file> <report file>\n";
+        kestrike-reconciler report --config <file> <report file>\n       \
+        kestrike-reconciler running-file [--kept <file>]...\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1436,7 +1437,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names the nine operational commands, each on a line of its own.
+    /// usage names the ten operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1698,7 +1699,8 @@ mod format_set {
              [--lost <host>]... [--uncompared]\n       \
              kestrike-reconciler format-set\n       \
              kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-             kestrike-reconciler report --config <file> <report file>\n"
+             kestrike-reconciler report --config <file> <report file>\n       \
+             kestrike-reconciler running-file [--kept <file>]...\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -2164,7 +2166,8 @@ mod check {
                      [--lost <host>]... [--uncompared]\n       \
                      kestrike-reconciler format-set\n       \
                      kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-                     kestrike-reconciler report --config <file> <report file>\n";
+                     kestrike-reconciler report --config <file> <report file>\n       \
+                     kestrike-reconciler running-file [--kept <file>]...\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -7006,3 +7009,6 @@ mod listed_disks;
 
 #[path = "service/viewers.rs"]
 mod viewers;
+
+#[path = "service/running_file.rs"]
+mod running_file;
