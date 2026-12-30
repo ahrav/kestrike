@@ -269,7 +269,12 @@ and 15.8 s and a pass took 11.5 to 14.9 s. In the two seconds in which one pass
 ended, each upload under way stood for 1.5 and 1.8 s, and its client sent it
 again. The owner's thread found no work in that time and no upload waited for a
 place. At half that rate no upload stood. Two builds read alike, one run each.
-The cause is not named.
+By reckoning the journal's region is full ahead of the pass's end: the load
+sealed 11,180 blocks a second into a region of 262,147, and no run read the room
+that was left. The start of such an owner prints 1,828 blocks a second, the rate
+at which two passes fill that region by the plan's rule, and says that a PUT past
+it can wait until a pass ends. Below the printed rate the rule keeps that room.
+Past it, count on such a wait, or give the drive to more owners of fewer objects.
 
 An owner on `hdd` that starts on an empty disk can stay in a worse state than
 one whose volume was filled in the order its keys were first written. The
