@@ -1184,6 +1184,19 @@ fn a_refused_initialization_hands_its_transport_back_with_its_cause() {
     assert_eq!(unopened(None), "no session opened");
 }
 
+/// The wrapper of the module's standing cases drops no cause. Where the initialization of its client is
+/// refused, here for a receive pool whose control reserve is one buffer, it panics and names the cause,
+/// as the unwrap in its place did. A wrapper that handed the transport back there would read to its
+/// callers as a session that did not open, and a case that takes that for an owner's stop would pass.
+#[test]
+#[should_panic(expected = "the client's initialization was refused: Pool")]
+fn the_standing_cases_client_panics_on_a_refused_initialization_and_names_its_cause() {
+    let small = super::super::packet::test_pool(32, 1).unwrap();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (end, _owner, _net) = network(64, 8400, SESSION, [Faults::default(); 2]);
+    let _ = client(1, &small, &releases, Box::default(), end, &mut Wall::new());
+}
+
 /// A read states a metadata cap of 0. The owner's volume holds key 9 with the bytes of the load's own
 /// object, of which the first sixteen are metadata: the read ends otherwise than complete. A read under
 /// a cap that admitted those sixteen bytes would be complete and, the bytes being the object's, exact,
