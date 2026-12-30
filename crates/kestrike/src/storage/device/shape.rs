@@ -40,7 +40,7 @@ use super::super::tail_page::MEMBER_UNITS;
 use super::super::volume::MAX_READ_AHEAD;
 use super::acceptance::serving_selected;
 use super::arena::BufferArena;
-use super::config::PoolKind;
+use super::config::{PoolKind, PoolSpec};
 use super::disk::Disk;
 use super::geometry::{DeviceGeometry, ValidDeviceGeometry};
 use super::identify::{AttachFacts, ReadShare};
@@ -281,6 +281,7 @@ pub(crate) struct KindFacts {
     pub(crate) write_join: u32,
     pub(crate) small_join: Option<u32>,
     pub(crate) pages_out: Option<u32>,
+    pub(crate) page_wait_us: u64,
     pub(crate) lends_large: bool,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
@@ -293,8 +294,7 @@ pub(crate) struct KindFacts {
     /// The fragments of an upload that an owner takes ahead of its READY (`PutConfig::ahead`): none on a rotating
     /// drive, where one costs its writes their order by place.
     pub(crate) put_ahead: u32,
-    /// The plan states this value as `PutConfig::ahead_large`: 0 on every kind, since fragment `i` of an upload leaves
-    /// `i` source ports past its BEGIN and can arrive ahead of it, where the owner drops it.
+    /// The plan states this value as `PutConfig::ahead_large`.
     pub(crate) put_ahead_large: u32,
 }
 
@@ -782,6 +782,7 @@ impl AttachShape {
                 write_join: 262_144,
                 small_join: Some(262_144),
                 pages_out: None,
+                page_wait_us: 0,
                 lends_large: true,
                 whole_unit: false,
                 classes: true,
@@ -790,7 +791,7 @@ impl AttachShape {
                 bodies_out: None,
                 read_count: false,
                 put_ahead: 1,
-                put_ahead_large: 0,
+                put_ahead_large: 1,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -808,6 +809,7 @@ impl AttachShape {
                 write_join: 131_072,
                 small_join: None,
                 pages_out: Some(3),
+                page_wait_us: 250,
                 lends_large: false,
                 whole_unit: true,
                 classes: false,
@@ -816,7 +818,7 @@ impl AttachShape {
                 bodies_out: Some(7_300_000),
                 read_count: true,
                 put_ahead: 1,
-                put_ahead_large: 0,
+                put_ahead_large: 1,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -834,6 +836,7 @@ impl AttachShape {
                 write_join: 262_144,
                 small_join: None,
                 pages_out: None,
+                page_wait_us: 0,
                 lends_large: false,
                 whole_unit: false,
                 classes: true,
@@ -883,6 +886,14 @@ impl AttachShape {
             DeviceKind::Nvme => 72,
             DeviceKind::Ebs | DeviceKind::Hdd => 0,
         }
+    }
+
+    /// Whether an owner of a local drive writes tail pages that several objects share. The plan sizes the storage by
+    /// it and the deploy gate's format table declares it, so no owner writes a form that its build does not declare.
+    pub(crate) const SHARES_TAILS: bool = false;
+
+    pub(crate) const fn shares_tails(kind: DeviceKind) -> bool {
+        Self::SHARES_TAILS && matches!(kind, DeviceKind::Nvme)
     }
 
     pub(crate) const fn pages_out_of(kind: DeviceKind, owners: u8) -> u32 {
@@ -1070,13 +1081,6 @@ impl AttachShape {
     /// `REGIONS` lists the delta-block limits of a volume's layout in ascending order.
     pub(crate) const REGIONS: [u64; 3] = [16_384, 65_536, 262_144];
 
-    /// The greatest limit of [`REGIONS`](Self::REGIONS) that a new volume takes, on every kind. A start adopts the
-    /// region's blocks behind its checkpoint, whose work grows as those blocks times the size of the table, so the
-    /// region bounds how long a warm start and a planned restart take. An owner of 12,000,000 objects on one `io2`
-    /// volume was live again in 57.5 s behind 111,770 blocks, 56.1 s of them its adoption, and in 18.4 s over a
-    /// region of this length. A start opens a standing volume of each limit.
-    pub(crate) const NEW_REGION_MOST: u64 = 65_536;
-
     /// [`new_delta_region`](Self::new_delta_region) returns at least `least_region(kind)`.
     pub(crate) const fn least_region(kind: DeviceKind) -> u64 {
         match kind {
@@ -1095,16 +1099,24 @@ impl AttachShape {
         }
     }
 
+    /// The maintenance pool that an arena of this shape on `kind` holds.
+    pub(crate) fn maintenance_pool(&self, kind: DeviceKind) -> PoolSpec {
+        PoolSpec {
+            kind: PoolKind::Maintenance,
+            count: self.maintenance(),
+            buffer_len: Self::maintenance_bytes(kind, self.buffer_bytes),
+        }
+    }
+
     /// `new_delta_region` returns the delta-block limit for a new volume of `volume_bytes` bytes: starting from
     /// [`least_region`](Self::least_region), it moves to the next limit of [`REGIONS`](Self::REGIONS) while two
     /// passes of `pass_ns` nanoseconds at [`journal_blocks`](Self::journal_blocks) let in more blocks than the
     /// limit holds. The next limit must take at most `volume_bytes / REGION_SHARE` bytes, and
-    /// [`start_bytes`](Self::start_bytes) must cover half of its bytes in `HALF_READ_S` seconds, and it is at most
-    /// [`NEW_REGION_MOST`](Self::NEW_REGION_MOST).
+    /// [`start_bytes`](Self::start_bytes) must cover half of its bytes in `HALF_READ_S` seconds.
     pub(crate) const fn new_delta_region(
         kind: DeviceKind,
         (operations, bytes): (Option<u64>, Option<u64>),
-        pass_ns: u64,
+        (pass_ns, pass_units): (u64, u64),
         volume_bytes: u64,
     ) -> u64 {
         let blocks = Self::journal_blocks(kind, operations, bytes);
@@ -1116,7 +1128,9 @@ impl AttachShape {
         while at < Self::REGIONS.len() {
             let next = Self::REGIONS[at];
             let fits = next as u128 * super::super::IO_UNIT as u128 <= room;
-            if next > region && next <= Self::NEW_REGION_MOST && lets > region as u128 && fits {
+            let writes = 2 * pass_units as u128 * Self::PASS_WRITES as u128;
+            let costs = matches!(kind, DeviceKind::Nvme) && writes > region as u128;
+            if next > region && (lets > region as u128 || costs) && fits {
                 region = next;
             }
             at += 1;
@@ -1149,6 +1163,19 @@ impl AttachShape {
                     by_bytes
                 }
             }
+        }
+    }
+
+    /// Returns the maximum number of journal blocks one owner can seal per second.
+    pub(crate) const fn sealed_blocks(
+        kind: DeviceKind,
+        (operations, bytes): (Option<u64>, Option<u64>),
+    ) -> u64 {
+        let blocks = Self::journal_blocks(kind, operations, bytes);
+        if blocks < Self::OWNER_BLOCKS {
+            blocks
+        } else {
+            Self::OWNER_BLOCKS
         }
     }
 
@@ -1218,7 +1245,12 @@ impl AttachShape {
 
     pub(crate) const DRIVE_BLOCKS: u64 = 4_800;
 
+    /// One owner can seal at most `OWNER_BLOCKS` journal blocks per second.
+    pub(crate) const OWNER_BLOCKS: u64 = 7_300;
+
     pub(crate) const REGION_SHARE: u64 = 64;
+
+    pub(crate) const PASS_WRITES: u64 = 4;
 
     pub(crate) const HALF_READ_S: u64 = 3;
 
@@ -1255,7 +1287,8 @@ impl AttachShape {
 
     /// The bytes a second that a capture pass on `kind` takes while nothing waits for it, or `None` where it takes
     /// [`pass_share`](Self::pass_share). A rotating volume carries 500 commands a second to another place than the last,
-    /// and a load of fills at nine tenths of its rate leaves some 40: a pass at 64 MiB a second makes 366 in one burst.
+    /// and a load of fills at nine tenths of its rate leaves some 40: a pass over 480,000 objects at 64 MiB a second
+    /// makes 92 in one burst.
     pub(crate) const fn pass_spread(kind: DeviceKind) -> Option<u64> {
         match kind {
             DeviceKind::Hdd => Some(2 << 20),
@@ -1709,21 +1742,31 @@ mod tests {
     fn a_new_volume_holds_the_least_of_three_regions_that_two_passes_do_not_fill() {
         const EBS: DeviceKind = DeviceKind::Ebs;
         const FAST: Option<u64> = Some(4_000_000_000);
-        let region =
-            |kind, rates, pass_ns| AttachShape::new_delta_region(kind, rates, pass_ns, 64 << 30);
+        let region = |kind, rates, pass_ns| {
+            AttachShape::new_delta_region(kind, rates, (pass_ns, 0), 64 << 30)
+        };
         let edges = [
             (EBS, (None, None), 2_482_575_758, (16_384, 65_536)),
             (EBS, (Some(3_667), None), 2_482_575_758, (16_384, 65_536)),
             (EBS, (Some(256_000), None), 2_482_575_758, (16_384, 65_536)),
             (EBS, (Some(3_000), None), 3_034_259_260, (16_384, 65_536)),
             (EBS, (None, FAST), 2_482_575_758, (16_384, 65_536)),
+            (EBS, (None, FAST), 9_929_848_485, (65_536, 262_144)),
             (EBS, (Some(256_000), FAST), 155_160_985, (16_384, 65_536)),
+            (EBS, (Some(256_000), FAST), 620_615_531, (65_536, 262_144)),
             (EBS, (Some(3_000), FAST), 189_641_204, (16_384, 65_536)),
+            (EBS, (Some(3_000), FAST), 758_530_093, (65_536, 262_144)),
             (
                 EBS,
                 (Some(3_000), Some(125_000_000)),
                 298_288_732,
                 (16_384, 65_536),
+            ),
+            (
+                DeviceKind::Nvme,
+                (None, None),
+                6_826_770_834,
+                (65_536, 262_144),
             ),
         ];
         for (kind, rates, pass_ns, held) in edges {
@@ -1736,15 +1779,36 @@ mod tests {
             (EBS, (Some(0), FAST), (16_384, 16_384)),
             (EBS, (None, Some(44_739_242)), (16_384, 16_384)),
             (EBS, (None, Some(44_739_243)), (16_384, 65_536)),
-            (EBS, (None, FAST), (16_384, 65_536)),
-            (EBS, (Some(256_000), FAST), (16_384, 65_536)),
-            (EBS, (Some(u64::MAX), Some(u64::MAX)), (16_384, 65_536)),
-            (DeviceKind::Nvme, (None, None), (65_536, 65_536)),
+            (EBS, (Some(256_000), Some(178_956_970)), (16_384, 65_536)),
+            (EBS, (Some(256_000), Some(178_956_971)), (16_384, 262_144)),
+            (EBS, (Some(u64::MAX), Some(u64::MAX)), (16_384, 262_144)),
+            (DeviceKind::Nvme, (None, None), (65_536, 262_144)),
             (DeviceKind::Hdd, (None, None), (65_536, 65_536)),
         ];
         for (kind, rates, held) in ends {
             let found = [0, u64::MAX].map(|pass_ns| region(kind, rates, pass_ns));
             assert_eq!(found, [held.0, held.1], "{kind} {rates:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_local_volume_takes_a_region_of_which_half_outweighs_four_of_its_passes() {
+        const GIB: u64 = 1 << 30;
+        let rows = [
+            (DeviceKind::Nvme, 64 * GIB, 8_192, 65_536),
+            (DeviceKind::Nvme, 64 * GIB, 8_193, 262_144),
+            (DeviceKind::Nvme, 64 * GIB, u64::MAX, 262_144),
+            (DeviceKind::Nvme, 64 * GIB - 1, u64::MAX, 65_536),
+            (DeviceKind::Hdd, 64 * GIB, u64::MAX, 65_536),
+            (DeviceKind::Ebs, 64 * GIB, u64::MAX, 16_384),
+        ];
+        let stated = (Some(256_000), Some(4_000_000_000));
+        for (kind, bytes, units, region) in rows {
+            let found = AttachShape::new_delta_region(kind, stated, (0, units), bytes);
+            assert_eq!(
+                found, region,
+                "{kind} of {bytes} bytes, {units} units a pass"
+            );
         }
     }
 
@@ -1756,13 +1820,15 @@ mod tests {
             (DeviceKind::Ebs, stated, 0, 16_384),
             (DeviceKind::Ebs, stated, 16 * GIB - 1, 16_384),
             (DeviceKind::Ebs, stated, 16 * GIB, 65_536),
-            (DeviceKind::Ebs, stated, 64 * GIB, 65_536),
-            (DeviceKind::Ebs, stated, u64::MAX, 65_536),
+            (DeviceKind::Ebs, stated, 64 * GIB - 1, 65_536),
+            (DeviceKind::Ebs, stated, 64 * GIB, 262_144),
+            (DeviceKind::Ebs, stated, u64::MAX, 262_144),
             (DeviceKind::Nvme, (None, None), 0, 65_536),
-            (DeviceKind::Nvme, (None, None), u64::MAX, 65_536),
+            (DeviceKind::Nvme, (None, None), 64 * GIB - 1, 65_536),
+            (DeviceKind::Nvme, (None, None), 64 * GIB, 262_144),
         ];
         for (kind, rates, bytes, region) in rows {
-            let found = AttachShape::new_delta_region(kind, rates, u64::MAX, bytes);
+            let found = AttachShape::new_delta_region(kind, rates, (u64::MAX, 0), bytes);
             assert_eq!(found, region, "{kind} of {bytes} bytes");
         }
     }

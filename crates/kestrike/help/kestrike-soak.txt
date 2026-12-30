@@ -615,13 +615,15 @@ requests mode `0666`. The umask clears permission bits unless the directory
 has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
-The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, two on
-kind `nvme` and four on `ebs` and `hdd`, at every `KESTRIKE_N_REG` it
+The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, three on
+kind `nvme`, six on `ebs` and eleven on `hdd`, at every `KESTRIKE_N_REG` it
 admits: its two reservation buffers hold 4 KiB
-each up to 62 registrants and at most 256 KiB each, at 4,094. DPDK's own
+each up to 62 registrants and at most 256 KiB each, at 4,094. The arena's
+maintenance pool holds 16 buffers, of 131,072 bytes each on `nvme`, 262,144
+on `ebs` and 1,048,576 on `hdd`. DPDK's own
 allocations draw from the same hugepage pool. In IOMMU mode the arena's
 registration requires a memlock limit of at least the arena's extent,
-4 MiB for two hugepages and 8 MiB for four. The limit is the soft `RLIMIT_MEMLOCK` of the
+6 MiB for three hugepages, 12 MiB for six and 22 MiB for eleven. The limit is the soft `RLIMIT_MEMLOCK` of the
 running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
 user namespace has no such limit; the capability in a child user namespace
 keeps the soft limit.
@@ -796,8 +798,9 @@ write with no answer among them, sends none of these commands and leaves
 what it registered, and a run on a single reach sends none. A failure
 behind the second Report leaves the registration removed: a refused stop,
 unregistration or detach then ends with exit status 2 and says so in its
-error, and a receipt that refuses its last line ends with exit status 1
-behind a line that says so. RB-bind-volume states
+error, a receipt that refuses its last line ends with exit status 1
+behind a line that says so, and a park of the release or of the driver
+says so ahead of its notice. RB-bind-volume states
 the steps under "What the run leaves on the volume".
 
 A stop that stays unproven keeps the process parked with its mappings and
@@ -818,7 +821,11 @@ outlasts its watchdog. So do the release's two parks, where
 its command table stays unquiesced or still owns a command. At the
 release's parks and the driver's, a run that ended on an error names that
 error in the failure's place, and the line of the release is such an
-error. The notice is two lines, `kestrike:
+error. At the same parks, a run on a shared reach that recorded no failure
+and whose second Report lacked its registration says as well that a Report
+showed the registration removed: its line reads `kestrike-soak: the soak
+recorded no failure ahead of this park, and a Report showed the run's
+registration removed`. The notice is two lines, `kestrike:
 <reason>; custody stays held until the host is contained` and `kestrike:
 SIGKILL, another fatal signal or a unit's stop timeout ends this custody,
 and none of them proves the device contained`; the notice is attempted
@@ -855,7 +862,7 @@ Remove neither: a soak lifts no mark of an earlier start. Run the soak on a
 host that serves nothing else. Behind a kill, and behind a park once SIGKILL
 has ended the process, start once the owner whose
 configuration names the state directory: it proves each recorded device
-quiet and lifts the mark, and its line ends `the next start goes on`. That
+quiet and lifts the mark, and its line holds `the next start goes on`. That
 owner can then end `ended rerun: Rerun(Records)` over what the soak wrote,
 which is no fault; stop it ahead of the next soak. Where no owner's
 configuration names the directory, and where the proof is refused,

@@ -194,7 +194,7 @@ fn a_supervision_s_end_names_the_word_s_status() {
     assert_eq!(UNIT.matches(&listed).count(), 1, "{listed:?}");
     assert_eq!(ended_as(&Ok(Stopped::Requested)), (0, None));
     let refused = "the child ended with status 2, a refusal of its command line, its configuration, its key \
-                   file or a value of its start: no next child is started, and the next start follows its \
+                   file, its host or a value of its start: no next child is started, and the next start follows its \
                    operator's correction";
     assert_eq!(
         ended_as(&Ok(Stopped::Last(2))),

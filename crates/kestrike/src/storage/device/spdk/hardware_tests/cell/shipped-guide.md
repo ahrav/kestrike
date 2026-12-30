@@ -12,8 +12,12 @@ memory that answers behind a stated time, and a listing of the volume's attachme
 
 ```sh
 RUSTFLAGS="--cfg kestrike_lab -C target-feature=+lse" KESTRIKE_LAB_SETTER=<your name> \
+  KESTRIKE_LAB_INSTANCE="$(cat /sys/devices/virtual/dmi/id/board_asset_tag)" \
   cargo build --release -p kestrike --features measure --bin kestrike-measure
 ```
+
+Build it on the host that runs it. The program keeps the instance that the build named, and with `KESTRIKE_CELL_OWNER=product` it
+refuses another host, and a build that named none, ahead of the device.
 
 Leave the target feature out on x86-64. On aarch64 the variable takes the place of the flags in `.cargo/config.toml`, so
 it carries them itself.
@@ -77,6 +81,7 @@ name and its rule, and the device stays with its driver.
 | the plan of a volume with stated rates | `VOLUME_IOPS` and `VOLUME_BYTES_PER_SEC`, both or neither |
 | every byte of every hit compared | `COMPARE=whole`. Unset, the peer compares the first and the last 64 bytes of each hit and one hit in 64 whole, and `CLASS` has to be `characterization` |
 | each answer on its own | `ANSWERS=<dir>`, 56 bytes a send. The last 8 hold the reading of the clock ahead of the send's first write |
+| gets of the same keys for more than an hour | `TTL_S=<seconds>`, the life of each object that the peers put, 3600 where unset. A get behind its end misses |
 | an attachment listing that takes its time | `LISTING_MS=<ms>`, 0 to 1000 |
 | the owner's check of a body that lay in its buffers | `CHANGED_BYTE=1`: one fill of each paced phase carries one changed byte. `changed_byte` states how the owner dropped it, and no phase of the run is a row |
 | 2 to 8 owners of one local drive in one process | `OWNERS=<n>` with `OWNERS_STATE`, `OWNERS_SEATS` and `OWNERS_RECORD`. Each owner's life ends in its `cell-shipped`, and the line `cell-owners` states the process |
@@ -102,6 +107,9 @@ Read these first:
   `left_out.over_shortest_ns` bounds the work that they may hold: a row adds it to the busy time;
 - `phases[i].late_by_peer` and `waited_for_a_place`: sends that began late by the peer's fault, and sends that fell due
   while the owner's places for them were taken. The wait of the second kind stands in their latency;
+- `phases[i].gets_asked_again`: the gets that the owner refused for want of a place, a buffer or a read's record, each
+  asked again as a new request under its own planned instant 3 ms behind the refusal, so that the wait stands in its
+  latency. More than 1 in 1,000 of 10,000 gets or more fail the phase;
 - `phases[i].begins`: the late begins by both readings of the clock, `wrote` ahead of a send's first write and `sent` behind
   its hand-over. The phase is judged by `sent`;
 - `phases[i].laid_ahead`: what stood in the owner's buffers ahead of the fills' instants;

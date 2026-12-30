@@ -1381,8 +1381,8 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowan
         (2 * 55 * 63 + 1, 688_000_000 / 4_096, 108_000 * 172 / 1_000),
         (6_931, 167_968, 18_576)
     );
-    let payload = (64 << 18) - (4 * (1_007_080_u64.div_ceil(41) + 1) + 9 + 65_539);
-    assert_eq!((64 + 7_016, payload / 32), (7_080, 519_169));
+    let payload = (64 << 18) - (4 * (1_007_080_u64.div_ceil(41) + 1) + 9 + 262_147);
+    assert_eq!((64 + 7_016, payload / 32), (7_080, 513_025));
     assert_eq!(
         (
             320_u64 * 262_144 * 80 / 1_000 / 4_096,
@@ -1412,7 +1412,7 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowan
     let (_, retired, low, slots, _) = read(64, 1_000_000, Some(16_000_000_000));
     assert_eq!(
         (retired, low, slots),
-        (7_713 + 519_169, 7_713 + 519_169, 976 + 18_576),
+        (7_713 + 513_025, 7_713 + 513_025, 976 + 18_576),
         "1,000,000 keys at 16,000,000,000 bytes a second: one part in 32 of the payload bounds the units, and one \
          owner's removals the slots"
     );
@@ -2088,6 +2088,7 @@ fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put
  {
     let _memory = super::holding_mib(490);
     let [each, gathered] = super::on_threads([1, 2_000_000], |flush_ns| {
+        let _pace = AskedTwice::held();
         puts_on_a_full_volume(flush_ns, 0, None).0
     });
     assert_eq!((each.failed, gathered.failed), (0, 0), "{gathered:?}");

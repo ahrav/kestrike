@@ -536,6 +536,12 @@ impl std::fmt::Debug for Plane {
     }
 }
 
+impl ControlPlane for Plane {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        self.0.attachments(volume)
+    }
+}
+
 /// After a job, the lane thread snapshots the store client's monitors. `outcomes` covers the period since
 /// `Client::open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -818,8 +824,8 @@ pub struct Lane<'scope, S, L, P: Platform> {
     /// The kind of each job submitted and not yet adopted.
     outstanding: Vec<Kind>,
     listing: bool,
-    /// The client's tally at the lane's start.
-    started: Tally,
+    /// The client's monitors at the lane's start.
+    started: Monitors,
     /// The monitors the last adopted completion carried.
     monitors: Option<Monitors>,
 }
@@ -851,7 +857,7 @@ where
     ) -> std::io::Result<Self> {
         // The client is read in its place here and leaves it at one of the two takes below.
         const OFFERED: &str = "a client to start the lane over";
-        let started = client.as_ref().expect(OFFERED).outcomes();
+        let started = Monitors::of(client.as_ref().expect(OFFERED));
         #[cfg(test)]
         if crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get) {
             return Ok(Self::inline(client.take().expect(OFFERED), storage));
@@ -914,7 +920,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
     #[cfg(test)]
     pub(crate) fn inline(client: Client<S, L>, storage: &'scope Storage<P>) -> Self {
         Self {
-            started: client.outcomes(),
+            started: Monitors::of(&client),
             monitors: None,
             mode: Mode::Inline(Box::new(Inline {
                 client: Some(client),
@@ -1043,10 +1049,8 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
         self.monitors
     }
 
-    /// The client's tally as of [`Lane::monitors`], or at the lane's start before a completion was adopted.
-    pub fn tally(&self) -> Tally {
-        self.monitors
-            .map_or(self.started, |monitors| monitors.outcomes)
+    pub fn standing(&self) -> Monitors {
+        self.monitors.unwrap_or(self.started)
     }
 
     /// The storage the lane's jobs run over.
