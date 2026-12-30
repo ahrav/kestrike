@@ -1057,13 +1057,13 @@ fn armed_behind(
     }
     header.created(dir)?;
     match armed {
-        Some((armed, pointed)) if armed == header.instant => Ok(armed == state && !pointed),
-        Some((armed, _)) => Err(format!(
+        Ok(Some((armed, pointed))) if armed == header.instant => Ok(armed == state && !pointed),
+        Ok(Some((armed, _))) => Err(format!(
             "{WRITES} states {} in its header and {} in its arming line",
             header.instant.name(),
             armed.name()
         )),
-        None => Err(format!("{WRITES} holds no whole arming line")),
+        Ok(None) | Err(_) => Err(format!("{WRITES} holds no whole arming line")),
     }
 }
 

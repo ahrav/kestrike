@@ -353,29 +353,50 @@ fn prefix(dir: &Path) -> Result<Option<Vec<u8>>, String> {
 
 type Stated = (Instant, bool);
 
+/// What the second line of a writes record's prefix states of its arming, as [`armed_in`] reads it.
+pub(crate) type ArmedLine = Result<Option<Stated>, String>;
+
 /// `armed_in` returns the armed hold's instant and whether the hold waits for a publication, as the second line
-/// of `prefix` states them. `armed_in` returns `None` if the second line is missing, lacks a final line feed,
-/// contains invalid JSON, or yields `None` from [`super::reading::armed_by`]. It also returns `None` for a line
-/// that contains a key other than `armed` or differs byte for byte from the serialization of its parsed value,
-/// including lines with repeated keys.
-fn armed_in(prefix: &[u8]) -> Option<Stated> {
+/// of `prefix` states them. It returns `Ok(None)` where no second line ends with its line feed inside `prefix`,
+/// where that line is no JSON text, and where it states no member `armed`: no arming line stands there, or a torn
+/// one, or a line of another kind. A second line that runs past `prefix` has no line feed inside it and reads as
+/// none as well, also where it is an arming line that an edit padded past the bound: the wrapper writes no
+/// such line.
+///
+/// # Errors
+///
+/// `armed_in` returns an error for a second line that ends with its line feed, states a member `armed` and is
+/// not a whole arming line: it contains a key other than `armed`, differs byte for byte from the serialization
+/// of its parsed value, as a line with repeated keys does, or yields `None` from [`super::reading::armed_by`].
+fn armed_in(prefix: &[u8]) -> ArmedLine {
     let mut lines = prefix.split_inclusive(|byte| *byte == b'\n').skip(1);
-    let line = lines.next()?.strip_suffix(b"\n")?;
-    let stated = serde_json::from_slice::<Value>(line).ok()?;
+    let Some(line) = lines.next().and_then(|line| line.strip_suffix(b"\n")) else {
+        return Ok(None);
+    };
+    let Ok(stated) = serde_json::from_slice::<Value>(line) else {
+        return Ok(None);
+    };
+    if stated.get("armed").is_none() {
+        return Ok(None);
+    }
     // Parsing collapses duplicate keys; the byte comparison rejects lines that contain them.
-    let own = stated.as_object()?.len() == 1 && stated.to_string().as_bytes() == line;
-    let (instant, _, behind) = super::reading::armed_by(&stated).filter(|_| own)?;
-    Some((instant, behind))
+    let own = stated.as_object().is_some_and(|members| members.len() == 1)
+        && stated.to_string().as_bytes() == line;
+    match super::reading::armed_by(&stated).filter(|_| own) {
+        Some((instant, _, behind)) => Ok(Some((instant, behind))),
+        None => Err(format!("{WRITES} holds no whole arming line")),
+    }
 }
 
 /// `standing_armed` returns the header of the writes record in `dir` with the result of [`armed_in`] for the
 /// same bytes. One call of [`prefix`] supplies both, so the header and the arming line come from one file.
-/// `standing_armed` returns `None` if the entry is absent.
+/// `standing_armed` returns `None` if the entry is absent. The arming line's refusal stands beside the header
+/// and is no error of this read: a reader of the header alone takes the header.
 ///
 /// # Errors
 ///
 /// `standing_armed` propagates errors from [`prefix`] and returns an error if [`Header::of`] yields `None`.
-pub(crate) fn standing_armed(dir: &Path) -> Result<Option<(Header, Option<Stated>)>, String> {
+pub(crate) fn standing_armed(dir: &Path) -> Result<Option<(Header, ArmedLine)>, String> {
     let Some(bytes) = prefix(dir)? else {
         return Ok(None);
     };
@@ -398,14 +419,14 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
 
 /// `pointing` is whether the hold that the arming line of the writes record in `dir` states, the record's
 /// second, waits for a publication, as a crash's point does. `None` where no entry stands at the record's name
-/// and where no whole arming line stands behind the header.
+/// and where no whole arming line stands behind the header, a line that [`armed_in`] refuses among them.
 /// A whole arming line is the serialization of its parsed value and has `armed` as its one key ([`armed_in`]).
 ///
 /// # Errors
 ///
 /// The reason, for an entry that is no regular file or does not open or read.
 pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
-    let armed = prefix(dir)?.as_deref().and_then(armed_in);
+    let armed = prefix(dir)?.and_then(|bytes| armed_in(&bytes).ok().flatten());
     Ok(armed.map(|(_, behind)| behind))
 }
 
@@ -452,7 +473,25 @@ impl Armed {
 }
 
 /// `armed` reads what a command that names `named` arms beside the writes record of `dir`, for the command's
-/// `(run, cycle)`. A command that names no instant reads no record. A cycle arms once: a tenure arms only
+/// `(run, cycle)`: the first member of [`armed_with`].
+///
+/// # Errors
+///
+/// As [`armed_with`].
+pub(crate) fn armed(
+    named: Option<Instant>,
+    dir: &Path,
+    scope: (&str, u64),
+) -> Result<Armed, String> {
+    armed_with(named, dir, scope).map(|(armed, _)| armed)
+}
+
+/// `armed_with` reads what a command that names `named` arms beside the writes record of `dir`, for the command's
+/// `(run, cycle)`, and beside [`Armed::Later`] whether the hold that the record's arming line states waits for a
+/// publication, as a crash's point does: `None` where no arming line stands behind the header, and beside every
+/// other answer. The header and the arming line come from one read of the record ([`standing_armed`]), so a record
+/// replaced between two reads gives no pair that no one record states. A command that names no instant reads no
+/// record. A cycle arms once: a tenure arms only
 /// where neither record of an earlier arming stands, and a trip record is taken only as the hold of the
 /// tenure the writes record states.
 ///
@@ -462,34 +501,38 @@ impl Armed {
 /// as [`Trip::standing`], a trip record beside the mark of a pending publish among it, for a trip record
 /// that stands beside no writes record, and for one of another
 /// tenure than the writes record's header states, by its run, cycle, start, start record and instant.
-pub(crate) fn armed(
+/// Behind those, the refusal of [`armed_in`] for a record whose arming line is not whole.
+pub(crate) fn armed_with(
     named: Option<Instant>,
     dir: &Path,
     (run, cycle): (&str, u64),
-) -> Result<Armed, String> {
+) -> Result<(Armed, Option<bool>), String> {
     let Some(instant) = named else {
-        return Ok(Armed::Nothing);
+        return Ok((Armed::Nothing, None));
     };
     let trip = Trip::standing(dir)?;
     let wiped = format!(
         "a wipe removes it ahead of a cycle's first start, only {}",
         super::authority::QUIET
     );
-    match standing(dir)? {
+    match standing_armed(dir)? {
         None if trip.is_some() => Err(format!("{TRIP} stands and no {WRITES} does: {wiped}")),
-        None => Ok(Armed::First(instant)),
-        Some(header) if (header.run.as_str(), header.cycle) != (run, cycle) => Err(format!(
+        None => Ok((Armed::First(instant), None)),
+        Some((header, _)) if (header.run.as_str(), header.cycle) != (run, cycle) => Err(format!(
             "{WRITES} is of run {} and cycle {}: {wiped}",
             header.run, header.cycle,
         )),
-        Some(header) if header.instant != instant => Err(format!(
+        Some((header, _)) if header.instant != instant => Err(format!(
             "{WRITES} states the instant {}: both starts of a cycle take the same words",
             header.instant.name()
         )),
-        Some(header) if trip.is_some_and(|trip| trip.of != header) => Err(format!(
+        Some((header, _)) if trip.is_some_and(|trip| trip.of != header) => Err(format!(
             "{TRIP} is of another tenure than {WRITES} states: {wiped}"
         )),
-        Some(header) => Ok(Armed::Later(instant, header.ordinal)),
+        Some((header, armed)) => {
+            let pointed = armed?.map(|(_, behind)| behind);
+            Ok((Armed::Later(instant, header.ordinal), pointed))
+        }
     }
 }
 

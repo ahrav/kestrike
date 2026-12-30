@@ -1838,6 +1838,127 @@ fn a_plain_fill_s_second_look_opens_the_last_start_s_open_record_once() {
     );
 }
 
+/// A later start's admission takes the header of the writes record and the mode of its arming line from one
+/// read of the record: `arms` opens the record as often as one low-level read of the file does. An admission
+/// that read the header and then opened the record again for the arming line opens it twice as often, and a
+/// record replaced between the two gives a header and a mode that no one record states.
+#[test]
+fn a_later_start_s_admission_opens_the_writes_record_once() {
+    use super::super::commands::arms;
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let _ = held(&cycle, &mut rig, (state, true), |kill, _| {
+        kill.store(true, Ordering::Release);
+    });
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let word = [("INSTANT", "segment-write")];
+    let var = words(dir, &word);
+    let opens = Opens::watching(&dir.join(WRITES));
+    let read = state::read_bounded(dir, WRITES, 0).unwrap();
+    assert!(read.is_some(), "premise: the writes record stands");
+    let one = opens.taken();
+    assert!(one >= 1, "premise: the watch counts a read of the record");
+    assert_eq!(
+        arms(&var, dir, (base.run.as_str(), base.cycle)),
+        Ok(hold::Armed::Later(state, 1)),
+        "the admission of a later start under the state that armed the record"
+    );
+    assert_eq!(
+        opens.taken(),
+        one,
+        "the admission's opens of the writes record, against those of one read of the file"
+    );
+}
+
+/// A later start and the owner of a later tenure hold their variable to the one that armed the hold of the
+/// cycle's writes record, by the record's arming line. A second line that states `armed` and is not the line the
+/// wrapper appends leaves open which variable armed the hold: both commands refuse it under either variable,
+/// with the words of the fill's refusal behind the variable's name, where a reader that took such a line for no
+/// arming would admit the other exercise's variable. The start's refusal is that of `arms`, which its owner
+/// object is made behind, ahead of its bind; the owner's is that of `admitted`, ahead of its lock and every
+/// custody step. The wrapper's own line is admitted under its variable and refused under the other, and a record
+/// with no second line, with a torn one or with an attach's line there is admitted as one that states no arming.
+#[test]
+fn a_later_start_and_its_owner_refuse_a_writes_record_whose_arming_line_is_not_whole() {
+    use super::super::commands::{admitted, arms};
+    use super::super::instant::WORDS;
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let _ = held(&cycle, &mut rig, (state, true), |kill, _| {
+        kill.store(true, Ordering::Release);
+    });
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let scope = (base.run.as_str(), base.cycle);
+    let writes = state::read(dir, WRITES).unwrap().unwrap();
+    let (header, behind) = writes.split_once('\n').unwrap();
+    let (armed, behind) = behind.split_once('\n').unwrap();
+    let (attach, _) = behind.split_once('\n').unwrap();
+    assert!(
+        attach.starts_with("{\"attach\":"),
+        "premise: the record's third line is an attach's: {attach}"
+    );
+    let inner = armed
+        .strip_prefix('{')
+        .and_then(|open| open.strip_suffix('}'));
+    let inner = inner.expect("premise: the arming line is one object");
+    let stated = "\"instant\":\"segment-write\"";
+    let twice = armed.replacen(stated, &format!("\"instant\":\"header-write\",{stated}"), 1);
+    assert_ne!(twice, armed, "premise: the arming line states its instant");
+    let spaced = armed.replacen("\"armed\":", "\"armed\": ", 1);
+    assert_ne!(spaced, armed, "premise: the arming line's member");
+    let sets = [[("INSTANT", "segment-write")], [("POINT", "segment-write")]];
+    let names = ["KESTRIKE_CELL_INSTANT", "KESTRIKE_CELL_POINT"];
+    let admissions = |second: &str| {
+        let record = format!("{header}\n{second}");
+        state::publish(dir, WRITES, record.as_bytes()).unwrap();
+        [0, 1].map(|own| {
+            let var = words(dir, &sets[own]);
+            (arms(&var, dir, scope), admitted(&var, base, 2))
+        })
+    };
+    let unwhole = [
+        ("a space behind the member's name", format!("{spaced}\n")),
+        ("a member beside armed", format!("{{{inner},\"more\":0}}\n")),
+        ("an instant stated twice", format!("{twice}\n")),
+    ];
+    for (row, second) in &unwhole {
+        for (own, (start, owner)) in admissions(second).into_iter().enumerate() {
+            let refusal = format!(
+                "{}: cell-writes holds no whole arming line\n{WORDS}",
+                names[own]
+            );
+            assert_eq!(
+                (start, owner),
+                (Err(refusal.clone()), Err(refusal)),
+                "{row}, under {}: the start's refusal and the owner's",
+                names[own]
+            );
+        }
+    }
+    let later = Ok(hold::Armed::Later(state, 1));
+    let [(own, _), (other, _)] = admissions(&format!("{armed}\n"));
+    assert_eq!(own, later, "the wrapper's line under the state's variable");
+    let other = other.expect_err("the wrapper's line under the point's variable");
+    let mixed = "KESTRIKE_CELL_POINT: cell-writes states a hold that KESTRIKE_CELL_INSTANT armed, and this \
+                 command names KESTRIKE_CELL_POINT: both starts of a cycle take the same words\n";
+    assert!(other.starts_with(mixed), "{other}");
+    let none = [
+        ("no second line", String::new()),
+        ("a torn arming line", armed.to_owned()),
+        ("an attach's line", format!("{attach}\n")),
+    ];
+    for (row, second) in &none {
+        for (own, (start, _)) in admissions(second).into_iter().enumerate() {
+            assert_eq!(start, later, "{row}, under {}", names[own]);
+        }
+    }
+    state::publish(dir, WRITES, writes.as_bytes()).unwrap();
+}
+
 /// A fill that found no matching arming asks once more as the plain fill connects: where the start's open record
 /// came to stand in between, it refuses there, with no connection made. Under a word that the start did not arm the
 /// connection is made. The whole command then exits 1 with nothing written: the refusal is the error of the plain

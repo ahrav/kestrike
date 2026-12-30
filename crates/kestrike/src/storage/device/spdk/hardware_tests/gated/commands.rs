@@ -143,11 +143,14 @@ pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the
     interrupted start's instant from its cell-armed.<ordinal> record under either arm";
 
 /// `arms` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
-/// on the network-disk kind.
+/// on the network-disk kind. Beside a writes record that stands it holds the command's variable to the one that
+/// armed the record's hold: the header and the arming line's mode come from one read of the record
+/// ([`hold::armed_with`]).
 ///
 /// # Errors
 ///
-/// As [`named`], and [`instant::refused`] with the reason of [`hold::armed`].
+/// As [`named`], and [`instant::refused`] with the reason of [`hold::armed_with`], a writes record whose arming
+/// line is not whole among them.
 pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
     let (point, state) = (instants::pointed(var)?, named(var)?);
     let (pointed, instant) = (
@@ -166,11 +169,7 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
         ));
     }
     let refused = |why: String| unarmed(point.is_some(), &why);
-    let armed = hold::armed(point.or(state), dir, scope).map_err(refused)?;
-    let pointing = match armed {
-        hold::Armed::Later(..) => hold::pointing(dir).map_err(refused)?,
-        _ => None,
-    };
+    let (armed, pointing) = hold::armed_with(point.or(state), dir, scope).map_err(refused)?;
     if pointing.is_some_and(|pointing| pointing != point.is_some()) {
         let (own, other) = match point {
             None => (instants::POINT, instant::INSTANT),

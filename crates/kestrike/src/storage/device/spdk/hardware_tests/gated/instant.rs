@@ -106,7 +106,8 @@ the fill is outstanding that limit is the call's end, and a record first read at
 At their admission, a start and an owner whose words name a state exit 2 for a
 cell-trip beside no cell-writes, one beside cell-trip-pending, one that is no trip record's line, and one
 of another tenure than
-cell-writes states; the fill reads no trip record there. In the wait a record beside the mark is read again,
+cell-writes states, and for a cell-writes whose arming line is not the line its writer appends; the fill
+reads no trip record there. In the wait a record beside the mark is read again,
 and a confirmed one of another tenure ends the command with exit 1. The start that
 finds its cycle's cell-writes reads the held unit behind the record's pieces, and the gated check prints
 check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept
