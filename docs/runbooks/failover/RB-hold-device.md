@@ -1130,6 +1130,41 @@ What the end left decides how long the other owners serve:
   other entry of such a name: a record of an earlier boot there, a link or a file refuses the lift behind each later
   kill, so each kill would cost a boot.
 
+#### How the process of several owners ends
+
+The last line of the run opens `kestrike-owner: run: the owners of the drive ended:` or
+`kestrike-owner: run: the start of the owners is refused:`, and the status says which end it was:
+
+| Exit status | What ended the process | What follows |
+| --- | --- | --- |
+| 0 | A stop was asked, and each device is shown stopped. | Nothing. |
+| 1 | The bring-up was refused ahead of the first owner, and each device is shown stopped. | The supervisor's next start. |
+| 3 | No owner starts again in this process, or the host's table has no room for what an owner's end kept mapped. A line of that owner names the sum. | The supervisor's next start, which starts every owner. |
+| 6 | The drive closed for a cause of its own: the controller was lost, or a range did not drain in 30 s. | The supervisor's next start. |
+| 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | The operator's `reset`. It empties the store of every owner of the drive and the records in the drive's root. On this tree it leaves the local records in each `owner.<k>`, so do not start the unit behind it: escalate with the line. |
+| 13, or a parked process | A device is not shown stopped, or a step unwound. The line ends `a device is left in reach of memory` ahead of the act. Where a store cycle ended too, the status is 9 in the place of 13. | The act that the line states, by [the table below](#an-owner-that-prints-no-stop-is-shown-of). Behind status 9, the act of the row above first. |
+
+#### The stop of several owners
+
+A stop of the unit asks every owner at once. Their drains run side by side. The parts that change the libraries'
+memory run one owner behind another, and the drive's controller stops behind the last of them:
+
+| Stage | Bound | Where it stands |
+| --- | --- | --- |
+| Each owner's drain, side by side | 30 s | `PATIENCE_US` of `host/range_serves.rs` |
+| The proof that each range's commands ended, side by side | 120 s | `STOP_BOUND_US` of `host/several.rs` |
+| The undo of each owner's memory, one behind another | 60 s for each owner | the teardown of `Plan::dataplane` in `host/plan.rs` |
+| The disable of the drive's controller | 30 s | `DRAIN_BOUND_US` of `storage/device/spdk/drive.rs` |
+| The release of the process's own dataplane | 60 s | the same teardown |
+| The run's two streams and the supervisor's | 6 s | `DRAIN` of `run/lines.rs` and of `supervise.rs` |
+
+The sum is 246 s and 60 s for each owner: 366 s for 2 owners, 486 s for 4 and 726 s for 8. The unit's
+`TimeoutStopSec` is set for one owner and is shorter than each of them. A run that outlasts it is ended by a kill,
+which leaves the mark of the boot on a host with no IOMMU, so the next start only lifts the mark and ends. Ahead of
+the first start of several owners on such a unit, state `TimeoutStopSec` in a drop-in of that instance: the sum and
+24 s for the steps between the stages, which is 390 s for 2 owners, 510 s for 4 and 750 s for 8. No run has shown a
+stop that came near a bound.
+
 ### What an ended owner leaves in the pool
 
 On a host that its configuration lists as one that may run with no IOMMU, and on which its start reads no IOMMU that

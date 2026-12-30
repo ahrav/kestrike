@@ -1929,7 +1929,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     for (row, name) in [
         "Network interfaces, the host's own among them",
         "IPv4 addresses, the host's own among them",
-        "Processors, one kept for the host",
+        "Processors, one for the thread that holds the drive",
         "Pages of 2 MiB for the arenas",
 "Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap",
 "Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated",
