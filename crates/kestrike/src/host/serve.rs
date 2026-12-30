@@ -1272,12 +1272,13 @@ where
 {
     let mut recorded = false;
     let mut held = owner.holds_fills();
-    let mut rewrites = true;
+    let (mut off_said, mut last) = (false, 0);
     // One unwind boundary holds every turn, so a turn that unwinds ends the loop, and a turn that completes
     // crosses no boundary of its own.
     let turns = contain(|| {
         loop {
             let at = now();
+            last = at;
             let unwritten = !recorded;
             let line = (&mut recorded, &mut *record);
             if let Some(exit) = turn(gate, &mut owner, stop, at, &mut duties, line) {
@@ -1290,15 +1291,22 @@ where
                 }
                 held = holds;
             }
-            if rewrites && owner.rewrites_off() {
-                rewrites = false;
+            if !off_said && owner.rewrites_off() {
+                off_said = true;
                 rewrites_off(&owner, at, &mut *record);
             }
         }
     });
     let exit = turns.unwrap_or_else(|_| unwound(&owner, (&mut recorded, &mut *record)));
     let _ = contain(|| refusals(&owner, &mut *record));
-    match teardown(gate, owner, now, patience_us) {
+    let mut ends = |owner: &Owner<'s, 'a, 'm, P, D, T>, at: u64| {
+        if !off_said && owner.rewrites_off() {
+            off_said = true;
+            let _ = contain(|| rewrites_off(owner, at, &mut *record));
+        }
+    };
+    ends(&owner, last);
+    match drained(owner, now, patience_us, ends) {
         Ok(shutdown) => Served::Ended {
             exit,
             shutdown: Box::new(shutdown),
@@ -1544,9 +1552,23 @@ fn withdrawn<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// call this function leaves unguarded, the volume's release, and an unwind there propagates.
 pub fn teardown<'s, 'a, 'm, P, D, T>(
     _gate: &HostGate,
+    owner: Owner<'s, 'a, 'm, P, D, T>,
+    now: impl FnMut() -> u64,
+    patience_us: u64,
+) -> Teardown<'s, 'a, 'm, P, D, T>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    drained(owner, now, patience_us, |_, _| {})
+}
+
+fn drained<'s, 'a, 'm, P, D, T>(
     mut owner: Owner<'s, 'a, 'm, P, D, T>,
     mut now: impl FnMut() -> u64,
     patience_us: u64,
+    mut polled: impl FnMut(&Owner<'s, 'a, 'm, P, D, T>, u64),
 ) -> Teardown<'s, 'a, 'm, P, D, T>
 where
     P: Platform,
@@ -1559,6 +1581,7 @@ where
         closed_at = seal(&mut owner, from, &mut now, patience_us / 2);
         left_us = patience_us.saturating_sub(closed_at.saturating_sub(from));
         owner.close(closed_at);
+        polled(&owner, closed_at);
     })
     .is_ok();
     while drains && owner.blockers().is_some() {
@@ -1567,6 +1590,7 @@ where
             let waits = at.saturating_sub(closed_at) <= left_us;
             if waits {
                 owner.poll(at);
+                polled(&owner, at);
             }
             waits
         })

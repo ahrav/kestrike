@@ -4092,11 +4092,18 @@ impl std::io::Write for OperatorLines {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Bad {
+    Alone,
+    WithTheStop,
+    BehindTheStop,
+}
+
 fn counted_on_an_nvme_plan(len: u32, gets: usize) -> Vec<crate::storage::ReadCount> {
     counted_under(len, gets, None)
 }
 
-fn counted_under(len: u32, gets: usize, fault: Option<Fault>) -> Vec<crate::storage::ReadCount> {
+fn counted_under(len: u32, gets: usize, bad: Option<Bad>) -> Vec<crate::storage::ReadCount> {
     const REST: u32 = 20;
     let config = Config {
         volume_bytes: 1 << 25,
@@ -4117,13 +4124,13 @@ fn counted_under(len: u32, gets: usize, fault: Option<Fault>) -> Vec<crate::stor
     let object: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
     let (mut upload, mut outcome, mut fetch) = (None, None, None);
     let (mut rests, mut counts) = (None, Vec::new());
-    let mut failed = false;
+    let (mut failed, mut held) = (false, None);
     OPERATOR.with_borrow_mut(Vec::clear);
     let script = &mut |round: &mut Round<'_, '_>| {
         let open = READ_COUNT.get().map_or(0, |count| {
             count.begun + count.refused - count.rewrites - count.failed - count.given_up
         });
-        if let Some(fault) = fault.filter(|_| open > 0 && !failed) {
+        if let Some(bad) = bad.filter(|_| open > 0 && !failed) {
             let events = round.control.capture().events;
             let sent = events.iter().rev().find_map(|event| match event {
                 Captured::Submitted {
@@ -4133,10 +4140,29 @@ fn counted_under(len: u32, gets: usize, fault: Option<Fault>) -> Vec<crate::stor
                 } => Some(*token),
                 _ => None,
             });
-            round
-                .control
-                .fault(sent.expect("premise: the rewrite is out"), fault);
+            let sent = sent.expect("premise: the rewrite is out");
+            match bad {
+                Bad::BehindTheStop => {
+                    round.control.hold(sent);
+                    held = Some((sent, 4));
+                }
+                _ => round.control.fault(sent, Fault::Status(UNRECOVERED_READ)),
+            }
             failed = true;
+            if bad != Bad::Alone {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            }
+        }
+        if let Some((sent, rounds)) = held {
+            held = Some((sent, rounds - 1)).filter(|_| rounds > 1);
+            if held.is_none() {
+                (round.control).fault(sent, Fault::Status(UNRECOVERED_READ));
+                round.control.release(sent);
+            }
+        }
+        if failed && bad != Some(Bad::Alone) {
+            return;
         }
         let (client, key) = (&mut round.clients[0], object_key(1));
         match rests {
@@ -4235,7 +4261,7 @@ fn an_owner_whose_rewrite_fails_says_once_beside_its_recovery_line_that_its_rewr
         "premise: rewrites that end written"
     );
     assert_eq!(said(), Vec::<String>::new());
-    let counts = counted_under(8_000, 40, Some(Fault::Status(UNRECOVERED_READ)));
+    let counts = counted_under(8_000, 40, Some(Bad::Alone));
     let (last, hits) = (counts.last().expect("a count"), counts.len());
     assert_eq!((last.begun, last.failed, last.off), (1, 1, true));
     let said = said();
@@ -4261,6 +4287,24 @@ fn an_owner_whose_rewrite_fails_says_once_beside_its_recovery_line_that_its_rewr
             hits * 8_192
         )
     );
+}
+
+#[test]
+fn a_rewrite_that_ends_badly_in_the_turn_of_the_stop_or_behind_it_leaves_its_line_too() {
+    for bad in [Bad::WithTheStop, Bad::BehindTheStop] {
+        let _ = counted_under(8_000, 40, Some(bad));
+        let text = OPERATOR.with_borrow(|bytes| String::from_utf8(bytes.clone()));
+        let text = text.expect("the lines are text");
+        let said: Vec<&str> = (text.lines())
+            .filter(|line| line.starts_with("rewrites-off "))
+            .collect();
+        assert_eq!(said.len(), 1, "one line: {text}");
+        assert!(
+            said[0].contains(" begun 1 ended 0 failed 1 abandoned 0 "),
+            "{}",
+            said[0]
+        );
+    }
 }
 
 #[test]
