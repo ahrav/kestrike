@@ -411,6 +411,8 @@ words of a run under product:
     KESTRIKE_CELL_CHANGED_BYTE      1, where one fill of each paced phase carries one changed byte in the body laid
                                     ahead of it. Each phase states how the owner dropped it and is no row
     KESTRIKE_CELL_KEYS_ABOVE        the keys that the plan holds above the population, 0 where unset
+    KESTRIKE_CELL_TTL_S             the life of each object that the peers put, in seconds, 1 to 4294967 and 3600 where
+                                    unset. A run that reads its keys for longer names a longer one
     KESTRIKE_CELL_ENGINE_BYTES      the owner's engine memory, 268435456 where unset
     KESTRIKE_CELL_PEER              ahead, which an unset variable reads, where the peer lays each body ahead of
                                     its fill, or client, where it runs the product's client
