@@ -342,8 +342,9 @@
 {"family": "suffix", "name": "suffix-attempt-mutant-read-asks-no-checksum", "after": "suffix-attempt-mutant-right-ends-at-the-first-terminal-and-loses-the-entry"},
 {"family": "suffix", "name": "suffix-attempt-mutant-read-asks-the-key-alone", "after": "suffix-attempt-mutant-read-asks-no-checksum"},
 {"family": "suffix", "name": "suffix-attempt-mutant-hand-off-reads-the-unit-again", "after": "suffix-attempt-mutant-read-asks-the-key-alone"},
-{"family": "suffix", "name": "suffix-attempt-early-return-serves-no-hit", "after": "suffix-attempt-mutant-hand-off-reads-the-unit-again"},
-{"family": "suffix", "name": "suffix-ring-safety", "after": "suffix-attempt-early-return-serves-no-hit"},
+{"family": "suffix", "name": "suffix-attempt-mutant-terminal-ends-the-first-member-alone", "after": "suffix-attempt-mutant-hand-off-reads-the-unit-again"},
+{"family": "suffix", "name": "suffix-attempt-mutant-short-terminal-counts-the-members-ahead-of-the-cut", "after": "suffix-attempt-mutant-terminal-ends-the-first-member-alone"},
+{"family": "suffix", "name": "suffix-attempt-mutant-publish-asks-the-other-member", "after": "suffix-attempt-mutant-short-terminal-counts-the-members-ahead-of-the-cut"},
 {"family": "suffix", "name": "suffix-ring-reach-witnessTurned", "after": "suffix-ring-safety"},
 {"family": "suffix", "name": "suffix-ring-reach-witnessSettledRaise", "after": "suffix-ring-reach-witnessTurned"},
 {"family": "suffix", "name": "suffix-run-ringTurns", "after": "suffix-ring-reach-witnessSettledRaise"},
@@ -593,6 +594,14 @@
 {"family": "suffix", "name": "suffix-mutant-terminal-counts-an-uncarried-block", "after": "suffix-run-failedRunLandsInPart-reached"},
 {"family": "suffix", "name": "suffix-mutant-failed-run-keeps-the-ring", "after": "suffix-mutant-terminal-counts-an-uncarried-block"},
 {"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-stage-numbered-at-placement"},
-{"family": "prefix", "name": "prefix-mutant-stage-numbered-at-placement", "after": "prefix-mutant-timeout-frees-slot"}
+{"family": "prefix", "name": "prefix-mutant-stage-numbered-at-placement", "after": "prefix-mutant-timeout-frees-slot"},
+{"family": "suffix", "name": "suffix-attempt-early-return-serves-no-hit", "after": "suffix-attempt-mutant-publish-asks-the-other-member"},
+{"family": "suffix", "name": "suffix-attempt-joined-safety", "after": "suffix-attempt-early-return-serves-no-hit"},
+{"family": "suffix", "name": "suffix-attempt-joined-reach-neverBothMembersPublished", "after": "suffix-attempt-joined-safety"},
+{"family": "suffix", "name": "suffix-attempt-joined-reach-neverEndedUnderItsRun", "after": "suffix-attempt-joined-reach-neverBothMembersPublished"},
+{"family": "suffix", "name": "suffix-attempt-joined-reach-neverEndedMemberBesideAnEntry", "after": "suffix-attempt-joined-reach-neverEndedUnderItsRun"},
+{"family": "suffix", "name": "suffix-attempt-joined-reach-neverFailedOverItsBytes", "after": "suffix-attempt-joined-reach-neverEndedMemberBesideAnEntry"},
+{"family": "suffix", "name": "suffix-attempt-joined-reach-neverJoinedHit", "after": "suffix-attempt-joined-reach-neverFailedOverItsBytes"},
+{"family": "suffix", "name": "suffix-ring-safety", "after": "suffix-attempt-joined-reach-neverJoinedHit"}
 ]
 }
