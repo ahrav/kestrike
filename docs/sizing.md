@@ -349,13 +349,13 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,056,909 at 1,000,000
-and 1,713,291,864 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,056,893 at 1,000,000
+and 1,713,291,847 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 93,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,640,822,380 bytes more for their starts
-than under that charge, and 219 such owners 75,405,003,615.
+28 owners of 1,000,000 keys ask 9,640,821,932 bytes more for their starts
+than under that charge, and 219 such owners 75,405,000,111.
 
 An owner's process allocates a pass's memory and writes each page of it ahead
 of its read of its role, and a tenure keeps it from pass to pass: the copy in
@@ -585,8 +585,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,719,589,060 bytes and the three
-  budgets hold 3,061,766,340 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,719,589,043 bytes and the three
+  budgets hold 3,061,766,323 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -1473,10 +1473,10 @@ record, so a return to that build takes a new volume, which starts cold.
   the prefix and, for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB,
   2,277,516,648 bytes to the most a start charges, since a warm start is
   charged the records of every block of a full region: on `hdd`
-  3,741,285,240 bytes over 65,539 blocks where 16,387 take 1,463,768,592,
-  and on `nvme` 3,718,264,704 where they take 1,440,748,056. The three
-  budgets of an owner of 16,384 such keys sum to 4,704,275,766 bytes on
-  `hdd` and 4,691,908,356 on `nvme`, where 2,426,759,118 on `hdd` and
+  3,741,285,223 bytes over 65,539 blocks where 16,387 take 1,463,768,575,
+  and on `nvme` 3,718,264,687 where they take 1,440,748,039. The three
+  budgets of an owner of 16,384 such keys sum to 4,704,275,749 bytes on
+  `hdd` and 4,691,908,339 on `nvme`, where 2,426,759,101 on `hdd` and
   2,415,919,104 on `nvme` held a region of 16,387 blocks. A start whose host reports less memory available than that
   sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
@@ -2861,7 +2861,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,691,440 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,554,691,270 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

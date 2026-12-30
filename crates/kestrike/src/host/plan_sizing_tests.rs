@@ -45,6 +45,28 @@ fn sized(volume: u64, keys: u64, object: u64) -> Sizing {
     Sizing::of(volume, keys, object, ENGINE_BYTES).expect("the sizing plans")
 }
 
+/// The start's allowance that an aarch64 build outside the tests plans where this build plans `allowance`: the
+/// figure the sizing page states and `kestrike-inspect plan` prints as `start_bytes`. A warm start is charged
+/// the context of its checkpoint's reader (`SlotDecode::bytes`), which holds two key hashers. In a test build
+/// each hasher holds a seam, and on x86-64 the reader is charged one word more for the hashers' vector
+/// mechanism. The plan adds one part in `TERMS_MARGIN` to the sum of a start's terms, so that sum is the
+/// allowance less one part in `TERMS_MARGIN + 1`.
+fn shipped(allowance: usize) -> usize {
+    if allowance <= BUDGET {
+        return allowance;
+    }
+    let seams = 2 * size_of::<Option<crate::index::Seam>>();
+    let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
+    let margin = super::super::TERMS_MARGIN;
+    let terms = allowance - allowance / (margin + 1) - seams - lane;
+    (terms + terms / margin).max(BUDGET)
+}
+
+/// The sum of the three budgets beside [`shipped`]'s allowance.
+fn shipped_sum(allowance: usize, budgets: u64) -> u64 {
+    budgets - (allowance - shipped(allowance)) as u64
+}
+
 fn client(host: u8) -> Client {
     Client {
         principal: u32::from(host),
@@ -745,8 +767,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped((example.engine_budget + 2 * BUDGET) as u64)
     ));
     let mut top = sized(GIB, 1_834_944, 1024);
-    let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
-    (top.allowance, top.budgets) = (top.allowance - lane, top.budgets - lane as u64);
+    top.budgets = shipped_sum(top.allowance, top.budgets);
+    top.allowance = shipped(top.allowance);
     page.states(&format!(
         "at {} keys of {} bytes on 1 GiB the start's allowance is {} bytes and the three budgets hold {} bytes",
         grouped(1_834_944),
@@ -2794,7 +2816,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(share)
     ));
     let flat = BUDGET as u64;
-    let allowed = |keys: u64| sized(64 * GIB, keys, 1024).allowance as u64;
+    let allowed = |keys: u64| shipped(sized(64 * GIB, keys, 1024).allowance) as u64;
     let most = most_keys(64 * GIB, 1024);
     assert_eq!([allowed(4_096), allowed(93_000)], [flat; 2]);
     let (million, full) = (allowed(1_000_000), allowed(most));
@@ -3521,7 +3543,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "{hosts} hosts leave {} roles free.",
         hosts * max - roles
     ));
-    let role = example.budgets;
+    let role = shipped_sum(example.allowance, example.budgets);
     let example_keys = most_keys(64 * GIB, 20_000);
     let example_plan = planned(&configured(64 * GIB, example_keys, 20_000, ENGINE_BYTES).unwrap());
     let example_arena = example_plan.dataplane().arena.validate();
@@ -3781,7 +3803,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "At the other counts of 58 keys or more its words say that no `keys_max` plans the record",
     );
     let prefix = |earlier: bool| local(million, hdd, earlier).layout().units * unit;
-    let charged = |kind, earlier| local(million, kind, earlier).allowance() as u64;
+    let charged = |kind, earlier| shipped(local(million, kind, earlier).allowance()) as u64;
     let more = charged(hdd, false) - charged(hdd, true);
     assert_eq!(more, charged(nvme, false) - charged(nvme, true));
     page.states(&format!(
@@ -3798,7 +3820,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(charged(nvme, false)),
         grouped(charged(nvme, true))
     ));
-    let sum = |kind, earlier| local(least, kind, earlier).budgets();
+    let sum = |kind, earlier| {
+        let plan = local(least, kind, earlier);
+        shipped_sum(plan.allowance(), plan.budgets())
+    };
     page.states(&format!(
         "The three budgets of an owner of {} such keys sum to {} bytes on `hdd` and {} on `nvme`, where {} on \
          `hdd` and {} on `nvme` held a region of {} blocks.",

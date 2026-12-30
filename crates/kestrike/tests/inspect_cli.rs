@@ -3283,7 +3283,9 @@ mod format_words {
 
 mod plan_word {
     use std::ffi::{OsStr, OsString};
+    use std::fs;
     use std::os::unix::ffi::OsStringExt;
+    use std::path::Path;
 
     use kestrike::host::plan::sizing::Sizing;
 
@@ -3450,6 +3452,13 @@ mod plan_word {
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
         assert_eq!((ended, said.as_str()), (Some(0), ""));
+        let [start, headroom, sum] = budgets(&printed);
+        assert!(start > 7 << 30 && headroom > 3 << 30, "{printed}");
+        assert_eq!(sum, 4_294_967_296 + start + headroom);
+    }
+
+    /// The `start_bytes`, the `headroom_bytes` and the `sum_bytes` of the line `budgets` of `printed`.
+    fn budgets(printed: &str) -> [u64; 3] {
         let budgets = printed.lines().nth(3).expect("the budgets' line");
         let fields: Vec<&str> = budgets.split(' ').collect();
         let ["budgets", start, headroom, sum] = fields[..] else {
@@ -3459,12 +3468,72 @@ mod plan_word {
             let value = field.strip_prefix(name).expect("the field's name");
             value.parse().expect("the field's bytes")
         };
-        let (start, headroom) = (
+        [
             bytes(start, "start_bytes="),
             bytes(headroom, "headroom_bytes="),
-        );
-        assert!(start > 7 << 30 && headroom > 3 << 30, "{budgets}");
-        assert_eq!(bytes(sum, "sum_bytes="), 4_294_967_296 + start + headroom);
+            bytes(sum, "sum_bytes="),
+        ]
+    }
+
+    /// The `start_bytes` and the `sum_bytes` that an aarch64 build prints for a sizing under the absent
+    /// `engine_bytes`, from this build's line: the sizing page states the aarch64 figures. An x86-64 start is
+    /// charged one word more for its hashers' vector mechanism, ahead of the one part in 32 that the plan adds
+    /// to the sum of a start's terms, so that sum is the allowance less its 33rd part.
+    fn stated(volume: &str, keys: &str, object: &str) -> (u64, u64) {
+        let (ended, printed, said) = plan(volume, keys, object);
+        assert_eq!((ended, said.as_str()), (Some(0), ""), "{printed}");
+        let [start, _, sum] = budgets(&printed);
+        let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
+        let terms = start - start / 33 - lane;
+        let aarch64 = terms + terms / 32;
+        (aarch64, sum - (start - aarch64))
+    }
+
+    fn grouped(count: u64) -> String {
+        let digits = count.to_string();
+        let mut text = String::new();
+        for (at, digit) in digits.chars().enumerate() {
+            if at > 0 && (digits.len() - at).is_multiple_of(3) {
+                text.push(',');
+            }
+            text.push(digit);
+        }
+        text
+    }
+
+    /// The sizing page states, for its own sizings, the start's allowance and the three budgets that this
+    /// command prints. The library's case that reads the page plans in a test build, whose start is charged 16
+    /// bytes more ahead of its margin, for the seam of each of its reader's two hashers: a page that states
+    /// that build's allowance, 17 bytes above the command's at the most keys of 64 GiB, fails here.
+    #[test]
+    fn the_sizing_page_states_the_budgets_that_plan_prints_for_the_page_s_sizings() {
+        let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/sizing.md");
+        let page = fs::read_to_string(&page).expect("the sizing page");
+        let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (million, _) = stated("68719476736", "1000000", "1024");
+        let (most, _) = stated("68719476736", "1817612", "1024");
+        let (top, three) = stated("1073741824", "1834944", "1024");
+        let (_, role) = stated("68719476736", "1817612", "20000");
+        for sentence in [
+            format!(
+                "{} at 1,000,000 and {} at 1,817,612, the most keys the absent `engine_bytes` admits there",
+                grouped(million),
+                grouped(most)
+            ),
+            format!(
+                "at 1,834,944 keys of 1,024 bytes on 1 GiB the start's allowance is {} bytes and the three \
+                 budgets hold {} bytes",
+                grouped(top),
+                grouped(three)
+            ),
+            format!(
+                "A host of 10 roles takes 11 network interfaces, 11 CPUs, 10 volume attachments, {} bytes of \
+                 memory",
+                grouped(10 * role)
+            ),
+        ] {
+            assert!(page.contains(&sentence), "the page states: {sentence}");
+        }
     }
 
     #[test]
