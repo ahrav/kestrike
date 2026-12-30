@@ -692,6 +692,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "viewers::report::report_prints_each_entry_of_a_report_of_two_volumes_in_the_report_s_order",
     "viewers::tests::the_second_read_refuses_a_valid_directory_of_another_zone_put_there_behind_the_load",
     "build_record::a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_and_path",
+    "build_record::a_write_of_the_record_that_fails_leaves_no_entry_of_the_record_s_name",
     "build_record::an_output_that_prints_another_file_s_digest_is_refused_and_no_record_is_written",
     "build_record::a_reconciler_that_refuses_the_word_is_refused_and_the_inspector_s_print_does_not_stand_for_it",
     "build_record::an_owner_that_prints_a_set_is_refused_and_no_record_is_written",

@@ -11291,6 +11291,7 @@
             "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
             "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file",
             "build_record::a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_and_path",
+            "build_record::a_write_of_the_record_that_fails_leaves_no_entry_of_the_record_s_name",
             "build_record::an_output_that_prints_another_file_s_digest_is_refused_and_no_record_is_written",
             "build_record::a_reconciler_that_refuses_the_word_is_refused_and_the_inspector_s_print_does_not_stand_for_it",
             "build_record::an_owner_that_prints_a_set_is_refused_and_no_record_is_written",

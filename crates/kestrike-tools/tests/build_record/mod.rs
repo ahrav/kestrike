@@ -244,6 +244,16 @@ fn no_set(name: &str) -> String {
     )
 }
 
+/// The names of the entries of the directory `path`, in their order.
+fn listed(path: &Path) -> Vec<OsString> {
+    let entries = fs::read_dir(path).expect("the directory lists");
+    let mut names: Vec<OsString> = entries
+        .map(|entry| entry.expect("an entry reads").file_name())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 /// The whole run writes the fixture's record byte for byte, as a new file in a directory of
 /// mode 0700 that it made, and prints the record's SHA-256 and its path. The directory's mode
 /// is compared under the mask 0o777, since a parent directory can hand its group down to a
@@ -280,12 +290,7 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
     assert_eq!(case.record(), Some(expected.into_bytes()));
     let made = fs::metadata(case.path("built")).expect("the build's directory stands");
     assert_eq!(made.permissions().mode() & 0o777, 0o700);
-    let listed = fs::read_dir(case.path("built")).expect("the build's directory lists");
-    let mut listed: Vec<OsString> = listed
-        .map(|entry| entry.expect("an entry reads").file_name())
-        .collect();
-    listed.sort_unstable();
-    assert_eq!(listed, ["build-record", "release"]);
+    assert_eq!(listed(&case.path("built")), ["build-record", "release"]);
     let build = "build --locked --release --message-format=json";
     let kernel = "--bin kestrike-bind --bin kestrike-client --bin kestrike-inspect --bin \
                   kestrike-record --bin kestrike-soak";
@@ -296,6 +301,39 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
         format!("{build} -p kestrike-reconciler --bin kestrike-reconciler --target-dir {built}"),
     ];
     assert_eq!(case.words(), Some(words.to_vec()));
+}
+
+/// A write of the record that fails leaves no entry of the record's name. The run stands under
+/// a file size limit of four blocks of the shell's `ulimit -f`, 2,048 bytes or 4,096, which
+/// each file the stand-in lays is shorter than and the record is longer than, so the write of
+/// the record's text is the one write that fails. The run ends 2 with the write's error, and
+/// the build's directory lists the stand-in's `release` and the name that the help gives the
+/// text's first file, `build-record.writing`, alone. A writer that wrote the text at the
+/// record's own name would leave a part of a record under that name.
+#[test]
+fn a_write_of_the_record_that_fails_leaves_no_entry_of_the_record_s_name() {
+    let case = Case::new("limited");
+    let record = fs::read(fixture().join("record")).expect("the fixture's record reads");
+    assert!(
+        record.len() > 4096,
+        "premise: the record is above the limit"
+    );
+    let built = case.text("built");
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", "ulimit -f 4 && exec \"$@\"", "sh", BINARY]);
+    shell.arg(case.path("top")).arg("build-record");
+    shell.args(["write", "--directory", &built]);
+    shell.env_clear().envs(case.environment());
+    let done = shell.stdin(Stdio::null()).output().expect("sh starts");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let line =
+        format!("the record {built}/build-record is not written: File too large (os error 27)");
+    let said = (done.status.code(), text(&done.stdout), text(&done.stderr));
+    assert_eq!(said, fault(&line));
+    assert_eq!(
+        listed(&case.path("built")),
+        ["build-record.writing", "release"]
+    );
 }
 
 /// An output whose print states the digest of another file is refused, and no record is
