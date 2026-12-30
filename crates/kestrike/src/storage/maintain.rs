@@ -1018,6 +1018,10 @@ impl<P: Platform> Storage<P> {
             .store(pool.sweep_owed.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
+    pub(crate) fn set_large_places(&self, places: u32) {
+        (self.maintain.runs.large_places).store(places, Ordering::Relaxed);
+    }
+
     pub fn await_runs(&self, waiting: u32, refused: u64, now_us: u64) {
         self.maintain
             .runs
@@ -1861,6 +1865,7 @@ impl<P: Platform> Storage<P> {
                 0 => marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1)),
                 _ => 1,
             },
+            large_places: u64::from(self.maintain.runs.large_places.load(Ordering::Relaxed)),
             now_us: self.maintain.runs.awaited_us.load(Ordering::Relaxed),
         }
     }
