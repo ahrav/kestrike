@@ -9346,7 +9346,7 @@ directory, `failover_unit` alone read 16,411 MiB, 997 MiB under the bound of
 17,408 MiB, and the cgroup's own peak was 17,348 MiB with no kill. The least
 room under that new bound was that target's, 3,045 MiB.
 On 2026-12-30 the frame grew to the service of 24 GiB and the bound of
-23,552 MiB. On the tree of the commit `1fdefa8d66`, on that host, each in such
+23,552 MiB. On the tree of the commit `d21c37882a`, on that host, each in such
 a cgroup of 20 GiB from an empty target directory and four of them beside each
 other, the compilers read 17,736 MiB for `failover_unit`, 16,940 for the
 library's test target, 16,734 for `net_unit` and 16,062 for `cell_unit`. The
@@ -9400,7 +9400,7 @@ day. At that growth its 2,485 MiB of room under the bound of 17,408 MiB last
 three days. It then read 16,411 MiB at `6c26223fb7`, one day behind
 `aee053b037` by their commit times, 1,476 MiB in that day. At that growth its
 3,045 MiB of room under the bound of 19,456 MiB last two days. It read
-17,736 MiB at `1fdefa8d66`, 17 hours behind `6c26223fb7` by their commit times,
+17,736 MiB at `d21c37882a`, 17 hours behind `6c26223fb7` by their commit times,
 1,862 MiB a day. At that growth its 5,816 MiB of room under the bound of
 23,552 MiB last three days.
 
