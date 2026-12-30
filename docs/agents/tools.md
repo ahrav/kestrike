@@ -5919,10 +5919,12 @@ is refused. No input states the digest of the workload that the run played, so t
 tell a run of another workload from a run of the record's: its caller holds the run's workload
 file to the record's `workload_sha256`, as the client case of the hardware profile `end-to-end`
 does ahead of its first child (`crates/kestrike/src/net/host_pair_tests/end_to_end.rs`). The tool
-opens its files by path, behind that case's read of them. The case reads the record, the workload
-file and the targets file again behind the comparison's end and fails where one of them has
-another SHA-256 than at its first read: a file that is replaced during the run fails the case,
-and one that is replaced and put back between the two reads is not seen.
+opens the record and the targets file by path, behind that case's read of them, and a lines file
+that the case writes; the workload file is the pair program's. On a run that failed nowhere
+before, the case reads the record, the workload file and the targets file again in turn, behind
+the comparison's end and the look for its closing line, and fails at the first whose bytes have
+another SHA-256 than at its first read. It does not see a file that is replaced and put back
+between the two reads, or one that changes behind its own second read.
 
 The record is one JSON object of ten members and no other: `form`, the whole number 1; `kind`;
 `hosts`, with `client`, `owner` and `volume`; `workload_sha256`; `seal`, with `id` and `sha256`;

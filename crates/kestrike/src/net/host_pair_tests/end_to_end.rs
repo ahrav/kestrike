@@ -9,11 +9,13 @@
 //! error: the harness writes the case's name and its `ok` on standard output, and the lane
 //! reads a witness in either stream. It fails, and starts no later child, where a child ends
 //! at another status than 0, prints no line it owes, outlives its share or leaves a transcript
-//! that is not whole. A share ends the case's wait for a line and for the child's exit: a line
-//! that is already queued is taken also at the share's end, so a child that prints without
-//! pause is read on past its share and fails the case at the bound of WHOLE TRANSCRIPT. A row
-//! of the targets file that the pair program printed no line for fails the case behind the
-//! comparison, which names the row.
+//! that is not whole. A share ends the case's wait for a child. The case takes, in this order,
+//! a line that is queued, the reading thread's last message, the share's end and, behind the
+//! pipe's end, the child's status. So a child that prints without pause can be read on past
+//! its share, up to the bound of WHOLE TRANSCRIPT, and one whose next line or last message is
+//! not queued at its share's end fails by the share; a program that fails so is handed back
+//! without its pipe, which the reading thread keeps. A row of the targets file that the pair
+//! program printed no line for fails the case behind the comparison, which names the row.
 //!
 //! The inputs are the variables `KESTRIKE_END_TO_END_` with the names of [`INPUTS`]: the
 //! built program; its settings file, which holds the credential and which the case never
@@ -24,7 +26,8 @@
 //! also names as the top level that the tools binary takes and that neither tool reads. The
 //! case reads the record, the workload file and the targets file ahead of its first child and
 //! names them to the tools by path, with no copy made: WORKLOAD HELD and ROWS HELD hold for
-//! the bytes of that read, and INPUTS HELD reads the three again behind the comparison.
+//! the bytes of that read, and INPUTS HELD reads the three again behind the last child's end,
+//! on a run that failed nowhere before.
 //!
 //! Invariants owned by this module:
 //!
@@ -40,20 +43,25 @@
 //! - INPUTS HELD: the record, the workload file and the targets file are each a regular file
 //!   of at most [`FILE_BYTES`] bytes, read through one function ahead of the first child: a
 //!   file of another kind and a longer one fail the case by the path, and a link is followed.
-//!   The case keeps the SHA-256 of each read. Behind the comparison's closing line, and so
-//!   behind the end of the last child, it reads the three again through that function and
-//!   fails by the path of one that it no longer reads or whose SHA-256 is another: the tools
-//!   open the files by path behind the first read, and no copy is made. A file that is
-//!   replaced and put back between the two reads is not seen. Where a child, a missing row or
-//!   a missing closing line failed the case, that failure stands and no second read is made.
+//!   The case keeps the SHA-256 of each read. On a run that failed nowhere before, behind the
+//!   last child's end and the look for the comparison's closing line, it reads the three
+//!   again in turn through that function and fails at the first that it no longer reads or
+//!   whose SHA-256 is another, by its path: the tools open the files by path behind the first
+//!   read, and no copy is made. The comparison can print its closing line ahead of its exit;
+//!   the second read stands behind the exit. A file that is replaced and put back between the
+//!   two reads is not seen, nor one that changes behind its second read. Where a child, a
+//!   missing row or a missing closing line failed the case, that failure stands and no second
+//!   read is made.
 //! - WHOLE TRANSCRIPT: a child's standard output is its transcript only where the read
 //!   reached the pipe's end over lines of UTF-8 text and at most [`TRANSCRIPT_BYTES`] bytes.
 //!   A line that is no UTF-8 text, a read that fails and a transcript of more bytes each
 //!   fail the case by the child's name, its process number and the cause, behind the relayed
 //!   lines ahead of the cut, and no later child starts. The read stops one byte past the
-//!   bound, also inside a line, so the case takes no more than that of a child that prints
-//!   without end, and the line that crosses the bound is handed to nobody. No case fails a
-//!   read of the pipe.
+//!   bound, also inside a line, so the case keeps no more than the bound and one byte of a
+//!   child that prints without end; its buffered reader can take up to one buffer more than
+//!   that from the pipe, which it drops with the reader. The line that crosses the bound is
+//!   handed to nobody. A transcript of exactly the bound passes. No case fails a read of the
+//!   pipe.
 //! - NO ERROR STREAM RELAYED: a child's standard error goes to a new file of mode 0600 in
 //!   the case's directory and to neither stream of the case: the lane counts the case's
 //!   streams, and the sentence of a start that the program was refused can hold a path of
@@ -66,11 +74,14 @@
 //!   comparison's end, and for the comparison that it printed no closing line.
 //! - NO SIGNAL TO THE PROGRAM: the program holds a device, parks for good behind a contained
 //!   start or stop, and is ended by a signal with no stop of its port. Where it outlives its
-//!   share or its transcript is not whole, the case fails with its process number and leaves
-//!   it standing. Behind a transcript that is not whole the failure holds the program's pipe
-//!   as well, open until the failure is dropped, since a write to a closed pipe can end its
-//!   writer by SIGPIPE. The two tools hold no device, and a tool past its share or with such
-//!   a transcript is killed and reaped.
+//!   share or its transcript is not whole, the case fails with its process number, sends it
+//!   no signal and leaves it standing. Behind a transcript that is not whole the failure
+//!   holds the program's pipe as well, open while the failure lives, and nothing reads it: a
+//!   program that writes on can block on the full pipe. The case keeps the pipe open no
+//!   longer than itself: the client case drops the failure in its panic, and the end of the
+//!   test process closes the pipe in any build, so a still later write of the program can
+//!   meet a closed pipe, which can end its writer by SIGPIPE. The two tools hold no device,
+//!   and a tool past its share or with such a transcript is killed and reaped.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -95,17 +106,25 @@ const INPUTS: &str =
 const SHARES: [u64; 3] = [1500, 180, 30];
 
 /// INPUTS HELD: the most bytes of the record, of the workload file and of the targets file.
-/// It is the bound of `measure-pair` and of `measure-compare` on each file they take, so the
-/// case refuses no file that a tool reads.
+/// It is the bound that the two tools hold on the files the case shares with them:
+/// `measure-pair` on the workload file and the targets file, `measure-compare` on the record
+/// and the targets file. So for its size the case refuses no file of the three that a tool
+/// takes, and takes none that a tool refuses. It is not the bound of every file a tool takes:
+/// `measure-pair` takes its samples file under a larger one.
 const FILE_BYTES: u64 = 1 << 20;
 
 /// WHOLE TRANSCRIPT: the most bytes of one child's standard output. It is the most that the
-/// comparison takes of its lines file, which holds the pair program's transcript.
+/// comparison takes of its lines file, which holds the pair program's transcript. [`child`]
+/// passes a transcript of exactly the bound. [`held`] ends each line of the pair program's
+/// transcript with a line feed in the lines file, so a transcript of exactly the bound whose
+/// last line has none gives a lines file of one byte more, which the comparison refuses.
 const TRANSCRIPT_BYTES: u64 = 1 << 20;
 
 /// What a failed run leaves: its sentence and, where the program outlived its share or its
 /// transcript was not whole, the program as the case left it. Behind such a transcript the
-/// program's `stdout` holds the pipe of its standard output, which stays open with it.
+/// program's `stdout` holds the pipe of its standard output, which stays open while this
+/// value lives and which nothing reads. Behind a share's end it holds none: the reading
+/// thread keeps the pipe.
 struct Failed {
     said: String,
     standing: Option<Child>,
@@ -138,16 +157,21 @@ fn created(path: &Path) -> Result<File, String> {
 /// status 0 inside `share`, which counts from the child's start. A thread reads the pipe,
 /// since a parked program never closes it, and hands over each line, or one last message with
 /// the cause and the pipe where WHOLE TRANSCRIPT fails: a line that is no UTF-8 text, a read
-/// that fails, or more than [`TRANSCRIPT_BYTES`] bytes. The share ends the wait for a line
-/// and for the child's exit. A line that is already queued is taken also at the share's end,
-/// so a child that prints without pause is read on past its share, up to that bound.
+/// that fails, or more than [`TRANSCRIPT_BYTES`] bytes. The share ends the wait for a line,
+/// for that message and for the child's exit. The loop takes, in this order: a line that is
+/// queued; the thread's last message; the share's end; and, behind the pipe's end, the
+/// child's status. So a child that prints without pause can be read on past its share, up to
+/// that bound, and one whose next line or last message is not queued at the share's end fails
+/// by the share.
 ///
 /// # Errors
 ///
-/// A child that does not start, that ends at another status, that is not seen to end inside
-/// `share` or whose transcript is not whole: a child that is `kept` is then handed back as it
-/// stands, with the pipe in its `stdout` where the thread gave the pipe back, and every other
-/// is killed and reaped, so that the reap of one that ended by itself states its own end.
+/// A child that does not start, which is neither handed back nor killed. A child that ends
+/// at another status than 0, which the look that found its status reaped. A child that is
+/// not seen to end inside `share` or whose transcript is not whole: one that is `kept` is
+/// handed back as it stands, with the pipe in its `stdout` where the thread gave the pipe
+/// back and without it behind the share's end, and every other is killed and reaped, so that
+/// the reap of one that ended by itself states its own end.
 fn child(
     (name, kept): (&str, bool),
     command: &mut Command,
@@ -245,8 +269,9 @@ fn read(path: &str) -> Result<(Vec<u8>, String), String> {
 /// One run of the case over `inputs`, the values of [`INPUTS`] in their order, with `shares`
 /// as the three children's shares; `relay` takes each line of a child's standard output. The
 /// calls stand in the run's order: the first read of the three files, the program, the pair
-/// program, the comparison and, behind the comparison's end and its closing line, the second
-/// read of INPUTS HELD.
+/// program, the comparison, the look for the comparison's closing line and, on a run that
+/// failed nowhere before, the second read of INPUTS HELD, which reads the three in turn and
+/// fails at the first.
 ///
 /// # Errors
 ///
@@ -372,8 +397,8 @@ fn held(
     if !compared?.iter().any(|line| line.starts_with("COMPARED {")) {
         return Err("measure-compare printed no closing line".to_owned().into());
     }
-    // INPUTS HELD: the comparison, the last child, has ended and printed its closing line.
-    // Each file is read again and held to the SHA-256 of its first read.
+    // INPUTS HELD: the comparison, the last child, has ended, and its closing line was found.
+    // Each file is read again in turn and held to the SHA-256 of its first read.
     for (path, digest) in first {
         if read(path)?.1 != digest {
             let other = format!("{path}: its SHA-256 is not the one that the case read");
