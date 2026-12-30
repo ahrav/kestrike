@@ -1910,6 +1910,7 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
     let count = |text: &str, call: &str| text.matches(call).count();
     let (receive, look) = (method("receive_batch"), method("look"));
     let (next, hand) = (method("next_handed"), method("hand_over"));
+    let ends = method("end_takes");
     let behind = method("take_behind_hits");
     let groups = ["take_aged", "take_set_aside"].map(method);
     let groups = [receive, look, groups[0], groups[1]];
@@ -1917,7 +1918,10 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
     for (call, within) in [
         ("self.checks.push(", count(hand, "self.checks.push(")),
         ("self.checks.publish(", count(hand, "self.checks.publish(")),
-        ("self.hand_over(", 4 + count(next, "self.hand_over(")),
+        (
+            "self.hand_over(",
+            1 + count(ends, "self.hand_over(") + count(next, "self.hand_over("),
+        ),
         (
             "self.handing[",
             ["accept_data", "take_run", "settle_ahead", "hand_over"]
@@ -1953,7 +1957,7 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
         );
     }
     for body in [receive, look, behind, method("take_granted_ahead")] {
-        assert!(body.ends_with("\n        self.hand_over(now_us);"));
+        assert!(body.ends_with("\n        self.end_takes(now_us);"));
     }
     assert!(hand.ends_with("\n        self.checks.publish();"));
 }
@@ -3665,7 +3669,7 @@ fn a_turn_whose_one_command_is_spent_leaves_the_other_body_s_command_its_verdict
             inject(&mut scene, upload, &object, 2..3);
         }
         let mut now = scene.turn * 100;
-        let turns = [0, 1].map(|_| {
+        let turns = [0, 1, 2].map(|_| {
             now += DUE_US;
             let turn = poll_with(&mut scene, None, now);
             checked(&scene);
@@ -3673,9 +3677,9 @@ fn a_turn_whose_one_command_is_spent_leaves_the_other_body_s_command_its_verdict
         });
         assert_eq!(
             turns,
-            [(1, 0, 0), (1, 6, 1)],
+            [(1, 0, 0), (1, 4, 1), (1, 2, 1)],
             "commands sent, verdicts taken and maintenance calls. Both bodies' last fragments arrive with \
-             the first turn, and nothing arrives with the second"
+             the first turn, which leaves a command unsent, and the second hands them to the checking thread"
         );
     });
 }
@@ -4558,4 +4562,216 @@ fn whatever_two_clients_send_the_maintenance_stage_is_reached_every_32_us() {
     }
     assert!(longest > MAINTAIN_PASS_US, "premise: {longest} us at most");
     assert!(longest <= MAINTAIN_BODY_US, "{longest} us");
+}
+
+/// The owner of [`THIRTY_TWO`] with room for eight uploads.
+const EIGHT_WHOLE: OwnerConfig = OwnerConfig {
+    batch: THIRTY_TWO.batch,
+    caps: Caps {
+        window: THIRTY_TWO.caps.window,
+        ..EIGHT.caps
+    },
+    put: PutConfig {
+        window: THIRTY_TWO.put.window,
+        copy_bytes: THIRTY_TWO.put.copy_bytes,
+        ..EIGHT.put
+    },
+    ..EIGHT
+};
+
+/// The turns, from the first, that hand fragments to the checking thread, each with whether it does so behind its
+/// write commands, and the write commands of each turn. Each turn follows what `arrives` sends.
+fn hand_overs(
+    scene: &mut Scene<'_, '_>,
+    turns: u32,
+    mut arrives: impl FnMut(&mut Scene<'_, '_>, u32),
+) -> (Vec<(u32, bool)>, Vec<u64>) {
+    let (mut handed, mut sent) = (Vec::new(), Vec::new());
+    for turn in 1..=turns {
+        arrives(scene, turn);
+        let before = written(scene);
+        record();
+        scene.turns(1);
+        let steps = recorded();
+        let at = |step: Step| steps.iter().position(|taken| *taken == step);
+        if let Some(place) = at(Step::Handed) {
+            handed.push((turn, Some(place) > at(Step::Progress)));
+        }
+        sent.push(written(scene) - before);
+        checked(scene);
+    }
+    (handed, sent)
+}
+
+/// Four fragments of a largest body a turn. The checking thread gets all of them in the turn of the body's last write
+/// command, behind it. Where the body stops half way, it gets them in the first turn that takes none, and the owner
+/// acknowledges them. A form that hands over in each turn does so eight times ahead of the turn's commands, and one that
+/// waits for a turn with no fragment does so in the ninth.
+#[test]
+fn a_longer_body_s_fragments_go_to_the_checking_thread_behind_its_last_write_command() {
+    for (last, expected) in [(8, 8), (4, 5)] {
+        scene_of_whole_grants(1, |mut scene| {
+            let object = payload(253_888, 4611);
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            assert_eq!(count, 32, "premise");
+            let (handed, sent) = hand_overs(&mut scene, 9, |scene, turn| {
+                if turn <= last {
+                    inject(scene, upload, &object, 4 * turn - 4..4 * turn);
+                }
+            });
+            assert_eq!(handed, [(expected, true)], "{last} turns with fragments");
+            assert_eq!(sent[8], 0, "premise: {sent:?}");
+            assert_eq!(sent[7] > 0, last == 8, "premise: {sent:?}");
+            if last == 8 {
+                scene.turns(8);
+                assert_eq!(scene.owner.put_report().published, 1);
+                scene.reopen(OTHER);
+                assert_eq!(scene.fetch(5), object);
+            } else {
+                assert_eq!(acks(&scene.replies(OTHER)).last(), Some(&16));
+            }
+        });
+    }
+}
+
+/// Four fragments of a long body a turn beside uploads that have begun. With four uploads live, the checking thread
+/// gets the fragments behind the body's last write command. With five, each turn hands its own over as it took them, so
+/// a closed load of many bodies gets its acknowledgments as fast as its fragments are checked. A form without the count
+/// of uploads holds them in both.
+#[test]
+fn a_fifth_upload_ends_the_hold_of_a_longer_body_s_fragments() {
+    for (beside, expected) in [
+        (3, vec![(4, true)]),
+        (4, (1..=4).map(|turn| (turn, false)).collect()),
+    ] {
+        scene_granting(EIGHT_WHOLE, (16, 1), |mut scene| {
+            let object = payload(125_000, 4612);
+            for n in 0..beside {
+                scene.begin(PEER, request(n, 1), 10 + n as u8);
+            }
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            assert_eq!(count, 16, "premise");
+            let (handed, _) = hand_overs(&mut scene, 5, |scene, turn| {
+                if turn <= 4 {
+                    inject(scene, upload, &object, 4 * turn - 4..4 * turn);
+                }
+            });
+            assert_eq!(handed, expected, "{beside} uploads beside the body");
+        });
+    }
+}
+
+/// A body of two fragments comes with the second turn of a largest body. That turn hands over at once, ahead of its
+/// commands, so the short body's verdict waits for no stream. A form that holds every fragment hands over once, in the
+/// eighth turn.
+#[test]
+fn a_short_body_s_fragments_go_to_the_checking_thread_in_the_turn_that_takes_them() {
+    scene_of_whole_grants(1, |mut scene| {
+        let (object, short) = (payload(253_888, 4613), payload(12_000, 4614));
+        let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        assert_eq!(count, 2, "premise: the short body is two fragments");
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let (handed, _) = hand_overs(&mut scene, 9, |scene, turn| {
+            if turn == 2 {
+                inject(scene, small, &short, 0..2);
+            }
+            if turn <= 8 {
+                inject(scene, stream, &object, 4 * turn - 4..4 * turn);
+            }
+        });
+        assert_eq!(handed, [(2, false), (8, true)]);
+    });
+}
+
+/// An owner that closes or drains while it holds fragments from the checking thread gives their packets back.
+#[test]
+fn an_owner_that_closes_or_drains_over_held_fragments_gives_their_packets_back() {
+    for close in [false, true] {
+        scene_of_whole_grants(1, |mut scene| {
+            let object = payload(253_888, 4615);
+            let before = free(&scene);
+            let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            let (handed, _) = hand_overs(&mut scene, 2, |scene, turn| {
+                inject(scene, upload, &object, 4 * turn - 4..4 * turn);
+            });
+            assert_eq!(handed, [], "premise: the owner holds eight fragments");
+            assert_eq!(free(&scene), before - 8, "premise: with their packets");
+            let now = scene.turn * 100;
+            match close {
+                true => drop(scene.owner.close(now)),
+                false => scene.owner.drain(DrainStage::Fills, now),
+            }
+            for _ in 0..4 {
+                scene.turns(1);
+                checked(&scene);
+            }
+            assert_eq!(free(&scene), before, "close {close}");
+        });
+    }
+}
+
+/// A body of four fragments that the owner copies, two a turn: each turn hands over at once, since the body's write
+/// waits for the checks. A form that holds them for the write hands over in the third turn.
+#[test]
+fn a_copied_body_s_fragments_go_to_the_checking_thread_in_the_turn_that_takes_them() {
+    scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        check_on(&mut scene, 1);
+        let object = payload(28_000, 4616);
+        let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        assert_eq!(count, 4, "premise");
+        let (handed, sent) = hand_overs(&mut scene, 4, |scene, turn| {
+            if turn <= 2 {
+                inject(scene, upload, &object, 2 * turn - 2..2 * turn);
+            }
+        });
+        assert_eq!(sent[0], 0, "premise: the first write waits for a check");
+        assert_eq!(handed, [(1, false), (2, false)]);
+    });
+}
+
+/// A GET of a small object comes with the fragments of a largest body, in each of the body's last four turns. The turn
+/// that takes both sends the GET's read, and the answer leaves in as many turns as with no body beside it. A form whose
+/// receive step hands over what earlier turns held does so in the GET's turn, ahead of the GET's read.
+#[test]
+fn a_get_beside_held_fragments_is_read_and_answered_in_the_turns_of_a_get_alone() {
+    let answered = |get_at: u32, beside: bool| {
+        let mut found = (None, None);
+        scene_of_whole_grants(1, |mut scene| {
+            let (small, object) = (payload(1_000, 4617), payload(253_888, 4618));
+            let (seed, count) = ready(&mut scene, PEER, request(0, 1), 8, &small);
+            fragments(&mut scene, seed, &small, 0..count);
+            scene.turns(8);
+            assert!(scene.visible(8), "premise: the object of the hit");
+            let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            scene.turns(4);
+            scene.sent(PEER);
+            let before = scene.owner.volume_report().reads_submitted;
+            let (handed, _) = hand_overs(&mut scene, 12, |scene, turn| {
+                let sent = scene.sent(PEER);
+                if sent.iter().any(|frame| frame.kind == Kind::Data) {
+                    found.1.get_or_insert(turn - 1 - get_at);
+                }
+                if scene.owner.volume_report().reads_submitted > before {
+                    found.0.get_or_insert(turn - 1 - get_at);
+                }
+                if turn == get_at {
+                    let get = scene.get(PEER, request(0, 2), 8);
+                    scene.inject(PEER, &get);
+                }
+                if beside && turn <= 8 {
+                    inject(scene, upload, &object, 4 * turn - 4..4 * turn);
+                }
+            });
+            let held = beside.then_some((8, true));
+            assert_eq!(handed, Vec::from_iter(held), "a GET in turn {get_at}");
+        });
+        found
+    };
+    for get_at in 5..=8 {
+        let alone = answered(get_at, false);
+        assert_eq!(alone.0, Some(0), "premise: a read in the GET's own turn");
+        assert!(alone.1.is_some(), "premise: an answer");
+        assert_eq!(answered(get_at, true), alone, "a GET in turn {get_at}");
+    }
 }
