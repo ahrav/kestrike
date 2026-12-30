@@ -1353,7 +1353,6 @@ impl Stated {
                 "by": "off the thread and the processor of the owner",
             },
             "sent_again": {"gets": self.again[0], "puts": self.again[1]},
-            "gets_asked_again": self.gets_asked_again,
             "frames_written_ahead": self.written_ahead,
             "record_waits": {"fills": record_waits, "from": RECORD_WAITS},
             "began_with_prepare": self.with_prepare,
@@ -1368,6 +1367,7 @@ impl Stated {
             "in_flight_most": {"gets": self.most.0, "puts": self.most.1, "small_puts": self.most.2},
             "failed": self.failed,
         });
+        stated["gets_asked_again"] = json!(self.gets_asked_again);
         if let Some(allowed) = self.allowed {
             stated["evicted_ahead_of_the_stop"] = json!(allowed);
         }

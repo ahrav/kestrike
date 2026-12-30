@@ -1555,10 +1555,12 @@ fn a_phase_of_fills_on_a_full_volume_evicts_or_gives_no_figure() {
 
 #[test]
 fn a_refusal_behind_a_get_that_still_drains_counts_once_in_the_owner_s_sum() {
+    // One get of the phase finds its key absent, and one is refused for want of a place.
     let edit = |report: &mut Value| {
-        let counts = &mut report["owner_refused"][1];
-        counts["serve_refused_peer"] = json!(2);
-        counts["serve_refused_draining"] = json!(2);
+        let mut counts = refusals(1);
+        counts["serve_refused_peer"] = json!(1);
+        counts["serve_refused_draining"] = json!(1);
+        report["owner_refused"][1] = counts;
     };
     let refused = Some((2, End::Refused(STORAGE_PRESSURE)));
     let ended = judged(Life::Asked, json!([0, 0]), refused, &edit).unwrap();
