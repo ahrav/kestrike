@@ -296,7 +296,11 @@ fn an_output_that_prints_another_file_s_digest_is_refused_and_no_record_is_writt
     let own = "/usr/bin/sha256sum \"$0\"";
     let other = "/usr/bin/sha256sum \"${0%/*}/kestrike-bind\"";
     case.rewrite("kestrike-client", own, other);
-    assert_eq!(case.written(), refused(&[&no_set("kestrike-client")]));
+    assert_eq!(
+        case.written(),
+        refused(&[&no_set("kestrike-client")]),
+        "an output prints the digest of another output's file"
+    );
     assert_eq!(case.record(), None);
 }
 
