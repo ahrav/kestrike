@@ -5589,18 +5589,24 @@ and holds the outcome whole; with another expected text it is exit 2.
 
 ## Source pushes
 
-Keep the source branch at its reviewed commit when only `main` advances.
-The landing gate checks the combined tree against the current base. Update
-the source branch for a fix, a dependency, a conflict or an explicit base
-or stack requirement. Where several updates can wait, combine them before
-the next push. Check the resulting changes. Before landing, verify the
-required review on the final head under [Landing](../DECISIONS.md#landing).
+Keep the reviewed head when only `main` advances. Update the source branch
+for a fix, a dependency, a conflict or an explicit base or stack requirement.
+Combine updates that can wait for the same push.
 
-Run every check required before the push. With the [pre-push hook](#pre-push-checks)
-enabled, let the push run its selected checks once. Run a hook command
-separately when a rule requires a separate run, the hook misses a required
-check, or you are testing the hook or diagnosing a failure. Keep the hook
-enabled on the actual push. If a check fails, resolve it before retrying.
+A [pre-push hook](#pre-push-checks) run satisfies a rule to run a check
+before pushing when it runs the required command on the same tip with the
+required inputs and base. Run it separately if the rule explicitly asks for
+a manual run or the hook lacks a matching run. Also run it separately
+to test the hook or diagnose a failure. Keep the hook enabled on the push.
+Resolve failures before retrying.
+
+Before landing, compare the checks the change requires with the
+[landing gate](#a-landing-gate-outside-the-workflow). If the base changed
+an input of a required check that the gate omits, run that check on the
+combined tree. This includes `model-links check`, `chaos-validate-contract`
+and `chaos-receipt-replay` when selected. Require a pass under each check's
+own comparison rules. If the base moves again, reassess the affected checks.
+Verify review of the final head under [Landing](../DECISIONS.md#landing).
 
 ## Pre-push checks
 
