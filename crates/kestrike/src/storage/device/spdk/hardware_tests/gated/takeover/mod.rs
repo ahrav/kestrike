@@ -27,6 +27,9 @@
 //! - BEHIND-OPEN: the disk writes a record only for an ask that it takes, and it takes one only where the look for it
 //!   reads the start's accepted open record beside the ask, with the ask's session. A command asks only behind that
 //!   record as well. So a record of the disk stands beside that open record.
+//! - OWN-START: each ask and each answer states the digest of its start's record. The disk's side takes the digest of its
+//!   own once, at the tenure's entry, and takes no ask of another. So an ask that an earlier launch left under the same
+//!   ordinal and session has no block written.
 
 mod adapter;
 mod adapter_tests;
@@ -34,6 +37,7 @@ mod adapter_tests;
 mod block;
 mod block_tests;
 
+mod checks_tests;
 mod commands;
 mod commands_tests;
 
@@ -51,6 +55,6 @@ mod records;
 mod worker;
 
 pub(super) use adapter::tenured;
-pub(super) use commands::pending_command;
+pub(super) use commands::{overwrite_command, pending_command, readback_command};
 pub(super) use desk::{Armed, PATIENCE_US, turned};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, next, same, shortened};

@@ -8,12 +8,10 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use serde::Serialize;
-
 use super::super::super::cell::commands::told;
 use super::super::super::cell::inputs::Base;
 use super::super::instants::{ASK_PERIOD_US, line};
-use super::records::{Act, Ask};
+use super::records::{Answer, Ask};
 use super::worker::{Done, Exchange, Piece, Worker};
 
 /// How long the disk waits for the terminals of its own writes when the tenure hands its driver back.
@@ -85,7 +83,7 @@ pub(super) struct Desk {
     pub(super) answered: u64,
     looked_us: u64,
     denied: bool,
-    waits: Vec<(Act, String)>,
+    waits: Vec<(&'static str, String)>,
     pub(super) unconfirmed: bool,
     pub(super) unwound: Option<String>,
 }
@@ -143,9 +141,10 @@ impl Desk {
 
     /// `look` hands over a look for an ask, at most one in [`ASK_PERIOD_US`], and none while an ask stands on the desk:
     /// so `answered` stays as it is until the look's answer is taken, and no look finds an ask that the disk took
-    /// meanwhile. An ask stands for a later look where the start's open record does not stand yet and where the disk
-    /// finds no free buffer for it. The disk takes none once its stream has ceased, at this look or a later one. An ask
-    /// of another session than the accepted open's is told once and taken by no look.
+    /// meanwhile. An ask stands for a later look where the start's open record does not stand yet, where the disk finds
+    /// no free buffer for it, and where the disk does not take it now. The disk takes no ask for the stream once that has
+    /// ceased, at this look or a later one. An ask of another session than the accepted open's, or of another start record
+    /// than the tenure's, is told once and taken by no look.
     fn look(&mut self, now: u64) {
         if self.asked.is_some() || now.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;
@@ -174,16 +173,16 @@ impl Desk {
     /// `put` leaves `record` for the next publication, in the place of one of its kind that waits. So the record of a
     /// stream's end takes the place of one that states the stream as running, or comes behind it where the worker has
     /// that one.
-    pub(super) fn put(&mut self, act: Act, record: &impl Serialize) {
-        self.waits.retain(|(waiting, _)| *waiting != act);
-        self.waits.push((act, line(record)));
+    pub(super) fn put<T: Answer>(&mut self, record: &T) {
+        self.waits.retain(|(waiting, _)| *waiting != T::KIND);
+        self.waits.push((T::KIND, line(record)));
     }
 
     /// `record` hands over the record that waits longest, if any.
     fn record(&mut self) {
         if !self.waits.is_empty() {
-            let (act, line) = self.waits.remove(0);
-            self.exchange.hand(Piece::Record { act, line });
+            let (kind, line) = self.waits.remove(0);
+            self.exchange.hand(Piece::Record { kind, line });
         }
     }
 }

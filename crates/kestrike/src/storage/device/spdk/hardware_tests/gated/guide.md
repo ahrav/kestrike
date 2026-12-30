@@ -225,8 +225,9 @@ the cache's own owner.
   operator removes that staging file alone and syncs its directory. An entry of another type, user or
   content at either name stays as it stands, with the cycle cut, until its origin is known: a record that
   another writer or a person put there reads like a cut write's.
-- The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill`,
-  `reuse`, `check` and the takeover's `pending`. The workload file gives the pattern's classes and weights and no key count. Unset, the
+- The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern or holds the count to the last
+  start's record: both starts, `fill`, `reuse`, `check` and the takeover's `pending`, `overwrite` and `readback`. The
+  workload file gives the pattern's classes and weights and no key count. Unset, the
   count is 2048, which a gated `start` refuses with 2.
 - The workload file's `rates.concurrency` is the tenure's PUT width, and `start` exits 2 for a width above 15,
   or above 11 where it is given a takeover's form,
@@ -407,7 +408,12 @@ or a record to publish, and takes the answer at a later turn. So the disk's own 
 Report, however slow the state directory is, and delays an ask's answer. The hook of the instant still reads and
 writes its own records there on the owner's thread, inside the turn. Two looks start at least 10 ms apart. At the
 hand-back of the driver the owner waits for the worker's answer to each record it handed over. The disk takes
-an ask of the session that the start's accepted open record states, and of no other.
+an ask of the session that the start's accepted open record states, and of no other. Each ask states `started` too, the
+SHA-256 of the record of the start that it asks, as `cell-takeover.<start>` holds it, and each answer repeats it. The
+disk's side takes that digest of its own start once, at the tenure's entry, and takes an ask only where the two are
+equal, ahead of any write: an ask that an earlier launch left under the same ordinal and session behind a partial wipe
+has no block written. The command holds the answer to its ask by the digest as well, and takes no standing record of
+another one.
 
 `pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
 owner's record shows the journal idle: certified and
@@ -416,7 +422,7 @@ can still run or start behind that, so the line shows no quiet store. Then `pend
 write submitted for each named extent, and prints `PENDING <record>` once four writes that the driver took are out
 together, behind a pick that offered them to the device. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, which bounds each of the two
-waits by itself, and at once behind a refused open, where the record of its ask states a stream that has ended, another session or other extents, and where it cannot sync the state
+waits by itself, and at once behind a refused open, where the record of its ask states a stream that has ended, another session, another start record or other extents, and where it cannot sync the state
 directory ahead of its line. It exits 2 where
 `KESTRIKE_CELL_TAKEOVER`
 is unset or names another form than the start it asks was given, and for a workload that lies in the state
@@ -427,9 +433,11 @@ directory.
 | Member | Value |
 | --- | --- |
 | `form`, `run`, `cycle`, `ordinal` | the cell's form, the run, the cycle and the start's ordinal |
+| `started` | the SHA-256 of that start's own record |
 | `session`, `ask` | the tenure's session and the number of the ask it answers |
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
+| `together` | whether, at a pick that offered them to the device, the driver held one accepted write on each of the four named extents together. The disk sets it by that finding alone. It stays `true` for the stream through a further ask and in the closing record, and a stream that ends with no such pick states `false`. It says nothing of whether a write was still out at the former's end |
 | `ended` | `null` while the disk may still submit, and for good where the owner was killed or the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end at once, with each write still out as outstanding. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
@@ -443,6 +451,60 @@ the owner tells what the pick said. A tenure that ended with another cause keeps
 the record or the pick in one line. The buffer of a write with no terminal returns to the arena behind a proven stop
 of the driver. For a write that was out as a pick of the driver unwound that is the rig's stop alone: neither a later
 terminal nor the driver's own word of a stop returns its buffer.
+
+### `overwrite` and `readback`
+
+Both run on the host that serves behind the takeover, and ask that tenure's disk. `overwrite` ends a stream of
+the tenure's own. Once no write of that stream is out, the disk writes a verified block over each named extent
+and reads it back behind its write. The command prints `OVERWRITE <record>`. `readback` waits until
+`KESTRIKE_CELL_READBACK_MS` have passed behind that record's time (2,000 where unset; below the command's
+limit), has the disk read each named extent again and prints `READBACK <record>`. It is exit 1 with no line where
+the tenure that serves wrote no overwrite record, where a stream began behind that overwrite and so wrote over its
+blocks, and where the overwrite's record states a time ahead of the command's clock. Like `pending`, both end with 1
+and no line where they cannot sync the state directory ahead of it. Both take the cycle's `KESTRIKE_CELL_KEYS` and
+`KESTRIKE_CELL_SEED`, and exit 2 where `pending` does; `readback` exits 2 for a wait it cannot take as well. `readback`
+writes the wait that it was given into its ask as `asked_wait_us`, in microseconds, and the disk copies it into the
+record unchanged. It names the overwrite that it waited on there too, as `overwrite_ask`, by the `ask` of that one's
+record. The disk keeps that number beside its verified blocks and reads only where the two are equal: behind a further
+overwrite, an ask that names the earlier one gets no read and no record, and its command ends at its limit. The record
+states the number that the disk keeps. No other ask and no other record states either.
+
+An exact readback is a result only where the disk itself waited as long as the command was asked to, by its
+`waited_us` beside its `asked_wait_us`, and where the overwrite whose record stands behind it is the one that the
+command waited on. A record that repeats another wait than the ask's, or names another overwrite, is no answer. The command
+exits 1 with no line elsewhere, and the record stays in the state directory with the wait that the disk made. A record
+of another session than the start's accepted open or of another start record, or one that does not state the four named
+extents in their order with an equal extent only behind a whole transfer, is neither an answer nor a base: both
+commands exit 1 with no line, ask for nothing and leave it. `pending` holds a standing `cell-pending.<start>` to the
+same. A record or an ask that lacks one of its members ends a command in the same way, and the disk takes no such ask:
+no member has a default. So a record that a build ahead of a member left is refused, and its cycle is run again.
+
+Each of the two exits 1 with its line where an extent is not equal to its verified block, by a failed command or
+by another byte. A write of the former that lands behind the verified block and ahead of a read shows in that
+read, and the record names the write by its tag, its session and its sequence number. A write that lands ahead of
+the verified block, or behind the last read, shows nowhere. The record of an unequal extent stays: a further
+`overwrite` or `readback` of that tenure exits 1 with no line and asks for nothing. An ask that stood before that
+record did gets no answer, since the disk takes none for a check behind the first unequal extent, and its command ends
+at its limit.
+
+Behind the first status that deposes the owner, the driver's loss, the first request for the driver's stop and a pick
+of the driver that unwinds, the disk submits no further command for either. Behind the first two a running check ends
+with the terminals of its commands that are out, and its record states an extent that was not read as unequal; where a
+lost driver gives no such terminal it states no record. Behind the last two it states none.
+
+`cell-overwrite.<start>` and `cell-readback.<start>` open as `cell-pending.<start>` does. The first adds `at_us`,
+the reading of `CLOCK_MONOTONIC` behind the last read; the second `asked_wait_us`, the wait that its command was given,
+and `waited_us`, the time from that reading to its
+first read, and behind its rows `overwrite_ask`, the `ask` of the overwrite whose blocks the disk held as it began the
+reads. Each holds a row for each extent under `extents`:
+
+| Member | Value |
+| --- | --- |
+| `sequence`, `sha256`, `write` | in the overwrite record alone: the verified block's sequence number, its digest and the raw status of its write, `null` where none was made. The block is the stream's 32-byte word with the tag `verified`, eight bytes with no zero behind it |
+| `range` | the extent as `[start, end)`, in bytes of the device |
+| `read` | the raw status of the read, `null` where the overwrite's write ahead of it failed or the owner was deposed or its driver lost ahead of it |
+| `equal` | `true` only where that read succeeded and every byte is the verified block's |
+| `differs` | `null`, also behind a failed command, or the `offset` of the first other byte with the `tag`, the `session` and the `sequence` that its 32-byte word carries, all three `null` where that word starts with no tag |
 
 ## The clock's word
 
@@ -532,8 +594,8 @@ the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gate
 lists the cycle's interrupted starts (`Interrupted::all` of `gated/crash.rs`); and its
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command
 that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
-`reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's command `pending`, the gated check of a
-covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
+`reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's commands `pending`, `overwrite` and
+`readback`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
 the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
 gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the three
 readers named below. The

@@ -28,6 +28,7 @@ use super::desk::Armed;
 use super::disk_tests::{OWN, asks_as, own, roomy};
 use super::form::{EXTENTS, shortened};
 use super::form_tests::enters;
+use super::records::Act;
 use super::worker::{AHEAD, Piece};
 use crate::storage::device::sim::{Fault, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
@@ -229,7 +230,7 @@ pub(super) fn standing(dir: &Path) -> Option<Value> {
 /// Leaves the ask 1 of the start's accepted open in the directory.
 pub(super) fn asked(cycle: &Exercise, dir: &Path) {
     let (open, _) = opening(dir, 1, &cycle.base).unwrap().unwrap();
-    asks_as(dir, 1, open.session.unwrap());
+    asks_as(dir, 1, open.session.unwrap(), Act::Pending);
 }
 
 /// While the worker is held ahead of a look that is due, with an ask in the directory, the owner picks what the device

@@ -1,5 +1,7 @@
 //! The named extents' places and the blocks that the recording disk writes there.
 
+use serde::{Deserialize, Serialize};
+
 use super::form::{EXTENTS, NAMED_BYTES, UNIT};
 
 /// The first bytes of the named extents: the [`EXTENTS`] units directly below the byte bound `bound`, or `None` where
@@ -9,16 +11,29 @@ pub(super) fn extents(bound: u64) -> Option<[u64; EXTENTS]> {
     Some(std::array::from_fn(|at| first + (at * UNIT) as u64))
 }
 
-/// What a block written to a named extent is for: a write of the stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The named extents as `[start, end)` in bytes of the device, in their order.
+pub(super) type Ranges = [[u64; 2]; EXTENTS];
+
+/// The ranges of [`extents`] below `bound`.
+pub(super) fn ranges(bound: u64) -> Option<Ranges> {
+    extents(bound).map(|starts| starts.map(|start| [start, start + UNIT as u64]))
+}
+
+/// What a block written to a named extent is for: a write of the stream, or the bytes an overwrite verifies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Tag {
     Pending,
+    Verified,
 }
 
 impl Tag {
+    const ALL: [Self; 2] = [Self::Pending, Self::Verified];
+
     fn bytes(self) -> [u8; 8] {
         match self {
             Self::Pending => *b"pending\0",
+            Self::Verified => *b"verified",
         }
     }
 }
@@ -59,4 +74,42 @@ impl Block {
         self.fill(&mut unit);
         unit
     }
+
+    /// The block whose word `word` is, or `None` where it starts with no tag of [`Tag`].
+    fn of(word: &[u8; WORD]) -> Option<Self> {
+        let member = |at: usize| std::array::from_fn(|byte| word[at + byte]);
+        let number = |at| u64::from_le_bytes(member(at));
+        let tag = Tag::ALL.into_iter().find(|tag| tag.bytes() == member(0))?;
+        Some(Self {
+            tag,
+            session: number(8),
+            extent: number(16),
+            sequence: number(24),
+        })
+    }
+
+    /// `differs` is the first byte at which `unit` is not this block, or `None` where every byte is equal.
+    pub(super) fn differs(&self, unit: &[u8; UNIT]) -> Option<Differs> {
+        let word = self.word();
+        let offset = (0..UNIT).find(|&at| unit[at] != word[at % WORD])?;
+        let start = offset - offset % WORD;
+        let carried = Self::of(&std::array::from_fn(|byte| unit[start + byte]));
+        Some(Differs {
+            offset: offset as u64,
+            tag: carried.map(|block| block.tag),
+            session: carried.map(|block| block.session),
+            sequence: carried.map(|block| block.sequence),
+        })
+    }
+}
+
+/// Where a named extent differs from its verified block: the first differing byte, and the tag, the session and the
+/// sequence number that the word that holds it reads as. A whole word of a block names one write of the cycle, and the
+/// fields do not show that the word is whole. All three are null where it starts with no tag of [`Tag`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Differs {
+    pub(super) offset: u64,
+    pub(super) tag: Option<Tag>,
+    pub(super) session: Option<u64>,
+    pub(super) sequence: Option<u64>,
 }

@@ -18,12 +18,13 @@ use super::super::super::cell::inputs::Base;
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::state;
 use super::super::instants::recorded;
-use super::records::{ASK, Act, Ask};
+use super::super::reading::launched;
+use super::records::{ASK, Ask};
 
 /// What the owner's thread hands the worker: a look for an ask whose number is above `answered`, or a record's line.
 pub(super) enum Piece {
     Look { answered: u64 },
-    Record { act: Act, line: String },
+    Record { kind: &'static str, line: String },
 }
 
 /// What the worker gives back for a piece: the ask that a look found, or whether the record is confirmed. An error is
@@ -83,18 +84,21 @@ thread_local! {
     pub(super) static AHEAD: RefCell<Option<Ahead>> = const { RefCell::new(None) };
 }
 
-/// The worker's side, with the state directory and the start whose records it reads and writes.
+/// The worker's side, with the state directory and the start whose records it reads and writes. `started` is the digest of
+/// that start's record as it stood at the tenure's entry, or `None` where it did not read then.
 pub(super) struct Worker {
     dir: PathBuf,
     base: Base,
     ordinal: u64,
+    started: Option<String>,
     pieces: Receiver<Piece>,
     done: SyncSender<Done>,
     ahead: Option<Ahead>,
 }
 
 impl Worker {
-    /// `new` is a worker over `dir` for the start `ordinal`, with the owner's side of its exchange.
+    /// `new` is a worker over `dir` for the start `ordinal`, with the owner's side of its exchange. The tenure's entry
+    /// makes it, and it reads the start's record here and at no later time.
     pub(super) fn new(dir: PathBuf, base: Base, ordinal: u64) -> (Exchange, Self) {
         let (pieces, handed) = sync_channel(1);
         let (answers, done) = sync_channel(1);
@@ -104,6 +108,7 @@ impl Worker {
             out: false,
         };
         let worker = Self {
+            started: launched(&dir, ordinal),
             dir,
             base,
             ordinal,
@@ -122,7 +127,7 @@ impl Worker {
             }
             let done = match piece {
                 Piece::Look { answered } => Done::Look(self.due(answered)),
-                Piece::Record { act, line } => Done::Record(self.publish(act, &line)),
+                Piece::Record { kind, line } => Done::Record(self.publish(kind, &line)),
             };
             let last = matches!(done, Done::Record(Err(_)));
             if self.done.send(done).is_err() || last {
@@ -131,18 +136,23 @@ impl Worker {
         }
     }
 
-    /// `due` is an ask above `answered`, of the session that the start's accepted open record states. Where that record
-    /// does not stand yet, the ask stands for a later look.
+    /// `due` is an ask above `answered`, of the start record that this tenure entered by and of the session that the
+    /// start's accepted open record states. Where that open record does not stand yet, the ask stands for a later look.
     fn due(&self, answered: u64) -> Result<Option<Ask>, String> {
+        let name = record_name(ASK, self.ordinal);
         let ask = recorded::<Ask>(&self.dir, ASK, self.ordinal, &self.base)?;
         let Some(ask) = ask.filter(|ask| ask.of.ask > answered) else {
             return Ok(None);
         };
+        if self.started.as_ref() != Some(&ask.of.started) {
+            return Err(format!(
+                "{name} states another start record than its tenure entered by"
+            ));
+        }
         let Some((open, _)) = opening(&self.dir, self.ordinal, &self.base)? else {
             return Ok(None);
         };
         if open.open == Opened::Refused || open.session != Some(ask.of.session) {
-            let name = record_name(ASK, self.ordinal);
             return Err(format!(
                 "{name} is of another session than the start's accepted open"
             ));
@@ -150,9 +160,9 @@ impl Worker {
         Ok(Some(ask))
     }
 
-    /// `publish` writes `line` under the name of `act`'s record, with its syncs.
-    fn publish(&self, act: Act, line: &str) -> Result<(), String> {
-        let name = record_name(act.kind(), self.ordinal);
+    /// `publish` writes `line` under the name of the start's record of `kind`, with its syncs.
+    fn publish(&self, kind: &str, line: &str) -> Result<(), String> {
+        let name = record_name(kind, self.ordinal);
         state::publish(&self.dir, &name, line.as_bytes())
             .map_err(|error| format!("{name}: {:?}", error.kind()))
     }
