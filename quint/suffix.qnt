@@ -99,9 +99,9 @@ module suffix {
   var replaced: int
   var durable: int
   var certified: int
-  /// The suffixes of earlier tenures, oldest first, each of which ends at the cut or above it. A publication drops
-  /// those that end at its cut or below. A tenure's own suffix ends at the cut where its publication cut at its
-  /// reserved end, and the recovery behind its loss takes that suffix into the chain.
+  /// Earlier tenures' suffixes, oldest first, ending at or above the cut. A publication drops chain entries ending at
+  /// or below its cut. Warm replay appends the predecessor's suffix if `start < reserved`, even when `reserved` still
+  /// equals the published cut.
   var chain: List[Suffix]
   /// The end the tenure's warm load established for the chain's last suffix, until the store records it; 0 for none.
   var owed: int
@@ -756,10 +756,9 @@ module suffix {
   /// whole tombstone or superseded by a later level's owner of its unit.
   val ReplayReflectsCut = recovering implies (recovered.forall(r => ever.contains(r))
     and base.forall(r => recovered.contains(r) or excludedIds.contains(r.id) or supersededIds.contains(r.id)))
-  /// The newest tombstone of `id` that no closed end hides lies in the record's last suffix behind a block that is
-  /// not valid, `faulted` one that a fault damaged, and the last load reported no damage. That load took the first
-  /// such hole of the suffix for the tail and cut the tombstone with it; the block that the fault damaged can be a
-  /// later one.
+  /// The last load reported no damage, and the tracked tombstone of `id` starts in `last(chain)` after an invalid LSN
+  /// at or above both the cut and that suffix's start. If `faulted`, an invalid LSN in that range must be in
+  /// `damagedLsns`; it need not be the first hole the load found.
   def cutBehind(id: int, faulted: bool): bool = not(damage) and chain.length() > 0 and tombAt.keys().contains(id) and {
     val sfx = last(chain)
     val at = tombAt.get(id)._1
@@ -769,10 +768,9 @@ module suffix {
   /// FRONTIER: no recovered entry has a whole tombstone on the medium that no closed end hides, unless the tombstone
   /// stands behind the first hole of the record's last suffix and the load took that hole for the tail.
   val NoResurrection = recovering implies recovered.forall(r => not(tombstoned(r.id)) or cutBehind(r.id, false))
-  /// A recovered entry's unit holds its own payload, unless a block of one of its own tombstones was damaged, the
-  /// fault that resurrected it, or the load reported no damage while a block ahead of its tombstone, one that a fault
-  /// damaged, is not valid: that load cut the tombstone, whose completion may have released the unit. The entry's
-  /// checked bytes then fail the hit's identity check.
+  /// At recovery, each recovered entry's unit holds its own payload unless a fault damaged the first or last block of
+  /// its tracked tombstone, or this load reported no damage and that tombstone starts in the last suffix read, after
+  /// an LSN in that suffix's replay range that is invalid and in `damagedLsns`.
   val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id)
     or cutBehind(r.id, true))
   /// An entry that a load did not install returns at no later load once a store write has closed the suffix it stood

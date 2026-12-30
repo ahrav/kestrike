@@ -343,7 +343,7 @@ const SUFFIX_REPLAYED: &str = concat!(
     "and base.map(r => r.id) == Set(1) and recovered.map(r => r.id) == Set(2) and excludedIds == Set(1)"
 );
 
-/// X's checkpoint is the exit's own publish at cut 1, and X's REMOVE is sealed above it in block 1 and pending.
+/// The exit publishes X at cut 1 and seals X's REMOVE above it in block 1, whose write is pending.
 const DRAIN_PUBLISHED: &[&str] = &[
     FILL_X,
     "seal",
@@ -635,7 +635,7 @@ const COMMAND_RUNS: &[(&str, Recipe, &str)] = &[
 ];
 
 /// A fault damages X's certified REMOVE and the host is lost behind the exit's own publish: the successor drops the
-/// record, and the next incarnation opens cold.
+/// record, and the next incarnation opens cold. [`replayed`] asks no committed trace of a run in this table.
 #[rustfmt::skip]
 const DRAIN_LOSS_RUNS: &[(&str, Recipe, &str)] = &[
     ("handoffLostDuringDrainDamaged",
