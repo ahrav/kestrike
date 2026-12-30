@@ -7,7 +7,9 @@ use super::owner::{
     OwnerConfig, Step, TURN_STEPS,
 };
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
-use super::put::{OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads};
+use super::put::{
+    GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
+};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
     scene_roomy_capped, scene_roomy_over,
@@ -2056,4 +2058,51 @@ fn a_burst_s_last_fragment_is_checked_first_and_each_verdict_is_taken_once() {
             assert_eq!(free(&scene), before, "every packet is back");
         });
     }
+}
+
+#[test]
+fn uploads_that_wait_for_a_write_command_count_toward_a_turn_s_grants_and_the_first_admitted_goes_first()
+ {
+    scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+        let commands = scene.owner.volume_write_room() as u32;
+        scene.owner.bound_open_writes(0);
+        for (peer, at, name) in [
+            (PEER, request(0, 1), 5),
+            (PEER, request(1, 1), 6),
+            (OTHER, request(0, 1), 7),
+            (OTHER, request(1, 1), 8),
+        ] {
+            let serial = scene.begin(peer, at, name);
+            let shape = prepare(serial, 900, 60_000);
+            let header = scene.frame(peer, Kind::PutPrepare, at, name, shape);
+            scene.inject(peer, &header);
+            scene.polls(4);
+        }
+        let ready = |scene: &mut Scene<'_, '_>| {
+            [PEER, OTHER].map(|peer| {
+                let replies = scene.replies(peer);
+                let ready = replies.iter().filter(|reply| reply.kind == Kind::PutReady);
+                ready.count()
+            })
+        };
+        assert_eq!(
+            ready(&mut scene),
+            [0, 0],
+            "premise: each waits for a command"
+        );
+        assert_eq!(scene.owner.put_report().live_peak, 4);
+        scene.owner.bound_open_writes(commands);
+        take_granted();
+        GRANTS_AT.set(2);
+        let granted = [(); 2].map(|()| {
+            scene.polls(1);
+            (take_granted(), ready(&mut scene))
+        });
+        GRANTS_AT.set(32);
+        assert_eq!(
+            granted,
+            [(2, [2, 0]), (2, [0, 2])],
+            "at two grants a turn: the grants, and the READYs of the first client and the second"
+        );
+    });
 }
