@@ -4948,10 +4948,13 @@ which never binds inside one tenure of `J = 4` blocks, except in
 where it is 2. `first-entry-on-unit-one-safety` and `first-entry-on-unit-two-safety`
 check `safety` under the free scheduler at `BOUND = 12`. They part its schedules
 by the unit of the run's first entry, so together they take each of them, and a
-schedule with no entry stands in both: 5,531,324 distinct states each, depth 13, in
-674 and 719 seconds at eight workers. `suffix-safety` checks `safety` with no
+schedule with no entry stands in both: 5,805,108 distinct states each, depth 13, in
+740 and 755 seconds at eight workers. `suffix-safety` checks `safety` with no
 such part at `BOUND = 9`, where each of the eighteen free-scheduler properties
-alone and the six witnesses run as well.
+alone and the seven witnesses run as well. `witnessTwoLate` is a load that
+leaves two blocks of the lost owner's command late: `step` offers the load
+each set of the outstanding command's blocks, where it offered one block at
+most.
 `HandoffCutIsExact`, `TransferAtCertifiedHead`, `TransferFollowsPublish`,
 `TransferNamesOwnCheckpoint` and `TransferKeepsRecord` have no case of their own on the unmutated model: `handoff-safety`,
 `standing-safety` and `pass-safety` check them within `safety` under
@@ -5173,7 +5176,7 @@ second host can reach does.
 The ring's rule reads no reach. It rests on the posted completion of each of
 the tenure's own writes and holds no fence step inside the tenure. A second
 host that takes the shard over is `lose` and `load`, which `ringStep` takes
-with one block of the displaced owner's outstanding command late, and the
+with any blocks of the displaced owner's outstanding command late, and the
 hidden attempt and the late landing stand for every reach. The code turns the
 ring for a shard that only its own host reaches, so the cases of this section
 state what a volume of another reach would do behind the same completions,
@@ -5240,7 +5243,7 @@ above the certified end: below it a hole is damage and the load is refused
 behind a root of eighteen steps on the tenure's second lap: a turning tenure
 has published at cut 2 with a capacity of 6, certified through 4 and reserved
 through 6, so a command of blocks 4 and 5 takes the units of blocks 0 and 1:
-429,514 distinct states. Six of the seven turns take a split fill, its seal,
+432,126 distinct states. Six of the seven turns take a split fill, its seal,
 the terminal of its two blocks, a fault, the loss of the host and the load.
 Its witness `witnessRunTurned` reaches a `completeRun` of a turning tenure on
 units that the tenure wrote. The search of `ring-safety` reaches such a
@@ -5250,7 +5253,7 @@ next two blocks are 3 and 4, which one command does not carry.
 `AttemptsApart` joins `safety`. `ring-safety` searches `safety` under
 `ringStep` for seven free turns behind a root of fourteen steps, at which a
 turning tenure has published at cut 1, completed blocks 0 to 2 and reserved
-through its capacity of 5: 167,407 distinct states. Its two witnesses, each
+through its capacity of 5: 168,433 distinct states. Its two witnesses, each
 behind that root, reach a `complete` of a turning tenure on a unit that the
 tenure wrote (`witnessTurned`) and a `settle` that raises the capacity past
 the tenure's first `J` blocks (`witnessSettledRaise`). No case searches the
@@ -5289,6 +5292,7 @@ behind the publish, and the next takeover does not load the entry.
 | `run-tornRunInTheSecondTurn` | A turning tenure that published at cut 2 seals blocks 4 and 5, one command, for the units of blocks 0 and 1. Block 5 lands, block 4 does not, and the host is lost: the unit of block 4 holds block 0 of the same session. The load takes the hole at 4 for the tail, reports no damage, cuts the fill of block 5 and serves. |
 | `run-tornRunLandsLate` | The same tenure and the same torn command. The successor's load leaves block 4 late and records no suffix, since its region is full of required history. Block 4 lands, and the next takeover reads the lost suffix to its reserved end and loads the fills of blocks 4 and 5, with no damage. |
 | `run-lostBlockInsideItsCommand` | No ring turns here. One command carries blocks 0 and 1: block 1 lands, block 0 completes and a fault damages it. The load finds a block of the hole's own command behind it, takes the hole for the tail, reports no damage and installs nothing, and the acknowledged fill of block 0 is gone with no report. |
+| `run-twoLateBlocksLand` | No ring turns here. One command carries blocks 1 and 2, a fill of Y and the removal of X, and the host is lost with neither landed. The successor's load leaves both late, both land behind it, and its two store writes close the lost suffix at 1. The next takeover reads nothing of the two blocks: it loads X alone, and Y returns at no later load (`NoLateReturn`). |
 | `mutant-stray-keeps-the-ring` | Breaks `HistoryNotReused`: a made-up completion leaves the ring turning, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
 | `mutant-reuse-ahead-of-the-publication` | Breaks `HistoryNotReused`: a sent Publish raises the start and the capacity as an answered one does, and block 4 lands on the unit of block 0 while the record's cut is 0. |
 | `mutant-completed-lands-later` | Breaks `HistoryNotReused`: the posted completion leaves the hidden attempt of block 0, which lands over block 4. |
@@ -5331,7 +5335,7 @@ one step can change the record and leave no end owed.
 
 | Step | In the model | In the code |
 |---|---|---|
-| Load | `load(late)`: the fence ends every pending attempt but the one of `late`, and the end that the load established for the chain's last suffix is owed. | the warm load; `certified` in `storage/volume/warm.rs` |
+| Load | `load(late)`: the fence ends every pending attempt but those of `late`, blocks of the lost owner's outstanding command, and the end that the load established for the chain's last suffix is owed. The free scheduler offers each set of them. | the warm load; `certified` in `storage/volume/warm.rs` |
 | First store write | `raiseEnd` | `certify_suffixes` in `storage/checkpoint.rs` |
 | Second store write | `openSuffix`; it waits until no end is owed. | `reserve_suffix`, which `open_checked` calls behind the first write |
 | All three with no stop between | `recover`, whose fence ends every attempt | the same calls |
@@ -5363,8 +5367,8 @@ reach its last turn:
 
 | Search | Root | Distinct states | Depth |
 |---|---|---|---|
-| `suffix-chain-one-safety` | One lost tenure: X is durable, and the blocks of X's REMOVE and of Y's INSERT are pending. | 6,971,363 | 21 |
-| `suffix-chain-two-safety` | Two lost tenures: X is durable in the first suffix, and X's REMOVE is pending in the second. | 4,323,563 | 21 |
+| `suffix-chain-one-safety` | One lost tenure: X is durable, and the blocks of X's REMOVE and of Y's INSERT are pending. | 7,617,519 | 21 |
+| `suffix-chain-two-safety` | Two lost tenures: X is durable in the first suffix, and X's REMOVE is pending in the second. | 4,424,408 | 21 |
 
 The second search takes the model with `RESERVE = 1`, so that a region of four
 blocks holds four suffixes. Its witness `witnessFourSuffixes` reaches a load that

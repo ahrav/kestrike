@@ -73,6 +73,7 @@ const WITNESSES: &[&str] = &[
     "witnessWrapped",
     "witnessFallBack",
     "witnessColdOpen",
+    "witnessTwoLate",
 ];
 
 /// The parts of a recipe in turn order.
@@ -621,7 +622,8 @@ const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
 ];
 
 /// One command carries blocks 0 and 1. Block 1 lands, block 0 completes, and a fault damages block 0: the load
-/// finds a block of the hole's own command behind it.
+/// finds a block of the hole's own command behind it. In the second run one command carries blocks 1 and 2, the
+/// host is lost with neither landed, and both land behind the successor's load.
 #[rustfmt::skip]
 const COMMAND_RUNS: &[(&str, Recipe, &str)] = &[
     ("lostBlockInsideItsCommand",
@@ -629,6 +631,11 @@ const COMMAND_RUNS: &[(&str, Recipe, &str)] = &[
          "corrupt(0)", "lose", "recover"]],
      concat!(r#"not(damage) and phase == "serving" and recovered.size() == 0 and droppedIds == Set() "#,
              "and blockAt(1).command == 0 and chain[0].certified == 0 and before.size() == 1 and gone == Set(1, 2)")),
+    ("twoLateBlocksLand",
+     &[PUBLISHED_X, &[FILL_Y, "seal", EVICT_X, "seal", "lose", "load(pending)", LAND, LAND, "raiseEnd", "openSuffix",
+                      "lose", "recover"]],
+     concat!(r#"ev == "recover" and not(damage) and session == 6 and recovered.map(r => r.id) == Set(1) "#,
+             "and gone == Set(2) and blockAt(1).lsn == 1 and blockAt(2).lsn == 2 and chain[0].certified == 1")),
 ];
 
 const RING_TURNS: usize = 7;

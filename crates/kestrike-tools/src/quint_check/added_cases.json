@@ -407,7 +407,7 @@
 {"family": "saturation", "name": "saturation-reach-witnessWriteBesideStep", "after": "saturation-reach-witnessSettledByWrite"},
 {"family": "saturation", "name": "saturation-mutant-write-moves-the-reserved-slot", "after": "saturation-mutant-extend-past-capacity"},
 {"family": "saturation", "name": "saturation-mutant-stage-ends-beside-a-step", "after": "saturation-mutant-write-moves-the-reserved-slot"},
-{"family": "suffix", "name": "suffix-completed-safety", "after": "suffix-run-lostBlockInsideItsCommand-reached"},
+{"family": "suffix", "name": "suffix-completed-safety", "after": "suffix-run-twoLateBlocksLand-reached"},
 {"family": "suffix", "name": "suffix-completed-reach-witnessRunTurned", "after": "suffix-completed-safety"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock", "after": "suffix-completed-reach-witnessRunTurned"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock-reached", "after": "suffix-run-completedRunLosesItsFirstBlock"},
@@ -428,6 +428,9 @@
 {"family": "prefix", "name": "prefix-mutant-stray-leaves-the-flag", "after": "prefix-mutant-shrink-frees-slot-warm"},
 {"family": "suffix", "name": "suffix-run-healedBlockIsRead", "after": "suffix-run-tornRunLandsLate-reached"},
 {"family": "suffix", "name": "suffix-run-healedBlockIsRead-reached", "after": "suffix-run-healedBlockIsRead"},
-{"family": "suffix", "name": "suffix-mutant-load-reads-a-damaged-block", "after": "suffix-mutant-lap-block-is-damage"}
+{"family": "suffix", "name": "suffix-mutant-load-reads-a-damaged-block", "after": "suffix-mutant-lap-block-is-damage"},
+{"family": "suffix", "name": "suffix-reach-witnessTwoLate", "after": "suffix-reach-witnessColdOpen"},
+{"family": "suffix", "name": "suffix-run-twoLateBlocksLand", "after": "suffix-run-lostBlockInsideItsCommand-reached"},
+{"family": "suffix", "name": "suffix-run-twoLateBlocksLand-reached", "after": "suffix-run-twoLateBlocksLand"}
 ]
 }

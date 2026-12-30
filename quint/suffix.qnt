@@ -3,7 +3,8 @@
 /// reach the medium as attempts that land or stay pending, publishes a cut that the replay starts from, raises the
 /// certified end to the durable prefix, runs a capture pass whose cut is sealed at its start and published after
 /// recorded removals, keeps the head at most `UNCERTIFIED` blocks past the certified end, and loses the host. The
-/// successor's fence ends every pending attempt, or all but one, whose block lands behind it. Its load replays the
+/// successor's fence ends every pending attempt, or leaves blocks of the lost owner's outstanding command, which land
+/// behind it. Its load replays the
 /// checkpoint, then the blocks from the cut: those below the certified end of a suffix that a later one follows, and
 /// all of the last suffix. Two store writes come behind the load: `raiseEnd` raises the last suffix's certified end to
 /// the end that the load established, and `openSuffix` records the tenure's own suffix. The host may be lost ahead of
@@ -716,8 +717,8 @@ module suffix {
     corrupt(u),
     lose,
     recover,
-    nondet b = pending.union(Set(none)).oneOf()
-    load(Set(b).intersect(pending)),
+    nondet late = pending.powerset().oneOf()
+    load(late),
     raiseEnd,
     openSuffix,
     fallBack,
@@ -892,6 +893,8 @@ module suffix {
   /// A load reads the suffixes of four tenures and reports no damage.
   val witnessFourSuffixes = recovering and not(damage) and session == 10 and chain.length() == 4
   val witnessRefused = ev == "refusedRange"
+  /// A load leaves two blocks of the lost owner's outstanding command late.
+  val witnessTwoLate = ev == "load" and pending.size() == 2
   val witnessWrapped = ev == "land" and replaced >= 0
   /// A block of a tenure whose ring turns completes on a unit that the same tenure wrote.
   val witnessTurned = ev == "complete" and ring == "turns" and replaced >= origin
