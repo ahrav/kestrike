@@ -1321,7 +1321,7 @@ fn a_start_over_format_1_pages_carries_every_unfenced_page_behind_a_pass_that_wa
     let run = started_wide(&store, &record, 0, (16, 5), false);
     assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
     assert_eq!((run.reads, run.writes), (vec![4, 1, 3], vec![4, 3]));
-    assert_eq!(run.waits, [FENCE_WAIT_US as usize; 2]);
+    assert_eq!(run.waits, [FENCE_PACE_US as usize; 2]);
     assert_eq!(commits(&store, 4), [2; 4]);
 }
 
