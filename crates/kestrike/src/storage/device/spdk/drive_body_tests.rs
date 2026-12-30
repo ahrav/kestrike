@@ -1408,6 +1408,7 @@ struct Waits {
     clock: AtomicU64,
     gave: AtomicU64,
     given: AtomicBool,
+    ended: AtomicBool,
     asks: bool,
     quits: Option<usize>,
     carried: std::sync::Mutex<Vec<(usize, Option<usize>)>>,
@@ -1465,13 +1466,16 @@ impl Waits {
         let (proof, stuck) = match how {
             Silent::Drops => {
                 drop(disk);
-                self.given.store(true, Ordering::Release);
+                self.ended.store(true, Ordering::SeqCst);
+                self.given.store(true, Ordering::SeqCst);
                 let cause = Some("its last close: Draining { outstanding: 1 }".to_owned());
                 let place = Place::Volume;
                 (None, vec![Stuck { place, cause }])
             }
             Silent::Stops => {
                 let stopped = Devices::<Lease<'_>, Burst<'_, EnaPort<'_>>>::driver(&lending, disk);
+                self.ended.store(true, Ordering::SeqCst);
+                self.given.store(true, Ordering::SeqCst);
                 (
                     Some(stopped.expect("the disable proves the stop")),
                     Vec::new(),
@@ -1730,7 +1734,13 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
             let serving = begun().iter().all(|began| *began > 0);
             let step = match (works(), behind[0].get()) {
                 (true, _) => 1,
-                (false, None) => 100_000,
+                (false, None) => {
+                    serves.given.store(false, Ordering::SeqCst);
+                    if serves.ended.load(Ordering::SeqCst) {
+                        serves.given.store(true, Ordering::SeqCst);
+                    }
+                    100_000
+                }
                 (false, Some(_)) => 0,
             };
             let now = match serving {
