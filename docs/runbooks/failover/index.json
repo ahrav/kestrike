@@ -562,6 +562,11 @@
      "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
      "symbol": "pub(crate) fn hold",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/owners_root.rs",
+     "symbol": "pub enum RootRule",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -1407,6 +1412,11 @@
     {
      "path": "crates/kestrike/src/host/duties_unanswered.rs",
      "symbol": "pub(super) struct Unanswered",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/owners.rs",
+     "symbol": "pub struct Ending",
      "sha256": null
     },
     {
@@ -3065,7 +3075,8 @@
     "store-instance-change-reconciler",
     "store-regression",
     "store-regression-reconciler",
-    "store-unread"
+    "store-unread",
+    "withdrawn-regression"
    ],
    "status": "DRAFT",
    "verified_sha256": null,

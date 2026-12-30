@@ -4,6 +4,8 @@ use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, RefusalReason, SubmitRefusal,
 };
 use super::super::geometry::DeviceRange;
+use super::super::parts::Pace;
+use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::disk::SpdkDisk;
 use super::disk_tests::{SCRIPT, Scripted, facts};
@@ -100,6 +102,33 @@ fn ended(status: DeviceStatus) -> [Completion; 1] {
     }]
 }
 
+/// An `st1` volume counts a write under 32 KiB as an operation of its own, beside the run that it adjoins.
+#[test]
+fn no_part_of_an_hdd_command_above_65_536_bytes_is_under_32_kib_and_the_parts_hold_it_whole_in_order()
+ {
+    let mut bytes = backing();
+    let mut disk = hdd("shares", 48, &mut bytes);
+    for len in (PART + 4096..=TRANSFER).step_by(4096) {
+        for writes in [false, true] {
+            let (before, command) = (sent(0).len(), range(0, len, &mut bytes));
+            let taken = match writes {
+                true => write(&mut disk, command),
+                false => read(&mut disk, command),
+            };
+            assert_eq!(taken, Ok(()), "{len}");
+            let parts = sent(before);
+            let mut next = 0;
+            for &(_, lba, sectors, ..) in &parts {
+                assert_eq!((lba, sectors >= 64), (next, true), "{len}: {parts:?}");
+                next += u64::from(sectors);
+            }
+            assert_eq!(next, u64::from(len / 512), "{len}: the parts hold it");
+            assert_eq!(parts.len() as u32, len.div_ceil(PART), "{len}");
+            assert_eq!(pick(&mut disk, parts.len()).len(), 1, "{len}");
+        }
+    }
+}
+
 fn reverse_ends() {
     SCRIPT.with_borrow_mut(|script| script.queued.make_contiguous().reverse());
 }
@@ -113,10 +142,10 @@ fn a_read_of_241_664_bytes_goes_out_as_four_reads_and_ends_once_behind_the_last_
     let command = range(8 * u64::from(TRANSFER), BODY, &mut bytes);
     assert_eq!(read(&mut disk, command), Ok(()));
     let expected = [
-        (false, 4096, 128, base, 0),
-        (false, 4224, 128, base + 65_536, 0),
-        (false, 4352, 128, base + 131_072, 0),
-        (false, 4480, 88, base + 196_608, 0),
+        (false, 4096, 120, base, 0),
+        (false, 4216, 120, base + 61_440, 0),
+        (false, 4336, 120, base + 122_880, 0),
+        (false, 4456, 112, base + 184_320, 0),
     ];
     assert_eq!(sent(0), expected, "one native read a part, on one qpair");
     reverse_ends();
@@ -321,6 +350,68 @@ fn a_full_table_of_commands_of_one_transfer_and_one_log_command_of_1_mib_is_take
     assert!(done.iter().all(whole), "each command ended whole");
 }
 
+/// The limits are worked by hand: 40 MiB a second for each TiB, 500 MiB at the most, and three quarters of that.
+#[test]
+fn an_st1_volume_is_near_its_full_rate_at_three_quarters_of_40_mib_a_tib_and_of_500_mib_and_no_other_kind_is()
+ {
+    for (gib, limit) in [
+        (125, 3_840_000),
+        (5_120, 157_286_400),
+        (12_800, 393_216_000),
+        (16_384, 393_216_000),
+    ] {
+        let row = |kind| AttachShape::near_full_rate(kind, gib << 30);
+        assert_eq!(row(DeviceKind::Hdd), Some(limit), "{gib} GiB");
+        assert_eq!((row(DeviceKind::Nvme), row(DeviceKind::Ebs)), (None, None));
+    }
+}
+
+#[test]
+fn a_window_at_the_limit_makes_the_parts_wide_a_window_below_it_ends_that_and_an_idle_gap_lowers_the_rate()
+ {
+    const LIMIT: u64 = 400_000_000;
+    let mut pace = Pace::at(Some(LIMIT));
+    let window = Pace::WINDOW_NS;
+    assert_eq!(pace.most(0, PART), PART);
+    // 400,000,000 bytes a second for a quarter of one: 100,000,000.
+    pace.sent(100_000_000);
+    assert_eq!(pace.most(window - 1, PART), PART, "the window is open");
+    assert_eq!(pace.most(window, PART), 2 * PART, "at the limit");
+    pace.sent(99_999_999);
+    assert_eq!(pace.most(2 * window - 1, PART), 2 * PART);
+    assert_eq!(pace.most(2 * window, PART), PART, "one byte below");
+    pace.sent(150_000_000);
+    assert_eq!(pace.most(4 * window, PART), PART, "150 MB in half a second");
+    pace.sent(200_000_000);
+    assert_eq!(pace.most(6 * window, PART), 2 * PART, "200 MB in half one");
+    let mut still = Pace::at(None);
+    still.sent(u32::MAX);
+    assert_eq!(still.most(window, PART), PART, "no limit");
+}
+
+#[test]
+fn behind_a_window_near_the_full_rate_an_hdd_write_leaves_in_parts_of_up_to_128_kib_and_a_read_does_not()
+ {
+    let mut bytes = backing();
+    let mut disk = hdd("paced", 8, &mut bytes);
+    disk.paced(1);
+    let body = range(0, BODY, &mut bytes);
+    let sectors = |from: usize| sent(from).iter().map(|part| part.2).collect::<Vec<_>>();
+    assert_eq!(write(&mut disk, body), Ok(()));
+    assert_eq!(
+        sectors(0),
+        [120, 120, 120, 112],
+        "ahead of the first window's end"
+    );
+    assert_eq!(pick(&mut disk, 4).len(), 1);
+    std::thread::sleep(std::time::Duration::from_nanos(Pace::WINDOW_NS));
+    assert_eq!(write(&mut disk, body), Ok(()));
+    assert_eq!(sectors(4), [240, 232], "behind a window above the limit");
+    assert_eq!(pick(&mut disk, 2).len(), 1, "one end behind both parts");
+    assert_eq!(read(&mut disk, body), Ok(()));
+    assert_eq!(sectors(6), [120, 120, 120, 112], "a read keeps its parts");
+}
+
 #[test]
 fn on_hdd_65_536_bytes_are_one_command_and_69_632_two_and_on_ebs_and_nvme_241_664_bytes_are_one() {
     let mut bytes = backing();
@@ -338,10 +429,10 @@ fn on_hdd_65_536_bytes_are_one_command_and_69_632_two_and_on_ebs_and_nvme_241_66
     assert_eq!(pick(&mut disk, 2).len(), 1);
     assert_eq!(write(&mut disk, two), Ok(()));
     let halves = [
-        (false, 0, 128, base, 0),
-        (false, 128, 8, base + 65_536, 0),
-        (true, 0, 128, base, 0),
-        (true, 128, 8, base + 65_536, 0),
+        (false, 0, 72, base, 0),
+        (false, 72, 64, base + 36_864, 0),
+        (true, 0, 72, base, 0),
+        (true, 72, 64, base + 36_864, 0),
     ];
     assert_eq!(sent(2), halves, "69,632 bytes are two");
     drop(disk);

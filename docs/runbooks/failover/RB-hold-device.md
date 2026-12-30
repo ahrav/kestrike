@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1186,6 +1186,28 @@ refused with `reads a reset in progress ahead of the write`, and the reboot that
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
 nothing serves it until a start passes.
+
+### One owner of several that share a drive
+
+No shipped program starts several owners over one drive. This section states what such a process leaves
+([the state root](RB-bind-volume.md#the-root-of-a-drive-that-several-owners-share)).
+
+An owner whose end gave no proof that its network function or its range of the drive stopped is held: it starts no
+more in that process (`Ending::held` in `host/owners.rs`). Its function keeps bus mastering and can still write the
+owner's memory, which stays mapped and counted. The other owners of the drive serve on.
+
+- Leave the process running while the others serve. A restart ends every owner of the drive, and no start may follow it
+  in that boot: the start that proves a killed owner's devices quiet reads the record of one owner, and no shipped
+  start takes a root of several.
+- Release nothing and bind nothing in the root or in any `owner.<k>` while the process runs. The process holds each
+  function's VFIO group, and a release ends `VfioInUse`.
+- Ask for the reboot as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does. It takes every owner of
+  the drive down at once.
+- Behind the process's end, read the mark of the boot in the root and in each `owner.<k>`. A mark bars the binds and
+  the releases of its own directory alone. The root's record names the controller alone, so the proof of a quiet
+  controller can lift the root's mark: that shows nothing of a network function. Where an owner was held, release no
+  directory of the root inside that boot, whatever the marks read.
+- Behind the reboot bind the drive and then each `owner.<k>`, each with `--earlier-boot`.
 
 ### What an ended owner leaves in the pool
 

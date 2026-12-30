@@ -388,6 +388,11 @@ entries takes longer in proportion. A unit's write and its read-back take
 8,192 bytes of the recovery share, and the share sets the interval between
 unit writes. A pass on an EBS volume and on a rotating disk writes one unit
 of 41 entries each 122,071 nanoseconds, under a share of 64 MiB a second.
+On a rotating disk it does so while the journal presses it, while a stop, a
+roll or the tenure's first publication waits for it, and where a slower pass
+would let in half the delta region or more at the tenure's own pace. Any other
+pass there takes 2 MiB a second, one unit each 3,906,250 nanoseconds: 39 s for
+410,000 entries, and above 629,760 entries longer than the capture ceiling.
 Above 3,358,679 entries its paced writes alone pass the roll cap of 10
 seconds. Above 20,152,197 entries the
 paced writes alone pass the capture ceiling of 60 seconds, and passes run
@@ -466,7 +471,11 @@ open, and past its room each PUT fails until that pass publishes: the reach
 is the widest at which that pass fits the room at the pace the tenure
 measured, so no PUT fails for the room while that pace holds. Past the
 reach, and behind a pass's Publish, the
-request waits as a first request does. A transfer, a roll and a restart
+request waits as a first request does. On a rotating disk an exit that meets a
+slow pass whose Publish is unsent reads that wider reach at its first request,
+less what a pass at 64 MiB a second lets in: beside a slow pass the log can
+pass the half on a tenure of a few hundred blocks a second, and the rest of
+the pass can outlast the cap on a loaded volume. Beside any other pass a transfer, a roll and a restart
 request 60 seconds or more behind the resume read the half.
 
 Another session ran a restart request, and a second one 22 s behind it, at
@@ -1215,9 +1224,13 @@ An owner with fewer CPUs starts as before. Its start names what it has on
 its error stream, as
 `body checks: 2 of 3 threads on processors of their own, [5, 6]: no further processor is free beside the owner's and the one of its recovery helpers`,
 its plan names the same (`Plan::body_check_shortfall`), and each thread
-that runs carries the name `body-check`. Each fragment of an upload goes to
-the thread that owes fewer bytes of bodies, and the first thread checks the
-hits as well, one part of a hit ahead of each fragment. An owner of a build
+that runs carries the name `body-check`, or `body-check-<k>` for owner k of a
+process of several. Such a process gives each of its owners a share of its
+permitted CPUs, and its start is refused where a share holds fewer than five
+that no running owner polls on and no check file names. Each fragment of an upload goes to
+the thread that owes fewer bytes of bodies. The threads check the hits as well,
+one part of a hit ahead of each fragment, and two idle threads can take one
+large read in halves. An owner of a build
 that writes no check file names no check CPU, and a start beside it says so
 and counts none for it: until each owner of a host runs a build that writes
 the file, give each owner of a local drive a set of five that no other owner
@@ -1262,6 +1275,83 @@ buffers they take
 earlier build refuses a configuration that holds either key, so take both
 out before one starts
 ([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
+
+An owner's file may state the key `owners`, a count of the owners that share
+its drive. A file without the key names one owner, and the plan admits at
+most 8 on `nvme` and 1 on `ebs` and `hdd`. With n owners above one, one
+process runs them (`crates/kestrike/src/host/owners.rs`): one thread holds
+the drive's controller, and owner k serves range k of n of the drive on a
+thread of its own, under the state directory `owner.<k>` and at the
+endpoint number plus k. `volume_bytes`, `keys_max` and `engine_bytes` are
+one owner's, so n owners take n times the arena, the engine's budget and the
+five processors of one owner: its thread's, its recovery helpers' and its three
+body-check threads'. The process's permitted CPUs are dealt out in turn, so
+owner k holds the k-th of each n in their sorted order
+(`share` in `crates/kestrike/src/bind/owner_budgets.rs`), and a start whose
+share holds fewer than five free ones is refused by the owner's index. Each
+owner's `volume_bytes` lies inside its
+range. The recovery share is n times the kind's over the n owners. The
+plan's 8 is a bound: the count that a drive carries is read on a drive, pair
+by pair. A program that plans one owner over the whole drive refuses a file
+that states more.
+
+### What a host needs for several owners of one drive
+
+No shipped program starts more than one owner over a drive, so size no host
+in service by this section. It states what the plan and the binds of this
+tree take for each owner of one `nvme` drive:
+
+| For one drive | 2 owners | 4 owners | 8 owners |
+| --- | --- | --- | --- |
+| Network interfaces, the host's own among them | 3 | 5 | 9 |
+| IPv4 addresses, the host's own among them | 3 | 5 | 9 |
+| Processors, one kept for the host | 11 | 21 | 41 |
+| Pages of 2 MiB for the arenas | 70 | 140 | 280 |
+| Pages of 2 MiB with the native environment's heap | 72 | 143 | 284 |
+| Bytes of the engine budgets and of the two budgets beside each | 4,831,838,208 | 9,663,676,416 | 19,327,352,832 |
+
+- **Interfaces and addresses.** Each owner takes one interface with one
+  address, bound in a directory of its own
+  ([the state root](runbooks/failover/RB-bind-volume.md#the-root-of-a-drive-that-several-owners-share)).
+  The owners share one base UDP port, so a client tells them apart by
+  address.
+- **Processors.** An owner of a local drive asks five: one to poll on, one for
+  recovery and three for its body checks. The check of a process of several
+  owners asks the same five of each owner's share (`OWNER_PROCESSORS` in
+  `crates/kestrike/src/bind/owner_budgets.rs`), and no two owners of the
+  process share one.
+- **Pages.** 35 for each arena, at the sizes this page gives for `nvme`. Each
+  arena stands whole on one memory node. The native environment's heap takes
+  1,974,208 bytes for its probe and 622,016 for each owner's port: 2 pages
+  for 2 owners, 3 for 4 and 4 for 8. The bind of each owner's interface refuses a host
+  with fewer free pages than the sum
+  (`crates/kestrike/src/host/owners_fit.rs`).
+- **Memory.** The bytes are those of
+  [What each owner and each standby takes](#what-each-owner-and-each-standby-takes)
+  with no `engine_bytes` stated. A larger owner's budgets are larger.
+- **Queue pairs.** The owners share the pairs that the drive's controller grants
+  in equal parts, and a drive that grants fewer than one an owner is refused.
+
+The instance types bound the count twice, by interfaces and by processors.
+The last column is the lesser of the interfaces less one and of the
+processors less one over five:
+
+| Type | Interfaces | vCPUs | Drives | Owners of a local drive, at most |
+| --- | --- | --- | --- | --- |
+| i9g.2xlarge | 4 | 8 | 1 | 1 |
+| i9g.4xlarge | 8 | 16 | 2 | 3 |
+| i9g.8xlarge | 8 | 32 | 4 | 6 |
+| i9g.12xlarge | 12 | 48 | 2 | 9 |
+| i9g.16xlarge | 15 | 64 | 8 | 12 |
+| i9g.24xlarge | 15 | 96 | 4 | 14 |
+| i9g.48xlarge | 24 | 192 | 8 | 23 |
+
+The first three figures are the provider's
+([Specifications for Amazon EC2 storage optimized instances](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html),
+read on 29 December 2026). So 2 owners of one drive fit from an i9g.4xlarge
+on, 4 from an i9g.8xlarge on and 8 from an i9g.12xlarge on. The table is
+arithmetic: it bounds neither memory nor network traffic, and no run on such a
+host stands behind it.
 
 A local drive reads a stretch of its bytes more slowly once its reads have
 touched the stretch often enough since the bytes were written. The count
@@ -1851,7 +1941,8 @@ larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
 blocks left to the capacity are at most the blocks a paced pass lets in and
 the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
 for the same units, and every other charge to the share stays under 200 MB
-a second. On a rotating disk the pressed rate is the paced one. On an EBS
+a second. On a rotating disk a pressed pass goes at 64 MiB a second and one
+that nothing presses or waits for at 2. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced
@@ -1892,7 +1983,9 @@ each run but the last, 122,071 nanoseconds a unit on an EBS volume and a
 rotating disk and 40,960 on an NVMe device, each counted up to a whole microsecond; the units' writes and read-backs above the share's
 bulk room, at what the recovery share leaves beside the journal's blocks at
 the fastest of those three paces; and, behind a tenure's first pass, that
-pass's measured time a run for each run. Beside its units a pass takes, ahead
+pass's measured time a run for each run. A slow pass on a rotating disk counts
+3,906,250 nanoseconds a unit for the first, and its measured time a run leaves
+out the wait between runs. Beside its units a pass takes, ahead
 of a tenure's first pass, a turn of the owner for each 41 key slots of the
 walk, or ten times as many on an NVMe device, or twenty times the time the
 batches of the tenure's last whole walk took where that is longer, and the publication's two store calls, and behind it the time the last
