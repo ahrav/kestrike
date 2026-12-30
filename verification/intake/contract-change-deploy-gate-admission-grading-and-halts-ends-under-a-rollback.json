@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-ends-under-a-rollback",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one passage behind the two counts of ends, and the record gains one test. Both counts read every unplanned end under a rollback as under a forward wave. A build that ends the owners beside it goes on until its last host is back, so its ends of the returned hosts' owners halted the rollback with most hosts still on the build. Under a wave that a Rollback installed an end now counts only where the owner's host and its standby's host both report the rollback's target. The case fails on the earlier code at a halt behind ends that the build caused.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which ends of owners halt the gate. The new passage names the ends that a rollback leaves out and what keeps an unsound earlier build in the counts."
+  }
+}

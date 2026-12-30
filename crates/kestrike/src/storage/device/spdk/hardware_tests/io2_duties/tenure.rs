@@ -567,10 +567,10 @@ where
             let released = match ended.device {
                 Release::Driver(disk) => stopped(disk),
                 Release::Outstanding(table) => Err(kept(&rig, table, "the fencer's table")),
-                Release::Unconnected if unsettled => {
+                Release::Unconnected | Release::Refused if unsettled => {
                     Err(kept(&rig, (), "the rig did not settle its driver's start"))
                 }
-                Release::Unconnected => Ok(()),
+                Release::Unconnected | Release::Refused => Ok(()),
             };
             let cut = Cut::new(what).behind(released);
             // A connect that this tenure or its rig refused says so, and whether the rig proved the stop behind it.
