@@ -52,7 +52,10 @@
 //!   each entry the resolution of the three paths runs through, a link's target among them, and refuses one
 //!   that stands in the state directory under a name the commands remove, in the store directory, or under
 //!   the key file's staging name beside the key file, or under such a name in another state directory
-//!   ([`removed_entry`]), so neither command removes an entry its own paths run through. A displaced name
+//!   ([`removed_entry`]), so neither command removes an entry its own paths run through. The walk holds a
+//!   name to those places whether an entry stands under it or its writer has removed it, and takes a name
+//!   that links nothing for a path's end only where no component follows it: a path through a missing
+//!   name is refused as one that cannot be read. A displaced name
 //!   is reserved there as a staging name is, in the own state directory and in another one, whether a
 //!   record of that name stands or not: a path through a directory under one is refused, though no command
 //!   removes that directory. Another
@@ -227,13 +230,15 @@ enum Unplaced {
     Staging(Place),
     /// A directory above the file fails the walk: the first path that another user can write or retarget, that
     /// cannot be read, that is no directory, or that stands at or below a `proc` file system; or the file's
-    /// own path, where a `proc` file system is mounted at the file's name itself.
+    /// own path, where a `proc` file system is mounted at the file's name itself, or where its resolution
+    /// cannot be read, as one that runs through a name that links nothing with a component behind it.
     Above(Place, PathBuf),
     /// The path runs through an entry that `init` or `reset` removes, a link or not: an entry of the state
     /// directory under a name the owner uses there or under a staging name, or an entry of the store
     /// directory. In another configuration's state directory it is an entry under such a name. An entry under
     /// a displaced name of the record writer is refused with them in both directories: the name is reserved
-    /// whether a record of that name stands or not, and no command removes the entry.
+    /// whether a record of that name stands or not, and no command removes the entry. A path through such a
+    /// name is refused where nothing stands under the name as well.
     Through(Place, PathBuf),
     /// The path's last component is a link, which the loader does not follow: the path names no file a start
     /// reads, whatever the link names.
@@ -426,14 +431,18 @@ struct Places {
 /// one the commands would
 /// break themselves. The walk reads each entry in its own directory with no link followed and follows a
 /// link by its own text, so the entries of a link's target are read as well, the file a last link names
-/// among them; it ends at the first name that links nothing, which is the file to write.
+/// among them. A name is held to the reserved names ahead of the look at its entry, so a path through a
+/// reserved name is returned whether an entry stands under the name or its writer has removed it. A name
+/// that links nothing ends the walk with no entry only where no component is left behind it: it is then
+/// the file to write.
 /// An entry under a reserved name in another directory that holds the owner lock's file is returned too.
 /// An entry under a displaced name is returned as one under a staging name is, though no command removes it:
 /// the name is reserved for the record writer.
 ///
 /// # Errors
 ///
-/// The error of a look, of a link's read, of a directory's open or identity or of the look for the owner
+/// The error of a look, `NotFound` for a name that links nothing with a component left behind it among
+/// them, of a link's read, of a directory's open or identity or of the look for the owner
 /// lock's file ([`locked`]), and `InvalidInput` behind forty links.
 fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
     let parts = |path: &Path| -> Vec<OsString> {
@@ -451,11 +460,6 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
             continue;
         }
         let next = at.join(&part);
-        let looked = match std::fs::symlink_metadata(&next) {
-            Ok(looked) => looked,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
         // The root stands in no directory.
         if !at.as_os_str().is_empty() {
             let (above, within) = held(&at)?;
@@ -469,6 +473,13 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
                 return Ok(Some(next));
             }
         }
+        let looked = match std::fs::symlink_metadata(&next) {
+            Ok(looked) => looked,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && pending.is_empty() => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         if !looked.file_type().is_symlink() {
             at = next;
             continue;
