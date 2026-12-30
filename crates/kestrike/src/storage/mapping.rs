@@ -1,4 +1,4 @@
-//! One acquired anonymous mapping: its original base, its full extent and
+//! One acquired mapping: its original base, its full extent and
 //! whether the kernel still holds it.
 //!
 //! A [`Mapping`] is released through the platform exactly once. Release moves
