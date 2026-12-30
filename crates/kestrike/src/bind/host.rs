@@ -348,10 +348,12 @@ pub trait Kernel {
     /// The IPv4 program's listings are settled by the agreement alone.
     ///
     /// The runs share the first run's deadline for their input, output and
-    /// exit waits; a further run's start and the cleanup bound of a run
-    /// that is stopped lie outside it, and so does each reading of a
-    /// census, which runs on the calling thread under no bound of the tool
-    /// runner's. A run that fails,
+    /// exit waits. Outside it lie the starts of the further runs, the last
+    /// pass of each run's capture (`capture` in `tool.rs`), which waits for
+    /// nothing and takes a run begun behind that deadline where its tool
+    /// has ended ahead of the pass, the cleanup bound of a run
+    /// that is stopped, and each reading of a census, which runs on the
+    /// calling thread under no bound of the tool runner's. A run that fails,
     /// by the rules a plain listing run fails by, ends the read with its
     /// error, and no further run is started. Where no two runs that count,
     /// with no run that counts between them,
