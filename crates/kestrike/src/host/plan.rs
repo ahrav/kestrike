@@ -898,7 +898,7 @@ impl Requests {
             },
             follow: FollowConfig {
                 followers: self.gets,
-                peer_followers: self.peer_gets,
+                peer_followers: self.session_gets,
                 ..config.follow
             },
             ..config
