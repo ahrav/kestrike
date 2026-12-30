@@ -1587,7 +1587,8 @@ its plan names the same (`Plan::body_check_shortfall`), and each thread
 that runs carries the name `body-check`, or `body-check-<k>` for owner k of a
 process of several. Such a process gives each of its owners a share of its
 permitted CPUs, and its start is refused where a share holds fewer than five
-that no running owner polls on and no check file names. Each fragment of an upload goes to
+that no running owner polls on and no check file names. An upload of one fragment is checked on
+the owner's own thread, in the turn that takes it. Each fragment of a longer upload goes to
 the thread that owes fewer bytes of bodies. The threads check the hits as well,
 one part of a hit ahead of each fragment, and two idle threads can take one
 large read in halves. An owner of a build
