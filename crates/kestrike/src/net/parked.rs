@@ -218,9 +218,13 @@
 //!   one place in each of the three follower counts. Three visits release
 //!   them: one that detaches its ended request's follower, one that ends
 //!   the request where it stands, with the owner's admission status, its
-//!   deadline, the producer's terminal or the observation's refusal, and a
+//!   deadline or the observation's refusal, and a
 //!   wake's, which
-//!   takes the follower for the acquisition of the published version; an
+//!   takes the follower of an ended fill for the acquisition: that binds a
+//!   read of the published version, leaves the GET to wait for a read
+//!   seat, or ends the request with the producer's
+//!   recorded failure, with `Missing` where the fill left neither, or with
+//!   a lasting refusal of its own; an
 //!   acquisition that a busy gate or a short budget turns back parks the
 //!   follower again. Its wire slot's binding has a release of its own,
 //!   ahead of the drain: the send of the ERROR it ends with unbinds the
