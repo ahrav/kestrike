@@ -79,8 +79,7 @@
 //! checkpoint carries over from an older one. What a load under the other provider does stands behind that
 //! load's own clock checks, which come ahead of every entry: a stored contract that does not decode or names
 //! another scale, an untrusted reading, a reading wider than the host's bound and a load with no monotonic
-//! sample ahead of its reading each refuse the whole warm load for its clock, and `SegmentV2` reads untrusted
-//! on every aarch64 host. Past those checks a `SegmentV2` reader holds the fixture's deadlines, which lie
+//! sample ahead of its reading each refuse the whole warm load for its clock. Past those checks a `SegmentV2` reader holds the fixture's deadlines, which lie
 //! within one lifetime of the fixture's fixed instant, against its own reading: where that reading's earliest
 //! bound has reached such a deadline, as a trusted reading of the true time has, it omits the entry from its
 //! warm load as expired, with no refusal. Past the same checks the lab clock refuses, as a backward step,
