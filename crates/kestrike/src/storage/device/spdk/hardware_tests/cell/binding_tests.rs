@@ -753,6 +753,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("shipped_hdd_tests.rs".to_owned(), 1),
         ("shipped_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
+        ("volumes_tests.rs".to_owned(), 1),
     ]
     .into();
     assert_eq!(head_forms, expected, "the uses of the head form's macro");

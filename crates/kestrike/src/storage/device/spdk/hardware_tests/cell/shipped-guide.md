@@ -80,7 +80,7 @@ name and its rule, and the device stays with its driver.
 | an attachment listing that takes its time | `LISTING_MS=<ms>`, 0 to 1000 |
 | the owner's check of a body that lay in its buffers | `CHANGED_BYTE=1`: one fill of each paced phase carries one changed byte. `changed_byte` states how the owner dropped it, and no phase of the run is a row |
 | 2 to 8 owners of one local drive in one process | `OWNERS=<n>` with `OWNERS_STATE`, `OWNERS_SEATS` and `OWNERS_RECORD`. Each owner's life ends in its `cell-shipped`, and the line `cell-owners` states the process |
-| several owners in step, a process each | `KESTRIKE_CELL_STEP`, one pair of pipes an owner, and `KESTRIKE_CELL_TURN_CPU`, the processor of each owner's turn |
+| several owners in step, a process each, as on several volumes of one host | `KESTRIKE_CELL_STEP`, one pair of pipes an owner, and `KESTRIKE_CELL_TURN_CPU`, the processor of each owner's turn. Start them one behind the other, each up to its first word: a bind refuses while the table of the host's processes moves |
 
 A run with no tape has two lives. The first opens fresh and lays the keys, runs the phases and stops. The second opens
 warm and sends hits, so its record shows that the stop and the warm start stand.

@@ -16,7 +16,7 @@ use super::super::super::statistics_tests;
 use super::super::super::withheld_tests;
 use super::cap::Capped;
 use super::counted::{ahead, asked, late_ns, logged, played, said, unattended};
-use super::loads::{Ask, Load, Pace, Stated, Tenure};
+use super::loads::{Ask, Beside, Load, Pace, Stated, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
 use super::shipped::{
@@ -64,7 +64,7 @@ const SIZES: Sizes = Sizes {
 
 /// What one phase of the load meets at the volume.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Meets {
+pub(super) enum Meets {
     /// Another registrant preempts the owner and holds the reservation.
     Preempt,
     /// The volume answers no reservation command for this many nanoseconds.
@@ -262,7 +262,7 @@ fn facts(capacity: u64) -> Option<AttachFacts> {
     Some(facts)
 }
 
-struct Ground {
+pub(super) struct Ground {
     setup: Setup,
     plan: Plan,
     store: Behind,
@@ -272,7 +272,7 @@ struct Ground {
     lives: u64,
 }
 
-fn ground() -> Ground {
+pub(super) fn ground() -> Ground {
     let mapped = entry(KIND);
     let setup = bound(&mapped);
     let instance = owner_records(&setup).binding.instance.clone();
@@ -295,10 +295,10 @@ fn ground() -> Ground {
     }
 }
 
-struct Lived {
-    report: Report,
-    phases: Vec<Stated>,
-    cut: Option<String>,
+pub(super) struct Lived {
+    pub(super) report: Report,
+    pub(super) phases: Vec<Stated>,
+    pub(super) cut: Option<String>,
     installed: Vec<Option<Role>>,
     /// The Reports that the volume was sent during the life.
     reports: u64,
@@ -308,6 +308,14 @@ fn lived(
     ground: &mut Ground,
     load: &mut Load,
     asks: &[Ask<'_>],
+    met: Option<(u32, Meets)>,
+) -> Lived {
+    lived_beside(ground, (load, asks, unattended()), met)
+}
+
+pub(super) fn lived_beside(
+    ground: &mut Ground,
+    loaded: (&mut Load, &[Ask<'_>], Beside<'_>),
     met: Option<(u32, Meets)>,
 ) -> Lived {
     ground.lives += 1;
@@ -371,7 +379,6 @@ fn lived(
         Card::close(lived.transport)?;
         Ok(lived.report)
     };
-    let loaded = (load, asks, unattended());
     let ran = played(&control, (far, wires), loaded, plan.seats(), owner, false);
     let (tenure, _) = ran.expect("the load's thread returns");
     let Tenure {
@@ -391,9 +398,13 @@ fn lived(
     }
 }
 
-const KEYS: u64 = 64;
+pub(super) const KEYS: u64 = 64;
 
 fn load() -> Load {
+    load_drawn(13)
+}
+
+pub(super) fn load_drawn(seed: u64) -> Load {
     let row = |op, key| Row {
         offset_us: None,
         request: Request {
@@ -405,7 +416,7 @@ fn load() -> Load {
     };
     let rows = |op| (0..KEYS).map(|key| row(op, key)).collect::<Vec<_>>();
     let classes = [16_000, 253_824].map(|body| Class { metadata: 64, body });
-    let pool = Pool::drawn(13, 253_888, 4 * BLOCKS * BLOCK).expect("a pool");
+    let pool = Pool::drawn(seed, 253_888, 4 * BLOCKS * BLOCK).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
     Load::new(
         &laid,
@@ -418,7 +429,7 @@ fn load() -> Load {
     .expect("a load")
 }
 
-const HITS: Ask<'static> = Ask::Hits {
+pub(super) const HITS: Ask<'static> = Ask::Hits {
     pace: Pace::Closed,
     sends: 4 * KEYS,
 };
