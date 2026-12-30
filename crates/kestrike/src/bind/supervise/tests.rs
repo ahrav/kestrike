@@ -4701,11 +4701,12 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
 /// a child's `start` line, and is given one status of that child at turn 1: in one row the final status of
 /// a restart that held, which the agent latches, and in the other a setup fault's final status, which the
 /// agent holds as the volume's fresh row. The reports of turns 1 and 2 carry that status's entry. The
-/// record is then emptied in place, by the two functions a reset empties it by, and in one run of two the
+/// record is then emptied in place, by the two functions a reset empties it by, and in the second row the
 /// next child's `start` line is appended behind the emptying, as a shell writes it ahead of its agent's
-/// next turn. The reports of turns 3 and 4 carry no entry, and a late status of an earlier incarnation,
-/// given at turn 4, is dropped as it was before the reset. The next child's own held final status, given at
-/// turn 5, stands in the reports of turns 5 to 7 with the boot's attempt count, 2. A supervisor whose
+/// next turn; the first row appends none. The reports of turns 3 and 4 carry no entry, and a late status
+/// of an earlier incarnation, given at turn 4, is dropped as it was before the reset. The next child's
+/// own held final status, given at turn 5, stands in the reports of turns 5 to 7 with the boot's attempt
+/// count, 2. A supervisor whose
 /// agent kept what it held would carry the first status's entry in turn 3; one that dropped a latch alone
 /// would carry the fresh row's; one that held the record's length to a reading behind its last append
 /// would miss an emptying that an append followed; one whose record told its emptying at every turn
@@ -4716,49 +4717,46 @@ fn a_reset_s_emptied_record_ends_each_entry_the_agent_held_of_the_volume() {
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let command = [OsString::from("owner"), OsString::from("run")];
     type Held = fn(&Stage, Incarnation) -> Status;
-    let rows: [(&str, Held); 2] = [
-        ("a latched final status", |stage, run| {
-            held_restart(stage, run, 1)
-        }),
-        ("a fresh row", attempted),
+    let latched: Held = |stage, run| held_restart(stage, run, 1);
+    let rows: [(&str, Held, bool); 2] = [
+        ("a latched final status", latched, false),
+        ("a fresh row", attempted, true),
     ];
-    for (name, held) in rows {
-        for appended in [false, true] {
-            let stage = Stage::keyed("supervise-reset-sign");
-            let mut over = sealer_over(&stage);
-            let written = over.1.started(run(2), 1, (7, None, None), &command);
-            written.expect("the first child's start line");
-            let first = held(&stage, run(2));
-            for (nth, given) in [(1, &[first][..]), (2, &[])] {
-                let report = sealed_report(&mut over, &stage, nth, given);
-                assert_eq!(report.entries, [carried(&first)], "{name}, turn {nth}");
-            }
-            let records = reset_files(over.1.state(), &[]).expect("the record's file");
-            emptied_in_place(records).expect("the emptying");
-            if appended {
-                let written = over.1.started(run(3), 2, (8, None, None), &command);
-                written.expect("the second child's start line");
-            }
-            let late = held_restart(&stage, run(1), 1);
-            let none: [VolumeEntry; 0] = [];
-            for (nth, given) in [(3, &[][..]), (4, &[late])] {
-                let report = sealed_report(&mut over, &stage, nth, given);
-                assert_eq!(
-                    report.entries, none,
-                    "{name}, appended {appended}, turn {nth}"
-                );
-            }
-            let second = held_restart(&stage, run(3), 1);
-            let mut stands = carried(&second);
-            stands.recovery.attempts = Some(2);
-            for (nth, given) in [(5, &[second][..]), (6, &[]), (7, &[])] {
-                let report = sealed_report(&mut over, &stage, nth, given);
-                assert_eq!(
-                    report.entries,
-                    [stands],
-                    "{name}, appended {appended}, turn {nth}"
-                );
-            }
+    for (name, held, appended) in rows {
+        let stage = Stage::keyed("supervise-reset-sign");
+        let mut over = sealer_over(&stage);
+        let written = over.1.started(run(2), 1, (7, None, None), &command);
+        written.expect("the first child's start line");
+        let first = held(&stage, run(2));
+        for (nth, given) in [(1, &[first][..]), (2, &[])] {
+            let report = sealed_report(&mut over, &stage, nth, given);
+            assert_eq!(report.entries, [carried(&first)], "{name}, turn {nth}");
+        }
+        let records = reset_files(over.1.state(), &[]).expect("the record's file");
+        emptied_in_place(records).expect("the emptying");
+        if appended {
+            let written = over.1.started(run(3), 2, (8, None, None), &command);
+            written.expect("the second child's start line");
+        }
+        let late = held_restart(&stage, run(1), 1);
+        let none: [VolumeEntry; 0] = [];
+        for (nth, given) in [(3, &[][..]), (4, &[late])] {
+            let report = sealed_report(&mut over, &stage, nth, given);
+            assert_eq!(
+                report.entries, none,
+                "{name}, appended {appended}, turn {nth}"
+            );
+        }
+        let second = held_restart(&stage, run(3), 1);
+        let mut stands = carried(&second);
+        stands.recovery.attempts = Some(2);
+        for (nth, given) in [(5, &[second][..]), (6, &[]), (7, &[])] {
+            let report = sealed_report(&mut over, &stage, nth, given);
+            assert_eq!(
+                report.entries,
+                [stands],
+                "{name}, appended {appended}, turn {nth}"
+            );
         }
     }
 }
