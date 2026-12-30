@@ -2,7 +2,9 @@
 
 use crate::storage::EngineBudget;
 
-use super::client_namespace::{ClientNamespace, ClientRecord, IdentityPressure, Left, Receipt};
+use super::client_namespace::{
+    ClientNamespace, ClientRecord, IdentityPressure, Left, Receipt, take_times_read,
+};
 use super::datagram::PeerId;
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Header, Kind, Status};
@@ -502,6 +504,50 @@ fn the_next_request_takes_the_free_wire_slot_whose_receipt_waits_longest() {
     }
 }
 
+/// An admission reads the final ACK time of each kept receipt at most once in its choice of a wire slot, and once more for a receipt whose slot is busy, whatever the count of wire slots. A choice that reads each wire slot's time reads 640 of them here.
+#[test]
+fn an_admission_reads_the_time_of_each_kept_receipt_and_of_no_other_wire_slot() {
+    const SLOTS: u32 = 320;
+    let peer = PeerId(1);
+    let receipt = Receipt {
+        manifest: Manifest {
+            allocation: 1,
+            metadata_len: 0,
+            body_len: 1,
+        },
+        grant: 1,
+    };
+    let releases = Releases::new(2 * SLOTS, &mut EngineBudget::new(1 << 22)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(2 * SLOTS, 2, SLOTS));
+    let live: Vec<_> = (0..SLOTS)
+        .map(|_| admit(&mut requests, Operation::Get, peer, SLOTS).unwrap())
+        .collect();
+    let completed = [(300, 500), (70, 700), (5, 900), (130, 800)];
+    for (slot, due_us) in completed {
+        let (id, wire) = live[slot];
+        requests.leave_received(left(1, wire, Operation::Get), receipt, due_us);
+        if slot != 130 {
+            assert!(requests.release(id));
+        }
+    }
+    let (freed, _) = live[200];
+    assert!(requests.release(freed));
+    take_times_read();
+    let mut chosen = Vec::new();
+    for _ in 0..4 {
+        let (_, wire) = admit(&mut requests, Operation::Get, peer, SLOTS).unwrap();
+        chosen.push((RequestId::from_wire(wire).slot(), take_times_read()));
+    }
+    // The first admission reads the three free receipts, then the busy one of slot 130 and that of the slot it took.
+    // Each later one reads the receipts still free, then those of the slots taken so far.
+    assert_eq!(chosen, [(300, 3 + 2), (70, 2 + 2), (5, 1 + 3), (200, 3)]);
+    assert_eq!(
+        std::iter::from_fn(|| requests.take_left()).count(),
+        1,
+        "the receipt of slot 130 alone became due"
+    );
+}
+
 fn fragment(wire: u64) -> Header {
     header(Kind::Data, wire, [7; 32])
 }
@@ -777,7 +823,7 @@ fn an_upload_its_spent_resends_ended_marks_its_wire_slot_and_an_ended_get_marks_
 fn the_namespace_charges_two_identities_of_64_bytes_a_receipt_and_a_due_time_for_each_wire_slot() {
     let table = RequestTable::<Record>::new(8, 2, 4);
     let wire_slot = size_of::<u16>() + 2 * 64 + 32 + size_of::<u64>();
-    let words = 6 * size_of::<u64>();
+    let words = 7 * size_of::<u64>();
     assert_eq!(
         ClientNamespace::charge(&table),
         Some(2 * (4 * wire_slot + words))
