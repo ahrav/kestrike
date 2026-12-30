@@ -777,3 +777,47 @@ fn a_start_that_a_bring_up_took_gives_nothing_back_at_a_second_one_or_when_it_is
         ["a bring-up took this start, so its files and its mark stay as that one's end left them"]
     );
 }
+
+pub(crate) struct Raise<'r> {
+    pub(crate) host: &'r Host,
+    pub(crate) ready: &'r several_start::Readied,
+    pub(crate) lines: &'r Handoff,
+    pub(crate) fails: Option<Stage>,
+}
+
+pub(crate) fn raised<'l, C, R>(
+    of: &Raise<'_>,
+    stage: &mut C,
+    body: impl FnOnce(LentDrive<'_, 'l, Driver>) -> (Ran<Drive<'l, Driver>>, R),
+) -> SeveralEnded<R, C::Error>
+where
+    C: DriveStage<'l, TestPlatform, Driver>,
+{
+    let mut process = Process::new();
+    process.stages.host.0 = of.host.clone();
+    process.script.fail.set(of.fails);
+    let controller = of.ready.drive().nvme.as_ref().unwrap().bdf.clone();
+    let records = of.ready.cards().records();
+    let functions = records.iter().map(|record| {
+        let function = &record.eni.as_ref().unwrap().eni;
+        (function.bdf.clone(), PROBED)
+    });
+    let devices = functions.chain([(controller, QUIET)]);
+    let listed = devices.map(|(bdf, command)| Listed {
+        bdf,
+        dir: Dir::new(command, Some(false)),
+        card: Rc::default(),
+    });
+    *process.script.listed.borrow_mut() = listed.collect();
+    run(
+        &mut process.stages,
+        &config(),
+        of.ready.given().unwrap(),
+        process.supervisor.clone(),
+        of.lines,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::new(usize::MAX),
+        stage,
+        body,
+    )
+}

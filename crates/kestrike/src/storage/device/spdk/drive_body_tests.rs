@@ -1082,7 +1082,7 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
             let said = quiet.said.lock().unwrap().clone();
             assert_eq!(
                 said,
-                [stays(1, 2, GROUND)],
+                [stays(1, 2, true, GROUND)],
                 "the line is said at the held end, ahead of the stop of all"
             );
         }
@@ -1104,7 +1104,7 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
     assert_eq!(
         *quiet.said.lock().unwrap(),
         [
-            stays(1, 2, GROUND),
+            stays(1, 2, true, GROUND),
             unstarted(0, 1),
             crate::host::several::still(1, 2, None, GROUND)
         ],
@@ -1905,7 +1905,7 @@ fn listed(case: &str, lost: Option<usize>) {
             },
         ) => {
             assert_eq!(named, [owner]);
-            let line = crate::host::several::stays(owner, 2, Contained::Files);
+            let line = crate::host::several::stays(owner, 2, false, Contained::Files);
             assert!(
                 told.contains(&line),
                 "the held end says that the neighbour serves, which range is out and the act of a listed host: {told:?}"
@@ -2023,7 +2023,7 @@ fn beside_an_owner_held_by_its_teardown_s_deadline_under_the_lock_its_neighbour_
         "behind the lock its neighbour stops its port, undoes and starts again over its own port"
     );
     assert!(
-        told.contains(&stays(0, 2, GROUND)),
+        told.contains(&stays(0, 2, false, GROUND)),
         "the held end says its line: {told:?}"
     );
     let closed = close(
@@ -2094,7 +2094,7 @@ fn a_panic_of_an_owner_outside_its_tenure_is_contained_the_owner_starts_no_more_
             let said = quiet.said.lock().unwrap().clone();
             assert_eq!(
                 said,
-                [unwound(1, 2, GROUND)],
+                [unwound(1, 2, false, GROUND)],
                 "the line is said where the owner unwound"
             );
             let ended: Vec<usize> = (quiet.ends.lock().unwrap().iter())
@@ -2169,7 +2169,7 @@ fn a_contained_panic_of_an_owner_whose_port_is_not_known_stopped_reads_a_lost_po
     assert_eq!(
         *quiet.said.lock().unwrap(),
         [
-            unwound(1, 2, GROUND),
+            unwound(1, 2, true, GROUND),
             unstarted(0, 1),
             crate::host::several::still(1, 2, None, GROUND)
         ],

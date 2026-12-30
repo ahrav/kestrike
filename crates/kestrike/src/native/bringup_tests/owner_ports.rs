@@ -159,6 +159,19 @@ impl<'e> Lends<'e, TestPlatform> for Rigged<'e> {
     }
 }
 
+impl Rigged<'_> {
+    pub(crate) fn deafen(&self, owner: usize) {
+        let deaf = true;
+        self.tell(
+            owner,
+            Told {
+                deaf,
+                ..Told::default()
+            },
+        );
+    }
+}
+
 pub(crate) fn cards<'e>(
     env: &'e Registrations,
     records: &'e [Mappings],

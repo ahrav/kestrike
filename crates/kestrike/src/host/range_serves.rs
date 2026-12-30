@@ -43,7 +43,9 @@ use crate::storage::device::connect::{ConnectError, LentStart, admit_lent, conne
 use crate::storage::device::{Leased, Native};
 use crate::storage::portable::PhysicalClock;
 use crate::storage::store::{Client, Store, WatermarkLog};
-use crate::storage::{BootClock, HeadWord, Platform, SpdkAttachError, SpdkConfig, Storage};
+use crate::storage::{
+    BootClock, DeviceNotes, HeadWord, Platform, SpdkAttachError, SpdkConfig, Storage,
+};
 
 const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 const PATIENCE_US: u64 = 30_000_000;
@@ -173,6 +175,7 @@ impl Statuses<'_> {
 #[derive(Default)]
 struct Told {
     checked: u64,
+    noted: DeviceNotes,
     rolling: Option<StrayedRoll>,
     stopped: Option<StoppedFills>,
     named: Option<NamedVersion>,
@@ -658,6 +661,11 @@ impl Told {
             say(&named);
             self.named = Some(named);
         }
+        let notes = owner.device_notes();
+        if notes != self.noted {
+            notes.since(&self.noted).for_each(|note| say(&note));
+            self.noted = notes;
+        }
         if duties.start_changed(&mut self.held)
             && let Some(refusal) = duties.start_refused()
         {
@@ -787,4 +795,4 @@ where
 
 #[cfg(test)]
 #[path = "range_serves_tests.rs"]
-mod tests;
+pub(crate) mod tests;

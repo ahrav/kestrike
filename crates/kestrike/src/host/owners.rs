@@ -58,6 +58,8 @@ pub trait Holding {
     /// the owners above it back for that arena no longer.
     fn unmapped(&mut self, _range: usize, _waited_us: u64) {}
 
+    fn unstarted(&mut self, _range: usize) {}
+
     fn undrained(&self) -> Option<usize> {
         None
     }
@@ -389,8 +391,12 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
         let owner = &mut self.owners[at];
         let withheld = owner.held || owner.done || self.lost;
         if withheld && owner.running.is_none() && !owner.exited {
+            let lost = !owner.held && !owner.done;
             let output = owner.core.step(Event::Stop);
             self.carry(at, now, output);
+            if lost {
+                self.holder.unstarted(at);
+            }
         }
         let owner = &mut self.owners[at];
         if first && !owner.passed && !self.asked && !self.lost {

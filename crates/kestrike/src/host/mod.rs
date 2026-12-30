@@ -145,6 +145,7 @@ pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
+pub mod range_process;
 pub mod range_serves;
 pub mod range_tenure;
 pub mod ranges;

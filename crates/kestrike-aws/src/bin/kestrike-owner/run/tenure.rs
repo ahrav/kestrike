@@ -413,7 +413,10 @@ where
                     })
                 }
             });
-            let admit = Box::new(move |reach| stage.admit(metadata, reach));
+            let admit = Box::new(move |reach| {
+                let admitted = stage.lent(|pending| pending.admit(metadata, reach));
+                admitted.unwrap_or(Err(SpdkAttachError::Authority(AdmissionError::Binding)))
+            });
             let single = Some(Single { mapped, admit });
             tenure(
                 parts,

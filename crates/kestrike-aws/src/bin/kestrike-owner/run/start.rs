@@ -98,8 +98,11 @@ use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
+use super::ranges::{Composed, given_back};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
+
+const HOLDER_BYTES: u64 = 2 << 20;
 
 /// The words behind `run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +215,7 @@ pub(crate) struct Start<'a> {
     /// `locks` is the directory of the host's table of owner budgets.
     pub(crate) locks: &'a Path,
     pub(crate) err: &'a mut dyn Write,
-    pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
+    pub(crate) lines: &'a dyn Fn(usize) -> io::Result<Lines>,
     pub(crate) rings: &'a dyn Fn() -> Result<(), String>,
     /// `gate` answers whether this build serves the mapped drive for several owners.
     pub(crate) gate: &'a dyn Fn(&NvmeBinding) -> Result<(), String>,
@@ -277,7 +280,7 @@ pub(crate) fn on(
     locks: &Path,
     words: &[OsString],
     err: &mut dyn Write,
-    lines: &dyn Fn() -> io::Result<Lines>,
+    lines: &dyn Fn(usize) -> io::Result<Lines>,
 ) -> u8 {
     let entry = OnceCell::new();
     let start = Start {
@@ -585,16 +588,18 @@ impl Start<'_> {
         }
     }
 
-    /// A mapping failure ends the run with [`End::Failed`]. After planning each owner's range, `of_ranges`
-    /// reports the process cost on one line of standard error and runs the steps ahead of the first device in
-    /// the order of [`readied`], each refusal with the status of its kind. A start that took each step gives
-    /// what it laid back and ends with [`End::Refused`].
-    fn of_ranges(&mut self, config: &Config, cpus: (CpuSet, u32)) -> u8 {
+    /// `of_ranges` reports the process cost on standard error before calling [`readied`].
+    fn of_ranges(
+        &mut self,
+        (words, keys, status): (&Words, &PrincipalKeys, Option<&File>),
+        config: &Config,
+        (others, standing): (CpuSet, u32),
+    ) -> u8 {
         let mapped = match (self.mapped)(config) {
             Ok(entry) => entry,
             Err(failed) => return self.ended(End::Failed, failed),
         };
-        let several = match several::road(config, cpus.0, &mapped) {
+        let several = match several::road(config, others, &mapped) {
             Ok(Road::Ranges(several)) => several,
             Ok(Road::Whole) => {
                 return self.ended(End::Failed, "the configuration names one owner");
@@ -626,9 +631,7 @@ impl Start<'_> {
             cost.passes(),
             cost.processors()
         );
-        let (mut permitted, standing) = cpus;
-        permitted.insert(standing as usize);
-        let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
+        let permitted: Vec<u32> = others.cpus().map(|cpu| cpu as u32).collect();
         let seating = Seating {
             permitted: &permitted,
             standing,
@@ -643,6 +646,14 @@ impl Start<'_> {
         let first = several.owners().first();
         let pool = first.map_or(Path::new(""), |owner| owner.plan.dataplane().hugepage_dir);
         let (host, state) = (self.host, config.state.as_path());
+        let (rings, gate) = ((self.rings)(), (self.gate)(&mapped));
+        if rings.is_ok()
+            && gate.is_ok()
+            && let Err(refused) = time_namespace::check(&Source::host())
+        {
+            let line = format!("the time namespace is refused: {refused}");
+            return self.ended(End::Failed, line);
+        }
         let site = Site {
             host,
             root: state,
@@ -651,28 +662,108 @@ impl Start<'_> {
             seating,
             pool,
             shown,
-            rings: (self.rings)(),
-            gate: (self.gate)(&mapped),
+            rings,
+            gate,
         };
+        let counted = Cell::new(false);
         let ready = readied(&several, site, |lock| {
-            quiet_boot(host, lock, shown, &MarkAhead::Untaken, pool)
+            quiet_boot(host, lock, shown, &MarkAhead::Untaken, pool)?;
+            counted.set(true);
+            Ok(())
         });
         let ready = match ready {
             Ok(ready) => ready,
             Err(Unreadied::Refused(line)) => return self.ended(End::Refused, line),
             Err(Unreadied::Marked(line)) => return self.ended(End::Marked, line),
-            Err(Unreadied::Failed(line)) => return self.ended(End::Failed, line),
+            Err(Unreadied::Failed(mut line)) => {
+                if counted.get() && permitted.len() < cost.processors() {
+                    line.push_str(&format!(
+                        "; the thread that holds the drive takes processor {standing} for itself, so this start \
+                         asks {} permitted processors",
+                        cost.processors().saturating_add(1)
+                    ));
+                }
+                return self.ended(End::Failed, line);
+            }
         };
         if let Some(earlier) = ready.earlier() {
             let _ = writeln!(self.err, "kestrike-owner: run: {earlier}");
         }
-        let mut line = "the start of the owners took each step ahead of its first device; this build composes \
-                        no owner of a range"
-            .to_owned();
-        for refused in ready.undone() {
-            line.push_str(&format!("; {refused}"));
-        }
-        self.ended(End::Refused, line)
+        let _seat = match self.drive_seat(&words.config, standing, &permitted) {
+            Ok(seat) => seat,
+            Err(why) => {
+                let (end, line) = given_back(ready, why);
+                return self.ended(end, line);
+            }
+        };
+        let _ = writeln!(
+            self.err,
+            "kestrike-owner: run: the thread that holds the drive takes processor {standing}, and the threads of \
+             this run's lines share it"
+        );
+        let lines = match (self.lines)(several.owners().len().saturating_add(1)) {
+            Ok(lines) => lines,
+            Err(error) => {
+                let (end, line) = given_back(ready, format!("the output streams: {error}"));
+                return self.ended(end, line);
+            }
+        };
+        let stop = match LabStop::install() {
+            Ok(stop) => stop,
+            Err(error) => {
+                let (end, line) = given_back(ready, format!("the stop signals: {error}"));
+                return finished(end, line, lines);
+            }
+        };
+        let composed = Composed {
+            host,
+            metadata: self.metadata,
+            locks: self.locks,
+            keys,
+            several: &several,
+            controller: mapped.bdf.as_str(),
+            permitted: &permitted,
+            standing,
+            stop: stop.flag(),
+            status,
+            lines: &lines,
+        };
+        let (end, line) = composed.run(ready);
+        let status = finished(end, line, lines);
+        drop(stop);
+        status
+    }
+
+    fn drive_seat(
+        &self,
+        name: &Path,
+        standing: u32,
+        permitted: &[u32],
+    ) -> Result<OwnerBudgets, String> {
+        let node = node_of(self.host, standing);
+        let near = permitted
+            .iter()
+            .find(|other| node_of(self.host, **other) == node);
+        let beside = near.or(permitted.first()).copied();
+        let pair: Vec<u32> = [standing].into_iter().chain(beside).collect();
+        let bind = |processor: u32| match processor == standing {
+            true => bound(processor),
+            false => Err(io::Error::other(format!(
+                "a running owner of the host holds processor {standing}, on which this run stands"
+            ))),
+        };
+        let seating = Seating {
+            permitted: &pair,
+            standing,
+            controller: None,
+            arena: 0,
+            checks: 0,
+            bind: &bind,
+        };
+        let entered = OwnerBudgets::enter(self.host, self.locks, name, HOLDER_BYTES, &seating);
+        entered.map_err(|refused| {
+            format!("the thread that holds the drive has no processor of its own: {refused}")
+        })
     }
 
     /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED).
@@ -709,7 +800,7 @@ impl Start<'_> {
             Err(failed) => return self.ended(End::Failed, failed),
         };
         if config.owners != kestrike::host::config::OWNERS {
-            return self.of_ranges(&config, cpus);
+            return self.of_ranges((&words, &keys, status.as_ref()), &config, cpus);
         }
         let (mapped, plan) = match self.plan(&config, cpus.0) {
             Ok(planned) => planned,
@@ -784,7 +875,7 @@ impl Start<'_> {
         let lines = match seated
             .recovery
             .apply_current()
-            .and_then(|()| (self.lines)())
+            .and_then(|()| (self.lines)(1))
         {
             Ok(lines) => lines,
             Err(error) => return self.ended(End::Failed, format!("the output streams: {error}")),

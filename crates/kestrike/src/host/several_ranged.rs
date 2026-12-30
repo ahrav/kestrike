@@ -471,7 +471,14 @@ where
 
     fn room(&self, place: &mut usize, kept: Kept) -> bool {
         let bytes = kept.storage.saturating_add(kept.arena);
-        self.parts.places.grow(*place, bytes).is_ok()
+        let Err(refused) = self.parts.places.grow(*place, bytes) else {
+            return true;
+        };
+        (self.parts.said)(format!(
+            "owner {place}: the {bytes} bytes that its end kept mapped find no room in the host's table, and the \
+             process ends: {refused}"
+        ));
+        false
     }
 
     fn refused(&self, owner: usize, step: Step, refusal: String) {

@@ -95,6 +95,10 @@ impl Readied {
         self.held.as_ref()
     }
 
+    pub fn admitted(&self) -> &Admitted {
+        &self.admitted
+    }
+
     /// The line on what the start gave back of the earlier starts' files and on what stays of them.
     pub fn earlier(&self) -> Option<&str> {
         self.earlier.as_deref()

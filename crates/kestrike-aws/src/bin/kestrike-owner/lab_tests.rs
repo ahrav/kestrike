@@ -931,7 +931,7 @@ fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
 }
 
 /// The instance the lab host of the `init` and `reset` cases reads as its own, which its mappings name.
-const INSTANCE: &str = "i-0123456789abcdef0";
+pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
 /// A lab host's two directories for one case: one that holds the configuration `owner.conf` and, by its
 /// `keys` line, the key file `principals.1`, and a state directory that holds the mappings of an EBS volume
@@ -1007,7 +1007,7 @@ pub(crate) fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
 }
 
 /// The boot the lab host of the `init` and `reset` cases reads as its own, which its mappings name.
-const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 
 /// The zone the lab host of the `init` and `reset` cases reads from its metadata.
 const ZONE: &str = "lab-1a";
