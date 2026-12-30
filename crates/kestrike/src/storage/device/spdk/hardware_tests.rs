@@ -68,6 +68,8 @@ mod gated;
 #[cfg(test)]
 mod io2;
 #[cfg(test)]
+mod io2_ceiling;
+#[cfg(test)]
 mod io2_duties;
 #[cfg(test)]
 mod io2_journal;
@@ -148,10 +150,12 @@ impl Supervisor for Unreachable {
     }
 }
 
+const IO_REPORT_US: u64 = 30_000_000;
+
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 10,
     queue_pairs: 1,
-    timeout_io_us: 30_000_000,
+    timeout_io_us: Some(IO_REPORT_US),
     timeout_admin_us: 30_000_000,
     slice: None,
 };
@@ -955,7 +959,7 @@ fn locked_as_read(
 
 /// Aborts the process when dropped during an unwind, so a failed check never
 /// returns buffers the controller may still write.
-struct AbortOnUnwind;
+pub(crate) struct AbortOnUnwind;
 
 impl Drop for AbortOnUnwind {
     fn drop(&mut self) {
@@ -1920,13 +1924,12 @@ fn stop_on(
     row
 }
 
-/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `CONFIG.timeout_io_us` and `PATIENCE`.
+/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `IO_REPORT_US` and `PATIENCE`.
 #[cfg(test)]
 const HOLD: Duration = Duration::from_secs(60);
 #[cfg(test)]
-const _: () = assert!(
-    HOLD.as_micros() > CONFIG.timeout_io_us as u128 && HOLD.as_nanos() > PATIENCE.as_nanos()
-);
+const _: () =
+    assert!(HOLD.as_micros() > IO_REPORT_US as u128 && HOLD.as_nanos() > PATIENCE.as_nanos());
 #[cfg(test)]
 const WATCH: Duration = Duration::from_secs(1);
 
@@ -3024,7 +3027,7 @@ fn faulted(
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(patience);
     let config = SpdkConfig {
-        timeout_io_us,
+        timeout_io_us: Some(timeout_io_us),
         ..CONFIG
     };
     let authority = crate::soak::tenure_authority(lock);
@@ -3901,7 +3904,7 @@ fn stop_released<N: Native>(
     match released {
         Release::Driver(disk) => super::connect::stop(disk, registration, patience),
         Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
-        Release::Unconnected => Err("the fencer never attached".to_owned()),
+        Release::Unconnected | Release::Refused => Err("the fencer never attached".to_owned()),
     }
 }
 

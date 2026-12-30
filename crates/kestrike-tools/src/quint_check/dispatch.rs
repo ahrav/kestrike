@@ -73,7 +73,9 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["reopen"],
     &["payload"],
     &["rewrite"],
+    &["tail"],
     &["displaced"],
+    &["shell"],
 ];
 
 pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
@@ -162,10 +164,12 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
+    ("shell", &super::shell::FAMILY),
     ("siblings", &super::siblings::FAMILY),
     ("standbys", &super::standbys::FAMILY),
     ("starting", &super::starting::FAMILY),
     ("suffix", &suffix::SUFFIX),
+    ("tail", &super::tail::FAMILY),
     ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
@@ -322,7 +326,8 @@ impl Dispatch {
     ///
     /// `command` propagates the refusals of `family_checks` and of the family's `argv`, and refuses a `tlc` argv that
     /// drops the case's step or recipe. `command` refuses a replay that binds committed traces when the replay carries
-    /// a setting, a mutation, a recipe or extra text, or declares a violation, a depth or a lasso.
+    /// a setting, a mutation, a recipe or extra text, declares a violation, a depth or a lasso, or names an invariant,
+    /// a temporal property or a step.
     pub fn command(
         &self,
         case: &Case,

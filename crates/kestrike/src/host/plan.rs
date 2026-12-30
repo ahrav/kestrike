@@ -21,7 +21,8 @@
 //!   sizing keys and [`SPARE`] alone, so a volume's layout is one at every grant and rate.
 //! - LOWERED-FROM-THE-PLAN: the plan asks the driver for its table ([`Plan::spdk`]). Where the driver keeps
 //!   fewer commands, the serving start derives the rule again under the driver's answer and starts the owner
-//!   under [`lowered`], the plan's configuration with the request counts of that lower shape. The plan's
+//!   under [`lowered`], the plan's configuration with the request counts of that lower shape. [`lowered`]
+//!   refuses the start when those counts give a client zero GETs or zero large PUTs. The plan's
 //!   storage, index and arena stand: every pool follows the byte grants, the buffer length, the reservation
 //!   limits or the small PUTs of the asked shape, which the serving gate holds the lower shape to, and the
 //!   storage's and the index's counts stand at or above the lower ones.
@@ -43,7 +44,8 @@
 //!   volume's, the last two by checked conversions that no value fails on the 64-bit targets the storage builds
 //!   for; a warm load's guard that passes its type and a sizing that keeps no object at rest, under the
 //!   three sizing keys; under the reservation pool's key, a reservation report above the storage driver's
-//!   largest command; and, under the clients' key, a client count the write share of the command table does
+//!   largest command; and, under the clients' key, a client count above the smallest nonzero count of GETs,
+//!   large PUTs or small PUTs, and a client count the write share of the command table does
 //!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
 //!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
 //!   refusal at the engine budget names the three sizing keys and `engine_bytes`.
@@ -133,9 +135,10 @@
 //!
 //! What the terms cost, and what stands open:
 //!
-//! - Maintenance evicts an owner from the plan down to `min(keys_max, (P - floor) / c)`
-//!   objects of the largest size its storage places, which is what the owner keeps at rest while maintenance
-//!   can evict. The index
+//! - Maintenance reduces the owner's resident count to `min(S - F, (P - floor) / c)` objects of the largest size
+//!   its storage places. `S` is the layout's entry count. `F` is the free-slot floor `min_free_slots`: the greater
+//!   of the slots above `keys_max`, and the device kind's share of `keys_max + SPARE` plus the slots that removals
+//!   hold (`free_slots`). `S - F` is at most `keys_max`. The index
 //!   admits an entry for each object slot, and the free-slot floor limits the volume's growth at its keys.
 //!   Maintenance evicts for slot headroom while `free_slots + filling_slots + in_flight < min_free_slots`.
 //!   The placeable ceiling is the storage's count for the empty payload,
@@ -148,7 +151,7 @@
 //!   configuration keeps its 1,024 keys, and a volume whose units bind first keeps fewer than its
 //!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
 //!   entries, its delta region and the free-slot floor, and the plan holds no volume to the product of the two.
-//!   While eviction is blocked, the resident object count can exceed `min(keys_max, (P - floor) / c)`.
+//!   While eviction is blocked, the resident object count can exceed `min(S - F, (P - floor) / c)`.
 //!   A lease keeps its object resident, and a tenure blocks eviction when its journal reaches its bound. A fresh
 //!   tenure ahead of its first publication records no removal and evicts, but for two spans in which a capture
 //!   pass holds the suffix required ahead of its opening, and a removal is refused: a pass behind one that an
@@ -171,7 +174,7 @@ use std::time::Duration;
 
 use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
-use super::incarnation::Serving;
+use super::incarnation::{PassShape, Serving};
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
@@ -189,7 +192,7 @@ use crate::native::hosted::{UPLOAD_ATTEMPTS, UPLOAD_RETRY_US};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::ownership::Shard;
 use crate::net::{
-    Caps, EndpointConfig, EndpointConfigError, FRAGMENT_LEN, FollowConfig, OwnerConfig, PutConfig,
+    Caps, EndpointConfig, FRAGMENT_LEN, FollowConfig, GET_WINDOW, OwnerConfig, PutConfig,
     SMALL_FRAGMENTS, ServeConfig,
 };
 
@@ -203,10 +206,10 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, LoadLimits, NextStart, NodeMask, PhysicalClock,
-    PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig, RecoveryLimits,
-    ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock, ShapeRefusal,
-    Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
+    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, KindFacts, LoadLimits, NextStart, NodeMask,
+    PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig,
+    RecoveryLimits, ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock,
+    ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
     ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
@@ -326,11 +329,15 @@ const CHUNK: u32 = 8192;
 /// The plan's own bound on the writes that stand open at once, which it hands the rule: none, so the rule's
 /// count stands.
 const OPEN_WRITES: Option<u32> = None;
+/// The payload commands and bytes of one owner turn. Where a large record leaves in several commands, the turn
+/// takes the commands of `COMMAND_BYTES` bytes.
+const COMMANDS: usize = 8;
+const COMMAND_BYTES: usize = 1 << 20;
 /// The keys a shape's refusal names: the two rates stated of the volume, and the Report deadline the bound on
 /// the command table is computed under.
 const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline_us"];
 const STATED: [&str; 2] = [RATE[0], RATE[1]];
-/// Fragments of a PUT's window, and of a session's.
+/// `WINDOW` sets the PUT window in fragments. The owner advertises [`GET_WINDOW`] as its session window.
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
@@ -595,6 +602,19 @@ fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
     }
 }
 
+fn carried(layout: &Layout, (paced, fast): (u64, u64)) -> Option<u64> {
+    let region = delta_blocks(layout);
+    let filled = |blocks: u64, interval: u64| {
+        let pass_ns = u64::from(layout.slot_units).checked_mul(interval)?;
+        blocks.checked_mul(1_000_000_000)?.checked_div(pass_ns)
+    };
+    let middle = fast.checked_mul(2)?;
+    match middle < paced {
+        true => filled(region / 4, middle)?.checked_add(filled(region / 4, fast)?),
+        false => filled(region / 2, fast),
+    }
+}
+
 /// The read windows the plan funds for a warm load at the attach shape's `buffer_bytes`: those of one
 /// [`READ_LEN`], and no fewer than [`WARM_READS`]. A warm load reads its checkpoint and its suffixes in windows
 /// of one maintenance buffer and keeps a read outstanding for each funded window.
@@ -718,9 +738,10 @@ fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfi
 
 /// The request counts an owner's endpoint takes from a shape's GETs and PUTs.
 ///
-/// The owner's table holds a slot for each GET and each PUT. A client holds half the GETs, or all of them where
-/// the configuration names one client, and half the PUTs, on places of their own. A session gets half the GETs
-/// and a client's PUTs.
+/// The owner's table holds a slot for each GET and each PUT. A client's share of the GETs, of the large PUTs and
+/// of the small PUTs is that count divided by `clients.max(2)`, rounded down; one configured client holds every
+/// GET. A session gets `gets / clients.max(2)` GETs and a client's PUTs. The owner's table keeps the remainder of
+/// each division.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Requests {
     gets: u32,
@@ -733,20 +754,43 @@ struct Requests {
     /// PUTs of one client.
     peer_puts: u32,
     peer_small_puts: u32,
+    /// Payload commands of one turn.
+    commands: usize,
 }
 
 impl Requests {
-    fn of(shaped: &Shaped, clients: usize) -> Self {
+    /// # Errors
+    ///
+    /// `of` returns a message when a client's share of a nonzero count is zero. The message names the client
+    /// count, the smallest nonzero count and the most clients it admits.
+    fn of(shaped: &Shaped, clients: usize) -> Result<Self, String> {
         let (gets, large, small) = (shaped.gets, shaped.puts, shaped.small_puts);
-        Self {
+        let parts = u32::try_from(clients.max(2)).unwrap_or(u32::MAX);
+        let classes = [("GETs", gets), ("large PUTs", large), ("small PUTs", small)];
+        let held = classes.into_iter().take(2 + usize::from(small > 0));
+        let least = held.min_by_key(|(_, places)| *places);
+        if let Some((class, places)) = least.filter(|(_, places)| *places < parts) {
+            // One client takes `places / 2`, so one place admits zero clients.
+            let most = if places < 2 { 0 } else { places };
+            return Err(format!(
+                "{clients} clients pass the {places} {class} of an owner that holds {gets} GETs, {large} large \
+                 PUTs and {small} small PUTs: each client holds a place of each class, so these counts admit \
+                 {most} clients"
+            ));
+        }
+        Ok(Self {
             gets,
             puts: large + small,
             small_puts: small,
-            peer_gets: if clients <= 1 { gets } else { gets / 2 },
-            session_gets: gets / 2,
-            peer_puts: large / 2 + small / 2,
-            peer_small_puts: small / 2,
-        }
+            peer_gets: if clients <= 1 { gets } else { gets / parts },
+            session_gets: gets / parts,
+            peer_puts: large / parts + small / parts,
+            peer_small_puts: small / parts,
+            commands: match shaped.read_buffer_bytes < shaped.shape.buffer_bytes {
+                true => COMMANDS.max(COMMAND_BYTES / shaped.read_buffer_bytes.max(1) as usize),
+                false => COMMANDS,
+            },
+        })
     }
 
     /// The owner's `request_slots`.
@@ -781,6 +825,7 @@ impl Requests {
                 small_puts: self.small_puts,
                 peer_small_puts: self.peer_small_puts,
                 run_waiters: self.puts,
+                commands: self.commands,
                 ..config.put
             },
             follow: FollowConfig {
@@ -793,12 +838,23 @@ impl Requests {
     }
 }
 
+/// The client-count refusal ends with the configuration keys that set the counts.
+fn counts_follow(rated: bool) -> &'static str {
+    if rated {
+        "the configuration's `client.<n>` lines are the clients, and on `ebs` its `volume_iops` and \
+         `volume_bytes_per_sec` set the GETs and the large PUTs"
+    } else {
+        "the configuration's `client.<n>` lines are the clients, and the GETs and the PUTs are those of the \
+         device's kind, which no key sets"
+    }
+}
+
 fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
     requests.counted(OwnerConfig {
         endpoint,
         caps: Caps {
             slots: 0,
-            window: WINDOW,
+            window: GET_WINDOW,
         },
         serve: ServeConfig {
             retry_us: 2_000,
@@ -820,6 +876,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
         peer_put_reserve: 0,
         maintain_work: 0,
         caller_maintains: false,
+        maintain_by_marks: false,
         put: PutConfig {
             puts: 0,
             peer_puts: 0,
@@ -828,8 +885,8 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             run_waiters: 0,
             run_wait_us: u64::from(UPLOAD_ATTEMPTS) * UPLOAD_RETRY_US,
             get_backlog: u32::MAX,
-            commands: 8,
-            command_bytes: 1 << 20,
+            commands: 0,
+            command_bytes: COMMAND_BYTES,
             window: WINDOW,
             copy_bytes: ((batch + 1) * FRAGMENT_LEN) as usize,
             publish_tries: 4,
@@ -848,8 +905,17 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
 /// `config` with the request counts of `shaped` for `clients` clients in the place of its own
 /// (LOWERED-FROM-THE-PLAN). The serving start calls it where its driver keeps fewer commands than the plan
 /// asked, with the shape its gate derived under the driver's answer.
-pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> OwnerConfig {
-    Requests::of(shaped, clients).counted(config)
+///
+/// # Errors
+///
+/// `lowered` returns the message of [`Requests::of`] when `shaped` leaves a client's share of a nonzero count at
+/// zero.
+pub(super) fn lowered(
+    config: OwnerConfig,
+    shaped: &Shaped,
+    clients: usize,
+) -> Result<OwnerConfig, String> {
+    Ok(Requests::of(shaped, clients)?.counted(config))
 }
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
@@ -1138,6 +1204,9 @@ impl Plan {
     ///   rule refuses, in the plan's words with both numbers: a rate that ends fewer commands in half the
     ///   Report deadline less a Report's own service than the kind's table holds, and grants that leave a
     ///   member under the kind's shape.
+    /// - The clients' key for a client count above the smallest nonzero count of GETs, large PUTs or small PUTs.
+    ///   The message identifies the limiting request count, the maximum client count and the keys that set the
+    ///   request counts.
     /// - The plan names the largest object's key when the combined size of the object and its metadata exceeds
     ///   one extent's payload.
     /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
@@ -1207,14 +1276,17 @@ impl Plan {
         let most = form.most;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
+        let both = config.volume_iops.is_some() && config.volume_bytes_per_sec.is_some();
         let kept = (
             AttachShape::suffix_uncertified(kind),
-            AttachShape::suffix_queue(kind),
+            AttachShape::suffix_queue_of(kind, both),
             AttachShape::suffix_gathered(kind),
         );
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
-        let asked = mapped.map_or(0, |entry| AttachShape::body_checkers(entry.kind));
+        let asked = mapped.map_or(0, |entry| {
+            AttachShape::body_checkers(entry.kind, config.volume_bytes_per_sec)
+        });
         let (recovery, checks) = checking(recovery, asked);
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
         // bounds the table; a shard of single reach issues none.
@@ -1236,9 +1308,12 @@ impl Plan {
         let shaped = AttachShape::derive(Some(kind), &driver, CHUNK, &grant)
             .map_err(|refusal| refused(&RATE)(shape_words(&refusal, &driver)))?;
         let shape = shaped.shape;
-        let requests = Requests::of(&shaped, config.clients.len());
+        let requests = Requests::of(&shaped, config.clients.len()).map_err(|words| {
+            let follow = counts_follow(AttachShape::follows_stated_rate(kind));
+            refused(&CLIENTS)(format!("{words}; {follow}"))
+        })?;
         let walk_slots = AttachShape::walk_slots(kind);
-        let pass = AttachShape::pass_share(kind);
+        let pass = AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec);
         let payload_parts = mapped.map_or(1, |entry| AttachShape::payload_parts(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
@@ -1254,7 +1329,11 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
-        let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
+        let mut caps = OwnerConfig {
+            maintain_by_marks: AttachShape::facts(kind).maintain_by_marks,
+            ..owner(config.endpoint, &requests, AttachShape::batch(kind))
+        };
+        caps.put.ahead = AttachShape::facts(kind).put_ahead;
         let spare = form.spare(config.keys_max);
         let layout =
             layout(config.keys_max, largest as u64, spare, most).map_err(refused(&ENTRIES))?;
@@ -1280,21 +1359,34 @@ impl Plan {
         // The reserve covers payload units and object slots that removals hold until the store acknowledges a
         // certified end above them.
         let above = (spare - SPARE) as usize;
-        let rest = match mapped {
-            Some(entry) => AttachShape::rest(entry.kind, payload as u64, slots - above),
-            None => {
-                AttachShape::rest_stated(config.volume_bytes_per_sec, payload as u64, slots - above)
+        let of_rate = |bytes: Option<u64>| {
+            let small = shaped.small_puts != 0;
+            AttachShape::rest_stated(bytes, small, payload as u64, slots - above)
+        };
+        let bare = if AttachShape::takes_rate(kind) && mapped.is_none() {
+            of_rate(None)
+        } else {
+            let rest = AttachShape::rest(kind, payload as u64, slots - above);
+            // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
+            // `min(rest.units, top(config.keys_max))` slots.
+            let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
+            match shaped.small_puts {
+                0 => rest,
+                _ => Rest {
+                    slots: rest.slots.max(small),
+                    ..rest
+                },
             }
         };
-        // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
-        // `min(rest.units, top(config.keys_max))` slots.
-        let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
-        let rest = match shaped.small_puts {
-            0 => rest,
-            _ => Rest {
-                slots: rest.slots.max(small),
-                ..rest
-            },
+        // A stated rate raises what the plan keeps with no rate stated and never lowers it: a volume keeps its largest
+        // bodies' runs in the units it keeps free.
+        let rated = (config.volume_bytes_per_sec).filter(|_| AttachShape::takes_rate(kind));
+        let (rest, kept) = match rated {
+            Some(_) => {
+                let stated = of_rate(rated);
+                (stated.told().raised(bare), stated.raised(bare))
+            }
+            None => (bare, bare),
         };
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
@@ -1311,6 +1403,7 @@ impl Plan {
             read_ahead: shape.read_ahead,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
+            write_cut: shaped.read_buffer_bytes,
             payload_parts,
             best_fit: AttachShape::facts(kind).best_fit,
             hold_full: AttachShape::facts(kind).hold_full,
@@ -1345,7 +1438,7 @@ impl Plan {
             AttachShape::suffix_gathered(kind),
         );
         // A sizing whose marks do not hold the rest plans without it.
-        let rested = watermarked(storage, (keys, above), marked, share, rest);
+        let rested = watermarked(storage, (keys, above), marked, share, kept);
         let (rest, (configured, storage)) = match rested {
             Ok(rested) => (rest, rested),
             Err(_) => {
@@ -1393,8 +1486,7 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let row = AttachShape::facts(kind);
-        let receive = receive(&shaped, &grant, row.puts, row.lends_large);
+        let receive = receive(&shaped, &grant, &AttachShape::facts(kind));
         let maintenance = AttachShape::maintenance_bytes(kind, shaped.shape.buffer_bytes);
         let pools = pools(commands, report, &shaped, (receive, maintenance));
         let backing = arena_of(&storage, &pools).validate();
@@ -1534,18 +1626,7 @@ impl Plan {
             batch: self.owner.batch,
         };
         let judged = shape.validate::<()>(arena);
-        (judged.map(drop)).map_err(|error| match error {
-            EndpointConfigError::PeerRequests => format!(
-                "endpoint config: PeerRequests: {} clients at a share of {} request slots each pass the owner's \
-                 table of {}, which admits {} clients; the table and the share are values of this plan, and no \
-                 key of the configuration sets them",
-                shape.peers,
-                shape.peer_requests,
-                shape.request_slots,
-                (shape.request_slots).checked_div(shape.peer_requests).unwrap_or(0)
-            ),
-            other => format!("endpoint config: {other:?}"),
-        })
+        (judged.map(drop)).map_err(|error| format!("endpoint config: {error:?}"))
     }
 
     /// The arena's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed on.
@@ -1636,21 +1717,18 @@ impl Plan {
         self.headroom
     }
 
-    /// The pressed journal rate, in blocks per second, sums two whole-slot rate budgets, each based on a quarter
-    /// of the delta region: one at twice the fast unit interval and one at the fast unit interval. Returns `None`
-    /// when the fast unit interval is at least half the paced one.
+    /// The plan's pressed journal rate in blocks per second. `None` if the arithmetic overflows.
     pub fn pressed_blocks_a_second(&self) -> Option<u64> {
-        let (paced, fast) = (self.capture.paced_unit_ns, self.capture.fast_unit_ns);
-        let middle = fast.checked_mul(2).filter(|middle| *middle < paced)?;
-        let quarter = delta_blocks(&self.layout) / 4;
-        let units = u64::from(self.layout.slot_units);
-        let carried = |interval: u64| {
-            let pass_ns = units.checked_mul(interval).filter(|pass_ns| *pass_ns > 0)?;
-            quarter
-                .checked_mul(1_000_000_000)
-                .map(|blocks| blocks / pass_ns)
-        };
-        carried(middle)?.checked_add(carried(fast)?)
+        let interval = (self.capture.paced_unit_ns, self.capture.fast_unit_ns);
+        carried(&self.layout, interval)
+    }
+
+    /// The most journal blocks a second that the rates stated of the volume carry, each block one command of
+    /// [`IO_UNIT`] bytes: 0 where neither rate is stated.
+    fn stated_blocks_a_second(&self) -> u64 {
+        let bytes = self.grant.bytes.map(|bytes| bytes / IO_UNIT as u64);
+        let carried = self.grant.operations.into_iter().chain(bytes);
+        carried.min().unwrap_or(0)
     }
 
     pub fn body_check_cpus(&self) -> &[usize] {
@@ -1669,24 +1747,55 @@ impl Plan {
 
     /// Returns a diagnostic when the plan assigns fewer body-check CPUs than the device kind requests.
     pub fn body_check_shortfall(&self) -> Option<String> {
-        let (named, asked) = (self.checks.cpus.len(), self.checks.asked);
-        (named < asked).then(|| {
-            format!(
-                "body checks: {named} of {asked} threads: the CPUs the owner is permitted beside its \
-                 own and one for its recovery helpers number {named}, so a fill's last verdict comes later"
-            )
+        let Checks {
+            asked,
+            cpus,
+            shares,
+        } = &self.checks;
+        let alone = cpus.len() - usize::from(shares.is_some());
+        (alone < *asked).then(|| match (shares, cpus.first()) {
+            (Some(whose), Some(shared)) => format!(
+                "body checks: {alone} of {asked} threads on CPUs of their own: one thread runs on CPU \
+                 {shared}, which the check file of {whose} names as well"
+            ),
+            _ => format!(
+                "body checks: {alone} of {asked} threads: the CPUs free for them beside the owner's own \
+                 and one for its recovery helpers number {alone}, so a fill's last verdict comes later"
+            ),
         })
     }
 
+    pub fn body_checkers(&self) -> usize {
+        self.checks.asked
+    }
+
     /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
-    pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
+    pub fn seated(
+        mut self,
+        mut recovery: CpuSet,
+        (checks, shares): (&[usize], Option<&str>),
+        node: Option<u32>,
+    ) -> Result<Self, String> {
         let nodes = match node {
             Some(node) => NodeMask::from_nodes(&[node as usize])
                 .ok_or_else(|| format!("node {node} lies beyond the node mask"))?,
             None => node_zero(),
         };
-        let (recovery, checks) = checking(recovery, self.checks.asked);
-        self.checks = checks;
+        let asked = self.checks.asked;
+        if checks.len() > asked {
+            let named = checks.len();
+            return Err(format!(
+                "the seat names {named} body-check CPUs and the plan asks {asked}"
+            ));
+        }
+        for cpu in checks {
+            recovery.remove(*cpu);
+        }
+        self.checks = Checks {
+            asked,
+            cpus: checks.to_vec(),
+            shares: shares.map(str::to_owned),
+        };
         let placed = self.storage.placed(nodes, recovery);
         self.storage = placed.map_err(|error| format!("storage config: {error:?}"))?;
         self.configured.volume.nodes = nodes;
@@ -1698,15 +1807,19 @@ impl Plan {
         SpdkConfig {
             queue_depth: u32::from(self.depth()),
             queue_pairs: self.queue_pairs,
-            timeout_io_us: 30_000_000,
+            timeout_io_us: None,
             timeout_admin_us: 30_000_000,
             slice: self.range.map(|(_, slice)| slice),
         }
     }
 
     pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
-        let run = self.shaped.shape.buffer_bytes / IO_UNIT as u32;
-        let pass = (run, self.walk_slots, delta_blocks(&self.layout) / SLOTS);
+        let pass = PassShape {
+            run_units: self.shaped.shape.buffer_bytes / IO_UNIT as u32,
+            walk_slots: self.walk_slots,
+            defer_blocks: delta_blocks(&self.layout) / SLOTS,
+            stated_blocks: self.stated_blocks_a_second(),
+        };
         Serving {
             plane: Some(plane),
             bounds: self.suffix,
@@ -1721,7 +1834,7 @@ impl Plan {
     }
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
-    /// and PUT shares, and a maintenance work of that storage's minimum, which is the storage's own and is never
+    /// and PUT shares, and a most maintenance work of that storage's minimum, which is the storage's own and is never
     /// zero, times the multiple the plan's shape states for its kind; the minimum reads
     /// the storage's index and pool, so it has no body ahead of the storage's initialization.
     ///
@@ -1924,6 +2037,7 @@ impl Plan {
 struct Checks {
     asked: usize,
     cpus: Vec<usize>,
+    shares: Option<String>,
 }
 
 /// `checking` reserves the lowest CPU in each nonempty `recovery` set for recovery helpers and assigns up to `asked` of the highest remaining CPUs to body checks.
@@ -1934,7 +2048,12 @@ fn checking(mut recovery: CpuSet, asked: usize) -> (CpuSet, Checks) {
     for cpu in &cpus {
         recovery.remove(*cpu);
     }
-    (recovery, Checks { asked, cpus })
+    let checks = Checks {
+        asked,
+        cpus,
+        shares: None,
+    };
+    (recovery, checks)
 }
 
 /// The mask of node 0, on which the plan places the volume's memory and the arena.
@@ -2157,14 +2276,12 @@ impl Composes for Next {
     }
 }
 
-/// The buffers of the packet receive pool for `shaped` under `grant`, on a kind whose row holds at most `most`
-/// large PUTs: the control reserve, data buffers for the large PUTs, and [`SMALL_FRAGMENTS`] buffers for each
-/// small PUT. [`RECEIVE`] sets the minimum pool size.
-fn receive(shaped: &Shaped, grant: &HostGrant, most: u32, lends_large: bool) -> u32 {
-    let backed = AttachShape::puts_backed(most, shaped.write_buffers, grant.free_slots);
+fn receive(shaped: &Shaped, grant: &HostGrant, row: &KindFacts) -> u32 {
+    let backed = AttachShape::puts_backed(row.puts, shaped.write_buffers, grant.free_slots);
     let lent = |puts| u32::try_from(PutConfig::lent_buffers(puts, WINDOW)).unwrap_or(u32::MAX);
-    let large = match (shaped.shape.write_join, lends_large) {
+    let large = match (shaped.shape.write_join, row.lends_large) {
         (0, _) => lent(shaped.puts),
+        _ if row.pages_out.is_some() => lent(shaped.puts),
         (_, true) => lent(backed),
         (_, false) => backed.saturating_mul(WINDOW),
     };
@@ -2172,10 +2289,6 @@ fn receive(shaped: &Shaped, grant: &HostGrant, most: u32, lends_large: bool) -> 
     RECEIVE.0.max(RECEIVE.1.saturating_add(data))
 }
 
-/// The arena's pools: the read-response and the receive-write buffers of `shaped`, each of the attach shape's
-/// length, its maintenance buffers of `maintenance` bytes each, `commands` buffers for the reservation commands,
-/// each long enough for a report of `report` bytes, and the two packet kinds, with `receive` buffers in the packet
-/// receive pool.
 fn pools(
     commands: u32,
     report: u32,
@@ -2192,7 +2305,11 @@ fn pools(
     let small = (shaped.small_puts > 0)
         .then(|| pool(PoolKind::ReceiveSmall, shaped.small_puts, SMALL_EXTENT));
     let pools = vec![
-        pool(PoolKind::ReadResponse, shaped.read_buffers, buffer_bytes),
+        pool(
+            PoolKind::ReadResponse,
+            shaped.read_buffers,
+            shaped.read_buffer_bytes,
+        ),
         pool(PoolKind::ReceiveWrite, shaped.write_buffers, buffer_bytes),
         pool(
             PoolKind::Maintenance,

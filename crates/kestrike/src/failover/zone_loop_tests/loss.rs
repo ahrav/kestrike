@@ -41,6 +41,10 @@ fn creating() -> VolumeCondition {
     condition(ListedVolumeState::Creating, VolumeStatus::Ok)
 }
 
+fn unvalued_error() -> VolumeCondition {
+    condition(ListedVolumeState::Error, VolumeStatus::InsufficientData)
+}
+
 fn warmed(fixture: &mut Fixture) -> Survey {
     let mut last = None;
     for step in 0..10 {
@@ -325,6 +329,42 @@ fn an_isolated_loss_provisions_after_a_run_of_complete_views() {
         1,
         "after a failed directory read"
     );
+}
+
+/// Repeated complete views of `ListedVolumeState::Error` establish `Health::Lost` even when the status value is
+/// missing.
+#[test]
+fn a_volume_in_state_error_with_no_status_value_provisions_alone_and_holds_beside_a_second_one() {
+    let mut fixture = roomy_fixture(6, 2);
+    fixture.world.volume(volume(2), unvalued_error());
+    let survey = warmed(&mut fixture);
+    assert_eq!(judgement(&survey, 2), judged_lost(0, true, 10, true));
+    assert_eq!(state(&survey, 2), replacing());
+    assert_eq!(judgement(&survey, 1).health, Some(Health::Available));
+    fixture.world.volume(volume(1), unvalued());
+    let survey = surveyed(&mut fixture, START + 100 * S);
+    assert_eq!(judgement(&survey, 2), judged_lost(0, false, 0, true));
+    assert_eq!(
+        state(&survey, 2),
+        unconfirmed(),
+        "a neighbor with no health"
+    );
+    assert_eq!(judgement(&survey, 1).health, None);
+    fixture.world.volume(volume(1), unvalued_error());
+    let survey = surveyed(&mut fixture, START + 110 * S);
+    assert_eq!(judgement(&survey, 1).health, Some(Health::Impaired));
+    assert_eq!(judgement(&survey, 2), judged_lost(1, true, 1, true));
+    assert_eq!(state(&survey, 2), held(), "a neighbor in state error");
+    for step in 12..16 {
+        let survey = surveyed(&mut fixture, START + step * 10 * S);
+        let (first, second) = (judgement(&survey, 1), judgement(&survey, 2));
+        assert_eq!((first.health, first.others), (Some(Health::Lost), 1));
+        assert_eq!((second.health, second.others), (Some(Health::Lost), 1));
+        assert_ne!(state(&survey, 1), replacing(), "{step}");
+        assert_eq!(state(&survey, 2), held(), "{step}");
+    }
+    let survey = surveyed(&mut fixture, START + 160 * S);
+    assert_eq!(state(&survey, 1), held());
 }
 
 /// A call that could not judge a shard gives it no credit for the tick, so a complete retry inside the tick starts

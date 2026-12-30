@@ -9,7 +9,7 @@ use crate::quint_family_cli::member;
 use crate::quint_starting_cli::{SILENT, declared, listing, run};
 
 #[rustfmt::skip]
-const CASES: [(&str, &str); 99] = [
+const CASES: [(&str, &str); 104] = [
     ("displaced-typecheck", "ok"),
     ("displaced-slot-across", "ok safety"),
     ("displaced-slot-across-no-end", "ok checksHold"),
@@ -40,6 +40,9 @@ const CASES: [(&str, &str); 99] = [
     ("displaced-reach-slot-within", "violation unreached"),
     ("displaced-reach-slot-behind-a-bad-end", "violation unreached"),
     ("displaced-reach-slot-behind-an-unanswered-publication", "violation unreached"),
+    ("displaced-reach-slot-behind-the-write-that-settles", "violation unreached"),
+    ("displaced-reach-slot-of-a-publication-that-can-land-no-more", "violation unreached"),
+    ("displaced-reach-writes-with-no-answer-settle-nothing", "violation unreached"),
     ("displaced-reach-block-again-beside-an-unseen-attempt", "violation unreached"),
     ("displaced-reach-payload-again-behind-a-durable-remove", "violation unreached"),
     ("displaced-reach-invalidation-beside-a-second-use", "violation unreached"),
@@ -80,6 +83,8 @@ const CASES: [(&str, &str); 99] = [
     ("displaced-mutant-slot-published-behind-a-bad-end", "violation SecondUseIsGated"),
     ("displaced-mutant-slot-with-a-child-open", "violation SecondUseIsGated"),
     ("displaced-mutant-slot-of-an-unanswered-publication", "violation SecondUseIsGated"),
+    ("displaced-mutant-settled-by-a-write-with-no-answer", "violation NamedSlotIsNotWritten"),
+    ("displaced-mutant-settled-to-the-other-slot", "violation NamedSlotIsNotWritten"),
     ("displaced-mutant-room-behind-the-bad-end-of-another-block", "violation SecondUseIsGated"),
     ("displaced-mutant-room-over-a-block-that-ended-badly", "violation SecondUseIsGated"),
     ("displaced-mutant-resend-clears-the-bad-end", "violation SecondUseIsGated"),
@@ -123,8 +128,7 @@ fn array(text: &str) -> Vec<Value> {
 }
 
 #[test]
-fn the_tool_lists_the_family_s_cases_behind_the_other_families_with_the_outcomes_the_registry_pins()
-{
+fn the_tool_lists_the_family_s_cases_at_their_place_with_the_outcomes_the_registry_pins() {
     let pairs: Vec<&str> = named()
         .into_iter()
         .flat_map(|name| ["--case", name])
@@ -158,9 +162,8 @@ fn the_tool_lists_the_family_s_cases_behind_the_other_families_with_the_outcomes
 
     let (code, out, err) = listing(&["--fields"]);
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    let family = array(&out);
-    let last = family[family.len() - CASES.len()..].iter();
-    let last: Vec<String> = last
+    let whole: Vec<String> = array(&out)
+        .iter()
         .map(|case| match case {
             Value::Object(case) => json::text(member(case, "name"))
                 .trim_matches('"')
@@ -168,7 +171,11 @@ fn the_tool_lists_the_family_s_cases_behind_the_other_families_with_the_outcomes
             other => panic!("a listed case is an object: {other:?}"),
         })
         .collect();
-    assert_eq!(last, named());
+    let first = whole.iter().position(|name| name.starts_with("displaced-"));
+    let first = first.expect("the listing holds the family");
+    let behind = first + CASES.len();
+    assert_eq!(whole[first..behind], named());
+    assert_eq!(whole[behind], "shell-typecheck");
 }
 
 #[test]

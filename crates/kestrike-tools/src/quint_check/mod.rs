@@ -57,12 +57,14 @@ pub(crate) mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
+mod shell;
 mod siblings;
 pub mod standbys;
 mod starting;
 #[cfg(target_os = "linux")]
 mod stepped;
 pub(crate) mod suffix;
+mod tail;
 pub mod tenure;
 mod traces;
 pub(crate) mod visit;

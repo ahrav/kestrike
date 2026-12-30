@@ -152,8 +152,9 @@ int main(void)
 	client.batch = 8;
 
 	/*
-	 * The three members the initializer's record is refused
-	 * KESTRIKE_REFUSED for: the credential and the two enumerations.
+	 * Three of the four members the initializer's record is refused
+	 * KESTRIKE_REFUSED for, the credential and two of the enumerations:
+	 * the fourth, `key_function`, is written beside the slots below.
 	 */
 	config.key = credential;
 	config.page = KESTRIKE_PAGE_2M;

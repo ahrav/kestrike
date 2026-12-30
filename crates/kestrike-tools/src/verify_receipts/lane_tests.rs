@@ -372,7 +372,8 @@ fn a_name_no_scope_declares_and_a_cfg_no_table_weighs_are_two_kinds_of_fault() {
     ];
     for (test, reason) in unweighable {
         let fault = root.lane_compiles(test, Arch::X86_64, false).unwrap_err();
-        assert_eq!(told(&fault).1, reason, "{test}");
+        let filed = format!("{}: {reason}", source.display());
+        assert_eq!(told(&fault).1, filed, "{test}");
         assert!(unweighed(&fault) && !no_scope(&fault), "{test}");
     }
 }
@@ -675,12 +676,16 @@ fn two_declarations_whose_inner_cfgs_one_build_compiles_are_two_scopes_and_a_fau
     }
 }
 
+/// An include inside a scope that the build leaves out stays as written whatever its file:
+/// each module here also includes a file that does not stand, and the left-out module's is
+/// neither opened nor refused. The module the build compiles is refused for its first
+/// sibling, ahead of that file.
 #[test]
 fn the_sibling_file_of_a_last_scope_is_opened_by_the_build_that_compiles_the_scope_alone() {
     let scratch = Scratch::new("lane-sibling-left-out");
     let source = scratch.0.join("src");
     std::fs::create_dir(&source).unwrap();
-    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    include!(\"wide_part.rs\");\n}\nmod narrow {\n    #![cfg(target_arch = \"aarch64\")]\n    include!(\"narrow_part.rs\");\n}\n";
+    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    include!(\"wide_part.rs\");\n    include!(\"absent.rs\");\n}\nmod narrow {\n    #![cfg(target_arch = \"aarch64\")]\n    include!(\"narrow_part.rs\");\n    include!(\"absent.rs\");\n}\n";
     let returned: &[u8] = b"// note\r#[test]\nfn held() {}\n";
     written(
         &scratch,
@@ -718,6 +723,104 @@ fn the_sibling_file_of_a_last_scope_is_opened_by_the_build_that_compiles_the_sco
             assert!(opened >= 1 && closed == 0, "{built}: {wide} {narrow}");
         }
     }
+}
+
+/// A refusal of a gate the lane's tables cannot weigh names the file that holds the
+/// declaration: the sibling file whose text stands in the root in the place of its include,
+/// for a module that sibling declares, and the module's own file for a function of a module
+/// file. The module tree of a root that includes it is such a sibling, so a gate there is
+/// found in the tree's file and not in the root that holds one `include!` line.
+#[test]
+fn a_gate_the_lane_cannot_weigh_is_refused_with_the_file_that_holds_its_declaration() {
+    let scratch = Scratch::new("lane-sibling-gate-words");
+    let source = scratch.0.join("src");
+    std::fs::create_dir(&source).unwrap();
+    let wide = "#[cfg(feature = \"wide\")]\n";
+    let tree = format!("{wide}mod gated;\nmod known;\n");
+    let known = format!("{wide}#[test]\nfn broad() {{}}\n#[test]\nfn t() {{}}\n");
+    written(
+        &scratch,
+        &[
+            ("src/lib.rs", b"include!(\"mod.rs\");\n"),
+            ("src/mod.rs", tree.as_bytes()),
+            ("src/known.rs", known.as_bytes()),
+        ],
+    );
+    let (_, read) = placed_root(&scratch.0, false).unwrap().unwrap();
+    let lib = source.join("lib.rs");
+    let root = LaneRoot::new(&read.text, &source, &lib).with_siblings(&read);
+    let named = "cfg(feature = \"wide\") names feature, which the workspace lane's build declares no value for";
+    for arch in Arch::LANE {
+        for (test, file) in [("gated::t", "mod.rs"), ("known::broad", "known.rs")] {
+            let faults = [
+                root.lane_compiles(test, arch, false).unwrap_err(),
+                root.lane_listing(&[test], &[], &[], arch).unwrap_err(),
+                root.lane_ignores(&[test], arch).unwrap_err(),
+            ];
+            let expected = format!("/src/{file}: {named}");
+            for fault in faults {
+                assert!(unweighed(&fault) && !no_scope(&fault), "{test}: {fault}");
+                let reason = fault.reason().to_str().unwrap();
+                assert!(reason.ends_with(&expected), "{test}: {reason}");
+            }
+        }
+        assert_eq!(root.lane_compiles("known::t", arch, false), Ok(true));
+    }
+}
+
+/// The lookups of one root share its sibling files: each lookup that passes an inline
+/// module splices the module's includes from the same record of files read, so a sibling
+/// is opened once for every lookup and both architectures, and the bytes read are charged
+/// to the root over all of them. Two siblings of half the limit and one byte each, included
+/// by two modules, pass the root's total at the second module's lookup, where a record of
+/// its own for each lookup holds each file below it. The record keeps that refusal too, and
+/// behind it the lookup of a module whose sibling no splice has read is refused for the
+/// total with no file opened.
+#[test]
+fn the_lookups_of_one_root_read_each_sibling_once_and_share_one_charge() {
+    let scratch = Scratch::new("lane-sibling-shared");
+    let source = scratch.0.join("src");
+    std::fs::create_dir(&source).unwrap();
+    let text = "mod a {\n    include!(\"part.rs\");\n    mod x {\n        #[test]\n        fn t() {}\n    }\n}\nmod b {\n    include!(\"first.rs\");\n}\nmod c {\n    include!(\"second.rs\");\n}\nmod d {\n    include!(\"third.rs\");\n}\n";
+    let half = vec![b' '; (4 << 20) + 1];
+    written(
+        &scratch,
+        &[
+            ("src/lib.rs", text.as_bytes()),
+            ("src/part.rs", b"#[test]\nfn held() {}\n"),
+            ("src/first.rs", &half),
+            ("src/second.rs", &half),
+            ("src/third.rs", b"#[test]\nfn late() {}\n"),
+        ],
+    );
+    let (_, read) = placed_root(&scratch.0, false).unwrap().unwrap();
+    let lib = source.join("lib.rs");
+    let root = LaneRoot::new(&read.text, &source, &lib).with_siblings(&read);
+    let siblings = read.siblings.as_ref().expect("a placed root's siblings");
+    assert_eq!(siblings.opened(), 0);
+    for arch in Arch::LANE {
+        assert_eq!(root.lane_compiles("a::held", arch, false), Ok(true));
+        assert_eq!(root.lane_compiles("a::x::t", arch, false), Ok(true));
+        let found = Ok(Some("a::held".to_owned()));
+        assert_eq!(root.lane_witness("a", arch), found);
+    }
+    assert_eq!(siblings.opened(), 1);
+    assert_eq!(root.lane_compiles("b", Arch::X86_64, true), Ok(true));
+    assert_eq!(siblings.opened(), 2);
+    let fault = root.lane_compiles("c", Arch::X86_64, true).unwrap_err();
+    assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
+    let reason = fault.reason().to_str().unwrap();
+    let total = "the root includes sibling files of more than 8388608 bytes in all";
+    assert!(reason.starts_with(total), "{reason}");
+    assert!(reason.ends_with("/src/lib.rs'"), "{reason}");
+    // A refusal is kept as a text is: the next lookup answers the same and opens nothing.
+    let again = root.lane_compiles("c", Arch::X86_64, true).unwrap_err();
+    assert_eq!(again.reason(), fault.reason());
+    assert_eq!(siblings.opened(), 3);
+    // Past the limit a sibling not yet read is refused for the total and stays unopened.
+    let late = root.lane_compiles("d", Arch::X86_64, true).unwrap_err();
+    assert_eq!(late.reason(), fault.reason());
+    assert_eq!(siblings.opened(), 3);
 }
 
 const DIVIDED_WITHIN: &str = "\
@@ -776,6 +879,7 @@ fn a_last_scope_is_counted_and_spliced_by_the_build_that_compiles_it_alone() {
         let source = scratch.0.join("src");
         std::fs::create_dir(&source).unwrap();
         let padding = "/".repeat(3 << 20);
+        let wide = format!("{padding}\n");
         let text = format!(
             "mod cpu {{\n    #![cfg(target_arch = \"{}\")]\n    include!(\"wide.rs\");\n{padding}\n}}\nmod cpu {{\n    #[test]\n    fn t() {{}}\n{padding}\n}}\n",
             other(arch).name()
@@ -784,7 +888,7 @@ fn a_last_scope_is_counted_and_spliced_by_the_build_that_compiles_it_alone() {
             &scratch,
             &[
                 ("src/lib.rs", text.as_bytes()),
-                ("src/wide.rs", padding.as_bytes()),
+                ("src/wide.rs", wide.as_bytes()),
             ],
         );
         let (_, read) = placed_root(&scratch.0, false).unwrap().unwrap();
@@ -1036,7 +1140,7 @@ fn a_declaration_the_walk_cannot_read_is_a_fault_beside_one_the_build_leaves_out
     );
     let root = LaneRoot::new(&text, &scratch.0, &source);
     let unread = "the module cooked on the way to the test is declared with a path attribute the reader does not read: #[path = \"off\\x2ers\"]";
-    let unowned = "the module ahead on the way to the test is declared behind an attribute outside the run its header owns, a form the reader does not read";
+    let unowned = "the module ahead on the way to the test is declared behind an attribute outside the run its header owns or behind a qualifier, where no item may start, a form the reader does not read";
     let absent = "a module on the way to the test is declared with no file at ";
     for arch in Arch::LANE {
         for (module, words, named) in [
@@ -1126,7 +1230,7 @@ fn a_cfg_inside_another_attribute_s_arguments_is_an_unweighed_fault_and_drops_no
             let answer = root.lane_compiles(test, arch, module);
             answer.map_err(|fault| (unweighed(&fault), told(&fault).1.to_owned()))
         });
-        let refused = Err((true, reason.clone()));
+        let refused = Err((true, format!("{}: {reason}", source.display())));
         assert_eq!(answers, [refused.clone(), refused], "{test}");
     }
     for module in ["alone", "beside", "leaves"] {
