@@ -448,7 +448,7 @@ fn removed(
             let in_name = |refusal| BootMarkRefusal::Aside(aside.clone(), Box::new(refusal));
             for _ in 0..LOST_LINK_LOOKS {
                 let looked = links(directory, &aside, file).map_err(at("look"));
-                match looked.map_err(&in_name)? {
+                match looked.map_err(in_name)? {
                     // A name that links nothing counts as removed behind the directory's sync.
                     None => return synced(),
                     // The name still resolves to the removal's file, which has no link left. That shows
