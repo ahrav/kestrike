@@ -2366,8 +2366,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(hits / 100 * 100)
     };
     page.states(&format!(
-        "While it answers no command, {} hits wait for it and each further one is refused at once (status 7),",
-        shaped.gets
+        "While it answers no command, {} hits wait for it. At most as many again wait for a place, each for {} ms, \
+         and are refused then (status 7), and each further one is refused at once,",
+        shaped.gets,
+        crate::net::FetchConfig::DEFAULT_RETRY_US / 1_000
     ));
     page.states(&format!(
         "While it answers each command in a time `t`, the owner serves at most {} hits in each `t`: {} a second at \
