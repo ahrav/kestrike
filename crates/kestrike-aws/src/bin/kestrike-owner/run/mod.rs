@@ -29,10 +29,7 @@
 //! 5. The verified assignment, the qualification and both lab gates and the file store's client follow. An
 //!    end here is status 1.
 //! 6. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device
-//!    entry ahead of every acquisition, and the claim of an entry read from the mappings file is refused, since
-//!    the file's format holds no mark of the instance a bind bound: a run that reaches the claim, behind the
-//!    bring-up's own check of its inventory, ends there on every host, with status 1 and nothing of the
-//!    dataplane acquired. Behind a claim that held the stage attaches the volume's controller with the medium
+//!    entry before any dataplane acquisition. If the claim succeeds, the stage attaches the volume's controller with the medium
 //!    withheld, and the start's body calls the incarnation function over the Linux platform, the disk, the
 //!    dataplane's transport, the file store, the configured listing, the lab clock and the boot clock, with
 //!    the incarnation `N` and the label `LABEL` of the volume's last end.
