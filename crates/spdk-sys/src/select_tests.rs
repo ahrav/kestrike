@@ -10451,6 +10451,41 @@ fn the_header_digest_refuses_flags_that_end_in_an_include_flag_with_no_name() {
     assert_eq!(String::from_utf8_lossy(&refused.stderr), what);
 }
 
+/// Row L5 refuses a tab or a number sign that stands raw inside an absolute name. GCC writes a
+/// backslash ahead of either, which the row refuses, so a listing that holds one raw is no
+/// listing of GCC's: Make ends a name at a tab and opens a comment at a number sign, and such a
+/// listing names other files to Make than to a reader that parts it at spaces. A stand-in GCC
+/// lists a header `a.h#note` of the include root and a second header behind it, which Make
+/// reads as `a.h` and a comment: a script that read the names between the spaces printed the
+/// digest of the two files. The script refuses the listing by the name and the row, with no
+/// digest, and a name that a raw tab cuts in the same way.
+#[test]
+fn the_header_digest_refuses_an_absolute_name_that_holds_a_raw_tab_or_number_sign() {
+    let tree = Tree::new("header-digest-raw-byte");
+    let root = &tree.0;
+    let (krate, stub, include) = listing_tree(root);
+    let at = include.display();
+    std::fs::write(include.join("a.h#note"), "int note;\n").unwrap();
+    std::fs::write(include.join("b.h"), "int b;\n").unwrap();
+    executable(&stub, "cc", &std::format!("{GCC}cat \"${{0%/*}}/deps\"\n"));
+    for name in [
+        std::format!("{at}/a.h#note"),
+        std::format!("{at}/a.h\t{at}/b.h"),
+    ] {
+        let deps = std::format!("x: native/bindings.h {name} {at}/b.h\n");
+        std::fs::write(stub.join("deps"), deps).unwrap();
+        let refused = listing_digest(&krate, &stub, &[include.as_os_str()]);
+        assert_eq!(refused.status.code(), Some(1), "{name:?}");
+        assert!(refused.stdout.is_empty(), "{name:?}: a digest");
+        let what = std::format!(
+            "header-digest.sh: cc lists a file whose name holds a space, a tab, a number sign, \
+             a backslash or a dollar sign, which the digest does not read: {name}{}",
+            listing_row("L5")
+        );
+        assert_eq!(String::from_utf8_lossy(&refused.stderr), what, "{name:?}");
+    }
+}
+
 /// Row L7: a listed name that is no absolute path is `native/bindings.h` or `native/shim.h`.
 /// The digest's compiler searches `native/` ahead of the install's flags, as the shim's does,
 /// and the regeneration's passes search it behind them. Under the host's `cc` and an include
