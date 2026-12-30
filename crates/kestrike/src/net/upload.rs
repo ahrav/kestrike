@@ -89,7 +89,7 @@ use super::serve::header;
 use super::session::Admitted;
 use super::slot_index::{Marks, Timers};
 
-/// When bit 0 represents fragment `i + FLOWS`, `OWN_FLOW` selects the receipt bits for fragment `i`'s flow.
+/// When bit 0 represents fragment `i + FLOWS`, `OWN_FLOW` selects the receipt bits of fragments `i + FLOWS`, `i + 2 * FLOWS` and so on.
 const OWN_FLOW: u64 = 0x0101_0101_0101_0101;
 
 const _: () = assert!(FLOWS == 8, "`OWN_FLOW` has one bit in eight");
@@ -202,11 +202,12 @@ impl TakesAhead {
         }
     }
 
-    fn ahead(&self, shape: Shape) -> (u32, u32) {
+    fn ahead(&self, shape: Shape, room: u32) -> (u32, u32) {
+        let larger = self.larger.min(room);
         let first = FragmentGeometry::ahead_first(self.cut, shape.total());
         match (shape.count(FRAGMENT_LEN), first) {
             (1, _) => (FRAGMENT_LEN, u32::from(sends_ahead(self.stated, 1).0)),
-            (2.., Some(first)) if self.larger > 1 => (first, self.larger.min(shape.count(first))),
+            (2.., Some(first)) if larger > 1 => (first, larger.min(shape.count(first))),
             _ => (FRAGMENT_LEN, 0),
         }
     }
@@ -825,6 +826,13 @@ impl<'a> UploadCore<'a> {
         ttl_ms: u32,
     ) -> Result<(), PrepareRefused> {
         self.check_pair(requests);
+        let asks = requests
+            .upload(id)
+            .is_some_and(|upload| upload.shape.is_none());
+        let room = match asks && self.takes_ahead.larger > 1 {
+            true => self.window_room(requests),
+            false => 0,
+        };
         let upload = requests
             .upload_mut(id)
             .filter(|upload| upload.undecided() && !upload.cancelled)
@@ -838,7 +846,7 @@ impl<'a> UploadCore<'a> {
         let takes = takes.unwrap_or_default();
         let (cut, ahead) = match self.slots.len() {
             0..AHEAD_SLOTS => (FRAGMENT_LEN, 0),
-            _ => takes.ahead(shape),
+            _ => takes.ahead(shape, room),
         };
         let fragments = shape.count(FRAGMENT_LEN);
         let (_, lengths) = sends_ahead(takes.stated, fragments);
@@ -865,6 +873,22 @@ impl<'a> UploadCore<'a> {
                 Ok(())
             }
         }
+    }
+
+    fn window_room(&self, requests: &mut ClientRequests<'_>) -> u32 {
+        let mut held = 0;
+        for slot in 0..requests.table().high_water() {
+            let Some((_, upload)) = requests.live_upload_mut(slot) else {
+                continue;
+            };
+            match upload.phase {
+                _ if !upload.undecided() => {}
+                Phase::Prepared => return 0,
+                Phase::Ahead => held += upload.ahead,
+                _ => {}
+            }
+        }
+        (self.slots.len() as u32 / 2).saturating_sub(held)
     }
 
     /// The lowest fragment index at or above `upload`'s receipt base that it holds no slot for: its chain ascends by index, so the walk skips the parked slots below the base and stops at the first gap in the run from the base.
@@ -917,6 +941,9 @@ impl<'a> UploadCore<'a> {
         let shape = upload.shape.ok_or(SupplyRefused::NotReady)?;
         if index < upload.base || index >= shape.count(upload.cut) {
             return Err(SupplyRefused::Index);
+        }
+        if upload.phase != Phase::Ready && index >= upload.ahead {
+            return Err(SupplyRefused::NotReady);
         }
         let mut after = upload.last;
         let mut above = 0;
@@ -1478,7 +1505,6 @@ impl<'a> UploadCore<'a> {
                             slot.end_gap();
                             continue;
                         }
-                        // A later fragment of the hole's own flow shows a loss. Any other hole first waits `GAP_WAIT_US`.
                         let later = mask.checked_shr(rel + FLOWS - 1).unwrap_or(0);
                         let lost = later & OWN_FLOW != 0;
                         if !lost && !slot.gap && now_us >= slot.guard_us {
