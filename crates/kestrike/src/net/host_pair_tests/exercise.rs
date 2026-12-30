@@ -1795,7 +1795,9 @@ fn check_gives_ok_for_the_two_admitted_opens_alone_and_names_the_rule_that_faile
 
 /// The `RESULT` line is written in one call with a line feed ahead of its tag, and holds the six members
 /// and no other, by name: `null` stands for the format version, for the refill, for a first hit that no
-/// read gave and for the `open` of a line that did not read. A writer that refuses the line is an error.
+/// read gave and for the `open` of a line that did not read. A result that passed is written with `ok`
+/// true, its open and its first hit: an encoder that wrote `false` whatever the result held would pass
+/// every other row. A writer that refuses the line is an error.
 #[test]
 fn the_result_line_holds_the_six_members_alone_and_null_for_each_value_that_was_not_read() {
     let refused = Checked {
@@ -1809,6 +1811,19 @@ fn the_result_line_holds_the_six_members_alone_and_null_for_each_value_that_was_
     let line = concat!(
         "\nRESULT {\"first_hit_ms\":null,\"format_version\":null,\"ok\":false,\"open\":\"refused\",",
         "\"reason_code\":\"restart::Check::Held\",\"refill_s\":null}\n",
+    );
+    assert_eq!(String::from_utf8(out).expect("text"), line);
+    let passed = Checked {
+        ok: true,
+        open: Some("warm"),
+        reason_code: "opened warm".to_owned(),
+        first_hit_us: Some(2_000),
+    };
+    let mut out = Vec::new();
+    printed(&mut out, &passed).expect("a writer that takes the line");
+    let line = concat!(
+        "\nRESULT {\"first_hit_ms\":2,\"format_version\":null,\"ok\":true,\"open\":\"warm\",",
+        "\"reason_code\":\"opened warm\",\"refill_s\":null}\n",
     );
     assert_eq!(String::from_utf8(out).expect("text"), line);
     let unread = result(&Checked::failed(None, "open-line", None));
