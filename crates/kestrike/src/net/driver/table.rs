@@ -273,7 +273,7 @@ pub struct Table {
     cancels: List,
     /// The one place for a rekey, whose module states its rules.
     rekey: RekeySlot,
-    /// `None` means admission is open. A close or the stop sets `Stopped` only while admission is open. A containment sets `Contained` and takes precedence over `Stopped` for lend, put and submit refusals.
+    /// `None` means admission is open. A close or the stop sets `Stopped` only while admission is open. A containment sets `Contained` and takes precedence over `Stopped` for lend, put and submit refusals and for a rekey's.
     closed: Option<Refusal>,
     /// The dispatches handed out: each start bears the next number, from 1.
     dispatched: u64,
@@ -774,7 +774,7 @@ impl Table {
         Ok(())
     }
 
-    /// Closes admission: every later lend, put and submit is refused `Stopped`, or `Contained` where the table is contained. A request the polling side holds goes on; a queued one starts no more and ends at a take at or after its deadline, or at the stop or a containment.
+    /// Closes admission: every later lend, put and submit, and every later ask of a rekey, is refused `Stopped`, or `Contained` where the table is contained. A request the polling side holds goes on; a queued one starts no more and ends at a take at or after its deadline, or at the stop or a containment.
     pub fn close(&mut self) {
         self.closed.get_or_insert(Refusal::Stopped);
     }
@@ -784,7 +784,7 @@ impl Table {
         self.closed.is_some()
     }
 
-    /// The cause a closed table refuses a lend, a put and a submit with: `Contained` once the table is contained, `Stopped` behind a close alone, and `None` while admission is open.
+    /// The cause a closed table refuses a lend, a put, a submit and the ask of a rekey with: `Contained` once the table is contained, `Stopped` behind a close alone, and `None` while admission is open.
     pub fn closed_by(&self) -> Option<Refusal> {
         self.closed
     }
@@ -798,7 +798,7 @@ impl Table {
         });
     }
 
-    /// Contains the table: closes admission, so that every later lend, put and submit is refused `Contained`, behind a close as well, and ends every request that has no terminal `Contained`, stamped `now_us`. A put that still waits in its entry ends so too: a containment says that the runtime is held, and names no request's own ending. Written terminals stay readable, a [`Lent`] and a [`Done`] stay valid, and the polling side is handed no further work. A second call finds no request to end.
+    /// Contains the table: closes admission, so that every later lend, put and submit, and every later ask of a rekey, is refused `Contained`, behind a close as well, and ends every request that has no terminal `Contained`, stamped `now_us`. A put that still waits in its entry ends so too: a containment says that the runtime is held, and names no request's own ending. Written terminals stay readable, a [`Lent`] and a [`Done`] stay valid, and the polling side is handed no further work. A second call finds no request to end.
     pub fn contain(&mut self, now_us: u64) {
         self.closed = Some(Refusal::Contained);
         self.end_pending(now_us, |_| Outcome::Contained);
