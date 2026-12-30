@@ -50,6 +50,8 @@ fn a_point_reads_whole_and_states_no_condition_as_found() {
         depth: 16,
         queues: 2,
         rate: Some(900),
+        length: None,
+        start_at_us: None,
     };
     assert_eq!((asked.point, asked.cpus), (Some(point), vec![4, 5, 6, 7]));
 }
@@ -187,6 +189,88 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
     }
 }
 
+#[test]
+fn a_length_and_what_it_leaves_out_stand_together_or_are_refused() {
+    let base = "--drive /dev/a=A --cpus 0-3 --limit-s 9 --fio /f --record r --depth 2 --queues 2";
+    let point = |rest: &str| {
+        let line = format!("{base} {rest}");
+        let args: Vec<_> = line.split(' ').map(OsString::from).collect();
+        read(Word::Point, &args).map(|asked| asked.point.expect("a point").length)
+    };
+    let (reads, writes) = ("--load random-read", "--load sequential-write --workload w");
+    let seconds = |all, burst| Ok(Some(Length::Seconds { all, burst }));
+    assert_eq!(
+        point(&format!("{reads} --size 4096 --seconds 30 --burst-s 20")),
+        seconds(30, 20)
+    );
+    assert_eq!(point(&format!("{writes} --seconds 30")), seconds(30, 0));
+    let bytes = Ok(Some(Length::Bytes { all: 90, burst: 40 }));
+    assert_eq!(
+        point(&format!("{writes} --bytes 90 --burst-bytes 40")),
+        bytes
+    );
+    for (rest, reason) in [
+        (
+            format!("{writes} --seconds 30 --burst-s 30"),
+            "outside 1 to 29",
+        ),
+        (
+            format!("{writes} --bytes 90 --burst-bytes 90"),
+            "outside 1 to 89",
+        ),
+        (
+            format!("{writes} --bytes 90 --seconds 30"),
+            "takes no --seconds",
+        ),
+        (
+            format!("{reads} --workload w --bytes 90"),
+            "of sequential writes",
+        ),
+        (
+            format!("{writes} --bytes 90 --burst-s 5"),
+            "--burst-s does not stand",
+        ),
+        (
+            format!("{writes} --bytes 90 --rate 5"),
+            "--rate does not stand",
+        ),
+        (
+            format!("{writes} --seconds 30 --burst-bytes 5"),
+            "--burst-bytes does not stand",
+        ),
+        (format!("{writes} --burst-s 5"), "--burst-s does not stand"),
+        (format!("{writes} --again"), "--again"),
+    ] {
+        let refused = point(&rest).expect_err(&rest);
+        assert!(refused.contains(reason), "{rest}: {refused}");
+    }
+}
+
+#[test]
+fn a_refresh_stands_where_a_flag_is_due_once_and_beside_a_condition_it_can_refresh() {
+    let rest = "--drive /d=A --cpus 0 --limit-s 9 --fio /f";
+    let line = format!("--condition fresh {rest} --record r");
+    let again = |line: &str| read(Word::Condition, &words(line)).map(|asked| asked.again);
+    assert_eq!(again(&line), Ok(false));
+    for line in [format!("--again {line}"), format!("{line} --again")] {
+        assert_eq!(again(&line), Ok(true), "{line}");
+    }
+    for (line, reason) in [
+        (
+            format!("--condition fresh {rest} --record --again out"),
+            "\"--record\" takes a value",
+        ),
+        (format!("--again {line} --again"), "--again"),
+        (
+            format!("--condition sustained {rest} --record r --again"),
+            "--again takes fresh or preconditioned",
+        ),
+    ] {
+        let refused = again(&line).expect_err(&line);
+        assert!(refused.contains(reason), "{line}: {refused}");
+    }
+}
+
 const ROAD: &str = "--kind nvme --plugin /p.so --bind /b --wc-manifest /m";
 
 #[test]
@@ -291,6 +375,21 @@ fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
             Word::Point,
             format!("{point} --road spdk {}", ROAD.replace("/b", "b")),
             "--bind \"b\" is no absolute path",
+        ),
+        (
+            Word::Point,
+            format!("{point} --seconds 30 --road spdk {ROAD}"),
+            "takes no --seconds on the road through SPDK",
+        ),
+        (
+            Word::Point,
+            format!("{point} --start-at-us 9 --road spdk {ROAD}"),
+            "takes no --start-at-us on the road through SPDK",
+        ),
+        (
+            Word::Point,
+            format!("{point} --road spdk {ROAD} --bytes 9"),
+            "takes no --bytes on the road through SPDK",
         ),
     ];
     for (word, line, cause) in cases {

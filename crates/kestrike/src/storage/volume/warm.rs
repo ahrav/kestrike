@@ -1032,11 +1032,14 @@ fn overlapped(held: &mut [u64], bands: impl IntoIterator<Item = (bool, Vec<(u64,
     overlap
 }
 
+/// A piece of a left list holds at most this many runs: 64 KiB of run data in its own allocation.
+const LEFT_PIECE: usize = 1 << 12;
+
 fn hold_left<'e>(
     held: &mut [u64],
     extents: impl Iterator<Item = &'e u64>,
-) -> (Vec<(u64, u64)>, u64) {
-    let (mut runs, mut units): (Vec<(u64, u64)>, u64) = (Vec::new(), 0);
+) -> (Vec<Vec<(u64, u64)>>, u64) {
+    let (mut runs, mut units): (Vec<Vec<(u64, u64)>>, u64) = (Vec::new(), 0);
     for &bits in extents {
         let locator = ExtentLocator::from_bits(bits);
         let mut at = locator.start_unit();
@@ -1053,9 +1056,13 @@ fn hold_left<'e>(
                 let len = u64::from((clear >> low).trailing_ones());
                 clear &= !((u64::MAX >> (64 - len)) << low);
                 let start = word as u64 * 64 + low;
-                match runs.last_mut() {
+                let run = (start, start + len);
+                match runs.last_mut().and_then(|piece| piece.last_mut()) {
                     Some(last) if last.1 == start => last.1 = start + len,
-                    _ => runs.push((start, start + len)),
+                    _ => match runs.last_mut() {
+                        Some(piece) if piece.len() < LEFT_PIECE => piece.push(run),
+                        _ => runs.push(vec![run]),
+                    },
                 }
             }
             at += span;
@@ -1250,12 +1257,14 @@ fn spread<I: Send, T: Send>(
     })
 }
 
-/// The most runs that one hold of the pool gate returns of those that a load left out.
-const RETURN_RUN: usize = 1 << 12;
+/// A gate hold returns up to this many left-out runs from one piece between clock checks.
+const RETURN_BATCH: usize = 64;
+/// A gate hold of left-out runs ends at its first clock check this many nanoseconds or more after its first.
+const RETURN_HOLD_NS: u64 = 20_000;
 #[cfg(test)]
 thread_local! {
-    /// The most runs that a hold of this thread returns.
-    pub(super) static RETURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(RETURN_RUN) };
+    /// The most runs that a gate hold of this thread returns from one piece between clock checks.
+    pub(super) static RETURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(RETURN_BATCH) };
 }
 
 /// The pairs a publication worker publishes between two reads of the readiness word; tests run 4, so a worker's
@@ -1449,7 +1458,7 @@ pub(super) struct Warm {
     payload: usize,
     omitted: u64,
     expired: u64,
-    left: Vec<(u64, u64)>,
+    left: Vec<Vec<(u64, u64)>>,
     left_units: u64,
     /// Each lane's install merge, each destination's pairs grouped for its publication at the marks and the pairs it
     /// published, the first publication group of each enabled shard with the group count, and the publication ticks
@@ -2280,9 +2289,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         warm.stage = Stage::Install;
     }
 
-    /// One hold of the pool gate returns at most [`RETURN_RUN`] of the runs that the load left out and wakes a fill
-    /// that waits for room. While runs remain, each tick makes one such hold.
-    pub(super) fn return_left(&mut self) {
+    /// One hold of the pool gate returns runs that the load left out, up to [`RETURN_BATCH`] from one piece
+    /// between clock checks. The hold ends once the list is empty, at its first clock check [`RETURN_HOLD_NS`]
+    /// nanoseconds or more after the initial check, or after any batch for which either clock reading is `None`.
+    /// A list within one batch returns whole. `return_left` keeps the last piece emptied during the hold and takes
+    /// the outer list when all runs have returned.
+    pub(crate) fn return_left(&mut self) {
         let storage = self.storage;
         self.returning = false;
         let Some((pool, access)) = storage
@@ -2296,38 +2308,82 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let mut tables = access.tables();
         let mut extents = tables.extents();
         #[cfg(not(test))]
-        let most = RETURN_RUN;
+        let batch = RETURN_BATCH;
         #[cfg(test)]
-        let most = RETURNS.get();
-        let first = left.runs.len().saturating_sub(most);
-        let mut returned = 0;
-        for (start, end) in left.runs.drain(first..) {
-            let mut low = start;
-            while low < end {
-                let len = (end - low).min(u64::from(LOCATOR_LEN_LIMIT - 1));
-                let locator = ExtentLocator::new(low, len as u32)
-                    .expect("a run of a load's extents lies inside the payload");
-                release_extent(&mut extents, locator, HeldPhase::Reserved, 0);
-                low += len;
+        let batch = RETURNS.get();
+        let long =
+            left.runs.len() > 1 || left.runs.first().is_some_and(|piece| piece.len() > batch);
+        let began = long.then(|| storage.platform.now_ticks()).flatten();
+        let (mut returned, mut emptied) = (0, None);
+        while let Some(piece) = left.runs.last_mut() {
+            let first = piece.len().saturating_sub(batch);
+            for (start, end) in piece.drain(first..) {
+                let mut low = start;
+                while low < end {
+                    let len = (end - low).min(u64::from(LOCATOR_LEN_LIMIT - 1));
+                    let locator = ExtentLocator::new(low, len as u32)
+                        .expect("a run of a load's extents lies inside the payload");
+                    release_extent(&mut extents, locator, HeldPhase::Reserved, 0);
+                    low += len;
+                }
+                returned += end - start;
             }
-            returned += end - start;
+            if piece.is_empty() {
+                emptied = left.runs.pop();
+            }
+            let spent = || {
+                let began = began?;
+                Some(storage.platform.now_ticks()?.saturating_sub(began))
+            };
+            if left.runs.is_empty() || spent().is_none_or(|spent| spent >= RETURN_HOLD_NS) {
+                break;
+            }
         }
         left.units -= returned;
         self.returning = !left.runs.is_empty();
-        if !self.returning {
-            left.runs = Vec::new();
-        }
+        let list = match self.returning {
+            true => Vec::new(),
+            false => std::mem::take(&mut left.runs),
+        };
         drop(left);
         tables.bound_runs();
         if returned > 0 {
             pool.note_room();
         }
         access.release();
+        drop((emptied, list));
     }
 
     pub(super) fn left_units(&self) -> u64 {
         let left = (self.storage.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         left.units
+    }
+
+    /// Tests use `lay_left` to model `count` one-unit runs awaiting return after a warm load.
+    #[cfg(test)]
+    pub(crate) fn lay_left(&mut self, count: u32, piece: usize) {
+        let pool = self.storage.live_pool().unwrap();
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        let mut extents = tables.extents();
+        let mut budget = super::super::budget::WorkBudget::new(1 << 24);
+        let mut left = self.storage.left.lock().unwrap();
+        for _ in 0..count {
+            let locator = (extents.reserve(1, 0, pool.image.extent_bound, &mut budget)).unwrap();
+            let run = (locator.start_unit(), locator.start_unit() + 1);
+            match left.runs.last_mut() {
+                Some(last) if last.len() < piece => last.push(run),
+                _ => {
+                    let mut last = Vec::with_capacity(piece);
+                    last.push(run);
+                    left.runs.push(last);
+                }
+            }
+        }
+        left.units += u64::from(count);
+        drop(left);
+        access.release();
+        self.returning = true;
     }
 
     /// One hold that installs at most [`INSTALL_RUN`] restored entries per lane, each lane that has an entry to

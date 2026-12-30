@@ -1,0 +1,544 @@
+use std::sync::Arc;
+
+use super::super::ena_reset::tests::Act;
+use super::boot_mark::{State, at, laid, watched};
+use super::*;
+use crate::bind::fixture::Live;
+use crate::bind::record_step::{RecordStep, SCRIPT};
+use crate::host::owners::{Over, Ran};
+use crate::host::several::{self, tests::admitted};
+use crate::native::bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, run};
+use crate::storage::Drive;
+use crate::storage::device::held::{HeldRefusal, tests as drives};
+use crate::storage::device::{Call, Scripted as Driver};
+
+const FUNCTIONS: [&str; 2] = ["0000:00:06.0", "0000:00:07.0"];
+const CONTROLLER_AT: &str = "0000:00:1f.0";
+const QUIET: u16 = 0x0402;
+
+fn drive() -> Mappings {
+    Mappings {
+        eni: None,
+        ..mappings(true)
+    }
+}
+
+fn owners(drive: &Mappings) -> Vec<Mappings> {
+    let owner = |bdf: &str| {
+        let mut record = mappings(false);
+        (record.instance, record.boot) = (drive.instance.clone(), drive.boot.clone());
+        record.eni.as_mut().unwrap().eni.bdf = bdf.to_owned();
+        record
+    };
+    FUNCTIONS.map(owner).into()
+}
+
+fn listed(process: &Process, controller: &str) -> [Rc<Card>; 2] {
+    let functions = FUNCTIONS.map(|bdf| (bdf, PROBED));
+    let devices = functions.into_iter().chain([(controller, QUIET)]);
+    let listed = devices.map(|(bdf, command)| Listed {
+        bdf: bdf.to_owned(),
+        dir: Dir::new(command, Some(false)),
+        card: Rc::default(),
+    });
+    process.script.physical.set(true);
+    let mut standing = process.script.listed.borrow_mut();
+    *standing = listed.collect();
+    [Rc::clone(&standing[0].card), Rc::clone(&standing[1].card)]
+}
+
+struct Controller {
+    script: Rc<Script>,
+    lease: Option<DeviceLease>,
+    refuses: bool,
+}
+
+impl Controller {
+    fn of(process: &Process) -> Self {
+        Self {
+            script: Rc::clone(&process.script),
+            lease: None,
+            refuses: false,
+        }
+    }
+}
+
+impl DriveStage<'static, TestPlatform, Driver> for Controller {
+    type Error = Refused;
+
+    fn claim(&mut self) -> Result<(), Refused> {
+        (!self.refuses).then_some(()).ok_or(Refused)
+    }
+
+    fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Refused> {
+        let refused = self.script.up(Stage::CallerAttach);
+        if !refused || self.script.plants(Plant::KeptAttach) {
+            self.lease = Some(registration.device_attached());
+        }
+        (!refused).then_some(()).ok_or(Refused)
+    }
+
+    fn split(
+        &mut self,
+        _: &ArenaRegistration<'_>,
+        _: &BufferArena<TestPlatform>,
+    ) -> Result<Drive<'static, Driver>, Refused> {
+        assert!(
+            self.script.up(Stage::CallerCheck),
+            "a case that splits a drive gives a stage with one"
+        );
+        Err(Refused)
+    }
+
+    fn stop(&mut self) -> Result<DeviceStopped, Refused> {
+        if self.script.down(ReleaseStage::CallerStop) {
+            return Err(Refused);
+        }
+        self.lease.take().map(DeviceLease::stopped).ok_or(Refused)
+    }
+
+    fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Refused> {
+        let refused = self.script.down(ReleaseStage::CallerDetach);
+        (!refused).then_some(()).ok_or(Refused)
+    }
+}
+
+struct Given<'g> {
+    drive: &'g Mappings,
+    owners: &'g [Mappings],
+    lock: &'g OwnerLock,
+    lines: &'g Handoff,
+    admitted: several::Admitted,
+}
+
+fn started<'l, C, R>(
+    process: &mut Process,
+    given: &Given<'_>,
+    stage: &mut C,
+    body: impl FnOnce(LentDrive<'_, 'l, Driver>) -> (Ran<Drive<'l, Driver>>, R),
+) -> SeveralEnded<R, C::Error>
+where
+    C: DriveStage<'l, TestPlatform, Driver>,
+{
+    let platform = TestPlatform::heap(4096);
+    process.memory = Some(platform.log());
+    process.script.asked.borrow_mut().clear();
+    run(
+        &mut process.stages,
+        &admitting(),
+        (given.drive, given.owners),
+        &given.admitted,
+        given.lock,
+        process.supervisor.clone(),
+        given.lines,
+        platform,
+        &mut EngineBudget::new(usize::MAX),
+        stage,
+        body,
+    )
+}
+
+fn handoff() -> (Kept, Handoff) {
+    let kept = Kept::default();
+    let lines = Handoff::over(kept.clone(), "several", 16, 4096).unwrap();
+    (kept, lines)
+}
+
+fn unreached<R>(_: LentDrive<'_, 'static, Driver>) -> (Ran<Drive<'static, Driver>>, R) {
+    panic!("a refused start lends no drive")
+}
+
+fn stages<E: std::fmt::Debug>(release: Result<ReleaseReport, Stays<E>>) -> Vec<ReleaseStage> {
+    release.expect("the release ran to its end").stages
+}
+
+fn closed(mut drive: Drive<'_, Driver>) -> Drive<'_, Driver> {
+    drive.close(1);
+    let stopped = (2..10).any(|now| drive.turn(now) == crate::storage::Turn::Stopped);
+    assert!(stopped, "the drive's disable is proven");
+    drive
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_kept_one_keeps_all()
+{
+    use ReleaseStage::*;
+    let _live = Live::enter();
+    let ends = [
+        ("0000:e7:11.0", Over::Requested, true),
+        ("0000:e7:12.0", Over::Requested, false),
+        ("0000:e7:13.0", Over::Kept, true),
+    ];
+    for (bdf, over, resets) in ends {
+        let setup = drives::rig(drives::NVME, bdf, drives::DRIVE);
+        let drive = setup.lock.mappings().unwrap();
+        let mut process = Process::new();
+        let scratch = std::mem::replace(&mut process.stages.host.0, setup.host().clone());
+        let cards = listed(&process, bdf);
+        cards[1].resets.set(resets);
+        let detached = Rc::new(Cell::new(false));
+        for card in &cards {
+            let detached = Rc::clone(&detached);
+            let observer = move |act: Act| {
+                if act == Act::Control(1) {
+                    detached.set(detached.get() || drives::count(Call::Detach) > 0);
+                }
+            };
+            *card.observer.borrow_mut() = Some(Box::new(observer));
+        }
+        let owners = owners(&drive);
+        let (_, lines) = handoff();
+        let given = Given {
+            drive: &drive,
+            owners: &owners,
+            lock: &setup.lock,
+            lines: &lines,
+            admitted: admitted(drives::OWNERS),
+        };
+        let state = State(setup.state.clone());
+        let laid = Some(drive.boot.as_bytes().to_vec());
+        let mut stage = drives::stage(&setup, &drive);
+        let ended = started(&mut process, &given, &mut stage, |lent| {
+            assert!(
+                lent.report.verified_pages > 0,
+                "the holder's arena is verified"
+            );
+            assert_eq!(
+                state.mark(),
+                laid,
+                "{bdf}: the mark stands while the drive runs"
+            );
+            let ran = Ran {
+                over,
+                holder: closed(lent.drive),
+                held: Vec::new(),
+            };
+            (ran, "ran")
+        });
+        assert_eq!(ended.body.ok(), Some("ran"), "{bdf}");
+        assert!(ended.unlifted.is_none(), "{bdf}");
+        let (whole, live) = (over == Over::Requested && resets, process.mapped());
+        assert_eq!(ended.stopped, whole, "{bdf}");
+        match (ended.release, over) {
+            (Ok(report), Over::Requested) if resets => {
+                let order = [
+                    PortStop,
+                    CallerStop,
+                    Undo,
+                    CallerDetach,
+                    EnvironmentFinish,
+                    ArenaRelease,
+                ];
+                assert_eq!(report.stages, order);
+                assert!(cards.iter().all(|card| !card.writes()));
+            }
+            (Err(Stays::Close(several::Held::Function(why))), Over::Requested) => {
+                assert!(
+                    why.contains(FUNCTIONS[1]) && !why.contains(FUNCTIONS[0]),
+                    "{why}"
+                );
+                assert!(!cards[0].writes(), "the other function is reset");
+            }
+            (Err(Stays::Close(several::Held::Loop)), Over::Kept) => {}
+            (other, _) => panic!("{bdf}: {other:?}"),
+        }
+        assert!(
+            !detached.get(),
+            "{bdf}: each reset stands ahead of the detach"
+        );
+        assert_eq!(drives::count(Call::Detach), usize::from(whole), "{bdf}");
+        assert_eq!(live, usize::from(!whole), "{bdf}: the holder's arena");
+        assert_eq!(state.mark(), laid.filter(|_| !whole), "{bdf}");
+        assert!(cards.iter().all(|card| card.given().is_empty()), "{bdf}");
+        process.stages.host.0 = scratch;
+        std::mem::forget(state);
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn each_refused_step_releases_in_one_order_what_the_steps_ahead_of_it_took_and_stops_every_listed_function()
+ {
+    use ReleaseStage::*;
+    let _live = Live::enter();
+    let alone = &FUNCTIONS[..];
+    let whole = [
+        CallerStop,
+        PortStop,
+        Undo,
+        CallerDetach,
+        EnvironmentFinish,
+        ArenaRelease,
+    ];
+    let rows: [(Stage, &[ReleaseStage], &[&str]); 6] = [
+        (Stage::Arena, &[], &[]),
+        (
+            Stage::Registration,
+            &[PortStop, EnvironmentFinish, ArenaRelease],
+            alone,
+        ),
+        (
+            Stage::CallerAttach,
+            &[PortStop, Undo, EnvironmentFinish, ArenaRelease],
+            alone,
+        ),
+        (Stage::Map, &whole, alone),
+        (Stage::Verify, &whole, alone),
+        (Stage::CallerCheck, &whole, alone),
+    ];
+    for (stage, released, asked) in rows {
+        let (state, drive) = (State::new(), drive());
+        let mut process = state.process();
+        let lock = process.lock.take().unwrap();
+        let cards = listed(&process, CONTROLLER_AT);
+        let owners = owners(&drive);
+        let (kept, lines) = handoff();
+        let given = Given {
+            drive: &drive,
+            owners: &owners,
+            lock: &lock,
+            lines: &lines,
+            admitted: admitted(2),
+        };
+        process.script.fail.set(Some(stage));
+        let taken = watched(&process, Vec::new());
+        let mut controller = Controller::of(&process);
+        let ended = started(&mut process, &given, &mut controller, unreached::<()>);
+        SCRIPT.set(None);
+        assert_eq!(ended.body, Err(planted(stage)), "{stage:?}");
+        assert_eq!(stages(ended.release), released, "{stage:?}");
+        assert_eq!(*process.script.asked.borrow(), asked, "{stage:?}");
+        assert!(ended.stopped && ended.unlifted.is_none(), "{stage:?}");
+        assert_eq!(
+            at(&taken, RecordStep::Link),
+            [(0, 0)],
+            "{stage:?}: the mark is laid ahead of the arena and of the probe"
+        );
+        assert_eq!(state.mark(), None, "{stage:?}: a whole release lifts it");
+        for card in cards.iter().filter(|_| stage != Stage::Arena) {
+            assert_eq!(card.given(), [], "{stage:?}: given back under a live queue");
+            assert!(!card.writes(), "{stage:?}: a function still writes");
+        }
+        let unmaps = usize::from(stage != Stage::Arena);
+        assert_eq!(
+            (process.unmaps(), process.mapped()),
+            (unmaps, 0),
+            "{stage:?}"
+        );
+        assert_eq!(kept.text(), "", "{stage:?}");
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_function_whose_reset_is_not_shown_keeps_the_memory_and_the_mark_and_the_other_function_is_reset()
+ {
+    let _live = Live::enter();
+    for stage in [Stage::Registration, Stage::CallerAttach, Stage::CallerCheck] {
+        let (state, drive) = (State::new(), drive());
+        let mut process = state.process();
+        let lock = process.lock.take().unwrap();
+        let cards = listed(&process, CONTROLLER_AT);
+        cards[0].resets.set(false);
+        let owners = owners(&drive);
+        let (kept, lines) = handoff();
+        let given = Given {
+            drive: &drive,
+            owners: &owners,
+            lock: &lock,
+            lines: &lines,
+            admitted: admitted(2),
+        };
+        process.script.fail.set(Some(stage));
+        let mut controller = Controller::of(&process);
+        let ended = started(&mut process, &given, &mut controller, unreached::<()>);
+        let Err(Stays::Stage(held)) = ended.release else {
+            panic!("{stage:?}: the release is held");
+        };
+        assert_eq!(
+            (held.stage, held.cause),
+            (ReleaseStage::PortStop, Cause::Unproven),
+            "{stage:?}"
+        );
+        assert!(!ended.stopped, "{stage:?}: the caller keeps its process");
+        assert_eq!(state.mark(), laid(), "{stage:?}: the mark stands");
+        assert_eq!((process.unmaps(), process.mapped()), (0, 1), "{stage:?}");
+        assert!(!cards[1].writes(), "{stage:?}: every function is asked");
+        assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0), "{stage:?}");
+        let line = kept.text();
+        assert!(
+            line.contains(FUNCTIONS[0]) && !line.contains(FUNCTIONS[1]),
+            "{stage:?}: {line}"
+        );
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_release_step_that_refuses_keeps_the_arena_and_the_mark_and_runs_no_later_step() {
+    use ReleaseStage::*;
+    let _live = Live::enter();
+    let rows = [
+        (
+            Stage::CallerCheck,
+            Plant::Refuse(CallerStop),
+            (CallerStop, Cause::Caller(Refused)),
+            &[][..],
+        ),
+        (
+            Stage::CallerAttach,
+            Plant::KeptAttach,
+            (Undo, Cause::CallerUnstopped(1)),
+            &[PortStop],
+        ),
+        (
+            Stage::CallerCheck,
+            Plant::Refuse(CallerDetach),
+            (CallerDetach, Cause::Caller(Refused)),
+            &[CallerStop, PortStop, Undo],
+        ),
+    ];
+    for (stage, plant, (at, cause), ran) in rows {
+        let (state, drive) = (State::new(), drive());
+        let mut process = state.process();
+        let lock = process.lock.take().unwrap();
+        listed(&process, CONTROLLER_AT);
+        let owners = owners(&drive);
+        let (_, lines) = handoff();
+        let given = Given {
+            drive: &drive,
+            owners: &owners,
+            lock: &lock,
+            lines: &lines,
+            admitted: admitted(2),
+        };
+        process.script.fail.set(Some(stage));
+        process.script.plant.set(Some(plant));
+        let mut controller = Controller::of(&process);
+        let ended = started(&mut process, &given, &mut controller, unreached::<()>);
+        let Err(Stays::Stage(held)) = ended.release else {
+            panic!("{plant:?}: the release is held");
+        };
+        assert_eq!((held.stage, held.cause), (at, cause), "{plant:?}");
+        assert_eq!(held.ran, ran, "{plant:?}");
+        assert!(!ended.stopped, "{plant:?}: the caller keeps its process");
+        assert_eq!(state.mark(), laid(), "{plant:?}: the mark stands");
+        assert_eq!((process.unmaps(), process.mapped()), (0, 1), "{plant:?}");
+        assert!(process.latched(), "{plant:?}");
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_environment_that_fails_behind_its_probe_keeps_the_process_and_the_mark() {
+    let _live = Live::enter();
+    for (plant, stopped) in [(None, false), (Some(Plant::Unconfigured), true)] {
+        let (state, drive) = (State::new(), drive());
+        let mut process = state.process();
+        let lock = process.lock.take().unwrap();
+        listed(&process, CONTROLLER_AT);
+        let owners = owners(&drive);
+        let (_, lines) = handoff();
+        let given = Given {
+            drive: &drive,
+            owners: &owners,
+            lock: &lock,
+            lines: &lines,
+            admitted: admitted(2),
+        };
+        process.script.fail.set(Some(Stage::Environment));
+        process.script.plant.set(plant);
+        let mut controller = Controller::of(&process);
+        let ended = started(&mut process, &given, &mut controller, unreached::<()>);
+        assert_eq!(ended.stopped, stopped, "{plant:?}");
+        let mark = if stopped { None } else { laid() };
+        assert_eq!(state.mark(), mark, "{plant:?}");
+        assert_eq!(process.latched(), !stopped, "{plant:?}");
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_is_not_admitted_or_not_the_boot_s_first_reaches_no_device_and_takes_no_memory() {
+    let _live = Live::enter();
+    let inventory = |named| StartError::Inventory(DataplaneError::Inventory(named));
+    type Row = (
+        &'static str,
+        fn(&mut Vec<Mappings>),
+        u8,
+        Option<StartError<Refused>>,
+    );
+    let rows: [Row; 4] = [
+        (
+            "a count beside the admitted one",
+            |_| {},
+            3,
+            Some(inventory("owners")),
+        ),
+        (
+            "two owners of one function",
+            |owners| owners[1] = owners[0].clone(),
+            2,
+            Some(inventory("shared")),
+        ),
+        (
+            "a refused claim",
+            |_| {},
+            2,
+            Some(StartError::CallerClaim(Refused)),
+        ),
+        ("a marked boot", |_| {}, 2, None),
+    ];
+    for (named, change, count, refusal) in rows {
+        let (state, drive) = (State::new(), drive());
+        let mut process = state.process();
+        let lock = process.lock.take().unwrap();
+        listed(&process, CONTROLLER_AT);
+        let mut owners = owners(&drive);
+        change(&mut owners);
+        let marked = refusal.is_none();
+        let standing = marked.then(|| lock.lay_boot_mark(&drive.boot).unwrap());
+        let (_, lines) = handoff();
+        let given = Given {
+            drive: &drive,
+            owners: &owners,
+            lock: &lock,
+            lines: &lines,
+            admitted: admitted(count),
+        };
+        let mut controller = Controller::of(&process);
+        controller.refuses = refusal == Some(StartError::CallerClaim(Refused));
+        let ended = started(&mut process, &given, &mut controller, unreached::<()>);
+        match refusal {
+            Some(refusal) => assert_eq!(ended.body, Err(refusal), "{named}"),
+            None => assert!(
+                matches!(ended.body, Err(StartError::BootMark(_))),
+                "{named}"
+            ),
+        }
+        assert_eq!(process.script.log.take(), [], "{named}: no stage is called");
+        let memory = process.memory.as_ref().unwrap();
+        assert!(memory.all().is_empty(), "{named}: no call of the platform");
+        assert!(!process.latched(), "{named}: the environment is unspent");
+        assert_eq!(state.mark(), standing.and(laid()), "{named}");
+    }
+}

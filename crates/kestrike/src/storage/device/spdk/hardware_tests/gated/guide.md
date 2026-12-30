@@ -169,7 +169,8 @@ the cache's own owner.
   it sized, and a later tenure whose own sizing needs another entry cap is refused `sizing-carried`, ahead of
   recovery. An unchanged workload file can meet such a record, since the entry cap is the greater of twice the
   shape's keys and the sum of those keys, the tenure's PUT cap, the slots for retired objects and one, and
-  the PUT cap is the workload's `rates.concurrency`, 2 at the least. With
+  the PUT cap is the tenure's PUTs in flight: the workload's `rates.concurrency`, 2 at the least and, on the
+  kinds `nvme` and `hdd`, the PUTs of the host's plan for the kind at the most. With
   `verification/measurement/targets/workload-ebs.json` and 32 keys, a build that sized every tenure for 2 PUTs
   seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
@@ -230,11 +231,19 @@ the cache's own owner.
   `readback`. The
   workload file gives the pattern's classes and weights and no key count. Unset, the
   count is 2048, which a gated `start` refuses with 2.
-- The workload file's `rates.concurrency` is the tenure's PUT width, and `start` exits 2 for a width above 15,
-  or above 11 where it is given a takeover's form,
-  ahead of its launch and of the device's bind, as the owner does ahead of its tenure: the arena a gated tenure
-  places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
-  and 2 at the least, and one more.
+- A gated command refuses a composed workload file, as `verification/measurement/targets/workload-ebs-full.json`
+  is, at its parse with `KESTRIKE_CELL_WORKLOAD: composition: the key is unknown`: the composed measure alone
+  reads that member, and a gated cycle runs over a file without it.
+- The workload file's `rates.concurrency` is the tenure's PUT width. A tenure holds that many PUTs in flight,
+  2 at the least, and its attach needs a receive-write buffer for each of them and one more. On kind `ebs` the
+  arena a gated tenure places holds 16 receive-write buffers at every width, so `start` exits 2 for a width
+  above 15, or above 11 where the start is given a takeover's form, ahead of its launch and of the device's bind,
+  as the owner does ahead of its tenure. On the kinds
+  `nvme` and `hdd` the tenure places the buffers of the host's plan for the kind and holds at most the PUTs of
+  that plan: 23 on `nvme` beside 64 receive-write buffers and 32 on `hdd` beside 96 receive-write buffers. A wider
+  workload starts there at the plan's count, and the owner's `CONNECT` line states the count as
+  `fills_in_flight`. A plan that states fewer than 2 PUTs for the kind ends `start` with 2, and the refusal
+  names the kind and both counts.
 - An order that reads the owner's statuses sets `KESTRIKE_CELL_ENDINGS=record` on the cycle's gated `start`
   steps, and a gated run copies each `cell-endings.<start>` beside the ledger; the wipe removes them. A
   missing file is no zero, and no comparison of times joins an armed run with an
@@ -358,7 +367,8 @@ successor could preempt.
 
 The `fill`, `reuse`, `kill` and `check` that refuse another word are those of the module `gated`. These commands do
 not read the word and act alike for every value of it, so a misspelled one goes untold there: `wipe` and `prepare`;
-the cell's own `fill`; the `kill` of the kinds `nvme` and `hdd`, `gated_kill` (`cell/binding/kinds/gated.rs`); and
+the cell's own `fill`; the `fill`, `reuse`, `kill` and `check` of the kinds `nvme` and `hdd`
+(`cell/binding/kinds/gated.rs`), whose `start` and owner refuse each of the three words; and
 `returned_start` and `returned_owner`, the two commands of a returned host.
 
 Every start of a cycle takes one form. The owner that enters a start leaves `cell-takeover.<start>` with the
@@ -2073,7 +2083,10 @@ give exits 1 with no entry written.
 The line `AUTHORITY` carries two members more: `zone`, and `delete_on_termination`, which reads
 `false, stated and not read` for an `st1` volume and `unstated` for a local NVMe disk.
 
-On kind `ebs`, `prepare` lays the one record `authority` and reads no zone.
+On kind `ebs`, the gated case `prepare` lays the one record `authority` and reads no zone. The shipped owner of
+the measuring cell reads all three files on that kind as well: `gated_prepare`, and `kestrike-measure
+kinds-prepare` with it, take `KESTRIKE_CELL_KIND=ebs` with the volume's ID and the zone, and lay the three with
+the statement that the volume is kept at its instance's end.
 
 `stop` is the kinds' own case of `storage::device::spdk::hardware_tests::cell::binding::kinds`.
 One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
@@ -2103,7 +2116,7 @@ that shape for the rig's shape record:
 
 | Kind | Read operations | Read commands | Read-ahead | Buffer bytes | Table depth | Metadata commands | Write join |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `nvme` | 72 | 72 | 1 | 131,072 | 96 | 1 | 0 |
+| `nvme` | 168 | 168 | 1 | 131,072 | 192 | 1 | 131,072 |
 | `hdd` | 8 | 8 | 0 | 262,144 | 48 | 1 | 262,144 |
 
 The arena's pools, the storage, the table's depth and the endpoint follow the record. The layout reads no
@@ -2172,7 +2185,8 @@ as the owner's own start does, and the measuring cell alone refuses such a grant
 Ahead of its tenure the owner of such a disk writes one line to its unit's error stream, `cell: CONNECT`
 and a JSON object: the run, the cycle, the ordinal, `"connector":"product"`, the kind, the PCI pair and the
 serial of the mapped entry, the seven members of the shape under `shape`, `"sizing":"carried"`, which says
-that the rig's own sizing carried that shape ahead of the bind, and `log_blocks`: the delta blocks of the
+that the rig's own sizing carried that shape ahead of the bind, `fills_in_flight`, the PUTs the tenure holds
+in flight, and `log_blocks`: the delta blocks of the
 layout that the owner sizes, the prefix's units less the root area, the activation record and the
 checkpoint slots.
 
@@ -3152,18 +3166,18 @@ is `Exit::Retire` in the former owner's unit journal, which it prints when that 
 An acknowledged fill may be missing where it is among the last acknowledged: an acknowledged record behind the
 journal's first hole is lost as the unflushed tail (`docs/durability-guarantees.md`, the losses), and its key
 then answers a miss or its earlier version. A fill's acknowledgment follows its record's admission to the
-journal, and the journal holds at most 8 blocks that are not yet durable, the open block among them
+journal, and the journal holds at most 32 blocks that are not yet durable, the open block among them
 (`queue_blocks` of the tenure's bounds, `suffix_queue` of an `ebs` volume), each of 3,980 payload bytes, 3,970
-of them behind the block's head. The journal of an `ebs` owner turns inside its tenure and rests no open
-block: a block seals at the poll behind its first record once each block sealed ahead of it is written, and a
-full block seals at once. Neither moves the bound, since an append is refused while 8 blocks are not durable
+of them behind the block's head. The journal of an `ebs` owner turns inside its tenure. A full block seals at
+once, and an open one gathers for 2 ms (`suffix_flush_ns`). Neither moves the bound, since an append is refused while 32 blocks are not durable
 (`SuffixLog::record`). A fill's record
 takes 96 bytes at the least, 16 of them the header of a part, and a record may end in a block behind the one
-it begins in. Packed as tightly as that allows, the 8 blocks hold the ends of 42, 41, 41, 41, 41, 42, 41 and
-41 records: a cut takes at most 330 acknowledged fills, 2,719,200 bytes of objects at 8,240 bytes each. The
+it begins in. Packed as tightly as that allows, each of the 32 blocks holds the ends of 41 records, and the first
+and each fifth one behind it of 42: a cut takes at most 1,319 acknowledged fills, 10,868,560 bytes of objects at
+8,240 bytes each. The
 bound is the packing's and no measured maximum; replaced versions, sealed blocks and the PUT admission lower
 what a run can lose. It is a necessary test and no sufficient one: a fill that replaces its key's version
-takes 153 bytes, so 210 such fills take 32,130 bytes, more than the 31,760 that 8 blocks hold behind their
+takes 153 bytes, so 831 such fills take 127,143 bytes, more than the 127,040 that 32 blocks hold behind their
 heads, and the count passes them. The judge holds to it the missing fills together with every fill that the
 former owner acknowledged or served in a hit and whose
 `sent` line stands behind the first missing fill's acknowledgment, of any key and whatever became of it,

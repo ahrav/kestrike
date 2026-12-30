@@ -183,10 +183,11 @@ enum Window {
 }
 
 /// A takeover's device that runs `window` before it forwards the preempt to `card`: the window lies behind the
-/// takeover's compare-and-swap, which precedes every device call (CAS-BEFORE-DEVICE), and ahead of the fence.
-struct Windowed<'a> {
-    card: Card,
-    window: &'a mut dyn FnMut(),
+/// takeover's compare-and-swap, which precedes every device call (CAS-BEFORE-DEVICE), and ahead of the fence. A
+/// `window` that fails ends the preempt with that failure, and the card sees no preempt.
+pub(super) struct Windowed<'a> {
+    pub(super) card: Card,
+    pub(super) window: &'a mut dyn FnMut() -> Result<(), Failed>,
 }
 
 impl Device for Windowed<'_> {
@@ -211,7 +212,7 @@ impl Device for Windowed<'_> {
     }
 
     fn preempt(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
-        (self.window)();
+        (self.window)()?;
         Device::preempt(&mut self.card, preempt)
     }
 }
@@ -280,7 +281,10 @@ fn takeover_around(
     let mut client =
         StoreClient::open(store, MemLog::default()).expect("the takeover's store client");
     let taken = {
-        let mut window = || window(world);
+        let mut window = || {
+            window(world);
+            Ok(())
+        };
         let mut device = Windowed {
             card,
             window: &mut window,

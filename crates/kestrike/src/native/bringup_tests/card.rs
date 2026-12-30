@@ -3,8 +3,6 @@
 use super::super::ena_reset::tests::Act;
 use super::*;
 
-const PAGE: usize = STARTED[0];
-
 fn started(
     process: &mut Process,
     fail: Option<Stage>,
@@ -93,11 +91,59 @@ fn a_reset_that_is_not_shown_keeps_the_memory_and_names_the_next_act() {
         let line = kept.text();
         for words in [
             "no stop is shown of the function at ",
-            "reset in progress stayed clear through 10 reads of DEV_STS",
+            "reset in progress stayed clear in DEV_STS for 100ms",
             "send it no signal, and ask for a reboot of the host by a platform reset",
         ] {
             assert_eq!(line.matches(words).count(), 1, "{stage:?}: {line}");
         }
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_kept_start_on_a_host_whose_iommu_contains_the_function_asks_for_its_end_and_no_reboot() {
+    for stage in [Some(Stage::PortAttach), Some(Stage::Map), None] {
+        let mut process = Process::new();
+        process.script.card.resets.set(false);
+        let kept = Kept::default();
+        let lines = Handoff::over(kept.clone(), "contained", 16, 4096).unwrap();
+        let (ended, _) =
+            process.start_writing(stage, None, &config(), Some(&lines), |dataplane, _| {
+                (Returned::Transport(dataplane.transport), ())
+            });
+        ended.release.expect_err("the release is held");
+        assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0), "{stage:?}");
+        let line = kept.text();
+        let act = "the host's IOMMU contains the function, so end the process\n";
+        assert!(line.ends_with(act), "{stage:?}: {line}");
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_not_shown_under_a_supervisor_that_ends_its_process_names_the_files_and_the_mark() {
+    for stage in [Some(Stage::PortAttach), Some(Stage::Map), None] {
+        let mut process = Process::new();
+        process.script.physical.set(true);
+        process.script.card.resets.set(false);
+        process.supervisor = Arc::new(Recorder::leaving());
+        let kept = Kept::default();
+        let lines = Handoff::over(kept.clone(), "leaving", 16, 4096).unwrap();
+        let (ended, _) =
+            process.start_writing(stage, None, &admitting(), Some(&lines), |dataplane, _| {
+                (Returned::Transport(dataplane.transport), ())
+            });
+        ended.release.expect_err("the release is held");
+        assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0), "{stage:?}");
+        let line = kept.text();
+        let act = "; this process ends with its files left in the hugepage pool and the mark of this boot in place: this owner's next start proves the devices quiet, or asks for a reboot of the host\n";
+        assert!(line.ends_with(act), "{stage:?}: {line}");
     }
 }
 
@@ -167,62 +213,73 @@ fn a_restart_that_refuses_leaves_no_receive_queue_behind() {
     assert_eq!(ended.body, Ok((Link::Down, false)));
 }
 
-fn unpinned_at(resets: bool) -> Vec<(Act, bool)> {
-    let made = Made::new();
-    let mut process = Process::new();
-    process.script.card.resets.set(resets);
-    *process.script.made.borrow_mut() = Some(made.clone());
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let acts = Rc::clone(&seen);
-    let observer = move |act: Act| {
-        if act == Act::DriverStop {
-            made.library.free(PAGE, LIBRARY_PAGE);
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_function_that_ignores_its_own_reset_stops_behind_the_kernel_s() {
+    for (kernel, resets) in [(true, true), (false, false)] {
+        for stage in [Some(Stage::Map), Some(Stage::Burst), None] {
+            let mut process = Process::new();
+            let dir = process.function_dir();
+            function_files(&dir, PROBED, Some(true));
+            let card = Rc::clone(&process.script.card);
+            card.resets.set(false);
+            card.deletes.set(false);
+            *card.kernel.borrow_mut() = kernel.then(|| dir.join("reset"));
+            let ended = started(&mut process, stage, None);
+            assert_eq!(ended.release.is_ok(), resets, "{stage:?}");
+            assert_eq!(card.given(), [], "{stage:?}: given back under a live queue");
+            assert_eq!(card.writes(), !resets, "{stage:?}");
         }
-        let events = made.journal.events();
-        let unpinned = events.contains(&Event::Unpin(PAGE, LIBRARY_PAGE));
-        acts.borrow_mut()
-            .push((act, unpinned || events.contains(&Event::End)));
-    };
-    *process.script.card.observer.borrow_mut() = Some(Box::new(observer));
-    let ended = started(&mut process, None, None);
-    assert_eq!(ended.release.is_ok(), resets);
-    seen.take()
+    }
 }
-
-const KEPT_PIN: &str = concat!(
-    "native::bringup_tests::card::",
-    "a_page_unmapped_inside_the_driver_s_stop_keeps_its_pin_until_the_reset_is_shown",
-);
 
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_page_unmapped_inside_the_driver_s_stop_keeps_its_pin_until_the_reset_is_shown() {
-    run_in_scratch(KEPT_PIN, Duration::from_secs(120), || {
-        let seen = unpinned_at(false);
-        assert_eq!(seen.last(), Some(&(Act::Control(1), false)), "{seen:?}");
-        assert!(seen.iter().all(|(_, unpinned)| !unpinned), "{seen:?}");
-    });
-}
-
-const LAPSED_PIN: &str = concat!(
-    "native::bringup_tests::card::",
-    "a_page_unmapped_inside_the_driver_s_stop_loses_its_pin_behind_the_reset",
-);
-
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_page_unmapped_inside_the_driver_s_stop_loses_its_pin_behind_the_reset() {
-    run_in_scratch(LAPSED_PIN, Duration::from_secs(120), || {
-        let seen = unpinned_at(true);
-        let reset = seen.iter().position(|(act, _)| *act == Act::Control(0));
-        let (ahead, behind) = seen.split_at(reset.expect("the reset ended") + 1);
-        assert!(ahead.iter().all(|(_, unpinned)| !unpinned), "{seen:?}");
-        assert!(behind.iter().all(|(_, unpinned)| *unpinned), "{seen:?}");
-    });
+fn a_start_whose_probe_left_no_port_names_it_and_a_kept_lease_does_not() {
+    let rows = [
+        (
+            Stage::Registration,
+            None,
+            Cause::Unported,
+            "this process ends",
+        ),
+        (
+            Stage::PortAttach,
+            None,
+            Cause::Unported,
+            "this process ends",
+        ),
+        (
+            Stage::CallerAttach,
+            Some(Plant::KeptAttach),
+            Cause::Unproven,
+            "send it no signal",
+        ),
+    ];
+    for (stage, plant, cause, act) in rows {
+        let mut process = Process::new();
+        process.script.physical.set(true);
+        process.script.unported.set(true);
+        let kept = Kept::default();
+        let lines = Handoff::over(kept.clone(), "unported", 16, 4096).unwrap();
+        let (ended, _) = process.start_writing(
+            Some(stage),
+            plant,
+            &admitting(),
+            Some(&lines),
+            |dataplane, _| (Returned::Transport(dataplane.transport), ()),
+        );
+        let held = ended.release.expect_err("the release is held");
+        let at = (held.stage, held.cause);
+        assert_eq!(at, (ReleaseStage::PortStop, cause), "{stage:?}");
+        assert_eq!(process.mapped(), 1, "{stage:?}: the arena stays mapped");
+        assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0), "{stage:?}");
+        assert!(kept.text().contains(act), "{stage:?}: {}", kept.text());
+    }
 }

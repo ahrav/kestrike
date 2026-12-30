@@ -1358,7 +1358,7 @@ pub(crate) fn write_holds(storage: &Storage<TestPlatform>) -> (Vec<(u64, u64)>, 
 pub(crate) fn fill_holds(storage: &Storage<TestPlatform>, count: usize) {
     let pool = storage.live_pool().expect("a live storage");
     let mut access = pool.lock().expect("the pool gate");
-    access.tables().extents().plant_hold_count(count as u64);
+    access.tables().extents().plant_hold_count(count as u32);
     access.release();
 }
 

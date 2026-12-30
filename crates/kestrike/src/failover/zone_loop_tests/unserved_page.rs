@@ -9,9 +9,10 @@ use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::status::{Blocker, ShardState, Unserved};
+use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, plant_volume, shard};
+use super::actuate::{Cell, plant_shard, plant_volume, shard};
 use super::observe::S;
 use super::takeover_fence::{FRESH_US, nominating};
 use super::wide_record::{NARROW_END, chain_ending_at};
@@ -94,6 +95,69 @@ fn served(mut cell: Cell) -> Cell {
 
 fn rounds(cell: &mut Cell, stopped: &[u32], count: usize) -> Vec<ZonePart> {
     (0..count).map(|_| round(cell, stopped)).collect()
+}
+
+/// The owner reports the refused start's final status through `last.ended_us + STALE_US`.
+#[test]
+fn a_first_start_on_a_disk_that_stays_full_is_paced_and_pages_once_at_the_bound() {
+    use crate::host::agent::STALE_US;
+    use crate::host::first_start_host_fault_tests::starts_on_a_disk_that_stays_full;
+    use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US};
+    let ticks = BOUND_TICKS + 40;
+    let time = |tick: usize| (tick as u64 + 1) * 10 * S;
+    let starts = starts_on_a_disk_that_stays_full(S, time(ticks));
+    let pauses: Vec<u64> = starts
+        .windows(2)
+        .map(|pair| pair[1].started_us - pair[0].ended_us)
+        .collect();
+    let doubled = [BACKOFF_US, 2 * S, 4 * S, BACKOFF_CAP_US];
+    assert_eq!(pauses[..4], doubled);
+    assert!(pauses[4..].iter().all(|pause| *pause == BACKOFF_CAP_US));
+    let mut cell = served_cell(1);
+    plant_shard(&cell, 1, |record| {
+        record.generation = ShardGeneration::new(record.generation.get() + 1).unwrap();
+        record.attempts = 0;
+    });
+    let (mut parts, mut shown) = (Vec::new(), [0; 3]);
+    for tick in 0..ticks {
+        let now_us = time(tick);
+        let last = starts.iter().rfind(|start| start.started_us <= now_us);
+        let last = last.expect("a start ahead of the first report");
+        let record = cell.shard(1);
+        let own = VolumeEntry::unobserved(record.active, record.shard);
+        let (shape, entry) = if now_us < last.ended_us {
+            let phase = Some(Phase::Starting);
+            (0, Some(VolumeEntry { phase, ..own }))
+        } else if now_us - last.ended_us <= STALE_US {
+            let ended = last.last.entry.expect("the final status's entry");
+            let (volume, shard) = (own.volume, own.shard);
+            (
+                1,
+                Some(VolumeEntry {
+                    volume,
+                    shard,
+                    ..ended
+                }),
+            )
+        } else {
+            (2, None)
+        };
+        shown[shape] += 1;
+        publish(&mut cell, |_, number| {
+            let owner = host(number) == record.owner;
+            entry.filter(|_| owner).into_iter().collect()
+        });
+        let survey = acted(&mut cell);
+        let counted = clock(&survey).map(|clock| clock.counted_us);
+        assert_eq!(counted, Some(tick as u64 * 10 * S), "tick {tick}");
+        parts.push(survey.part);
+    }
+    assert!(
+        shown.iter().all(|count| *count > 0),
+        "reports of (a start in flight, a refused start, no entry): {shown:?}"
+    );
+    fires_first_at(UNSERVED, &parts, BOUND_TICKS);
+    assert_eq!(fired_on_parts(UNSERVED, &parts), 1);
 }
 
 #[test]

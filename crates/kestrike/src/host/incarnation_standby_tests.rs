@@ -91,7 +91,8 @@ struct Left {
     /// The cause of an end.
     cause: Option<Cause>,
     parking: Option<Parking>,
-    /// What the fencer of the end released: `driver`, `outstanding` or `unconnected`; none for a tenure.
+    /// What the fencer of the end released: `driver`, `outstanding`, `unconnected` or `refused`; none for a
+    /// tenure.
     device: Option<&'static str>,
     /// Every store request, as `(write, key)`.
     calls: Vec<(bool, Key)>,
@@ -255,6 +256,7 @@ fn paced(
             left.parking = ended.parking;
             left.device = Some(match ended.device {
                 Release::Unconnected => "unconnected",
+                Release::Refused => "refused",
                 Release::Driver(_) => "driver",
                 Release::Outstanding(table) => {
                     stop_table(table, &control);
@@ -1777,23 +1779,82 @@ fn a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop() {
 }
 
 /// A takeover that ends behind its acknowledged write with no tenure leaves what its fencer released, and the
-/// driver hands the caller's stop exactly that. A connect that returns an attach error attached nothing: the
-/// end is a refused open whose cause is that error, with nothing to stop and the transport returned. A first
+/// driver hands the caller's stop exactly that. A connect that returns an attach error handed back no driver
+/// and may have kept a controller: the caller's stop runs once with the custody that says the connect ran and
+/// refused, whatever the error. The refused open's cause is the error itself where it names no driver
+/// condition, as the error of a failed connect is, and the takeover's check of the driver where it names one,
+/// as a function bound to another driver does. A first
 /// Report that is accepted and never completes stays the fencer's: its table goes to the caller's stop once,
 /// with the transport. Each ends `Rerun(Takeover)` with no park and no status to hand over, and the record
-/// names C owner under both.
+/// names C owner under each. The last row's takeover starts inside an unnamed role's wait, which designates
+/// and nominates the host in its first view period: it runs through the same arm and the same end, so its
+/// refused connect hands the stop the same custody.
 #[test]
 fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released() {
-    for kept in [false, true] {
-        let (world, link) = (World::fenced(), Link::default());
-        let witness = witness_of(&world.store);
+    use crate::failover::takeover::Check;
+    let failed = || Cause::Open(OpenReason::Driver(SpdkAttachError::Connect));
+    let rows = [
+        (
+            "a first Report that never completes",
+            false,
+            None,
+            Cause::Late(Box::new(Cause::Takeover(Check::FirstReport(
+                restart::Failed(None),
+            )))),
+        ),
+        (
+            "a failed connect",
+            false,
+            Some(SpdkAttachError::Connect),
+            failed(),
+        ),
+        (
+            "a function bound to another driver",
+            false,
+            Some(SpdkAttachError::KernelBinding),
+            Cause::Takeover(Check::Driver(restart::Driver::KernelBinding)),
+        ),
+        (
+            "an unnamed role's failed connect",
+            true,
+            Some(SpdkAttachError::Connect),
+            failed(),
+        ),
+    ];
+    for (row, unnamed, refused, cause) in rows {
+        let kept = refused.is_none();
+        let link = Link::default();
+        let world = if unnamed {
+            World::standby()
+        } else {
+            World::fenced()
+        };
+        if unnamed {
+            designate(&world.store, None);
+        }
+        let witness = (!unnamed).then(|| witness_of(&world.store));
+        let first = Cell::new(true);
         let mut deliver = || {
+            let witness = match witness {
+                Some(witness) => witness,
+                None if first.replace(false) => {
+                    designate(&world.store, Some(c_host()));
+                    fence_owner(&world.store);
+                    witness_of(&world.store)
+                }
+                None => return,
+            };
             let _ = link.inbox.deliver(Inbound::Nominate(witness));
         };
-        let refused = (!kept).then_some(SpdkAttachError::Connect);
         if kept {
             world.registry.borrow_mut().budget = Some(0);
         }
+        let role = match unnamed {
+            true => Role::Unnamed,
+            false => Role::Standby {
+                target: Target::of(&shard_now(&world.store)),
+            },
+        };
         let drive = Drive {
             refused,
             ..nominated(&mut deliver)
@@ -1803,22 +1864,25 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
         assert_eq!(
             (ending.exit.clone(), ending.left),
             (Exit::Rerun(Rerun::Takeover), None),
-            "{kept}"
+            "{row}"
+        );
+        assert_eq!(
+            ending.role,
+            Some(role),
+            "{row}: the role the incarnation read"
         );
         assert_eq!(
             shard_now(&world.store).owner,
             c_host(),
-            "{kept}: the write stands"
+            "{row}: the write stands"
         );
         assert!(
             ending.client.is_some() && ending.unpublished.is_none(),
-            "{kept}"
+            "{row}"
         );
-        assert_eq!(ran.opened, Some(ending.open.clone()), "{kept}");
+        assert_eq!(ran.opened, Some(ending.open.clone()), "{row}");
+        assert_eq!(ending.open, Opening::Refused(cause), "{row}");
         if kept {
-            let withheld = crate::failover::takeover::Check::FirstReport(restart::Failed(None));
-            let late = Cause::Late(Box::new(Cause::Takeover(withheld)));
-            assert_eq!(ending.open, Opening::Refused(late));
             assert_eq!(ran.events, ["park", "told", "stop"]);
             assert_eq!(
                 (ending.stopped, ran.custody),
@@ -1828,11 +1892,17 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
             assert_eq!(commands(&world.registry), ["report"]);
             continue;
         }
-        let attach = Cause::Open(OpenReason::Driver(SpdkAttachError::Connect));
-        assert_eq!(ending.open, Opening::Refused(attach));
-        assert_eq!(ran.events, ["park", "told"], "nothing to stop");
-        assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
-        assert!(commands(&world.registry).is_empty());
+        assert_eq!(
+            ran.events,
+            ["park", "told", "stop"],
+            "{row}: one stop, no park"
+        );
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Custody(Ok(())), Some(Handed::Refused)),
+            "{row}"
+        );
+        assert!(commands(&world.registry).is_empty(), "{row}");
     }
 }
 
@@ -2263,16 +2333,20 @@ fn an_unused_clock_whose_drop_unwinds_beside_a_refused_holder_leaves_the_driver_
 /// A driver whose geometry unwinds inside the fencer's ready step, behind the connect that attached it, stays
 /// the fencer's: the step reads the driver through a borrow for all that the table's build needs of it, so the
 /// unwind leaves the state with the driver in it. The sequence ends `Rerun(Unwound)`, the fencer releases the
-/// driver, and the caller's stop runs once with it, under a standby's takeover and under a restart. Where the
+/// driver, and the caller's stop runs once with it, under a standby's takeover, under a restart and under a
+/// fresh first acquisition, whose host-ID step reaches the same ready step behind its bump. Where the
 /// build reads the driver it took by value, it drops the driver in its own frame, the fencer releases as
 /// unconnected, and no stop runs.
 #[test]
 fn a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_stop() {
-    for takeover in [true, false] {
-        let world = match takeover {
-            true => World::fenced(),
-            false => World::warm(false),
-        };
+    let warm: fn() -> World = || World::warm(false);
+    let sequences = [
+        ("takeover", World::fenced as fn() -> World),
+        ("restart", warm),
+        ("fresh", World::fresh),
+    ];
+    for (sequence, world) in sequences {
+        let (takeover, world) = (sequence == "takeover", world());
         let link = Link::default();
         let witness = witness_of(&world.store);
         let mut deliver = || {
@@ -2292,14 +2366,22 @@ fn a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_
         let ran = incarnation(&world, &link, drive);
         GEOMETRY_UNWINDS.set(false);
         let ending = ran.ending.expect("the sequence ended the incarnation");
-        assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{takeover}");
+        assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{sequence}");
         assert_eq!(
             (ending.stopped, ran.custody),
             (Stopped::Custody(Ok(())), Some(Handed::Driver)),
-            "{takeover}: the stop ran once, with the driver"
+            "{sequence}: the stop ran once, with the driver"
         );
         let stops = ran.events.iter().filter(|event| **event == "stop").count();
-        assert_eq!(stops, 1, "{takeover}: {:?}", ran.events);
+        assert_eq!(stops, 1, "{sequence}: {:?}", ran.events);
+        assert!(
+            commands(&world.registry).is_empty(),
+            "{sequence}: the unwind stands ahead of every reservation command"
+        );
+        if sequence == "fresh" {
+            let bumped = fresh_tests::shard_now(&world.store).attempts;
+            assert_eq!(bumped, 1, "the fresh connect stands behind its bump");
+        }
     }
 }
 

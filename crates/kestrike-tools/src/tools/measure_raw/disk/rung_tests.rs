@@ -16,6 +16,7 @@ fn job(load: Load) -> Job {
         depth: 4,
         queues: 2,
         region: 33_554_432,
+        behind: None,
         timed: Some((1, 1)),
         rates: None,
         cpus: vec![20, 21],
@@ -483,6 +484,38 @@ fn a_recorded_output_of_spdk_s_engine_reads_to_its_queues_and_fio_s_own_percenti
     assert!(refused(engine, &noted(SPDK_RECORDED)).starts_with("the output: "));
     let kernel = groups(noted(RECORDED).as_bytes(), &[job(Load::Mixed)], ran);
     assert!(kernel.expect_err("a notice").starts_with("the output: "));
+}
+
+#[test]
+fn a_drawn_pass_ends_within_one_of_its_largest_requests_of_its_region() {
+    for (most, region, short, whole) in [
+        (4_u64 << 20, 64_u64 << 20, (4 << 20) - 4_096, true),
+        (4 << 20, 64 << 20, 4 << 20, false),
+        (16_384, 8 << 20, 12_288, true),
+        (16_384, 8 << 20, 16_384, false),
+    ] {
+        let pass = Job {
+            timed: None,
+            region,
+            block: Block::Drawn {
+                options: vec![("bssplit", format!("4096/50:{most}/50"))],
+                sizes: (4_096, most),
+            },
+            ..job(Load::Write)
+        };
+        let moved = |bytes: u64| {
+            let text =
+                made(&pass).replace("\"io_bytes\": 4096000", &format!("\"io_bytes\": {bytes}"));
+            taken(&text, &pass).map(drop)
+        };
+        let ended = moved(region - short);
+        assert_eq!(ended.is_ok(), whole, "{short} of {most}: {ended:?}");
+        if let Err(refusal) = ended {
+            assert!(refusal.contains("and not its whole region"), "{refusal}");
+        }
+        let refusal = moved(region + 4_096).expect_err("past its region");
+        assert!(refusal.contains("and not its whole region"), "{refusal}");
+    }
 }
 
 #[test]
