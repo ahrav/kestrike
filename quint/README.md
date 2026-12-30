@@ -2392,7 +2392,7 @@ string, and the server refuses it. The schedule on the model's own fence
 stands on the directed cases above. For the same limit the search and its
 mutant read a copy of the model whose lines that open with `///` are
 removed (`UNDOCUMENTED` in `quint_check/tenure/ready.rs`, `undocumented` in
-`quint_check/tenure/family.rs`): Quint repeats each doc comment of a case's
+`quint_check/forms.rs`): Quint repeats each doc comment of a case's
 copy in that string, twice in its table and once in its modules. With the
 resume of a first acquisition in the model the search's string holds
 20,323,562 characters over the copy with its doc comments, which the server
