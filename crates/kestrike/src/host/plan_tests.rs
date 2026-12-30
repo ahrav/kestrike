@@ -11333,7 +11333,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     let start = plan.allowance() as u64;
     assert!(start > 1 << 30, "{start}");
     assert_eq!(plan.budgets(), 303_971_696 + (1 << 30) + start);
-    let under = keyed(1_835_008, 303_971_679).expect_err("one byte under the charge");
+    let under = keyed(1_835_008, 303_971_695).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
         "storage: EngineBudgetExceeded { limit: 303971695, used: 0, requested: 303971696 }; ";

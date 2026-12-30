@@ -299,7 +299,7 @@ and again stays below nine tenths of its objects.
   engine budget reaches behind every other charge. A slot with no place serves
   the same hits and reads one more block. At 978,469 keys of 241,011 bytes on
   64 GiB the absent `engine_bytes` gives 572,842 of 985,549 slots a place of
-  184 bytes, and an `engine_bytes` of 344,373,432 gives each slot one. The
+  184 bytes, and an `engine_bytes` of 344,373,448 gives each slot one. The
   line `engine` of the command prints the count as `kept_places`, and its
   `charge_bytes` stands ahead of them. A start keeps no place from the tenure
   before: the first hit of such an object reads its last block and fills its
@@ -344,7 +344,7 @@ and again stays below nine tenths of its objects.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,661,008 bytes and an engine
-  charge of 196,410,720 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,410,736 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -545,7 +545,7 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB, under an `engine_bytes` of
 4,294,967,296 and with 64,000 operations and 4,000,000,000 bytes a second
-stated, the engine charge is 3,110,333,792 bytes, the start's allowance about
+stated, the engine charge is 3,110,333,808 bytes, the start's allowance about
 8,706 MB, the capture's headroom 3,881,394,861 bytes and the sum about
 16,882 MB. With no rate stated the allowance is about 8,608 MB and the sum
 about 16,785 MB.
@@ -1720,8 +1720,8 @@ bytes, so the same share asks more memory in all of 8 owners than of 2:
 
 | Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,166,240 | 13,731,176,187 | 109,849,409,496 | 102,853,639,478 |
-| 50 in 100 | 85,721,088 | 13,168,557,408 | 62,974,142,562 | 503,793,140,496 | 497,233,500,064 |
+| 10 in 100 | 17,144,217 | 2,768,166,256 | 13,731,176,203 | 109,849,409,624 | 102,853,639,510 |
+| 50 in 100 | 85,721,088 | 13,168,557,424 | 62,974,142,578 | 503,793,140,624 | 497,233,500,096 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
@@ -1855,9 +1855,9 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 94,936,572 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 94,936,892 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,698,460;
+stages and the capture's side list, where one on `ebs` charges 58,698,556;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
