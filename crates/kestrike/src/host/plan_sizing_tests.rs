@@ -1828,7 +1828,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let pairs = [("20", 2), ("30", 3), ("40", 4)].map(|(split, ranges)| {
         let part = crate::bind::NvmeBinding {
-            volume: format!("vol-0123456789abcde{split}"),
+            volume: format!("vol-0123456789abcd{split}"),
             capacity: ranges * (2 * GIB + (1 << 29)),
             ..entry.clone()
         };

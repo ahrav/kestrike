@@ -1359,7 +1359,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one kept for the host | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 70 | 140 | 280 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 73 | 144 | 285 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 10,701,841,276 | 21,427,120,296 | 42,877,674,616 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,087,355,408 | 12,354,870,792 | 24,889,896,960 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -1383,8 +1383,9 @@ tree take for each owner of one `nvme` drive:
   those files leave free.
 - **Memory.** The bytes are the plan's at the most keys that each range
   admits: the engine budget, the start's allowance and the capture's headroom
-  of each owner. The allowance holds the records of the whole delta region,
-  which has its full length from 16,384 keys on
+  of each owner. The allowance holds what a replay of the whole delta
+  region can leave standing, and that region has its full length from 16,384
+  keys on
   ([The delta region of a local volume](#the-delta-region-of-a-local-volume)).
 - **Queue pairs.** The owners share the pairs that the drive's controller grants
   in equal parts, and a drive that grants fewer than one an owner is refused.
@@ -1428,8 +1429,8 @@ bytes, so the same share asks more memory in all of 8 owners than of 2:
 
 | Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,166,240 | 15,888,354,649 | 127,106,837,192 | 107,167,996,400 |
-| 50 in 100 | 85,721,088 | 13,168,557,408 | 65,131,321,023 | 521,050,568,184 | 501,547,856,986 |
+| 10 in 100 | 17,144,217 | 2,768,166,240 | 13,718,185,374 | 109,745,482,992 | 102,827,657,852 |
+| 50 in 100 | 85,721,088 | 13,168,557,408 | 62,961,151,749 | 503,689,213,992 | 497,207,518,438 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
