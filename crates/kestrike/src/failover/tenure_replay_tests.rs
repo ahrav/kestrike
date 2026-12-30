@@ -863,7 +863,7 @@ struct Attempt {
     replied: bool,
     arm: bool,
     reread: bool,
-    /// The sequence's result and its fencer's release.
+    /// What the sequence returned and its fencer's release, or what the transfer's job returned and `no release`.
     ended: Option<(String, &'static str)>,
     authority: Option<(ServingAuthority, Token)>,
 }
@@ -894,8 +894,8 @@ impl Attempt {
         self.op.is_some() && self.authority.is_some()
     }
 
-    /// Where the attempt stands: the kind of the request or the device call its sequence waits at, the first word
-    /// of its result, `serving` for an attempt with no sequence, or `stopped`.
+    /// Where the attempt stands: the kind of the request or the device call its operation waits at, the first word
+    /// of its result, `serving` for the root's attempt with no transfer, or `stopped`.
     fn stands(&self) -> String {
         match (&self.op, &self.ended) {
             (Some(op), _) => match op.pending() {
@@ -1603,16 +1603,17 @@ impl Replay {
                     "attempt {id}'s device events are {seen:?}, the steps name {expect:?}"
                 ));
             }
-            // The root's attempt runs no device sequence, so its double logged no event.
-            let serving = attempt.authority.is_some() && attempt.seen.is_empty();
-            let connected = serving || attempt.seen.first().is_some_and(|event| event == "connect");
+            // The root's attempt runs no device sequence, so its double logged no event. The model holds its connect
+            // and its fencing in every phase, also behind its withdrawal and its transfer.
+            let root = attempt.authority.is_some() && attempt.seen.is_empty();
+            let connected = root || attempt.seen.first().is_some_and(|event| event == "connect");
             if connected != holds(var(st, "deviceActs"), *id, "deviceActs")? {
                 return Err(format!(
                     "attempt {id}'s fencer connected: {connected}, and the model differs"
                 ));
             }
             let fences = |event: &String| event != "connect" && event != "report";
-            let fenced = serving || attempt.seen.iter().any(fences);
+            let fenced = root || attempt.seen.iter().any(fences);
             match (fenced, holds(var(st, "fencing"), *id, "fencing")?) {
                 (true, false) => {
                     return Err(format!(
@@ -1692,14 +1693,15 @@ fn closed(answers: &Answers) -> Result<(), String> {
     }
 }
 
-/// What one replayed trace reached: its root, the event of each step, the action its recipe names for it, and what
-/// the sequence of the last step's attempt returned, empty while it runs.
+/// What one replayed trace reached: its root, the event of each step, the action its recipe names for it, and for each
+/// attempt, in the order of the process numbers, its host and what its last operation returned, empty for one that
+/// returned nothing.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Replayed {
     root: String,
     acts: Vec<String>,
     recipe: Vec<String>,
-    result: String,
+    ends: Vec<(usize, String)>,
 }
 
 /// Replays the trace `json` under `driver`. A step that is not one the recipe's entry for it records, by its event
@@ -1739,9 +1741,11 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
     if recipe.len() != replayed.recipe.len() {
         return Err("fixture recipe".into());
     }
-    let last = states.last().and_then(|st| var(st, "ev")["id"].as_u64());
-    let ended = last.and_then(|id| replay.attempts.get(&id)?.ended.as_ref());
-    replayed.result = ended.map_or(String::new(), |ended| ended.0.clone());
+    let ends = replay.attempts.into_values().map(|attempt| {
+        let returned = attempt.ended.map_or(String::new(), |ended| ended.0);
+        (attempt.host, returned)
+    });
+    replayed.ends = ends.collect();
     Ok(replayed)
 }
 
@@ -1800,32 +1804,34 @@ fn generated_tenure_traces_replay() {
     );
 }
 
-/// Each handoff trace ends at the step that reaches its witness: the target's restart and the outgoing owner's own at
-/// the fencing boundary, each again behind an effect of the new tenure, and the target's arm refused over its own ended
-/// entry, at its volume reread and behind its second Report.
+/// Each handoff trace holds the outgoing owner's transfer and one restart behind it. The trace ends at its witness's
+/// event, with the transfer's outcome, the restart's host and the restart's result that part it from the other six: the
+/// target or the outgoing owner at the fencing boundary, each again behind an effect of the new tenure, and the
+/// target's arm refused over its own ended entry, at its volume reread and behind its second Report. The case evaluates
+/// no predicate of the model.
 #[test]
 fn each_handoff_trace_ends_at_the_step_that_reaches_its_witness() {
     let (reread, confirm) = (
         "refused hold Local(Ended)",
         "refused hold Lineage(Confirm(Local(Ended)))",
     );
+    let (handed, refused, unknown) = ("transferred", "transferRefused", "transferUnknown");
+    let (own, target) = (0, 1);
+    #[rustfmt::skip]
     let ends = [
-        ("handoff_target_reaches_fb", "restartReport2", "fb"),
-        ("handoff_target_commands", "command", "fb"),
-        ("handoff_unknown_then_restart", "restartReport2", "fb"),
-        ("handoff_refused_then_restart", "restartReport2", "fb"),
-        ("handoff_refused_restart_commands", "command", "fb"),
-        ("handoff_target_reread_refused", "restartReread", reread),
-        ("handoff_target_report2_refused", "restartReport2", confirm),
+        ("handoff_target_reaches_fb", "restartReport2", handed, target, "fb"),
+        ("handoff_target_commands", "command", handed, target, "fb"),
+        ("handoff_unknown_then_restart", "restartReport2", unknown, own, "fb"),
+        ("handoff_refused_then_restart", "restartReport2", refused, own, "fb"),
+        ("handoff_refused_restart_commands", "command", refused, own, "fb"),
+        ("handoff_target_reread_refused", "restartReread", handed, target, reread),
+        ("handoff_target_report2_refused", "restartReport2", handed, target, confirm),
     ];
-    for (name, act, result) in ends {
+    for (name, act, transfer, host, result) in ends {
         let replayed = replay(fixture(name), Driver::Faithful).unwrap();
-        let last = replayed.acts.last().map(String::as_str);
-        assert_eq!(
-            (last, replayed.result.as_str()),
-            (Some(act), result),
-            "{name}"
-        );
+        assert_eq!(replayed.acts.last().unwrap(), act, "{name}");
+        let ends = [(own, transfer.to_owned()), (host, result.to_owned())];
+        assert_eq!(replayed.ends, ends, "{name}");
     }
 }
 
