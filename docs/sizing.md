@@ -2743,6 +2743,13 @@ at once, a step of 256 blocks 51 and a step of 2,048 blocks 409, so an owner who
 than its step holds grants keeps the others waiting for a publication ahead
 of them.
 
+A checkpoint pass alone raises the journal's capacity. Ahead of it a PUT's
+grant also leaves one block in 128 of the region for INVALIDATEs, 32 at the
+most, and an eviction or an expiry is refused where it would take one of
+those or a granted PUT's 5. While that room is short for one PUT, an open
+block that holds INVALIDATEs alone waits past the age at which a block is
+sealed, so 32 blocks take 1,728 INVALIDATEs, however far apart they arrive.
+
 A journal that is closed while its tenure requires it has no room for a
 PUT. A tenure that opens on a volume with no checkpoint requires its closed
 journal from the first unit write of its first checkpoint pass until the

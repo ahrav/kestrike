@@ -1292,7 +1292,7 @@ fn a_debit_refusal_mid_walk_leaves_the_pair_intact() {
         match storage.remove_exact(
             fingerprint,
             id,
-            (true, None, None),
+            (true, None, None, 0),
             COMMIT_TRIES,
             &mut short,
         ) {
@@ -1917,7 +1917,7 @@ fn a_four_way_race_on_one_key_retires_the_incumbent_once() {
                 barrier.wait();
                 let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
                 storage
-                    .remove_exact(fingerprint, id, (false, None, None), 64, &mut generous())
+                    .remove_exact(fingerprint, id, (false, None, None, 0), 64, &mut generous())
                     .map(|retirement| retirement.record())
             });
             (

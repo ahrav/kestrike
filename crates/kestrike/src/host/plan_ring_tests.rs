@@ -1790,6 +1790,12 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
             return;
         }
         let key = &mut known[n as usize];
+        // After a failed write, the test preserves standing versions of even-numbered keys for restart checks.
+        let stays = failed.is_some() && n.is_multiple_of(2);
+        if stays && key.stands.is_some() {
+            visits += 1;
+            return;
+        }
         if let Some(version) = key.stands {
             if client.invalidate(stream_key(n), 0, version).is_ok() {
                 (key.leaving, removing) = (true, Some((n, version, rounds)));

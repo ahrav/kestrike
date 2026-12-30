@@ -5099,11 +5099,9 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
             tenure_under(&plan, config.volume_bytes, fresh, serving, script)
         }
     };
-    // A PUT is granted while the log has room for a record of the widest body, five blocks, so the last five of
-    // the tenure's 16,387 blocks take no PUT.
     assert_eq!(
         published,
-        3 * 16_382,
+        3 * 16_350,
         "three PUTs share each block that gathers for the two milliseconds of the plan"
     );
     // The two PUTs the bound refused waited for that room and ended with no grant: the wrong form takes each whole
@@ -5120,7 +5118,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     let spans: Vec<_> = (stored.ancestry.as_slice().iter())
         .map(|suffix| (suffix.start, suffix.certified, suffix.end))
         .collect();
-    assert_eq!(spans, vec![(0, 16_382, 16_387)]);
+    assert_eq!(spans, vec![(0, 16_350, 16_387)]);
     let behind = 16_387 - stored.cut;
     match by_margin {
         true => assert_eq!(behind, 16_387),
@@ -5169,7 +5167,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     let last = |key: u64| {
         (
             Fetched::Complete,
-            object(key, if key < 2 { 6_143 } else { 6_142 }),
+            object(key, if key < 2 { 6_131 } else { 6_130 }),
         )
     };
     assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
@@ -6121,10 +6119,10 @@ fn a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_an
     on_threads([5, 6], |pause| {
         assert_eq!(
             fills_a_tenure(pause, 2),
-            [2 * 16_382; 2],
+            [2 * 16_350; 2],
             "a pause of {pause} rounds between a publication and the next PUT: the owner is full inside the \
              first tenure, the REMOVE and the INSERT of two later fills share one of the 16,387 blocks, and the last \
-             five blocks take no PUT"
+             37 blocks take no PUT"
         );
     });
 }
@@ -8025,8 +8023,8 @@ fn two_clients_half_a_put_apart_publish_each_put_ahead_of_the_journals_bound() {
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(
         (published, refused),
-        (4095, 4),
-        "the PUTs published, and the PUTs that found the tenure's last five blocks short of a widest record's room \
+        (4063, 36),
+        "the PUTs published, and the PUTs that found the tenure's last 37 blocks short of a widest record's room \
          and ended ahead of their bytes"
     );
 }

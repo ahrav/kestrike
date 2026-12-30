@@ -60,7 +60,8 @@ use super::super::record::Crc32c;
 #[cfg(test)]
 use super::delta::Record;
 use super::delta::{
-    Block, COMMAND_BLOCKS, Change, Frame, Packer, UNIT_LEN, blocks, name, replace_len, seal_under,
+    Block, COMMAND_BLOCKS, Cause, Change, Frame, Packer, UNIT_LEN, blocks, name, replace_len,
+    seal_under,
 };
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
@@ -98,6 +99,14 @@ pub fn widest_span() -> u64 {
         Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
     });
     *SPAN
+}
+
+/// INVALIDATE-ROOM keeps at most 32 blocks and at most one block per 128 region blocks.
+pub(crate) const INVALIDATE_ROOM: (u64, u64) = (32, 128);
+
+fn kept(j: u64) -> u64 {
+    let (most, part) = INVALIDATE_ROOM;
+    most.min(j / part)
 }
 
 /// `BOUND_VERSION` identifies the suffix bound.
@@ -259,6 +268,8 @@ pub struct SuffixLog {
     ring: Ring,
     pace: (u64, u64),
     paid_to: u64,
+    /// `invalidates` is true while the open block holds the REMOVE records of INVALIDATEs alone.
+    invalidates: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -614,6 +625,9 @@ impl SuffixLog {
     }
 
     fn paced(&self, opened: u64) -> u64 {
+        if self.rests() {
+            return u64::MAX;
+        }
         let (cost, lead) = self.pace;
         match self.ring == Ring::Turns && cost > 0 {
             true => {
@@ -623,6 +637,15 @@ impl SuffixLog {
             }
             false => 0,
         }
+    }
+
+    /// Whether the open block waits for room past its flush interval (INVALIDATE-ROOM).
+    fn rests(&self) -> bool {
+        let shut = |(_, j)| {
+            let kept = kept(j);
+            kept > 0 && self.under_capacity() <= widest_span() + kept
+        };
+        self.invalidates && self.urged <= self.head && self.open.is_some_and(shut)
     }
 
     /// A checkpoint is due when advancing the floor could raise the capacity: the reserved end has reached the
@@ -658,30 +681,48 @@ impl SuffixLog {
     /// certified end plus `uncertified`. A record moves the head by at most [`widest_span`] blocks, so `k` records
     /// fit when `k * widest_span()` is strictly less than the distance from `head` to the smaller end.
     pub fn widest_left(&self) -> u64 {
-        let uncertified = self.open.map_or(0, |(limits, _)| limits.uncertified);
-        let end = (self.reserved).min(self.certified.saturating_add(uncertified));
-        end.saturating_sub(self.head).saturating_sub(1) / widest_span()
+        self.left().saturating_sub(1) / widest_span()
     }
 
-    /// `widest_left` measures the remaining capacity in widest records; each reserved PUT requires one. When
-    /// admission is open and `0 < puts <= widest_left()`, the queue needs room for one widest record regardless of
-    /// `puts`. A required log gates PUT admission until it opens.
+    fn left(&self) -> u64 {
+        let uncertified = self.open.map_or(0, |(limits, _)| limits.uncertified);
+        let end = (self.reserved).min(self.certified.saturating_add(uncertified));
+        end.saturating_sub(self.head)
+    }
+
+    fn under_capacity(&self) -> u64 {
+        self.capacity.saturating_sub(self.head)
+    }
+
+    /// `holds` checks whether the suffix can accommodate `beside` additional blocks while preserving INVALIDATE-ROOM
+    /// and room for one widest record per PUT.
+    fn holds(&mut self, (limits, j): (SuffixLimits, u64), puts: u64, beside: u64) -> bool {
+        let blocks = (puts.saturating_mul(widest_span())).saturating_add(beside);
+        if self.left() > blocks {
+            return self.under_capacity() > blocks.saturating_add(kept(j));
+        }
+        if self.reserved < self.capacity && blocks < limits.uncertified {
+            let blocks = u32::try_from(blocks + 1).unwrap_or(u32::MAX);
+            self.asked = self.asked.max(blocks);
+        }
+        false
+    }
+
+    /// INVALIDATE-ROOM budgets one additional block for the removal record.
+    pub fn admits_removal(&mut self, puts: u64) -> bool {
+        let owed = |(_, j): (SuffixLimits, u64)| puts > 0 || kept(j) > 0;
+        let open = self.open.filter(|open| owed(*open));
+        open.is_none_or(|open| self.holds(open, puts, 1))
+    }
+
     pub fn admits_puts(&mut self, puts: u64) -> bool {
         if self.open.is_none() && self.required {
             return false;
         }
-        let Some((limits, _)) = self.open else {
+        let Some(open) = self.open else {
             return true;
         };
-        if self.widest_left() >= puts {
-            return puts == 0 || self.queue_holds_widest(limits);
-        }
-        let blocks = puts.saturating_mul(widest_span()).saturating_add(1);
-        if self.reserved < self.capacity && blocks <= limits.uncertified {
-            let blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
-            self.asked = self.asked.max(blocks);
-        }
-        false
+        puts == 0 || (self.holds(open, puts, 0) && self.queue_holds_widest(open.0))
     }
 
     fn queue_holds_widest(&self, limits: SuffixLimits) -> bool {
@@ -711,19 +752,19 @@ impl SuffixLog {
         self.short_and_spent().0
     }
 
-    /// Whether the log lacks room for one widest-body record that a store step or a write can still give, and whether
-    /// nothing gives it any more. A log with that room is neither, and one that closed is spent.
     fn short_and_spent(&self) -> (Option<SuffixShort>, bool) {
         let Some((limits, j)) = self.open else {
             let short = self.unopened().then_some(SuffixShort::Unopened);
             return (short, self.session != 0);
         };
+        let spent =
+            self.reserved >= self.exhausted(j) && self.under_capacity() <= widest_span() + kept(j);
         if self.holds_widest(limits) {
-            return (None, false);
+            return (None, spent);
         }
         let below = self.reserved.saturating_sub(self.head).saturating_sub(1);
         let returns = self.reserved < self.exhausted(j) || below >= widest_span();
-        (returns.then_some(SuffixShort::Room), !returns)
+        (returns.then_some(SuffixShort::Room), spent)
     }
 
     /// `room_stamp` changes when a completed write frees queue blocks and raises the durable end, when the
@@ -856,11 +897,15 @@ impl SuffixLog {
         {
             return Err(SuffixRefusal::Stalled);
         }
+        let (head, first) = (self.head, self.opened.is_none());
         self.opened.get_or_insert(now);
         self.packer
             .push(self.seq, (kind, len), |out| change.write(out));
         self.seq += 1;
         self.collect(now);
+        let alone = first || self.invalidates || self.head > head;
+        let invalidates = matches!(change.removed, Some((_, Cause::Invalidate)));
+        self.invalidates = alone && invalidates && change.inserted.is_none();
         Ok(position(last, 0))
     }
 

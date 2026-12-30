@@ -172,6 +172,8 @@ mod stale_root_tests;
 mod stored_generation_tests;
 pub(crate) mod suffix;
 #[cfg(test)]
+mod suffix_invalidate_room_tests;
+#[cfg(test)]
 mod suffix_margin_tests;
 #[cfg(test)]
 mod suffix_refusal_tests;

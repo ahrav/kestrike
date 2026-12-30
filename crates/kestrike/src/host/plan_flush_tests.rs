@@ -4,24 +4,25 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    AskedTwice, CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage, Status,
-    Stepping, Volume, VolumeRecord, configured, created, first_generation, fresh_tests, get,
-    hosted, journal_at_rest, laid, media, nvme_facts, opened, planned, planned_on, put,
+    AskedTwice, BlockAChange, CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage,
+    Status, Stepping, Volume, VolumeRecord, configured, created, first_generation, fresh_tests,
+    get, hosted, journal_at_rest, laid, media, nvme_facts, opened, planned, planned_on, put,
     recorded_on, shared_table, single, single_reach_served, single_reach_serving, tenure,
     tenure_under, topped, uploads, volume_record,
 };
 use crate::bind::DeviceKind;
-use crate::failover::records::{Layout, delta_blocks};
+use crate::failover::records::{FIRST_SLOT_UNIT, Layout, delta_blocks};
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::host::lane::Plane;
 use crate::host::plan::{SUFFIX, SUFFIX_SMALL};
 use crate::host::recover::Role;
+use crate::host::serve::loop_tests::journal_units;
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, RequestId, SessionState, UploadOutcome};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::owner_fixture::set_clock;
-use crate::storage::{CacheVersion, SuffixRefusal};
+use crate::storage::{CacheVersion, SuffixRefusal, SuffixShort};
 
 /// `None` plans a shared volume.
 fn bounds_of(config: &Config, kind: Option<DeviceKind>) -> SuffixBounds {
@@ -1744,6 +1745,105 @@ fn a_power_cut_while_a_replacement_gathers_serves_its_older_version_and_keeps_an
         [older(0), (Fetched::Missing, Vec::new()), older(2), older(3)],
         "key 0 answers the version that its lost replacement had replaced, and key 1 none at or below its \
          INVALIDATE"
+    );
+}
+
+#[test]
+fn an_invalidate_answered_while_the_door_is_shut_stays_out_behind_a_power_cut_that_takes_its_waiting_block()
+ {
+    const KEYS: u64 = 4;
+    const WAITED_US: u64 = 20_000;
+    let _each = BlockAChange::held();
+    let config = Config {
+        keys_max: 64,
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    assert_eq!(
+        delta_blocks(&plan.layout()),
+        259,
+        "premise: two kept blocks"
+    );
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let (mut upload, mut sent) = (None, 0_u64);
+    let (mut asked, mut answered) = (None::<u64>, None::<u64>);
+    let mut lost = None::<(Volume, u64, u64)>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if lost.is_some() || !opened(&volume) {
+            return;
+        }
+        // Delaying later checkpoint slot writes keeps the journal full once it reaches capacity.
+        round.control.advance_to(round.now);
+        let slots = FIRST_SLOT_UNIT..journal_units(&round.layout).start;
+        let ready = round.control.ready(Stage::Post);
+        for (token, candidate) in ready.into_iter().zip(round.control.candidates(Stage::Post)) {
+            let [.., high, mid, low] = candidate.0;
+            if slots.contains(&u64::from(u32::from_be_bytes([0, high, mid, low]))) {
+                let _ = round.control.try_delay(token, round.now + 60_000_000);
+            }
+        }
+        let shut = round.storage.suffix_admits(1) == Some(Err(SuffixShort::Room));
+        let client = &mut round.clients[0];
+        if sent < KEYS || (!shut && asked.is_none()) {
+            let (n, version) = (sent.min(KEYS - 1), 1 + sent);
+            let object = start_object(n, version);
+            let named = (start_key(n), version);
+            if let Some(outcome) = put(client, &mut upload, named, &object, round.now).0 {
+                assert_eq!(outcome, UploadOutcome::Published, "{sent}");
+                sent += 1;
+            }
+            return;
+        }
+        if asked.is_none() && client.invalidate(start_key(1), 0, 2).is_ok() {
+            asked = Some(round.now);
+        }
+        while let Some(done) = client.take_invalidated() {
+            assert_eq!(done.key, start_key(1));
+            answered.get_or_insert(round.now);
+        }
+        let waited = answered.is_some_and(|at| round.now >= at + WAITED_US);
+        if waited {
+            let backlog = round.storage.suffix_backlog().expect("the log is open");
+            round.control.cut(7);
+            let age_us = backlog.age_ns.unwrap_or(0) / 1_000;
+            lost = Some((volume.copied(), backlog.blocks, age_us));
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    let (cut, blocks, age_us) = lost.expect("the INVALIDATE is answered while the door is shut");
+    let took_us = answered.zip(asked).map(|(at, from)| at - from);
+    assert!(
+        took_us.is_some_and(|took_us| took_us <= 2_000),
+        "{took_us:?}"
+    );
+    assert_eq!(
+        blocks, 1,
+        "premise: the INVALIDATE's record is in no written block"
+    );
+    assert!(
+        age_us >= WAITED_US,
+        "premise: it waits past its interval: {age_us}"
+    );
+    let (mut fetch, mut served) = (None, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let n = served.len() as u64;
+        if n == 3 {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let client = &mut round.clients[0];
+        served.extend(get(client, &mut fetch, start_key(n), round.now));
+    };
+    let restart = (Role::Restart, &cut);
+    let ended = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+    assert_eq!(ended, (Exit::Stopped, true), "the restart loads warm");
+    let stands = |n| (Fetched::Complete, start_object(n, 1 + n));
+    assert_eq!(
+        served,
+        [stands(0), (Fetched::Missing, Vec::new()), stands(2)]
     );
 }
 

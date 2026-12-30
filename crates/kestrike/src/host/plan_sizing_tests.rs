@@ -3088,6 +3088,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(row.step),
         (row.step - 1) / span
     ));
+    let (kept, part) = crate::storage::INVALIDATE_ROOM;
+    page.states(&format!(
+        "A checkpoint pass alone raises the journal's capacity. Ahead of it a PUT's grant also leaves one block in \
+         {part} of the region for INVALIDATEs, {kept} at the most, and an eviction or an expiry is refused where it \
+         would take one of those or a granted PUT's {span}. While that room is short for one PUT, an open block that \
+         holds INVALIDATEs alone waits past the age at which a block is sealed, so {kept} blocks take {} \
+         INVALIDATEs, however far apart they arrive.",
+        grouped(kept * (super::super::removes_a_block() - 1))
+    ));
     page.states(&format!(
         "so a plan can lose the records of {} blocks that way where its region holds its kind's row, of \
          {above} over a smaller region of {} blocks or more and of {} in the smallest region",
