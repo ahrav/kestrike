@@ -91,6 +91,11 @@ impl ExactChild {
         self.0.id()
     }
 
+    /// As [`child::ExactChild::terminate`].
+    pub(crate) fn terminate(&self) -> io::Result<()> {
+        self.0.terminate()
+    }
+
     /// As [`child::ExactChild::next_report`].
     pub(crate) fn next_report(&mut self, until: Instant) -> Option<String> {
         self.0.next_report(until)

@@ -1766,12 +1766,18 @@ fn a_fill_of_three_fragments_hands_its_window_over_behind_its_prepare_at_the_ins
                 assert_eq!((fill.written_ahead, fill.ahead), (0, [0; 3]), "{row}");
                 let hit = scene.answered(&[send(Op::Get, key, 0)])[0];
                 assert_eq!(hit.end_kind, End::Hit, "{row}");
-                let frames: Vec<_> = (scene.seen.borrow().iter())
+                let seen = scene.seen.borrow();
+                let begun = seen.iter().rev();
+                let mut begun = begun.filter(|(frame, _)| frame.kind == Kind::PutBegin);
+                let own = begun.next().expect("the fill's BEGIN").0.request;
+                let frames: Vec<_> = (seen.iter())
+                    .filter(|(frame, _)| frame.request == own)
                     .map(|(frame, _)| (frame.kind, frame.flags, frame.grant, frame.index))
                     .filter(|frame| {
                         matches!(frame.0, Kind::PutBegin | Kind::PutPrepare | Kind::PutData)
                     })
                     .collect();
+                drop(seen);
                 let flag = u8::from(ahead > 0);
                 let from = frames.iter().position(|frame| frame.0 == Kind::PutData);
                 let (lead, data) = frames.split_at(from.expect("the fill's fragments"));
