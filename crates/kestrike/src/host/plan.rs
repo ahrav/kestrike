@@ -1268,6 +1268,7 @@ pub struct Plan {
     rest: Rest,
     keeps: bool,
     every_place: u64,
+    charged: u64,
     region: (Form, AskedRegion),
 }
 
@@ -1470,20 +1471,23 @@ impl Plan {
         free: Option<u32>,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let plan = |shares| Self::with_tails(config, recovery, mapped, form, (free, shares));
+        let plan = |tails| Self::with_tails(config, recovery, mapped, form, (free, tails));
         match AttachShape::shares_tails(kind) {
-            true => plan(true).or_else(|_| {
-                let mut plan = plan(false)?;
+            true => plan((true, 0)).or_else(|_| {
                 let ample = Config {
                     engine_bytes: AMPLE_ENGINE,
                     ..config.clone()
                 };
-                if let Ok(ample) = Self::with_tails(&ample, recovery, mapped, form, (free, true)) {
+                let ample =
+                    Self::with_tails(&ample, recovery, mapped, form, (free, (true, 0))).ok();
+                let charged = ample.as_ref().map_or(0, |ample| ample.charged);
+                let mut plan = plan((false, charged.saturating_sub(config.engine_bytes)))?;
+                if let Some(ample) = ample {
                     plan.every_place = ample.every_place;
                 }
                 Ok(plan)
             }),
-            false => plan(false),
+            false => plan((false, 0)),
         }
     }
 
@@ -1492,7 +1496,7 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
         form: Form,
-        (free_slots, shared_tails): (Option<u32>, bool),
+        (free_slots, (shared_tails, tails_short)): (Option<u32>, (bool, u64)),
     ) -> Result<Self, Refused> {
         let most = form.most;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
@@ -1655,6 +1659,7 @@ impl Plan {
             kept_tails: 0,
             kept_bytes: AttachShape::facts(kind).kept_bytes,
             shared_tails,
+            tails_short,
             reserve_units: RESERVE_UNITS,
             record: RecordConfig { chunk_len: CHUNK },
             nodes: node_zero(),
@@ -1806,6 +1811,7 @@ impl Plan {
             rest,
             keeps,
             every_place,
+            charged: total as u64,
             region: (form, AskedRegion::of(config, mapped)),
         };
         let arena = (planned.arena().validate())

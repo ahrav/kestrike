@@ -20,6 +20,7 @@ use super::super::portable::{
 };
 use super::super::publish_tests::PAGE;
 use super::super::recovery::{LoadCause, LoadRefusal, MetadataOutcome, session_at};
+use super::super::tail_page::TailPlace;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
     BUFFER, DEPTH, TICK, TestVolume, attach_under_clock, buffer_config, config_for, facts, fenced,
@@ -30,8 +31,8 @@ use super::composed::{Composed, Counts, Pooled};
 use super::gate_fixture::{self, Reserving};
 use super::warm::Sourced;
 use super::warm_sim::{
-    FILLS, SHARDS, cold, config_changed, driven, fill_beside, index_over, layout, object_key,
-    prefix, storage, storage_changed, storage_over, tenure_a_with,
+    FILLS, SHARDS, cold, config_changed, driven, fill_beside, formed, index_over, layout,
+    object_key, prefix, storage, storage_changed, storage_over, tenure_a_with,
 };
 use super::{
     AttachError, ChainMember, ChainShort, Counted, MemberCount, NextStart, PlanMember, PlanShort,
@@ -897,6 +898,50 @@ fn a_clock_scale_other_than_the_serving_one_is_refused_where_its_own_attach_admi
     });
     assert_eq!(admitted(&provider, &written), Err(attach));
     assert_eq!(started(&provider, &written), Err(attach));
+}
+
+#[test]
+fn a_start_with_no_room_for_the_tables_is_refused_beside_an_owner_whose_volume_can_hold_shared_pages()
+ {
+    #[derive(Debug, PartialEq)]
+    enum Own {
+        NoTables,
+        Tables,
+        Loaded,
+        Writes,
+    }
+    let written = written();
+    let layout = layout();
+    let next = |short| {
+        Composition::fixture(POOLS, BUDGET).changed(|c| c.storage.volume.tails_short = short)
+    };
+    for own in [Own::NoTables, Own::Tables, Own::Loaded, Own::Writes] {
+        let tables = own != Own::NoTables;
+        let built =
+            Composition::fixture(POOLS, BUDGET).changed(|c| c.storage.volume.shared_tails = tables);
+        let storage = built.storage_built();
+        let storage = if own == Own::Writes {
+            formed(storage)
+        } else {
+            storage
+        };
+        let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+        let (volume, _control) = serving(&storage, &arena, &written);
+        if own == Own::Loaded {
+            let place = TailPlace::new(3).expect("a unit of the payload");
+            assert!(storage.pool().tail_units().adopt(place), "premise: a row");
+        }
+        let asked =
+            |short| volume.admit_start(&next(short).start(), Some(sourced(&written, &layout)));
+        assert_eq!(asked(0), Ok(()), "{own:?}");
+        let refused = StartRefusal::SharedPages { lacks_bytes: 4_097 };
+        let expected = match own {
+            Own::NoTables | Own::Tables => Ok(()),
+            Own::Loaded | Own::Writes => Err(refused),
+        };
+        assert_eq!(asked(4_097), expected, "{own:?}");
+        assert_eq!(refused.stage(), "load");
+    }
 }
 
 #[test]

@@ -317,6 +317,11 @@ impl TailUnits<'_> {
         }
     }
 
+    pub(super) fn can_hold_rows(&self) -> bool {
+        let mut words = self.0.iter().skip(HEAD);
+        self.joins() || words.any(|word| word.load(Ordering::Relaxed) != 0)
+    }
+
     /// Calls `each` with every taken tail unit, in address order, and its holds.
     pub(super) fn for_each(&self, mut each: impl FnMut(u64, u8)) {
         for (at, word) in self.0.iter().skip(HEAD).enumerate() {
