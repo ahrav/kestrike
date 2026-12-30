@@ -31,6 +31,8 @@ NoReplayAboveFloor == ~(done = "Recovered" /\ \E e \in fresh.feed : e.at > fresh
 NoThreeStops == ~(p.pc = "cold-live" /\ cuts = 0 /\ r.e = EpochCap /\ r.id = "b")
 NoLateCommit == [][~(LandLate /\ owed.valid /\ p.pc = "bump" /\ owed.op = "bump")]_vars
 NoLateRefusal == [][~(LandLate /\ ~owed.valid /\ p.pc = "inspect" /\ owed.op = "bump")]_vars
+NoAckBehindDoubt == [][~(AckWrite /\ p.sent # {})]_vars
+NoSecondCopy == [][~(LandLate /\ owed.valid /\ owed.n = 2)]_vars
 NoFirstReadWins == [][~(CompleteRead(1) /\ io.reads = <<1, 1>>)]_vars
 NoSecondReadWins == [][~(CompleteRead(2) /\ io.reads = <<1, 1>>)]_vars
 NoFailedVerify == ~(p.pc = "clear-refused" /\ 3 \in {io.reads[i] : i \in Cells})

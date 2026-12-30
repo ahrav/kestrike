@@ -456,10 +456,10 @@ const WIDTH: usize = DEPTH + 4;
 /// lines of its base bucket.
 const SEARCH_READS: usize = 2;
 
-/// When a base-bucket pair matches the key's tag, lookahead hints three
-/// lines for the slot the pair names: its record, record generation and
-/// cache version lines.
-const PEEK_READS: usize = 3;
+/// When a base-bucket pair matches the key's tag, lookahead hints four
+/// lines for the slot the pair names: its record, record generation, cache
+/// version and insertion step lines.
+const PEEK_READS: usize = 4;
 
 /// `key`'s base bucket and chain summary in `storage`'s index.
 pub(super) fn search_start<'s>(
@@ -639,16 +639,17 @@ pub(super) fn bucket_lines(storage: &Storage<TestPlatform>, key: &Key) -> [Hinte
     [(first, false), (first + size_of::<Bucket>() / 2, false)]
 }
 
-pub(super) fn slot_lines(storage: &Storage<TestPlatform>, slot: usize) -> [Hinted; 3] {
+pub(super) fn slot_lines(storage: &Storage<TestPlatform>, slot: usize) -> [Hinted; 4] {
     let pool = storage.live_pool().unwrap();
     [
         read_at(&pool.records()[slot]),
         read_at(&pool.generations()[slot]),
         read_at(&pool.versions()[slot]),
+        read_at(&pool.steps()[slot]),
     ]
 }
 
-fn place_lines(storage: &Storage<TestPlatform>, slot: usize) -> Vec<Hinted> {
+pub(super) fn place_lines(storage: &Storage<TestPlatform>, slot: usize) -> Vec<Hinted> {
     let table = storage.live_pool().unwrap().kept().0;
     if (slot + 1) * 17 > table.len() {
         return Vec::new();
@@ -669,7 +670,6 @@ fn hinted_and_expected(
     let search = if admitted { &bucket[..] } else { &[] };
     let slot = named.map(|slot| slot_lines(storage, slot));
     let slot = slot.as_ref().map_or(&[][..], |lines| &lines[..]);
-    let place = named.map_or(Vec::new(), |slot| place_lines(storage, slot));
     match reach {
         Reach::Lone => {
             let ((), hinted) = logged(|| {
@@ -681,7 +681,6 @@ fn hinted_and_expected(
             expected.extend(bucket);
             expected.extend(search);
             expected.extend(slot);
-            expected.extend(place.iter().copied());
             (hinted, expected)
         }
         Reach::At(at) => {
@@ -705,15 +704,14 @@ fn hinted_and_expected(
             expected.extend(search);
             expected.extend((0..at).map(|i| summary(i + DEPTH)));
             expected.extend(slot);
-            expected.extend(place.iter().copied());
             (hinted, expected)
         }
     }
 }
 
-/// The record and column hint step appends three kept-place hints for the two slots covered by `kept_tails`.
+/// The lookahead asks for a slot's record and its columns, with or without a kept place: the record is unread there, so whether it keeps a tail is unknown.
 #[test]
-fn a_peeked_slot_s_kept_place_is_hinted_behind_its_record_and_its_columns() {
+fn a_peeked_slot_takes_its_record_s_and_its_columns_hints_and_none_for_a_kept_place() {
     let mut config = storage_config(16);
     config.volume.kept_tails = 2;
     let index = crate::index::IndexConfig {

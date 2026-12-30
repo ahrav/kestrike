@@ -24,17 +24,18 @@ const INDUCTIVE: [(&str, &str, &str); 2] = [
 ];
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 12] = [
+const WITNESSES: [&str; 16] = [
     "witnessRefusedChain", "witnessRefusedQueue", "witnessRefusedReserved", "witnessRefusedSlot",
     "witnessChainCleared", "witnessWrapped", "witnessQuarantined", "witnessSettled",
     "witnessTakeoverNamed", "witnessWriteBesideNamed", "witnessAbandonedPending",
-    "witnessSettledByWrite",
+    "witnessSettledByWrite", "witnessWriteBesideStep", "witnessSecondLap", "witnessReservedAgain",
+    "witnessStrayBesideStep",
 ];
 
 /// Each mutant holds its name, the part of [`INDUCTIVE`] whose invariant rejects it and its one
 /// mutation.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, forms::Mutation); 10] = [
+const MUTANTS: [(&str, &str, forms::Mutation); 18] = [
     ("grace-release", "slots", ("    settle,\n", "    settle,\n    nondet k = SLOTS.oneOf() graceRelease(k),\n")),
     ("abandon-frees-pending", "slots",
         (r#"slotStep("abandonPending", { ...slots, status: slots.status.set(k, left(slots, k)) })"#,
@@ -55,6 +56,25 @@ const MUTANTS: [(&str, &str, forms::Mutation); 10] = [
         ("all { log.own, log.head < log.reserved, log.head - log.durable < QUEUE,",
          "all { log.own, log.head < log.capacity, log.head - log.durable < QUEUE,")),
     ("extend-past-capacity", "log", ("log.own, log.reserved < end, end <= log.capacity,", "log.own, log.reserved < end,")),
+    ("write-moves-the-reserved-slot", "slots",
+        (r#"else if (Set("named", "pending").contains(s.status.get(k))) left(s, k)"#,
+         r#"else if (Set("named", "pending", "reserved").contains(s.status.get(k))) left(s, k)"#)),
+    ("stage-ends-beside-a-step", "slots",
+        ("slots.step == -2, slots.status.get(k) == \"reserved\",\n    slotStep(\"abandon\"",
+         "slots.status.get(k) == \"reserved\",\n    slotStep(\"abandon\"")),
+    ("room-over-a-sent-block", "log",
+        ("val base = if (log.turns) log.durable else log.origin", "val base = if (log.turns) log.head else log.origin")),
+    ("publish-keeps-the-start", "log",
+        ("start: if (log.turns and log.own and c > log.start) c else log.start,", "start: log.start,")),
+    ("stray-keeps-the-ring", "log",
+        ("log' = { ...log, turns: false, stop: if (log.turns) log.durable else log.stop },",
+         "log' = { ...log, stop: if (log.turns) log.durable else log.stop },")),
+    ("reserve-ignores-the-flag", "slots",
+        (r#"slots.status.get(k) == "quarantined", slots.reuses,"#, r#"slots.status.get(k) == "quarantined","#)),
+    ("write-beside-a-step-skips-the-flag", "slots",
+        ("    slots.reuses or not(slots.again),\n", "    slots.step != -2 or slots.reuses or not(slots.again),\n")),
+    ("stray-leaves-the-flag", "slots",
+        ("slots' = { ...slots, reuses: false, late:", "slots' = { ...slots, late:")),
 ];
 
 /// Inductive cases and their mutants take `BOUND` 1, one step from the part's initial action `init`.

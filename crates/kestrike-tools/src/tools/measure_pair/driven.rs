@@ -4,8 +4,12 @@
 //! `end_us` is detected at the phase's closing line and reported at the row's line.
 //!
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
-//! ...},"zero_unix_us":Z,"patches":P,"caller":C,"debug_assertions":B}`. Every stamp of the file
-//! is on the driver's sample clock, which reads
+//! ...},"zero_unix_us":Z,"patches":P,"caller":C,"debug_assertions":B}`. The file holds
+//! stamps of three clocks. Each stamp of a phase line and of a row is on the driver's sample
+//! clock. The two stamps of a page line are written as the driver's client gave them, as
+//! stamps of the clock of the owner that read the page: nothing in the file shows that they
+//! are, and this reader takes any stamps there. `zero_unix_us` is Unix time. The sample
+//! clock reads
 //! 0 as the driver starts, and `zero_unix_us` is the client's wall clock read in the call
 //! directly behind the reading that is that clock's 0, in microseconds since the Unix epoch:
 //! the client's wall clock at its sample clock's zero, to within the gap between the two
@@ -62,6 +66,26 @@
 //! the opening one at or behind the end of `steady`, the closing one at or behind the opening
 //! one and the begin of `saturation` at or behind the closing one, and keeps nothing of them.
 //!
+//! In a file that states counters one group of page lines may stand directly ahead of the
+//! opening line of `saturation`, behind the read-back's pair, and one directly behind its
+//! closing line: a reading of the volume's statistics page that the driver's client gave at
+//! that bound of the span, in the raw volume case's forms. A group is the three lines of a
+//! reading that returned a page, `{"page":AT,"asked_us":N,"returned_us":N,"sequence":N,
+//! "read":{...},"write":{...},"exceeded":{...}}`, `{"page_read_latency":[...]}` and
+//! `{"page_write_latency":[...]}`, or the one line `{"page":AT,"state":WORD,"failed":REASON}`
+//! of a reading that gave none, with `open` or `close` for `AT` and `unanswered`,
+//! `out-of-sequence`, `unasked`, `lost` or `failed` for `WORD`. The raw pair's reader of those
+//! lines reads them here as well, so a line's members stand in that form's order. A group is
+//! held to its form alone: either word at either place, any sequence number and any stamps
+//! are taken, and the record states what the two groups give the span. A second group at a
+//! place, a group at another place or in a file of the earlier form, and a line of another
+//! word, state or order are refused as every line outside the form is. A page's first line
+//! with no line of its bins behind it is refused at the line that stands there, with the
+//! words of `raw::bins`, and a file that ends inside a group as `the file holds no closing
+//! line`, with no line number. No `MEASURE` line reads a group, and none of the command's
+//! notes on its lines does: the record's `volume_page` alone states the two groups, with a
+//! note of its own.
+//!
 //! A driver's file of the earlier form states no counters: each phase line is
 //! `{"phase":NAME,"begin_us":N}` or `{"phase":NAME,"end_us":N}`, and no line of `read_back`
 //! stands in it. The first phase line of a file, the opening line of `load`, decides which of
@@ -74,7 +98,8 @@
 //!
 //! The last line is `{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`.
 //! Each line holds one JSON value and ends in a line feed, and an object's members stand in any
-//! order, each once. The value starts at the line's first byte and ends directly ahead of the
+//! order, each once, but for a page line, whose members stand in the raw volume case's order.
+//! The value starts at the line's first byte and ends directly ahead of the
 //! line feed: white space between its tokens is taken, and white space around it is refused.
 //! A line that holds an object, line 1 and each opening and closing line of a phase among
 //! them, holds at most [`HEADER_MAX_BYTES`] bytes ahead of its line feed, since it holds the
@@ -128,11 +153,14 @@
 //! number, and the `failed` line to those words of `P` and `W` with a whole number or `null` as
 //! `N`; it holds no `N` to its cause.
 
-use super::run::{Form, MARKS, NO_INSTALL, OWNER_UNSTATED, Phase, Request, Run, Snapshot, Stage};
+use super::run::{
+    Form, Group, MARKS, NO_INSTALL, OWNER_UNSTATED, Phase, Request, Run, Snapshot, Stage,
+};
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::sha256;
 use crate::tools::measure_drive::NAMED_LINE_MAX_BYTES;
+use crate::tools::measure_raw_pair::raw::{self, Counters, Reading};
 
 pub(super) const FORM: u64 = 2;
 
@@ -227,6 +255,9 @@ pub(super) struct Driven {
     /// `null`, [`OWNER_UNSTATED`] where its owner's pair is, and none where it states both pairs.
     pub(super) mark: Option<&'static str>,
     pub(super) spans: Vec<Span>,
+    /// The group of page lines directly ahead of the saturation's opening line and the one
+    /// directly behind its closing line, each `None` where the file holds none there.
+    pub(super) pages: [Option<Group>; 2],
     pub(super) closing: Closing,
 }
 
@@ -265,6 +296,7 @@ impl Driven {
                 name: self.name,
                 debug_assertions: self.debug_assertions,
                 caller: self.caller,
+                pages: Box::new(self.pages),
             },
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
@@ -297,7 +329,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
     // the file then does; whether the read-back's pair has closed; and the end of the last
     // section that closed.
     let (mut counted, mut read_back, mut closed_us) = (None::<bool>, false, 0);
-    for (at, line) in lines {
+    while let Some((at, line)) = lines.next() {
         let number = at + 1;
         let refuse = |what: &str| format!("line {number}: {what}");
         if closing.is_some() {
@@ -312,7 +344,22 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                 .get(phases)
                 .map(|stage| (stage.word(), Some(*stage))),
         };
-        match value(line, number)? {
+        let value = value(line, number)?;
+        // Where a group of page lines may stand at this line, in a file that states counters:
+        // behind the read-back's pair, ahead of the saturation's opening line, and behind the
+        // saturation's closing line, once at each.
+        let place = match (counted, &open, phases) {
+            (Some(true), None, 2) if read_back => Some(0),
+            (Some(true), None, 3) => Some(1),
+            _ => None,
+        };
+        if let Some(place) = place.filter(|place| driven.pages[*place].is_none())
+            && let Some(group) = grouped(&value, &mut lines)?
+        {
+            driven.pages[place] = Some(group);
+            continue;
+        }
+        match value {
             Value::Array(items) => {
                 let (Some(span), Some((word, stage))) = (open.as_mut(), section) else {
                     return Err(refuse("holds a row outside a phase"));
@@ -391,6 +438,55 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
     }
     driven.closing = closing.ok_or("the file holds no closing line")?;
     Ok(driven)
+}
+
+/// The group of page lines that `first` opens, with its two lines of bins taken from `lines`
+/// where it states a page, or `None` where `first` is no first line of a group: a line of
+/// another form than a reading's first line, as [`raw::reading`] takes one, a word of `page`
+/// other than `open` and `close`, and a reading that gave no page with no `state` or with one
+/// outside [`raw::STATES`].
+///
+/// # Errors
+///
+/// A page's first line with no line of its bins behind it is refused at the line that stands
+/// there: `line N:` with the words of [`raw::bins`], or with that line's own fault where
+/// [`value`] refuses it. A file that ends inside a group, behind a page's first line or
+/// behind its first line of bins, is refused as `the file holds no closing line`, with no
+/// line number.
+fn grouped<'b>(
+    first: &Value,
+    lines: &mut impl Iterator<Item = (usize, &'b [u8])>,
+) -> Result<Option<Group>, String> {
+    let Some((word, reading)) = raw::reading(first) else {
+        return Ok(None);
+    };
+    let close = match word {
+        "open" => false,
+        "close" => true,
+        _ => return Ok(None),
+    };
+    let page = match reading {
+        Reading::Failed {
+            state: Some(state),
+            reason,
+        } if raw::STATES.contains(&state.as_str()) => Err((state, reason)),
+        Reading::Failed { .. } => return Ok(None),
+        Reading::Returned(page) => {
+            let mut bins = |name: &str| {
+                let (at, line) = lines.next().ok_or("the file holds no closing line")?;
+                let value = value(line, at + 1)?;
+                raw::bins(Some(&value), name).map_err(|what| format!("line {}: {what}", at + 1))
+            };
+            let read_latency = bins("page_read_latency")?;
+            let write_latency = bins("page_write_latency")?;
+            Ok(Counters {
+                read_latency,
+                write_latency,
+                ..page
+            })
+        }
+    };
+    Ok(Some(Group { close, page }))
 }
 
 fn value(line: &[u8], number: usize) -> Result<Value, String> {
@@ -598,6 +694,7 @@ fn formed(members: &[(String, Value)]) -> Option<Driven> {
         debug_assertions: *debug_assertions,
         mark: None,
         spans: Vec::new(),
+        pages: [None, None],
         closing: Closing::default(),
     })
 }

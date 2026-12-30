@@ -503,7 +503,7 @@ fn drive_under<'a>(
     drive_with(rig, dir, tenure, (seed, &shape().classes), requests)
 }
 
-fn drive_with<'a>(
+pub(super) fn drive_with<'a>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
     tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
@@ -710,6 +710,31 @@ fn a_clean_stop_stages_its_checkpoint_under_the_shard_of_the_attach() {
         (second.open, second.reason_code.as_str(), second.fallback),
         (Opened::Warm, "Open", false)
     );
+    let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
+    assert!(
+        hits.iter().all(|&outcome| outcome == Outcome::Hit),
+        "{hits:?}"
+    );
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_warm_open_behind_a_clean_stop_reads_the_index_key_pair_that_the_stop_s_cut_stated() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let stated = tenure.volume().storage().index_key_pair();
+    assert!(stated.is_some(), "premise: the tenure's index holds a pair");
+    clean_stop(&mut rig, tenure).unwrap();
+
+    let storages = Storages::default();
+    let (second, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(second.open, Opened::Warm);
+    assert_eq!(tenure.volume().storage().index_key_pair(), stated);
     let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
     assert!(
         hits.iter().all(|&outcome| outcome == Outcome::Hit),
@@ -1506,7 +1531,6 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
 }
 
 /// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
-/// With `Some(facts)`, the rig uses the supplied attach facts. The load must complete 9,000 writes within one poll of the minimum set by the idle volume's write room.
 fn closed_load(facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>) -> u32 {
     use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
     const FILLS: u64 = 2000;
@@ -1604,10 +1628,15 @@ fn closed_load(facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>) ->
     ends.sort_unstable();
     let overtaken = ends.windows(2).find(|pair| pair[0].1 > pair[1].1);
     assert_eq!(overtaken, None, "a fill ended behind a later fill");
-    let needed = WRITES.div_ceil(u64::from(room));
+    let segment = tuned.values().buffer_bytes as usize;
+    let staged = |key: u64| classes[in_turn(Op::Fill, key).class].staged();
+    let paired = (0..FILLS).filter(|&key| staged(key) > segment).count() as u64;
+    assert_eq!(paired, FILLS / 4, "the fills of more than one command");
+    let polls_of = |places: u64| places.div_ceil(u64::from(room));
+    let (needed, most) = (polls_of(WRITES), polls_of(WRITES + paired) + 1);
     assert!(
-        (needed..=needed + 1).contains(&spent),
-        "the load took {spent} polls"
+        (needed..=most).contains(&spent),
+        "the load took {spent} polls: its writes fill {needed}, and {most} hold one empty place beside each of {paired} fills whose last two commands leave together"
     );
     load(Op::Get, Outcome::Hit);
     drop(counted);
@@ -3296,6 +3325,7 @@ fn an_owner_file_longer_than_the_bound_opens_cold_as_the_fallback() {
 
 #[test]
 fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
+    let _memory = crate::host::plan::tests::holding_mib(550);
     let body = crate::storage::EXTENT_PAYLOAD as usize;
     let large = Shape {
         bytes: 560 << 20,
@@ -9659,7 +9689,8 @@ pub(crate) struct Exchange<'a> {
 }
 
 enum Exchanging<'a> {
-    Armed,
+    /// Holds the two commands of the first get once they are at the device. Where reads leave side by side, those of a second get of the same turn come at the volume's tick.
+    Armed(Option<[CommandToken; 2]>),
     Corrupted {
         ahead: CommandToken,
         lender: [CommandToken; 2],
@@ -9679,7 +9710,7 @@ enum Exchanging<'a> {
 impl<'a> Exchange<'a> {
     pub(crate) fn lending(held_turns: usize) -> Self {
         Self {
-            stage: Exchanging::Armed,
+            stage: Exchanging::Armed(None),
             held_turns,
             lends: true,
         }
@@ -9699,21 +9730,24 @@ impl<'a> Exchange<'a> {
     fn ahead_of_step(&mut self, control: &SimControl) {
         use crate::storage::device::sim::{Fault, Stage};
         match &mut self.stage {
-            Exchanging::Armed => {
-                let Ok([first, ahead, lender @ ..]) =
-                    <[CommandToken; 4]>::try_from(control.ready(Stage::Execute))
+            Exchanging::Armed(earlier) => {
+                let Ok(lender) = <[CommandToken; 2]>::try_from(control.ready(Stage::Execute))
                 else {
                     return;
                 };
+                lender.iter().for_each(|&held| control.hold(held));
+                let Some([first, ahead]) = earlier.replace(lender) else {
+                    return;
+                };
                 control.fault(first, Fault::CorruptSuccess);
-                control.hold(ahead);
+                control.release(first);
                 let turns = self.held_turns;
                 self.stage = match self.lends {
-                    true => {
-                        lender.iter().for_each(|&held| control.hold(held));
-                        Exchanging::Corrupted { ahead, lender }
+                    true => Exchanging::Corrupted { ahead, lender },
+                    false => {
+                        lender.iter().for_each(|&held| control.release(held));
+                        Exchanging::Held { ahead, turns }
                     }
-                    false => Exchanging::Held { ahead, turns },
                 };
             }
             Exchanging::Held { ahead, turns } => match turns.checked_sub(1) {
@@ -13631,15 +13665,17 @@ fn the_seam_s_work_follows_the_volume_s_counters_through_failed_writes_and_count
 }
 
 #[test]
-fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_the_kind_nvme_alone()
+fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_nvme_and_hdd_alone()
  {
+    let _memory = crate::host::plan::tests::holding_mib(1_620);
     use super::owner::ENGINE_BUDGET;
     use super::shape::{Arena, Dry, REFUSED, charged, dry_checked};
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
     let nvme = super::binding::attach_budget("nvme");
     assert_eq!(nvme, if head { 1 << 30 } else { ENGINE_BUDGET });
-    let others = ["ebs", "hdd", "io2"].map(super::binding::attach_budget);
-    assert_eq!(others, [ENGINE_BUDGET; 3]);
+    assert_eq!(super::binding::attach_budget("hdd"), nvme);
+    let others = ["ebs", "io2"].map(super::binding::attach_budget);
+    assert_eq!(others, [ENGINE_BUDGET; 2]);
     if !head {
         return;
     }
@@ -14125,4 +14161,27 @@ fn one_seed_chooses_the_same_gets_for_the_whole_compare_twice_and_another_seed_o
     assert_ne!(chosen(&first), chosen(&other));
     let share = chosen(&first).len();
     assert!((800..1200).contains(&share), "{share} of 64000");
+}
+
+/// A start that reads the thread's CPUs and leaves its memory policy as it found it reads `MPOL_DEFAULT` behind the call.
+#[test]
+fn the_cell_s_start_puts_its_thread_under_the_local_memory_policy_and_keeps_its_cpus() {
+    use crate::storage::volume::cpus_tests::policy;
+    let seen = std::thread::spawn(|| {
+        let ahead = (policy(), crate::storage::CpuSet::current().ok());
+        let read = super::owner::cpus().map(|_| ());
+        (
+            ahead,
+            read,
+            (policy(), crate::storage::CpuSet::current().ok()),
+        )
+    });
+    let ((fresh, allowed), read, (seated, kept)) = seen.join().expect("the case's thread");
+    assert_eq!(fresh, Ok(libc::MPOL_DEFAULT), "premise: a fresh thread");
+    assert_eq!(read, Ok(()), "premise: the thread may use two CPUs or more");
+    assert_eq!(seated, Ok(libc::MPOL_LOCAL));
+    assert!(
+        allowed.is_some() && kept == allowed,
+        "the thread's CPUs stand"
+    );
 }

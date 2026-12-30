@@ -67,6 +67,10 @@ impl Store for Called {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 fn page_key() -> Key {
@@ -432,4 +436,99 @@ fn a_joined_job_with_a_page_write_a_re_read_and_a_step_makes_two_store_calls() {
             "one write call and one re-read call"
         );
     });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Room,
+    RoomWithPagesHeld,
+    Upload,
+    Margin,
+}
+
+fn jobs_behind_a_page(asks: Asks) -> [(bool, bool); 2] {
+    crate::storage::warm_sim::MARKS.with(|cell| cell.set(Some((22, 4, 16))));
+    let jobs = staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_on(&stage, stage.store.clone(), None, 1 << 40);
+        let storage = stage.storage;
+        let mut churn = Churn::new();
+        let mut held = 0;
+        let (mut turns, mut jobs) = (0, Vec::new());
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let count = pages(owner);
+                if held > 0 {
+                    hold(owner, entry(key_on(0, count, held)));
+                    held += 1;
+                    let exit = duties.turn(owner, now);
+                    turns += 1;
+                    if duties.lane.outstanding() > 0 {
+                        jobs.push((duties.paging, duties.stepping));
+                    }
+                    let ended = jobs.len() == 2 || turns == 8;
+                    return exit.or(ended.then_some(Exit::Stopped));
+                }
+                let SuffixBounds { step, margin, .. } = duties.bounds;
+                let rests = storage.with_suffix(|log| {
+                    log.certifiable()
+                        && log.extension(step, margin).is_none()
+                        && !log.certification_due(margin)
+                });
+                let named =
+                    (duties.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_some());
+                let ready = duties.open == Open::Opened
+                    && duties.lane.outstanding() == 0
+                    && now + 10 * ROUND_US < duties.view_at.min(duties.step_at)
+                    && named
+                    && storage.awaits_certified()
+                    && !storage.asks_certified()
+                    && rests == Ok(true);
+                if ready {
+                    hold(owner, entry(key_on(0, count, held)));
+                    held += 1;
+                }
+                let exit = duties.turn(owner, now);
+                if !ready {
+                    if duties.open == Open::Opened {
+                        churn.step(owner, storage, now);
+                    }
+                    return exit;
+                }
+                assert_eq!((duties.paging, duties.stepping), (true, false), "premise");
+                let rest = crate::storage::Rest { units: 0, slots: 2 };
+                storage
+                    .rest_until_certified(rest)
+                    .expect("the marks hold the rest");
+                storage.fills_wait(asks == Asks::Upload);
+                storage
+                    .service(&mut WorkBudget::new(1 << 16))
+                    .expect("slot service");
+                assert!(
+                    storage.asks_certified(),
+                    "premise: one removed slot is half of the rest"
+                );
+                match asks {
+                    Asks::Margin => duties.bounds.margin = duties.bounds.limits.uncertified,
+                    Asks::RoomWithPagesHeld => duties.page_at = now + 6 * ROUND_US,
+                    Asks::Room | Asks::Upload => {}
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        jobs.try_into().expect("two jobs in eight turns")
+    });
+    crate::storage::warm_sim::MARKS.with(|cell| cell.set(None));
+    jobs
+}
+
+#[test]
+fn a_step_the_room_alone_asks_goes_beside_the_next_page_and_one_an_upload_or_the_margin_asks_goes_ahead_of_it()
+ {
+    let (page, step) = ((true, false), (false, true));
+    assert_eq!(jobs_behind_a_page(Asks::Room), [(true, true), page]);
+    assert_eq!(jobs_behind_a_page(Asks::RoomWithPagesHeld), [step, page]);
+    assert_eq!(jobs_behind_a_page(Asks::Upload), [step, page]);
+    assert_eq!(jobs_behind_a_page(Asks::Margin), [step, page]);
 }

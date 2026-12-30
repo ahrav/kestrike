@@ -402,7 +402,7 @@ pub(crate) struct Registry {
     pub(crate) entries: Vec<Registrant>,
     /// The reservation type byte a Report shows.
     pub(crate) rtype: u8,
-    /// Every reservation command submitted by any host double, in order.
+    /// Every reservation command submitted by any host double, in order, less the Reports while `leaves_reports` is set.
     pub(crate) log: Vec<ReservationCommand>,
     /// The pair of the host double that submitted each command of `log`, index for index.
     pub(crate) issuers: Vec<Pair>,
@@ -450,6 +450,8 @@ pub(crate) struct Registry {
     /// When `reach_ends_behind_read` is set, the first `single_reach()` call that takes the registry's mutable borrow consumes the latch and calls `control.end_single_reach()` after querying the inner device.
     pub(crate) reach_ends_behind_read: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_service: Option<super::super::device::sim::SimControl>,
+    /// The double services statistics requests through `ScriptedAdmin`.
+    pub(crate) admin: Option<super::super::device::ScriptedAdmin>,
     pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
     pub(crate) refusals: usize,
     pub(crate) lost_unwinds: bool,
@@ -474,6 +476,14 @@ pub(crate) struct Registry {
     pub(crate) behind: Option<super::super::device::sim::SimControl>,
     /// The Reports the host doubles completed.
     pub(crate) answered: usize,
+    /// The commands other than a Report that the doubles still carry out with no completion delivered: the
+    /// device executes the command and its answer never arrives.
+    pub(crate) unanswered: usize,
+    /// While set, a Report is counted in `unlogged` and joins no `log`: a double answers one a turn, so a tenure of
+    /// minutes logs a million.
+    pub(crate) leaves_reports: bool,
+    /// The Reports submitted while `leaves_reports` was set.
+    pub(crate) unlogged: usize,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -622,6 +632,7 @@ impl Default for Registry {
             gone_at_reach: None,
             reach_ends_behind_read: None,
             gone_at_service: None,
+            admin: None,
             gone_at_refusal: None,
             refusals: 0,
             report_check_unwinds: false,
@@ -636,6 +647,9 @@ impl Default for Registry {
             preempt_unregisters: false,
             behind: None,
             answered: 0,
+            unanswered: 0,
+            leaves_reports: false,
+            unlogged: 0,
         }
     }
 }
@@ -700,10 +714,8 @@ impl Reserving {
 impl Registry {
     /// The Report commands submitted to the driver, answered or still pending.
     pub(crate) fn reports(&self) -> usize {
-        self.log
-            .iter()
-            .filter(|command| command.is_report())
-            .count()
+        let logged = self.log.iter().filter(|command| command.is_report());
+        self.unlogged + logged.count()
     }
 
     /// The Report commands the host double issuing as `issuer` submitted, answered or still pending.
@@ -933,6 +945,10 @@ impl Reserving {
                     }
                     None => registry.execute(command, memory, self.own, self.cntlid),
                 };
+                if !command.is_report() && registry.unanswered > 0 {
+                    registry.unanswered -= 1;
+                    continue;
+                }
                 sink.push(Completion { token, status })
                     .expect("the sink had room for this completion");
                 self.inner.settle_outer(token);
@@ -944,7 +960,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: The double returns refused data commands before device dispatch or data-buffer access. It forwards admitted data commands unchanged to the simulated device, which upholds the data-command contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink, a `Stopped` quiesce, or the end of the double, by its drop or by `into_disk`, where its queue goes with it; that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call. With `limits` set the call stays at the double: a gate whose `own()` matches the double's pair admits the double's reads and writes, and the simulated device keeps its medium commands refused while a scripted statement stands. With `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes. I13 `pick_arrived` is that same pick with no ring of the simulated device's doorbell behind it, so it reports under the rules above and releases no data command a submit left unrung; a reservation command the double holds pending executes at its hand-over in either pick, since the double keeps no doorbell for its own queue.
+// SAFETY: The double returns refused data commands before device dispatch or data-buffer access. It forwards admitted data commands unchanged to the simulated device, which upholds the data-command contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push, the registry's `unanswered` count takes its completion, or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink, a `Stopped` quiesce, or the end of the double, by its drop or by `into_disk`, where its queue goes with it; that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call. With `limits` set the call stays at the double: a gate whose `own()` matches the double's pair admits the double's reads and writes, and the simulated device keeps its medium commands refused while a scripted statement stands. With `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push and one whose completion the registry's `unanswered` count takes: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes. I13 `pick_arrived` is that same pick with no ring of the simulated device's doorbell behind it, so it reports under the rules above and releases no data command a submit left unrung; a reservation command the double holds pending executes at its hand-over in either pick, since the double keeps no doorbell for its own queue.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -1116,8 +1132,12 @@ unsafe impl Disk for Reserving {
         }
         crate::instrument::unmeasured(|| {
             self.inner.hold_outer(token);
-            registry.log.push(command);
-            registry.issuers.push(own);
+            if registry.leaves_reports && command.is_report() {
+                registry.unlogged += 1;
+            } else {
+                registry.log.push(command);
+                registry.issuers.push(own);
+            }
             self.pending.push_back((token, command, memory));
             let accepted = |device: &super::super::device::sim::SimControl| {
                 device.accepted(Operation::Read) + device.accepted(Operation::Write)
@@ -1181,7 +1201,21 @@ unsafe impl Disk for Reserving {
         if let Some(control) = latch {
             control.set_gone();
         }
+        if let Some(admin) = &mut self.registry.borrow_mut().admin {
+            admin.service();
+            if admin.lost() {
+                self.inner.turn_gone();
+            }
+        }
         self.inner.service();
+    }
+
+    fn service_waits(&self) -> bool {
+        (self.registry.borrow().admin.as_ref()).is_some_and(|admin| admin.waits())
+    }
+
+    fn statistics_handle(&self) -> Option<super::super::device::StatisticsHandle> {
+        (self.registry.borrow().admin.as_ref()).and_then(|admin| admin.handle())
     }
 
     fn ring(&mut self) -> u32 {

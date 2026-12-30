@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::task::Poll;
 
 use crate::sim::round::{Act, Actor, push_each, round};
 use crate::storage::owner_fixture::{
@@ -103,8 +104,8 @@ impl<'a> Datagrams<'a> for Counted<'a> {
         self.mux.recovered()
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
-        self.wire.exceeded.get()
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
+        Poll::Ready(self.wire.exceeded.get())
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -713,12 +714,13 @@ fn a_longer_read_keeps_its_turn_where_the_transport_takes_two_frames_of_each_bat
         assert_eq!(core.get(small.peer, &small.get, AT), GetOutcome::Duplicate);
         frames.extend(taken(&mut core, AT + 40 * poll, 2));
     }
-    let mut expected: Vec<Sent> = data(0, 2..8).collect();
-    expected.push((1, Kind::Data, 0));
-    expected.extend(data(0, 8..16));
-    expected.push((1, Kind::Data, 0));
-    expected.extend(data(0, 16..18));
-    assert_eq!(frames, expected);
+    let expected: Vec<Sent> = data(0, 2..11)
+        .flat_map(|longer| [longer, (1, Kind::Data, 0)])
+        .collect();
+    assert_eq!(
+        frames, expected,
+        "each poll's two frames: the longer read's next fragment, then the short read's"
+    );
 }
 
 #[test]

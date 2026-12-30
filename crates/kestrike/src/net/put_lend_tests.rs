@@ -6,6 +6,7 @@
 
 use super::datagram::PeerId;
 use super::frame::{Direction, Header, Kind, Status, VERSION};
+use super::owner::HELD_PLACES;
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::{RESEND_COMPARISONS, RESEND_DIGESTS};
 use super::put_tests::{Scene, cancel, error, prepare, request, scene_roomy};
@@ -380,6 +381,41 @@ fn a_cancel_with_the_writes_out_keeps_the_packets_until_the_writes_end() {
     });
 }
 
+/// The fifth accepted fragment takes the upload past its window before cancellation.
+#[test]
+fn an_upload_cancelled_past_its_window_leaves_no_packet_in_its_lane_and_the_next_one_publishes() {
+    fn body(mut scene: Scene<'_, '_>) {
+        let object = payload(45_000, 4115);
+        let (at, serial, answer) = ready(&mut scene, &object);
+        let first = 8192 - answer.offset as usize;
+        for index in 0..5 {
+            let frame = piece(&mut scene, at, serial, (&object, first), index);
+            let taken = base(&put(&mut scene, &frame));
+            assert_eq!(taken, Some(index + 1), "fragment {index}");
+        }
+        assert!(leased(&scene) > 0, "premise: the lane holds packets");
+        let stop = scene.frame(PEER, Kind::PutCancel, at, NAME, cancel(serial));
+        scene.inject(PEER, &stop);
+        scene.turns(20);
+        assert_eq!((scene.live(), leased(&scene)), (0, 0));
+        assert_eq!(errors(&scene.replies(PEER)), [Status::Cancelled]);
+        let next = payload(SMALL, 4116);
+        let (at, serial, answer) = ready_from(&mut scene, PEER, request(1, 2), &next);
+        let first = 8192 - answer.offset as usize;
+        let mut published = 0;
+        for index in 0..2 {
+            let frame = piece(&mut scene, at, serial, (&next, first), index);
+            published += results(&put(&mut scene, &frame));
+        }
+        scene.turns(10);
+        published += results(&scene.replies(PEER));
+        assert_eq!((published, leased(&scene)), (1, 0));
+        assert_eq!(scene.fetch(NAME), next);
+    }
+    scene_roomy(OWNER, &PRINCIPALS, body);
+    super::put_tests::scene_with(OWNER, &PRINCIPALS, body);
+}
+
 /// A PUT DATA frame of the version before this build's, authentic under the peer's key and cut as the READY
 /// names, is refused at the version check: the owner counts it dropped for its version, answers nothing and
 /// takes no packet. The same fragments under this build's version then publish the object.
@@ -414,6 +450,41 @@ fn a_fragment_of_the_version_before_is_dropped_at_the_version_check_and_stores_n
         let mut published = results(&put(&mut scene, &frame));
         scene.turns(10);
         published += results(&scene.replies(PEER));
+        assert_eq!(published, 1);
+        assert_eq!(scene.fetch(NAME), object);
+    });
+}
+
+#[test]
+fn verdicts_of_one_upload_that_come_back_crossed_publish_its_object_once() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4111);
+        let (at, serial, _) = ready(&mut scene, &object);
+        HELD_PLACES.with(|held| *held.borrow_mut() = Some(Vec::new()));
+        let (mut published, mut bases) = (0, Vec::new());
+        for window in [0..4u32, 4..6] {
+            let (count, checked) = (window.len(), window.start);
+            for index in window {
+                let frame = piece(&mut scene, at, serial, (&object, 8056), index);
+                let replies = put(&mut scene, &frame);
+                let ahead = base(&replies).unwrap_or(checked);
+                assert_eq!(
+                    ahead, checked,
+                    "fragment {index}: the base waits for its check"
+                );
+                assert_eq!(results(&replies), 0, "fragment {index}");
+            }
+            HELD_PLACES.with(|held| held.borrow_mut().as_mut().expect("the hold").reverse());
+            let settled = scene.owner.settle_held(scene.turn * 100);
+            assert_eq!(settled, vec![Some(Ok(())); count]);
+            scene.turns(10);
+            let replies = scene.replies(PEER);
+            assert_eq!(errors(&replies), [], "no fragment ends the upload");
+            published += results(&replies);
+            bases.push(base(&replies));
+        }
+        HELD_PLACES.with(|held| *held.borrow_mut() = None);
+        assert_eq!(bases[0], Some(4), "the first window's base");
         assert_eq!(published, 1);
         assert_eq!(scene.fetch(NAME), object);
     });

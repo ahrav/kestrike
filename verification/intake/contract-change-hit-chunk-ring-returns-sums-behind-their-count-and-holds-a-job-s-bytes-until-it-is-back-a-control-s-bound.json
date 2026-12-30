@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back-a-control-s-bound",
+  "kind": "contract-change",
+  "changed": "The LIMITS of hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back in verification/obligations.json name the bound of one control: the control of the noted job's result runs within two preemptions, and every other search of the module within four. The claim of that result ran within two where the record says four; it runs within four, over 161 schedules in place of 52. Its control fails as named behind 3,405 schedules at two and behind 2,021,466 at four.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property and the orders the record states are unchanged, and the bound the record states for its claims is now the bound of each of them."
+  }
+}

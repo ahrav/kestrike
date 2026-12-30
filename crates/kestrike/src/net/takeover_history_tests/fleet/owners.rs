@@ -847,10 +847,17 @@ impl Fleet<'_> {
     /// bring-up rising. A takeover's [`Fleet::fence_committed`] already emitted the tenure's `Fenced` step, and `rise`
     /// asserts that the started tenure is that one; on every other path `rise` emits the step itself. Returns the
     /// tenure, or `None` when the bring-up ended before the owner's first poll, which is the cell's blocker. A
-    /// bring-up refused there reaches no `host::incarnation::settle`: its setup left no owner for the fleet to
-    /// step, its fallback would keep the checkpoint with no store request, and its value drops with its custody,
-    /// as a crash drops one. The supervisor of the process reads its end under the setup's exit
-    /// ([`Fleet::note_exit`]).
+    /// bring-up refused there reaches no `host::incarnation::settle`: the arm notes the exit for the process's
+    /// supervisor ([`Fleet::note_exit`]) and drops the value, a stated limit of the fleet. The one refusal that
+    /// the fleet's cases and scenarios reach is a tenure whose record handle a plant withholds
+    /// ([`Plant::RenewalWithheld`](super::Plant)): it ends `Held` with the bare driver in custody, as a facade
+    /// already issued, a refused attach shape and a refused attach end a fault. For that refusal the
+    /// product's settlement keeps the checkpoint with no store request and returns the driver as it came, so the
+    /// settled refusal would read the same in every history. The limit leaves unshown what the product does
+    /// behind a setup fault, which none of them reaches: the final status `host::serve::bring_up` hands over
+    /// ahead of the settlement, which this arm does not build, and the drain of a volume or the teardown of an
+    /// owner that a refused registration, owner start, start of the body checks or coverage install leaves in
+    /// custody. A scenario that reaches a setup fault brings that status and that release with it.
     ///
     /// # Panics
     ///
@@ -1395,6 +1402,10 @@ impl<S: Store> Store for AckLogged<'_, S> {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// A store that keeps the first value a read of each key returned. A standby wait's client reads through it above
@@ -1435,6 +1446,10 @@ impl<S: Store> Store for Returning<S> {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -1491,6 +1506,10 @@ impl<S: Store> Store for Fencing<S> {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// A store that lists the key of each read whose returned value fails the rule `Client::fetch` applies to a volume
@@ -1538,6 +1557,10 @@ impl<S: Store> Store for Decoding<S> {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

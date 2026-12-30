@@ -520,13 +520,25 @@ const ENDED: &str =
 /// the first: another digest, a null and an absent member are each the one defect. A rule that
 /// reads no `mappings_after` passes all three, and one that compares only where the member is a
 /// string passes the null and the absent member.
+///
+/// The recorded digest is the defect too beside a `mappings_unread`, the lane's word that it read
+/// no digest behind the case: beside `failed`, `refused` and `absent`, and beside a member that is
+/// no such word, null among them. A rule that takes the recorded digest without reading the
+/// member passes each of those rows.
 #[test]
 fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
     let other = "cd".repeat(32);
+    let unread = |word: &str| format!(r#"[["section", "cases", 0, "mappings_unread"], {word}]"#);
     for edit in [
         format!(r#"[["section", "cases", 0, "mappings_after"], "{other}"]"#),
         r#"[["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
         r#"[["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+        unread(r#""failed""#),
+        unread(r#""refused""#),
+        unread(r#""absent""#),
+        unread(r#""""#),
+        unread("null"),
+        unread("false"),
     ] {
         assert_eq!(
             alone("pair", &format!("[{edit}]")),
@@ -548,7 +560,25 @@ fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
 /// that takes the null alone credits a release of a record the receipt never names, and a rule that
 /// refuses every null takes the credit of a run that released.
 ///
-/// Where the case names `KESTRIKE_MAPPINGS` as well, the null is the defect with the events too. The
+/// The null passes only under the lane's word that its read behind the case found no entry at the
+/// path, `mappings_unread` of `absent`. Each row of the events above holds that word, so its
+/// events alone decide it, and the credited entry with its `mappings_after` taken out is the
+/// defect: a rule that reads a missing member as a null credits it. One template gives a row its
+/// end digest, its events and its word, so the rows of the word differ from the credited row in
+/// the word alone. With the two events of the
+/// recorded digest and no such member, as a lane that wrote none left the entry, the null is the
+/// defect, and so it is under `refused`, under `failed`, and under a value that is not that text:
+/// another case of its letters, the word with a space behind it, `true`, null and a list of the
+/// word. A rule that takes the null on the events alone credits a read the lane's reader refused
+/// or could not make, and a rule that takes any member, or a truthy one, credits each other word.
+/// The word stands for a read that gave no digest, so beside the recorded digest as the end digest
+/// each word is the defect as well, `absent` among them. Another digest is the defect with the
+/// events and no word, and beside the word too, an entry no lane writes: a rule that asks no null
+/// of a release credits that row. Three rows hold neither an event nor a word: the base as it
+/// stands, the bare null and the bare missing member.
+///
+/// The null is a release's alone. A case that names `KESTRIKE_MAPPINGS` and no state directory has
+/// the defect with the null, the word and both events, and so has a case that names both. The
 /// manifest's check refuses a case of both names ahead of any judgment, so that row holds the rule's
 /// own reading and no state a checked manifest reaches.
 #[test]
@@ -567,15 +597,20 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
     let event = |name: &str, digest: &str, case: &str| {
         format!(r#"{{"name": "mappings-{name}", "detail": "{digest}", "case": "{case}"}}"#)
     };
-    let ending = |after: &str, events: &[String]| {
+    let unread = |word: &str| format!(r#", [["section", "cases", 0, "mappings_unread"], {word}]"#);
+    let absent = Some(r#""absent""#);
+    // An ending's end digest and events, and the lane's word where the row holds one.
+    let ending = |after: &str, events: &[String], word: Option<&str>| {
         format!(
             r#", [["section", "cases", 0, "mappings_after"], {after}],
-                [["section", "cases", 0, "observed"], [{}]]"#,
-            events.join(", ")
+                [["section", "cases", 0, "observed"], [{}]]{}"#,
+            events.join(", "),
+            word.map(unread).unwrap_or_default()
         )
     };
     let released = [event("selected", &read, A), event("released", &read, A)];
-    for after in [String::new(), ending("null", &released)] {
+    let credited = ending("null", &released, absent);
+    for after in [String::new(), credited.clone()] {
         assert_eq!(
             defects("pair", &alone_named(&after)),
             Vec::<String>::new(),
@@ -583,17 +618,20 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
         );
     }
     let another = format!(r#""{other}""#);
+    let unended = r#", [["section", "cases", 0, "mappings_after"]]"#;
     for after in [
         ending(
             "null",
             &[event("selected", &read, A), event("released", &other, A)],
+            absent,
         ),
         ending(
             "null",
             &[event("selected", &other, A), event("released", &read, A)],
+            absent,
         ),
-        ending("null", &[]),
-        ending("null", &[event("selected", &read, A)]),
+        ending("null", &[], absent),
+        ending("null", &[event("selected", &read, A)], absent),
         ending(
             "null",
             &[
@@ -601,14 +639,18 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
                 event("released", &read, A),
                 event("released", &read, A),
             ],
+            absent,
         ),
         ending(
             "null",
             &[event("selected", &read, B), event("released", &read, B)],
+            absent,
         ),
         r#", [["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
-        ending(&another, &released),
-        r#", [["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+        ending(&another, &released, absent),
+        ending(&another, &released, None),
+        unended.to_owned(),
+        format!("{credited}{unended}"),
     ] {
         assert_eq!(
             alone("pair", &alone_named(&after)),
@@ -616,12 +658,39 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
             "{after}"
         );
     }
+    for word in [
+        None,
+        Some(r#""refused""#),
+        Some(r#""failed""#),
+        Some(r#""Absent""#),
+        Some(r#""absent ""#),
+        Some("true"),
+        Some("null"),
+        Some(r#"["absent"]"#),
+    ] {
+        assert_eq!(
+            alone("pair", &alone_named(&ending("null", &released, word))),
+            format!("{A} {ENDED}"),
+            "{word:?}"
+        );
+    }
+    // The base's end digest is the recorded one, so each row holds that digest beside a word.
+    for word in [r#""absent""#, r#""failed""#, r#""refused""#, "null"] {
+        assert_eq!(
+            alone("pair", &alone_named(&unread(word))),
+            format!("{A} {ENDED}"),
+            "the recorded digest beside {word}"
+        );
+    }
+    let mappings_alone = named(r#""KESTRIKE_MAPPINGS""#, file, &credited);
     let both = named(
         r#""KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR""#,
         &format!("{file}, {directory}"),
-        &ending("null", &released),
+        &credited,
     );
-    assert_eq!(alone("pair", &both), format!("{A} {ENDED}"));
+    for named in [mappings_alone, both] {
+        assert_eq!(alone("pair", &named), format!("{A} {ENDED}"), "{named}");
+    }
 }
 
 /// The file of the hardware release case, whose two `observe: ` lines the lane relays as the events
@@ -998,6 +1067,12 @@ fn a_case_closed_on_a_sigterm_is_the_defect() {
 
 #[test]
 fn a_killed_role_without_its_kill_is_the_defect() {
+    let head = object(RECORDED.get("recorded").expect("the document's head"));
+    let stated = object(head.get("in_source").expect("the head's in_source"));
+    assert!(
+        stated.get("a killed that holds ended").is_some(),
+        "the head states the rule on `ended`, which no recorded row decides"
+    );
     for (edits, exit) in [
         (r#"[[["section", "cases", 0, "exit"], -15]]"#, "-15"),
         (r#"[[["section", "cases", 0, "exit"]]]"#, "None"),
@@ -1010,6 +1085,10 @@ fn a_killed_role_without_its_kill_is_the_defect() {
             "-9",
         ),
         (r#"[[["section", "cases", 0, "killed"], ["killed"]]]"#, "-9"),
+        (
+            r#"[[["section", "cases", 0, "killed", "ended"], -9]]"#,
+            "-9",
+        ),
     ] {
         assert_eq!(
             alone("killed", edits),

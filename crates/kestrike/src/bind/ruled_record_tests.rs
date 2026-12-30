@@ -15,6 +15,7 @@ use super::binder_tests::{
     SECONDARY_BDF, bind_eni, kernel_logs, new_binder, observed, request, untouched,
 };
 use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, euid};
+use super::held_directory::HeldDirectory;
 use super::lock::{STAND_IN_OVERFLOW, overflow_uid};
 use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError};
 use super::replay_control::ahead_of;
@@ -153,6 +154,24 @@ fn the_rule_admits_root_and_the_directory_s_owner_and_no_other_writer() {
     assert!(!owned(&entry, other), "a record of another user");
 }
 
+#[test]
+fn the_users_of_a_held_directory_s_record_are_root_and_the_directory_s_owner() {
+    let user = euid();
+    let fixture = Fixture::new(4096);
+    let own = HeldDirectory::open(&fixture.root).unwrap();
+    let trusted = Trusted::of_held(&own).unwrap();
+    assert_eq!([user, 0].map(|uid| trusted.admits(uid)), [true, true]);
+    let root = HeldDirectory::open(Path::new("/")).unwrap();
+    let owner = root.metadata().unwrap().uid();
+    if user == 0 || owner == user {
+        return;
+    }
+    let trusted = Trusted::of_held(&root).unwrap();
+    let admitted = [owner, 0, user].map(|uid| trusted.admits(uid));
+    let mapped = owner != overflow_uid().unwrap();
+    assert_eq!(admitted, [mapped, true, false], "/ is user {owner}'s");
+}
+
 fn other_record(fixture: &Fixture) -> (PathBuf, PathBuf) {
     let other = fixture.root.join("owner-2");
     fs::create_dir(&other).unwrap();
@@ -254,6 +273,7 @@ fn a_release_reads_no_record_of_another_owner_s_directory_that_its_group_or_othe
             matches!(fault, StateDirFault::Untrusted(PathFault::Writable(found)) if *found == bits),
             "{fault:?}"
         );
+        assert_eq!(refused.held(), Some((euid(), bits)), "mode {bits:04o}");
         assert_eq!(kernel_logs(&binder), before, "mode {bits:04o}");
         assert_eq!(fs::read(&own).unwrap(), written, "mode {bits:04o}");
         mode(&other, 0o755);

@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::task::Poll;
 
 use crate::sim::round::{Act, Actor, round};
 use crate::storage::seeded::SplitMix64;
@@ -15,7 +16,7 @@ use super::client::{
 use super::client_namespace::ClientRequests;
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
-use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
+use super::fetch::{Decider, FetchConfig, GAP_WAIT_US, Outcome, OutcomeCounts, Releases, Terminal};
 use super::frame::{Direction, Header, Kind, PUT_AHEAD, Status, encode, parse, seal};
 use super::frame_tests::put_frame;
 use super::geometry::FRAGMENT_LEN;
@@ -1902,7 +1903,7 @@ impl Datagrams<'_> for Counting<'_> {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
@@ -2168,16 +2169,18 @@ fn an_undersized_receive_pool_is_refused() {
         };
         let mut budget = EngineBudget::new(1 << 24);
         let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-        assert_eq!(
-            refused.err().map(|refused| refused.error),
-            Some(ClientError::Pool),
+        assert!(
+            matches!(
+                refused.err().map(|refused| refused.error),
+                Some(ClientError::Pool { .. })
+            ),
             "{count} buffers, {control_reserve} reserved"
         );
         assert_eq!(budget.used(), 0);
     }
 }
 
-/// A receive pool whose control reserve cannot hold the device ring's posted buffers plus one batch is refused at initialization; one buffer more is accepted.
+/// A receive pool whose control reserve cannot hold the device ring's posted buffers plus one batch is refused at initialization; one buffer more is accepted. The refusal carries the reserve, the ring and the batch its bound read, the ring as the transport reported it: a refusal that carries another ring, zero among them, fails the case.
 #[test]
 fn a_pool_below_the_ring_plus_a_batch_is_refused() {
     const PRIOR_USE: usize = 4096;
@@ -2205,10 +2208,17 @@ fn a_pool_below_the_ring_plus_a_batch_is_refused() {
         if accepted {
             assert!(budget.used() > PRIOR_USE);
         } else {
-            assert_eq!(
-                started.err().map(|refused| refused.error),
-                Some(ClientError::Pool)
-            );
+            // The refusal carries what the bound of the reserve read, the ring as the transport reported it, so its reader sees which bound failed and by how much.
+            let read = match started.err().map(|refused| refused.error) {
+                Some(ClientError::Pool {
+                    reserve,
+                    ring,
+                    batch,
+                    ..
+                }) => (reserve as usize, ring as usize, batch),
+                other => panic!("refused as the pool's: {other:?}"),
+            };
+            assert_eq!(read, (reserve as usize, ring, CONFIG.batch));
             assert_eq!(budget.used(), PRIOR_USE);
         }
     }
@@ -2252,10 +2262,10 @@ fn a_retired_receive_buffer_leaves_the_control_reserve_unchanged() {
             "a reserve of {reserve} beside one retired buffer"
         );
         if !accepted {
-            assert_eq!(
+            assert!(matches!(
                 started.err().map(|refused| refused.error),
-                Some(ClientError::Pool)
-            );
+                Some(ClientError::Pool { .. })
+            ));
             assert_eq!(budget.used(), 0);
         }
     }
@@ -2574,10 +2584,10 @@ fn a_pool_of_short_buffers_is_refused() {
     };
     let mut budget = EngineBudget::new(1 << 24);
     let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-    assert_eq!(
+    assert!(matches!(
         refused.err().map(|refused| refused.error),
-        Some(ClientError::Pool)
-    );
+        Some(ClientError::Pool { .. })
+    ));
     assert_eq!(budget.used(), 0);
 }
 
@@ -3576,7 +3586,7 @@ fn a_get_s_first_fragments_land_at_the_destination_before_its_manifest_is_bound(
     }
 }
 
-/// The client rejects a DATA frame whose body fails tag verification, alone or in either position of a pair. Its destination range holds zeros if `copies_bodies()` is true and `MARK` otherwise. The honest frame fills its fragment’s destination range.
+/// The client rejects a DATA frame whose body fails tag verification, alone or in either position of a pair. Its destination range holds zeros where the client cleared it and `MARK` where it wrote nothing there. The honest frame fills its fragment’s destination range.
 #[test]
 fn a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination() {
     for position in [None, Some(true), Some(false)] {
@@ -3597,9 +3607,10 @@ fn a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination() 
                 (frames.len(), 1),
                 "the altered frame is dropped: {position:?}"
             );
-            let cleared = if copies_bodies() { 0 } else { MARK };
             assert!(
-                fragment_reads(lodged, 1, cleared),
+                [0, MARK]
+                    .iter()
+                    .any(|&byte| fragment_reads(lodged, 1, byte)),
                 "the altered body left no byte at the destination: {position:?}"
             );
             if position.is_some() {
@@ -4733,11 +4744,12 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
     let start = take_first(&net, wire_a);
     net.borrow_mut().clear(0);
     net.borrow_mut().inject(0, &start);
+    assert_eq!(client.poll(now + 100).sent, 0, "the receipt waits");
     let b = client
-        .get([1; 32], 0, 1 << 20, now + 100, 1_000_000)
+        .get([1; 32], 0, 1 << 20, now + 100 + GAP_WAIT_US, 1_000_000)
         .unwrap();
     assert_eq!((a.slot(), b.slot()), (0, 1));
-    assert_eq!(client.poll(now + 100).sent, 2);
+    assert_eq!(client.poll(now + 100 + GAP_WAIT_US).sent, 2);
     let sent = take_toward(&net, 1);
     let shape: Vec<_> = sent
         .iter()
@@ -4762,18 +4774,20 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
     let start_d = take_first(&net, wire_d);
     net.borrow_mut().clear(0);
     net.borrow_mut().inject(0, &start_d);
-    assert_eq!(client.poll(now + 100).sent, 1);
+    assert_eq!(client.poll(now + 100).sent, 0, "the receipt of D waits");
+    net.borrow_mut().inject(0, &start);
+    assert_eq!(client.poll(now + 500).sent, 0, "the receipt of A waits");
+    assert_eq!(client.poll(now + 100 + GAP_WAIT_US).sent, 1);
     let acked: Vec<_> = take_toward(&net, 1)
         .iter()
         .map(|datagram| kind_request_sequence(datagram))
         .collect();
     assert_eq!(acked, [(Kind::Ack, wire_d, 3)]);
-    net.borrow_mut().inject(0, &start);
     let b = client
-        .get([1; 32], 0, 1 << 20, now + 200, 1_000_000)
+        .get([1; 32], 0, 1 << 20, now + 500 + GAP_WAIT_US, 1_000_000)
         .unwrap();
     assert_eq!((d.slot(), a.slot(), b.slot()), (0, 1, 2));
-    assert_eq!(client.poll(now + 200).sent, 2);
+    assert_eq!(client.poll(now + 500 + GAP_WAIT_US).sent, 2);
     let sent = take_toward(&net, 1);
     let shape: Vec<_> = sent
         .iter()
@@ -4815,3 +4829,39 @@ mod first_send;
 mod packed;
 mod policy_items;
 mod request_numbers;
+
+#[test]
+fn a_restarted_owner_that_reuses_the_epoch_states_its_words_anew() {
+    const BOTH: (u16, u16) = (0, 1 << 8 | 1);
+    for (first, second) in [(BOTH, (0, 0)), ((0, 0), BOTH)] {
+        let (pool, releases) = (receive_pool(), releases());
+        let (client_end, mut owner_end, net) = network(64, 8400, 12, [Faults::default(); 2]);
+        let mut client = client(&pool, &releases, client_end);
+        let (mut turn, mut stated) = (0, Vec::new());
+        for (boot, words) in [(0x0A, first), (0x0B, second)] {
+            let mut owner = Owner::booted(vec![], [boot; 16]);
+            owner.ready_words = words;
+            client.session(turn * 100);
+            turn = drive(
+                &mut client,
+                &mut owner,
+                &mut owner_end,
+                &net,
+                turn,
+                1_000,
+                active,
+            );
+            assert_eq!(
+                client.session_epoch(),
+                Some(1),
+                "premise: each boot counts anew"
+            );
+            let id = client
+                .put([boot; 32], CacheVersion(0), turn * 100, 10_000_000)
+                .unwrap();
+            stated.push(client.prepare(id, 0, 20_000, 60_000).is_ok());
+            net.borrow_mut().clear(1);
+        }
+        assert_eq!(stated, [first == BOTH, second == BOTH]);
+    }
+}

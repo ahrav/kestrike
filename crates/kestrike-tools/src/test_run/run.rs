@@ -16,7 +16,7 @@ use crate::red_green::runner::leg_directory;
 use crate::text::{Text, newlines, text};
 
 /// The names of the variables `open` records beside each `KESTRIKE_` variable.
-const ENVIRONMENT: [&str; 21] = [
+const ENVIRONMENT: [&str; 22] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUST_BACKTRACE",
@@ -27,6 +27,7 @@ const ENVIRONMENT: [&str; 21] = [
     "CARGO_PROFILE_DEV_DEBUG",
     "SPDK_PKG_CONFIG_PATH",
     "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+    "CARGO_PROFILE_RELEASE_LTO",
     "RUSTC",
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
@@ -44,18 +45,29 @@ const ISOLATION: &str =
     "one test by exact ID in one executable, attempts run serially in fresh processes";
 
 /// Release runs use the codegen-unit count that `LIBRARY_TEST_UNITS` in `scripts/rust-lane.sh` gives
-/// the loom lane's release build of the library test target. [`release_units`] sets
+/// the loom lane's release build of the library test target. [`release_settings`] sets
 /// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` to this value, and [`Run::open`] checks a release run's
 /// first value of that variable against it.
 pub const LIBRARY_TEST_UNITS: &str = "16";
 
-const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+/// Release runs use the LTO setting that `LIBRARY_TEST_LTO` in `scripts/rust-lane.sh` gives the same
+/// build, set and checked as [`LIBRARY_TEST_UNITS`] is, under `CARGO_PROFILE_RELEASE_LTO`.
+pub const LIBRARY_TEST_LTO: &str = "false";
 
-/// `release_units` returns a copy of `environ` that names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` once,
-/// as [`LIBRARY_TEST_UNITS`]. Release runs use that copy.
-pub fn release_units(environ: &Environ) -> Environ {
+const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+const LTO: &str = "CARGO_PROFILE_RELEASE_LTO";
+
+/// The variables of a release run's build, each with the value the loom lane gives it.
+const RELEASE: [(&str, &str); 2] = [(UNITS, LIBRARY_TEST_UNITS), (LTO, LIBRARY_TEST_LTO)];
+
+/// `release_settings` returns a copy of `environ` that names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` once,
+/// as [`LIBRARY_TEST_UNITS`], and `CARGO_PROFILE_RELEASE_LTO` once, as [`LIBRARY_TEST_LTO`]. Release runs
+/// use that copy.
+pub fn release_settings(environ: &Environ) -> Environ {
     let mut given = environ.clone();
-    environ::set(&mut given, UNITS, OsString::from(LIBRARY_TEST_UNITS));
+    for (name, value) in RELEASE {
+        environ::set(&mut given, name, OsString::from(value));
+    }
     given
 }
 
@@ -119,10 +131,9 @@ impl<'a> Run<'a> {
         Self::recording(request, target, attempts, None, false, interrupt, environ)
     }
 
-    /// `reproducing` records the four values of `reproduction` as given. A release
-    /// run's `environ`
-    /// must supply [`LIBRARY_TEST_UNITS`] as the first value of `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`;
-    /// [`Run::open`] checks that value.
+    /// `reproducing` records the four values of `reproduction` as given. A release run's `environ` must
+    /// supply [`LIBRARY_TEST_UNITS`] as the first value of `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` and
+    /// [`LIBRARY_TEST_LTO`] as the first value of `CARGO_PROFILE_RELEASE_LTO`; [`Run::open`] checks both.
     pub fn reproducing(
         request: Request,
         reproduction: Reproduction,
@@ -311,23 +322,26 @@ impl<'a> Run<'a> {
     /// # Errors
     ///
     /// A release run whose environment names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` first as another value
-    /// than [`LIBRARY_TEST_UNITS`], or not at all, is a fault before the directory is made. A directory
+    /// than [`LIBRARY_TEST_UNITS`] or `CARGO_PROFILE_RELEASE_LTO` first as another value than
+    /// [`LIBRARY_TEST_LTO`], or names either not at all, is a fault before the directory is made. A directory
     /// that cannot be made is a fault, and so is a failed read of a probe's files or a failed
     /// save. A probe's refusal leaves the record as it was when `open` began.
     pub fn open(&mut self, fallback: &Text, host: Host) -> Result<(), Stop> {
-        let units = environ::get(self.environ, UNITS).map(OsString::as_os_str);
-        if self.release && units != Some(OsStr::new(LIBRARY_TEST_UNITS)) {
-            return Err(Stop::Fault(text!(
-                "open: a release run's environment names ",
-                UNITS,
-                " as ",
-                units.map_or_else(
-                    || "no value".to_owned(),
-                    |units| Text::from_os(units).repr()
-                ),
-                ", where release_units names ",
-                LIBRARY_TEST_UNITS
-            )));
+        for (name, value) in RELEASE {
+            let named = environ::get(self.environ, name).map(OsString::as_os_str);
+            if self.release && named != Some(OsStr::new(value)) {
+                return Err(Stop::Fault(text!(
+                    "open: a release run's environment names ",
+                    name,
+                    " as ",
+                    named.map_or_else(
+                        || "no value".to_owned(),
+                        |named| Text::from_os(named).repr()
+                    ),
+                    ", where release_settings names ",
+                    value
+                )));
+            }
         }
         let run_id = [self.request.run_id.clone(), self.variable("GITHUB_RUN_ID")]
             .into_iter()

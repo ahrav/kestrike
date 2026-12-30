@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-displaced-owner-late-write-model-an-own-write-settles-the-slots",
+  "kind": "contract-change",
+  "changed": "The invariant of displaced-owner-late-write-model gains the rule NamedSlotIsNotWritten, which holds with every switch off: no command is out on a slot that the record names or that a publication with no answer can still make it name. Its reached histories gain a slot's second use behind the own write that settles such a publication, both where it landed and where it can land no more, and two own writes with no answer that settle nothing. Its limits say that fourteen runs are replayed, and that an own write which certifies an end or records a suffix behind a publication with no answer is two steps in the model and one write in the code. They name one wait that the model leaves out: the code holds a removed object's payload unit back behind the durable REMOVE until the store's answer. The model's record kept both slots possible until the tenure ended. The invariant of displaced-trace-correspondence changes with it: its settled floor is the cut of the last publication that an answer settled, its own answer or that of a later own write; behind an answered own write no publication that the store held back commits; and a publication may end in an unknown outcome, where the clause said that it commits with one.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "displaced-owner-late-write-model",
+    "reason": "The searches of the record check the added rule in each root, and two mutants break it. The three runs behind a publication with no answer are replayed under displaced-trace-correspondence."
+  }
+}

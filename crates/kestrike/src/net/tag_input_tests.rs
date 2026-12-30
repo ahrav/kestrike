@@ -758,3 +758,25 @@ fn the_reference_meets_the_published_sha_256_hmac_and_polyval_vectors() {
         "f7a3b47b846119fae5b7866cf5e5b77e"
     );
 }
+
+#[test]
+fn an_invalidate_and_the_invalidated_that_answers_it_compress_one_first_block_each() {
+    let fresh = || FRESH_FIRST_BLOCKS.with(std::cell::Cell::get);
+    let mut seed = 0x0E90_C4E9_0C4E_0002u64;
+    let ring = ring();
+    let asked = drawn(Kind::Invalidate as u8, &mut seed);
+    let answered = drawn(Kind::Invalidated as u8, &mut seed);
+    let asks = input(Direction::ClientToOwner, &asked, [&[], &[]]);
+    let answers = input(Direction::OwnerToClient, &answered, [&[], &[]]);
+    let before = fresh();
+    for _ in 0..3 {
+        assert_eq!(ring.tag(PEER, &asks), Some(reference(&asks)));
+        assert_eq!(ring.tag(PEER, &answers), Some(reference(&answers)));
+    }
+    assert_eq!(
+        fresh() - before,
+        2,
+        "three invalidations answered one behind another compress each kind's first block once; the wrong form \
+         keeps one memo place for both kinds and compresses six"
+    );
+}

@@ -55,7 +55,9 @@ use std::sync::atomic::Ordering;
 
 use super::budget::{WorkBudget, WorkKind};
 use super::capture::PoisonOnUnwind;
-use super::completed::{CompleteError, Completed};
+use super::completed::CompleteError;
+#[cfg(test)]
+use super::completed::Completed;
 use super::extent::{ExtentLocator, HeldPhase};
 use super::layout::AllocationLayout;
 use super::os::Platform;
@@ -377,6 +379,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
     /// also keeps the key on the completed owner so test-only publication
     /// can route by it.
     /// `naming` holds the writer session and the cache version of the record's header.
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn complete_routed(
         self,
@@ -404,7 +407,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
     /// record is bound and the ledger says resident. Borrowed so
     /// a refusal leaves the owner in the caller's hands.
     #[inline(always)]
-    fn bind(
+    pub(super) fn bind(
         &self,
         key: Key,
         fingerprint: u64,

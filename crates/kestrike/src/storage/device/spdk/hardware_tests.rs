@@ -63,27 +63,49 @@ mod batch;
 mod cell;
 #[cfg(test)]
 mod fence_premise;
+#[cfg(not(test))]
+mod gated {
+    #[expect(
+        dead_code,
+        reason = "the measuring program lays a record and runs no other step of a gated cycle"
+    )]
+    pub(super) mod authority;
+}
 #[cfg(test)]
 mod gated;
 #[cfg(test)]
 mod io2;
 #[cfg(test)]
+mod io2_ceiling;
+#[cfg(test)]
 mod io2_duties;
 #[cfg(test)]
 mod io2_journal;
 #[cfg(test)]
-mod pair;
+pub(super) mod pair;
 #[cfg(test)]
 mod quiet_route;
 #[cfg(test)]
 mod raw_volume;
+pub(super) mod siblings;
+#[cfg(test)]
+mod stops;
 #[cfg(test)]
 mod warm_cycle;
 
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
+
 #[cfg(all(feature = "measure", not(test)))]
-pub use cell::subcommands::main as measure;
+pub fn measure() -> ! {
+    if siblings::entered(std::env::args_os()) {
+        siblings::main()
+    }
+    if siblings::acts_entered(std::env::args_os()) {
+        siblings::acts_main()
+    }
+    cell::subcommands::main()
+}
 
 #[cfg(test)]
 use std::ffi::OsStr;
@@ -115,8 +137,8 @@ use super::native::{Native, Spdk};
 use crate::bind::{Host, Mappings, MappingsError, OwnerLock, SerialRule, identity_row};
 #[cfg(test)]
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved, Watchdog,
-    registration_tests,
+    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved,
+    Watchdog, registration_tests,
 };
 use crate::native::{PciAddress, Supervisor};
 use crate::storage::TickConfig;
@@ -146,10 +168,12 @@ impl Supervisor for Unreachable {
     }
 }
 
+const IO_REPORT_US: u64 = 30_000_000;
+
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 10,
     queue_pairs: 1,
-    timeout_io_us: 30_000_000,
+    timeout_io_us: Some(IO_REPORT_US),
     timeout_admin_us: 30_000_000,
     slice: None,
 };
@@ -679,6 +703,22 @@ fn locked_to(expected: Option<&OsStr>) -> (OwnerLock, Mappings) {
 /// the locked mappings file names.
 #[cfg(test)]
 fn started(mappings: &Mappings) -> Environment {
+    started_on(&Host::system(), mappings, Environment::initialize)
+}
+
+/// [`started`] on `host`, with `initialize` as the environment's start. FRAME-HELD stands ahead of that start, by
+/// the read of the host's two settings that a hosted start and a cell's start make ahead of their environment
+/// ([`DmaObserved::read`]): on a host with no IOMMU whose kernel may move a huge page by itself, the fixture
+/// panics with the rule's words and calls no `initialize`, so no function is given a frame.
+#[cfg(test)]
+fn started_on<E, F: std::fmt::Debug>(
+    host: &Host,
+    mappings: &Mappings,
+    initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
+) -> E {
+    if let Some(roads) = DmaObserved::read(host).movable {
+        panic!("registration: Frames: {roads}");
+    }
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -688,12 +728,81 @@ fn started(mappings: &Mappings) -> Environment {
             .expect("the mappings record a volume")
             .bdf,
     )];
-    Environment::initialize(&EnvConfig {
+    initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
     })
     .unwrap()
+}
+
+/// FRAME-HELD ahead of the fixture's environment, over a made host with no IOMMU. Where the kernel has
+/// contiguous memory and offlines pages softly, the fixture panics with the rule's words for both settings and
+/// its environment's start is not called. The same host with a guest IOMMU unit, and the host with both
+/// settings closed, each reach that start once.
+///
+/// The case rejects a fixture that starts its environment with no read of the two settings: its start is then
+/// called on the first host.
+#[test]
+fn the_fixture_refuses_a_host_whose_kernel_may_move_a_huge_page_ahead_of_its_environment() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    const BOTH: &str = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    let root = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-frames", 0o700);
+    let host = Host {
+        root: root.clone(),
+        sys: root.join("sys"),
+        proc: root.join("proc"),
+        dev: root.join("dev"),
+        ..Host::system()
+    };
+    let put = |path: std::path::PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let table = "/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let mounts = crate::bind::fixture::mountinfo(table, "/");
+    put(host.proc.join("thread-self/mountinfo"), &mounts);
+    let mode = "module/vfio/parameters/enable_unsafe_noiommu_mode";
+    put(host.sys.join(mode), "Y\n");
+    put(host.proc.join("sys/vm/memory_failure_recovery"), "1\n");
+    let set = |area: &str, switch: &str| {
+        let meminfo = format!(
+            "MemTotal:       259244576 kB\nCmaTotal: {area} kB\nCmaFree:               0 kB\nHugepagesize:       2048 kB\n"
+        );
+        put(host.proc.join("meminfo"), &meminfo);
+        put(host.proc.join("sys/vm/enable_soft_offline"), switch);
+    };
+    let mappings = crate::bind::mappings_tests::sample(None);
+    // The panic's words where the fixture refused, and the calls of its environment's start.
+    let ran = || {
+        let calls = std::cell::Cell::new(0);
+        let start = |_: &EnvConfig<'_>| {
+            calls.set(calls.get() + 1);
+            Ok::<(), ()>(())
+        };
+        let started = catch_unwind(AssertUnwindSafe(|| started_on(&host, &mappings, start)));
+        let words = |payload: Box<dyn std::any::Any + Send>| payload.downcast::<String>().ok();
+        (
+            started.err().and_then(words).map(|words| *words),
+            calls.get(),
+        )
+    };
+    set("65536", "1\n");
+    let open = ran();
+    let unit = host.sys.join("class/iommu/dmar0");
+    std::fs::create_dir_all(&unit).unwrap();
+    let under_an_iommu = ran();
+    std::fs::remove_dir(&unit).unwrap();
+    set("0", "0\n");
+    let closed = ran();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(open, (Some(BOTH.to_owned()), 0), "both roads open");
+    assert_eq!(
+        under_an_iommu,
+        (None, 1),
+        "both roads open under a guest IOMMU"
+    );
+    assert_eq!(closed, (None, 1), "both roads closed with no IOMMU");
 }
 
 /// The owner lock of the directory that holds `path`, and the mappings read through that lock and held there to
@@ -868,7 +977,7 @@ fn locked_as_read(
 
 /// Aborts the process when dropped during an unwind, so a failed check never
 /// returns buffers the controller may still write.
-struct AbortOnUnwind;
+pub(crate) struct AbortOnUnwind;
 
 impl Drop for AbortOnUnwind {
     fn drop(&mut self) {
@@ -1728,6 +1837,37 @@ fn stop_with(reads: u64, writes: u64) {
     ));
 }
 
+/// The standing stop requests the same queue-pair count as the bind step for the bound volume's kind.
+#[cfg(test)]
+fn stop_asked(lock: &OwnerLock) -> SpdkConfig {
+    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+    let entry = (lock.mappings().ok()).and_then(|mappings| mappings.nvme);
+    let pairs = entry.map(|entry| crate::storage::AttachShape::queue_pairs(entry.kind));
+    cell::device::asked_of(depth, pairs)
+}
+
+#[test]
+fn the_standing_stop_asks_the_queue_pairs_of_the_bound_entry_s_kind() {
+    use cell::binding::Record;
+    let _live = crate::bind::fixture::Live::enter();
+    let scratch =
+        crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-stop-asked", 0o700);
+    let sample = Record::sample();
+    let other = sample.of_another_kind().expect("a record of the kind nvme");
+    let asked = [("nvme", other, 2), ("ebs", sample, 1)].map(|(kind, record, pairs)| {
+        let state = scratch.join(kind);
+        std::fs::create_dir(&state).unwrap();
+        record.write(&state);
+        let lock = OwnerLock::acquire(&state).unwrap();
+        (kind, stop_asked(&lock), pairs)
+    });
+    std::fs::remove_dir_all(&scratch).unwrap();
+    for (kind, config, pairs) in asked {
+        let stated = (config.queue_pairs, config.queue_depth);
+        assert_eq!(stated, (pairs, CONFIG.queue_depth), "{kind}");
+    }
+}
+
 /// `stop_on` attaches the bound disk and detaches it after `stop_outstanding` proves the stop.
 /// When `hold` is `Some(duration)`, SPDK withholds matching reads and writes from the disk for `duration`.
 #[cfg(test)]
@@ -1737,7 +1877,7 @@ fn stop_on(
     (reads, writes): (u64, u64),
     hold: Option<Duration>,
 ) -> String {
-    let (registration, disk) = start(lock, env, arena);
+    let (registration, disk) = start_with(lock, env, arena, stop_asked(lock));
     let depth = u16::try_from(CONFIG.queue_depth).unwrap();
     let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
@@ -1833,13 +1973,12 @@ fn stop_on(
     row
 }
 
-/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `CONFIG.timeout_io_us` and `PATIENCE`.
+/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `IO_REPORT_US` and `PATIENCE`.
 #[cfg(test)]
 const HOLD: Duration = Duration::from_secs(60);
 #[cfg(test)]
-const _: () = assert!(
-    HOLD.as_micros() > CONFIG.timeout_io_us as u128 && HOLD.as_nanos() > PATIENCE.as_nanos()
-);
+const _: () =
+    assert!(HOLD.as_micros() > IO_REPORT_US as u128 && HOLD.as_nanos() > PATIENCE.as_nanos());
 #[cfg(test)]
 const WATCH: Duration = Duration::from_secs(1);
 
@@ -3066,7 +3205,7 @@ fn faulted(
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(patience);
     let config = SpdkConfig {
-        timeout_io_us,
+        timeout_io_us: Some(timeout_io_us),
         ..CONFIG
     };
     let authority = crate::soak::tenure_authority(lock);
@@ -3874,6 +4013,14 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     ));
 }
 
+/// Twelve stops of an owner's volume with its writes at the device, each followed directly by the next attach
+/// ([`stops::stops`]).
+#[test]
+#[ignore = "needs a cell: root, a bound disposable EBS volume whose head is zeroed, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_TRIALS and KESTRIKE_FENCE_DEPTH variables of the stops module's documentation"]
+fn an_owner_s_stops_with_writes_open_each_meet_a_prompt_attach_on_the_volume() {
+    stops::stops();
+}
+
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
 /// outstanding table ends through the shared proven stop. Under its owner lock ([`locked`]) the case takes the
@@ -3935,7 +4082,7 @@ fn stop_released<N: Native>(
     match released {
         Release::Driver(disk) => super::connect::stop(disk, registration, patience),
         Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
-        Release::Unconnected => Err("the fencer never attached".to_owned()),
+        Release::Unconnected | Release::Refused => Err("the fencer never attached".to_owned()),
     }
 }
 

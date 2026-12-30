@@ -50,7 +50,7 @@ use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
-use super::host::{Kernel, Started, run_once_finished};
+use super::host::{Census, Kernel, Started, run_once_finished};
 #[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 #[cfg(test)]
@@ -457,7 +457,7 @@ pub(super) fn written_by_a_child(
 ///
 /// As [`written_by_a_child`] does.
 #[cfg(test)]
-pub(super) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
+pub(crate) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
     written_by_a_child(path, text, |writer| {
         beside();
         output_quiet(writer)
@@ -572,6 +572,35 @@ pub(crate) fn temp_base() -> PathBuf {
 #[cfg(test)]
 pub(crate) fn disk_temp_base() -> PathBuf {
     disk_base(crate::scratch::temp_base(euid()))
+}
+
+/// `owner_dir` creates `path` with each missing parent and leaves `path` at mode 0755 under every umask.
+#[cfg(test)]
+pub(crate) fn owner_dir(path: impl AsRef<Path>) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let path = path.as_ref();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+/// `record_at` writes `bytes` as the whole content of `path` and leaves the file at mode 0600 under every umask.
+#[cfg(test)]
+pub(crate) fn record_at(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(bytes.as_ref())
 }
 
 /// `disk_base` returns `base` when its filesystem type is known and differs from both tmpfs and ramfs. Otherwise,
@@ -760,11 +789,11 @@ impl Fixture {
             "sys/bus/pci/drivers/vfio-pci",
             "dev/vfio",
             "proc/self",
-            "run",
             "proc/sys/kernel/random",
         ] {
             fs::create_dir_all(fixture.root.join(dir)).unwrap();
         }
+        owner_dir(fixture.state_dir()).unwrap();
         fixture.file(
             "sys/module/vfio/parameters/enable_unsafe_noiommu_mode",
             "Y\n",
@@ -1147,7 +1176,7 @@ impl Fixture {
 /// The fixture host whose tree lies under `root`, as [`Fixture::new`] lays
 /// it out.
 #[cfg(test)]
-pub(super) fn host_at(root: &Path) -> Host {
+pub(crate) fn host_at(root: &Path) -> Host {
     Host {
         root: root.to_owned(),
         sys: root.join("sys"),
@@ -1736,6 +1765,19 @@ pub(super) struct FakeKernel {
     /// Each run asked for with a standard-output bound of its own, in
     /// order: the place of its process in `processes` and the bound.
     pub(super) wide: RefCell<Vec<(usize, usize)>>,
+    /// The commands of each run of keyed proxy lookups a neighbor read
+    /// started, one a line, in order. Such a run stands here and, by its
+    /// start, in `lookup_starts`, in none of `starts`, `processes` and
+    /// `runs`, and takes no `run_cost`: those tell of a read's two listings.
+    pub(super) lookups: RefCell<Vec<String>>,
+    /// Each run of keyed proxy lookups the binder started, as its program
+    /// and arguments, in order. A run that was started and never fed stands
+    /// here and not in `lookups`.
+    pub(super) lookup_starts: RefCell<Vec<String>>,
+    /// What the next runs of keyed proxy lookups end with, one per run in
+    /// order, before the fixture's proxy entries answer one again
+    /// ([`looked_up`](Self::looked_up)).
+    pub(super) lookup_ends: RefCell<VecDeque<io::Result<String>>>,
     /// Each solicitation, as `<hop> dev <netdev>`.
     pub(super) solicits: RefCell<Vec<String>>,
     /// The MAC each hop answers a solicitation with.
@@ -1768,6 +1810,7 @@ pub(super) struct FakeKernel {
     pub(super) after_write: RefCell<Option<(&'static str, Action)>>,
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
+    /// A run of keyed proxy lookups is named by its first command.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
     /// Whether a program [`Kernel::start`] starts runs at its finish, through
     /// [`run_once_finished`], where it otherwise runs whole at its feed. A
@@ -1923,6 +1966,9 @@ impl FakeKernel {
             starts: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
             wide: RefCell::new(Vec::new()),
+            lookups: RefCell::new(Vec::new()),
+            lookup_starts: RefCell::new(Vec::new()),
+            lookup_ends: RefCell::new(VecDeque::new()),
             solicits: RefCell::new(Vec::new()),
             answers: RefCell::new(HashMap::new()),
             on_settle: RefCell::new(Vec::new()),
@@ -1963,8 +2009,8 @@ impl FakeKernel {
     /// which is asked by no device and prints
     /// the entries of every `proxy/<netdev>` file, each with its device's
     /// name as the member `dev`, and then those of the file
-    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which the kernel answers
-    /// for on every device, with no such member.
+    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which a lookup for any
+    /// device matches, with no such member.
     fn neighbors(&self, line: &str) -> Option<io::Result<String>> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let queued = |line: &str| {
@@ -2013,6 +2059,69 @@ impl FakeKernel {
             }
             _ => None,
         }
+    }
+
+    /// The end of a run of `ip` with `-force -batch -` that is fed `input`,
+    /// one keyed proxy lookup a line, as the runner hands it to the binder:
+    /// what a case scripted in `lookup_ends` for the run, or the answer of
+    /// the fixture's proxy entries, which a listing that a case scripted
+    /// need not show. As the kernel does, a lookup finds the entry of its
+    /// address in `proxy/<netdev>` or among those of no device, and passes
+    /// over the entry of another device. `ip` prints one array for each
+    /// entry found and [`fake_neighbors::not_found`] for each lookup with
+    /// none, runs every line, and ends with a failure where one line failed:
+    /// the runner then answers with the standard error alone. A change that
+    /// [`during_run`](Self::during_run) holds for the run's first command
+    /// falls ahead of either answer.
+    fn looked_up(&self, input: &str) -> io::Result<String> {
+        let commands = input.lines().map(|line| format!("{}\n", line.trim_end()));
+        self.lookups.borrow_mut().push(commands.collect());
+        let first = input.lines().next().map(str::trim_end);
+        let due = (self.during_run.borrow().as_ref())
+            .is_some_and(|(during, _)| Some(during.as_str()) == first);
+        if due && let Some((_, action)) = self.during_run.take() {
+            action();
+        }
+        if let Some(end) = self.lookup_ends.borrow_mut().pop_front() {
+            return end;
+        }
+        let root = &self.host.root;
+        let (mut printed, mut said) = (String::new(), String::new());
+        for (at, command) in input.lines().enumerate() {
+            let words: Vec<&str> = command.split_whitespace().collect();
+            let ["neigh", "get", "proxy", hop, "dev", netdev] = words[..] else {
+                panic!("{command:?} is no keyed proxy lookup");
+            };
+            let own = format!("{{\"dst\":\"{hop}\"");
+            let held = |table: &str| -> io::Result<Option<String>> {
+                let table = neighbor_table(&root.join(table))?;
+                Ok((table.lines().find(|entry| entry.starts_with(&own))).map(str::to_owned))
+            };
+            let of_device = held(&format!("proxy/{netdev}"))?
+                .map(|entry| fake_neighbors::of_device(&entry, netdev));
+            let found = match of_device {
+                Some(entry) => Some(entry),
+                None => held(fake_neighbors::PROXIES_OF_NO_DEVICE)?,
+            };
+            match found {
+                Some(entry) => printed += &fake_neighbors::json(&entry),
+                None => said += &fake_neighbors::not_found(at + 1),
+            }
+        }
+        if said.is_empty() {
+            return Ok(printed);
+        }
+        Err(io::Error::other(said))
+    }
+
+    /// Has each of the next `runs` runs of keyed lookups, of `hops` hops
+    /// each, show every hop absent, whatever entries the host holds: a proxy
+    /// entry that a read lists is then one that left ahead of its lookup, and
+    /// the listing alone can refuse its hop.
+    pub(super) fn show_absent(&self, hops: usize, runs: usize) {
+        let said: String = (1..=hops).map(fake_neighbors::not_found).collect();
+        let ends = std::iter::repeat_n(said, runs).map(|said| Err(io::Error::other(said)));
+        self.lookup_ends.borrow_mut().extend(ends);
     }
 
     /// Removes `hop`'s entry from `netdev`'s neighbor file, reporting whether it had one.
@@ -2113,11 +2222,90 @@ impl Fed for Ran {
     }
 }
 
+/// The settled listing run of a kernel that answers a listing itself, in
+/// one answer: `listed`, that kernel's listing run, held to `census` as
+/// [`Kernel::start_settled_listing`] holds a run. The reading is taken
+/// ahead of the feed of an input that is not empty and behind the
+/// answer, and the answer counts only where the two are equal. An answer
+/// the census moved across fails the read, and so does a reading that
+/// fails: the kernel has no second answer to give in its place. With no
+/// census, and for an input of zero bytes, the run is `listed` as it
+/// stands.
+#[cfg(test)]
+pub(crate) fn one_answer<'k>(
+    listed: Box<dyn Started + 'k>,
+    census: Option<Box<Census<'k>>>,
+) -> Box<dyn Started + 'k> {
+    match census {
+        Some(census) => Box::new(Counted { listed, census }),
+        None => listed,
+    }
+}
+
+/// A listing run [`one_answer`] holds to a census.
+#[cfg(test)]
+struct Counted<'k> {
+    listed: Box<dyn Started + 'k>,
+    census: Box<Census<'k>>,
+}
+
+#[cfg(test)]
+impl Started for Counted<'_> {
+    fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        let Self { listed, census } = *self;
+        if input.is_empty() {
+            return listed.feed(input);
+        }
+        let ahead = census();
+        Box::new(CountedAnswer {
+            answer: listed.feed(input),
+            census,
+            ahead,
+        })
+    }
+}
+
+/// The one answer of a [`Counted`] run, with the census's reading ahead
+/// of it.
+#[cfg(test)]
+struct CountedAnswer<'k> {
+    answer: Box<dyn Fed + 'k>,
+    census: Box<Census<'k>>,
+    ahead: io::Result<[u32; 7]>,
+}
+
+#[cfg(test)]
+impl Fed for CountedAnswer<'_> {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let Self {
+            answer,
+            census,
+            ahead,
+        } = *self;
+        let ahead = ahead?;
+        let output = answer.finish()?;
+        if census()? != ahead {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the census moved across the listing's one answer",
+            ));
+        }
+        Ok(output)
+    }
+}
+
 #[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         let started = std::iter::once(program).chain(args.iter().copied());
-        (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
+        let trace = match args.contains(&"-force") {
+            true => &self.lookup_starts,
+            false => &self.starts,
+        };
+        (trace.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
         if self.at_finish.get() {
             return Ok(run_once_finished(self, program, args, None));
         }
@@ -2130,7 +2318,8 @@ impl Kernel for FakeKernel {
 
     /// The fake answers each listing from its one scripted table, which no
     /// other program writes between two answers, so one answer is whole: a
-    /// settled listing run is its plain listing run. It stands in `starts`
+    /// settled listing run is its plain listing run, held to `census`
+    /// ([`one_answer`]). It stands in `starts`
     /// and in `processes` as one entry, which is one read and not one
     /// process: the system kernel starts the program of a settled listing
     /// run at least twice.
@@ -2138,8 +2327,9 @@ impl Kernel for FakeKernel {
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.start_listing(program, args, None)
+        Ok(one_answer(self.start_listing(program, args, None)?, census))
     }
 
     /// A directory at `path` stands for a group file another process holds.
@@ -2256,8 +2446,13 @@ impl Kernel for FakeKernel {
     /// fed no line prints what a case scripted in `outputs` for the
     /// program and its options alone, with no command behind them, and
     /// nothing where no case did: a real tool fed no command prints
-    /// nothing.
+    /// nothing. `-force -batch -`, which runs every line, is a neighbor
+    /// read's run of keyed proxy lookups
+    /// ([`looked_up`](FakeKernel::looked_up)).
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
+        if args.contains(&"-force") {
+            return self.looked_up(input);
+        }
         let (options, commands): (&[&str], Vec<&str>) = match args {
             [options @ .., "-batch", "-"] => (options, input.lines().collect()),
             _ => (args, vec![""]),

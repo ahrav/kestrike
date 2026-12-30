@@ -309,6 +309,10 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.disk.geometry()
     }
 
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
+    }
+
     unsafe fn submit_read(
         &mut self,
         token: CommandToken,
@@ -438,6 +442,14 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
 
     fn service(&mut self) {
         self.disk.service();
+    }
+
+    fn service_waits(&self) -> bool {
+        self.disk.service_waits()
+    }
+
+    fn statistics_handle(&self) -> Option<crate::storage::StatisticsHandle> {
+        self.disk.statistics_handle()
     }
 
     fn ring(&mut self) -> u32 {

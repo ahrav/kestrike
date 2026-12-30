@@ -14,6 +14,7 @@ use super::dma::{DmaPort, IovaMode, NativeDma, PosturePort};
 use super::env::{EnvConfig, Environment};
 use super::pin::{self, Hold, KernelRing, PIECE, PinError, PinStep, Pins, Release, Ring, SLOTS};
 use crate::exact_child;
+use crate::soak::core_below;
 use crate::storage::{HugepageSize, LinuxPlatform, Platform};
 
 const PAGE: usize = 2 << 20;
@@ -699,8 +700,9 @@ fn privileged_each_device_address_is_its_page_s_frame_behind_a_ring_change_a_sof
         let took = begun.elapsed();
         let arena = frames(base, pages);
         let behind = inside(&areas, &arena);
-        // SAFETY: reads this thread's CPU.
-        let core = u32::try_from(unsafe { libc::sched_getcpu() }).expect("this thread's CPU");
+        // The environment takes a core below the native limit on a core's number: this thread's own where it is one, else the first that this thread is permitted.
+        let core = core_below(sys::RTE_MAX_LCORE);
+        let core = core.unwrap_or_else(|refused| panic!("premise: {refused}"));
         let config = EnvConfig {
             core,
             hugepage_dir: Path::new("/dev/hugepages"),

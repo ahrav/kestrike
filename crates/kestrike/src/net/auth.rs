@@ -68,8 +68,8 @@ const HEADER_IN_FIRST: usize = BLOCK_LEN - DOMAIN_LEN;
 const RUN: usize = 16;
 const HINTS: usize = RUN;
 
-/// Each peer has a dedicated memo slot for GET, DATA, ACK and each kind from PUT BEGIN through PUT RESULT. All other kinds share one slot. A frame's first block holds the endpoint, the direction, the peer session epoch and the header's first 48 bytes: the magic, the version, the kind, the principal, the key epoch, the owner boot nonce and the first eight bytes of the client boot nonce. The request ID and every later field but the epoch lie in later blocks, so the frames of one kind in one session and direction share one block: concurrent uploads of one peer, whose control frames alternate in kind, each find their kind's block memoized. Whole-block comparisons on lookup preserve correctness across slot collisions.
-const MIDSTATES: usize = 11;
+/// Within a peer session and direction, frames of the same kind share a first block because the request ID lies in a later block. Per-kind slots retain that block's midstate as concurrent uploads alternate control kinds. Lookup reuses a midstate only when the entire first block matches.
+const MIDSTATES: usize = 13;
 
 /// FIPS 180-4 padding follows the 32-byte inner digest in the final outer hash block.
 const PAD_DIGEST: [u8; BLOCK_LEN] = padded(32, 32);
@@ -589,7 +589,7 @@ impl KeyRing {
 
     /// The 16-byte POLYVAL of `body` under the data key of the session whose boot nonces are `nonces`, owner then client, between owner `endpoint` and `peer`: the covered body of that session's DATA frames. `peer`'s key keeps the data key for the session's next frame. `None` for a peer outside the ring.
     #[inline]
-    pub(super) fn data_digest(
+    pub(crate) fn data_digest(
         &self,
         peer: PeerId,
         endpoint: u32,
@@ -616,7 +616,7 @@ impl KeyRing {
 
     /// When [`digest_direction`] returns `None` for the frame kind, this method returns [`mac_input_for`]'s result. When [`digest_direction`] returns `Some(travels)`, the method returns `None` if `direction != travels`, `peer` is outside the ring, or the combined payload length differs from the header's datagram body length. On success, the method writes the header session's [`data_digest`](Self::data_digest) of `payload` to `digest` and returns an input that holds `encoded[..176]` with `digest` as its covered body.
     #[inline]
-    pub(super) fn mac_input<'s>(
+    pub(crate) fn mac_input<'s>(
         &self,
         peer: PeerId,
         encoded: &'s [u8; HEADER_LEN],
@@ -642,7 +642,7 @@ impl KeyRing {
 
     /// Returns the same input as [`mac_input`](Self::mac_input) using the supplied body digest. The caller must compute `digest` with [`data_digest`](Self::data_digest) over the same payload bytes under the session named by the header, which also confirmed the peer is in the ring. Returns `None` when [`digest_direction`] returns a value other than `Some(direction)` for the frame kind, or `payload_len` differs from the header's datagram body length.
     #[inline]
-    pub(super) fn mac_input_digested<'s>(
+    pub(crate) fn mac_input_digested<'s>(
         &self,
         encoded: &'s [u8; HEADER_LEN],
         payload_len: usize,
@@ -1116,7 +1116,7 @@ impl KeyRing {
         }
         let body = frame.raw_body();
         let named = checked.peer == peer
-            && std::ptr::eq(frame.encoded(), verdict.header())
+            && checked.header == frame.encoded().as_ptr().addr()
             && (checked.body, checked.len) == (body.as_ptr().addr(), body.len());
         if !(checked.passed && named) {
             return Err(AuthError::Tag);
@@ -1340,9 +1340,10 @@ pub(crate) struct BodyKeys {
     crc: Crc32c,
 }
 
-/// `BodyChecked` identifies the checked body by address and length and records the peer for which it was checked.
+/// `BodyChecked` identifies the checked header by address and the body by address and length, and records the peer for which they were checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BodyChecked {
+    header: usize,
     body: usize,
     len: usize,
     peer: PeerId,
@@ -1398,6 +1399,7 @@ impl BodyKeys {
         body: &[u8],
     ) -> BodyChecked {
         let found = |tagged: bool, passed: bool, checksum: u32| BodyChecked {
+            header: header.as_ptr().addr(),
             body: body.as_ptr().addr(),
             len: body.len(),
             peer,
@@ -1690,8 +1692,8 @@ fn laned<'b, const N: usize>(
 }
 
 fn header_tag_of(key: &PeerKey, input: &HeaderTagInput<'_>) -> [u8; TAG_LEN] {
-    let (first, suffix) = input.blocks();
-    let mut inner = header_first_state(key, &first);
+    let mut inner = header_first_state(key, input);
+    let (_, suffix) = input.blocks();
     ended(key, &mut inner, &[], &header_last(&suffix))
 }
 
@@ -1705,8 +1707,8 @@ fn header_tags_of<const N: usize>(
     let mut states: [State; N] = [[0; 8]; N];
     let mut lasts: [Block; N] = [[0; BLOCK_LEN]; N];
     for at in 0..N {
-        let (first, suffix) = inputs[at].blocks();
-        states[at] = header_first_state(keys[at], &first);
+        states[at] = header_first_state(keys[at], inputs[at]);
+        let (_, suffix) = inputs[at].blocks();
         lasts[at] = header_last(&suffix);
     }
     #[cfg(target_arch = "aarch64")]
@@ -1737,13 +1739,18 @@ fn header_last(suffix: &[u8; HEADER_SUFFIX_LEN]) -> Block {
 }
 
 #[inline(always)]
-fn header_first_state(key: &PeerKey, first: &Block) -> State {
-    if let Some(memo) = key.header_first.get().filter(|memo| memo.block == *first) {
+fn header_first_state(key: &PeerKey, input: &HeaderTagInput<'_>) -> State {
+    if let Some(memo) = key
+        .header_first
+        .get()
+        .filter(|memo| input.starts_as(&memo.block))
+    {
         return memo.state;
     }
+    let (first, _) = input.blocks();
     #[cfg(test)]
     FRESH_FIRST_BLOCKS.with(|count| count.set(count.get() + 1));
-    let fresh = Midstate::of(&key.keyed, *first);
+    let fresh = Midstate::of(&key.keyed, first);
     key.header_first.set(Some(fresh));
     fresh.state
 }
@@ -2021,7 +2028,10 @@ fn tag_of(outer: &[u32; 8]) -> [u8; TAG_LEN] {
 }
 
 const PUT_SLOT: usize = 3;
-const SHARED_SLOT: usize = PUT_SLOT + (Kind::PutResult as u8 - Kind::PutBegin as u8 + 1) as usize;
+const INVALIDATE_SLOT: usize =
+    PUT_SLOT + (Kind::PutResult as u8 - Kind::PutBegin as u8 + 1) as usize;
+const SHARED_SLOT: usize =
+    INVALIDATE_SLOT + (Kind::Invalidated as u8 - Kind::Invalidate as u8 + 1) as usize;
 const _: () = assert!(SHARED_SLOT == MIDSTATES - 1);
 
 /// The memo slot of `input`'s first block, from the kind byte.
@@ -2031,11 +2041,14 @@ fn slot_of(input: &MacInput<'_>) -> usize {
     const ACK: u8 = Kind::Ack as u8;
     const PUT_BEGIN: u8 = Kind::PutBegin as u8;
     const PUT_RESULT: u8 = Kind::PutResult as u8;
+    const INVALIDATE: u8 = Kind::Invalidate as u8;
+    const INVALIDATED: u8 = Kind::Invalidated as u8;
     match input.header[KIND_AT] {
         GET => 0,
         DATA => 1,
         ACK => 2,
         kind @ PUT_BEGIN..=PUT_RESULT => PUT_SLOT + usize::from(kind - PUT_BEGIN),
+        kind @ INVALIDATE..=INVALIDATED => INVALIDATE_SLOT + usize::from(kind - INVALIDATE),
         _ => SHARED_SLOT,
     }
 }

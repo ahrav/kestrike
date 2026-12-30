@@ -6,6 +6,8 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::readiness;
@@ -17,6 +19,8 @@ use super::held::{document_in, flat_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk, word_rows_hold};
 use super::{Cut, Reading, Region, Row, Step, cut, document, hand, held, table, top, written};
+use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
+use crate::restart::bounded;
 use crate::scratch_support::{Held, scratch_root};
 
 /// `Tree` holds a newly created mode-0700 directory open under a fresh name in the scratch root.
@@ -32,7 +36,11 @@ impl Tree {
         Self(made, held)
     }
 
+    /// `write` fails the case ahead of the write where the test process's soft file size limit is
+    /// below the length of `bytes`: a write past that limit raises `SIGXFSZ`, whose default action
+    /// ends the process and every case in it.
     pub(super) fn write(&self, path: &str, bytes: &[u8]) -> PathBuf {
+        soft_file_size_at_least(u64::try_from(bytes.len()).expect("a length"));
         assert!(
             below(path),
             "{path:?} names no path below the case's directory"
@@ -1666,8 +1674,9 @@ fn bind_runbook_walked(planted: &dyn Fn(String) -> String) -> Vec<String> {
 
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook opens step 1's
 /// Action with the block, without the first form of the read of the volume's type and its Multi-Attach
-/// setting, fails the row that holds the Action's opening: by its key, with the read's words as its
-/// mark and the region the copy holds. Each failure is of a row of the bind runbook.
+/// setting, fails the Action's row twice: by `starts`, with the read's words as its mark and the region the
+/// copy holds, and by `equals`, which asks the Action whole. The control and its obligation record read the
+/// failure by `starts`, so the row keeps that key. Each failure is of a row of the bind runbook.
 #[test]
 fn a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action()
 {
@@ -1710,8 +1719,9 @@ fn a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_wor
 
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook holds its entry
 /// conditions without the sentence that the volume it binds under kind `ebs` is a Multi-Attach io2 volume
-/// fails the row of that section twice and no other row: by the key `in`, once for each of the
-/// requirement's two marks that the sentence alone holds there, as absent from the region.
+/// fails the two rows of that item once each and no other row. The section's row fails by the key `in`:
+/// its mark runs through the joint of the item's two sentences and is absent from the region. The row of
+/// the item itself fails by the key `equals`, which asks the item whole from that sentence on.
 #[test]
 fn a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_entry_conditions() {
     let sentence =
@@ -1719,19 +1729,24 @@ fn a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_e
     let failures = bind_runbook_walked(&|text| {
         replaced(&text, sentence, "is a Multi-Attach io2 volume.\n", "")
     });
-    let row = "tables/volume-requirement.json row 1 case ";
     let document = ": document docs/runbooks/failover/RB-bind-volume.md: ";
-    let absent = [
-        r#"key in "kind `ebs`": absent from the region"#,
-        r#"key in "is a Multi-Attach io2 volume": absent from the region"#,
+    let held = [
+        (
+            "tables/volume-requirement.json row 1 case ",
+            r#"key in "is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there.": absent from the region"#,
+        ),
+        (
+            "tables/volume-requirement.json row 2 case ",
+            r#"key equals " For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, "#,
+        ),
     ];
-    let named = |line: &String, mark: &str| {
-        line.starts_with(row) && line.contains(document) && line.ends_with(mark)
+    let named = |line: &String, (row, text): &(&str, &str)| {
+        line.starts_with(row) && line.contains(document) && line.contains(text)
     };
-    let each_once = absent
+    let each_once = held
         .iter()
-        .all(|mark| failures.iter().filter(|line| named(line, mark)).count() == 1);
-    assert!(each_once && failures.len() == absent.len(), "{failures:#?}");
+        .all(|row| failures.iter().filter(|line| named(line, row)).count() == 1);
+    assert!(each_once && failures.len() == held.len(), "{failures:#?}");
 }
 
 const WALKED_RECORD: &str = r#"{"entries": [
@@ -2119,18 +2134,47 @@ fn a_word_row_refuses_a_symlink_in_a_document_s_parent_path() {
 }
 
 #[test]
-fn a_word_row_refuses_a_document_one_byte_over_eight_mib() {
+fn a_word_row_refuses_a_document_one_byte_over_sixteen_mib() {
     let tree = Tree::new();
-    tree.write("long.txt", &vec![b'x'; (8 << 20) + 1]);
+    tree.write("long.txt", &vec![b'x'; (16 << 20) + 1]);
     failed_on(
         "long.txt",
         tree.row(&row_on("long.txt", "[]", &within("x"))),
-        &["it holds more than 8388608 bytes"],
+        &["it holds more than 16777216 bytes"],
     );
 }
 
+const CATALOG: &str = "verification/obligations.json";
+
+/// Every committed word row over the obligation catalog holds on a copy of the catalog that blanks pad
+/// to 16,777,216 bytes, the longest file the reader takes. A row check that reads or parses a document
+/// under a lower limit fails each of these rows.
 #[test]
-fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit() {
+fn every_word_row_over_the_obligation_catalog_holds_on_a_catalog_of_sixteen_mib() {
+    let mut catalog = read_file(&top(), Path::new(CATALOG))
+        .expect("the committed catalog reads")
+        .into_bytes();
+    catalog.resize(16 << 20, b' ');
+    let tree = Tree::new();
+    tree.write(CATALOG, &catalog);
+    let (tables, refused) = super::walking::tables(&super::tables());
+    assert_eq!(refused, NONE);
+    let rows: Vec<&Row> = tables
+        .iter()
+        .flat_map(|table| table.rows())
+        .filter(|row| matches!(&row.form, Form::Words { document, .. } if document == CATALOG))
+        .collect();
+    assert!(
+        !rows.is_empty(),
+        "premise: a committed word row names the catalog"
+    );
+    for row in rows {
+        assert_eq!(tree.held(row), NONE);
+    }
+}
+
+#[test]
+fn the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit() {
     let (open, close) = HAND_ROW.split_at(HAND_ROW.len() - 1);
     let padded = |length: usize| {
         let mut table = open.as_bytes().to_vec();
@@ -2139,30 +2183,70 @@ fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit()
         table
     };
     let tree = Tree::new();
-    tree.write("tables/long.json", &padded((8 << 20) + 1));
+    tree.write("tables/long.json", &padded((16 << 20) + 1));
     alone(
         &tree,
         Kind::Forms,
-        "tables/long.json: it holds more than 8388608 bytes",
+        "tables/long.json: it holds more than 16777216 bytes",
     );
     let at_limit = Tree::new();
-    at_limit.write("tables/long.json", &padded(8 << 20));
+    at_limit.write("tables/long.json", &padded(16 << 20));
     assert_eq!(at_limit.walk(Kind::Forms), NONE);
 }
 
 #[test]
 fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
+    let length = 1 << 40;
+    soft_file_size_at_least(length);
     let tree = Tree::new();
     let long = tree.write("long.txt", b"");
     OpenOptions::new()
         .write(true)
         .open(&long)
-        .and_then(|file| file.set_len(1 << 40))
+        .and_then(|file| file.set_len(length))
         .expect("the sparse file is made");
     assert_eq!(
         read_file(&tree.0, Path::new("long.txt")),
-        Err("it holds more than 8388608 bytes".to_owned())
+        Err("it holds more than 16777216 bytes".to_owned())
     );
+}
+
+/// The document control and the sparse control each run alone in a child whose soft file size limit of
+/// 16 MiB is below the file it makes, and fail by name with the limit and the file's length. The first
+/// control holds the check of [`Tree::write`], the second its own ahead of `set_len`: with either check
+/// gone, or that of [`Tree::write`] one byte short, the control's child ends by `SIGXFSZ`.
+#[test]
+fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
+    for (name, needed) in [
+        (
+            "a_word_row_refuses_a_document_one_byte_over_sixteen_mib",
+            "16777217 bytes",
+        ),
+        (
+            "a_file_far_over_the_limit_is_refused_from_its_first_bytes",
+            "1099511627776 bytes",
+        ),
+    ] {
+        let case = crate::case_id(module_path!(), name);
+        let mut child = Command::new(std::env::current_exe().expect("the test executable"));
+        child
+            .args(["--exact", &case, "--nocapture", "--test-threads", "1"])
+            // A coverage profile written at the child's exit could pass the limit.
+            .env("LLVM_PROFILE_FILE", "/dev/null");
+        started(&mut child, libc::SIG_DFL, Some(16 << 20));
+        let run = bounded(child, Duration::from_secs(60));
+        let shown = [run.stdout, run.stderr].concat();
+        let shown = String::from_utf8_lossy(&shown);
+        assert_eq!(
+            run.status.code(),
+            Some(101),
+            "{case}: {}: {shown}",
+            run.status
+        );
+        for figure in ["limit of 16777216 bytes", needed] {
+            assert!(shown.contains(figure), "{case}: no {figure:?}: {shown}");
+        }
+    }
 }
 
 /// A row reads a runbook as the readiness check reads one. A reader that opens the joined path with

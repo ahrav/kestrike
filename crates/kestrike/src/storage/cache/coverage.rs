@@ -73,7 +73,7 @@ mod crash_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]
-mod saturated_tests;
+test_module! { mod saturated_tests; }
 #[cfg(test)]
 mod tests;
 
@@ -95,9 +95,13 @@ pub const FENCE_SPAN_US: u64 = 30_000_000;
 
 pub const FENCE_LIMIT_US: u64 = 600_000_000;
 
-/// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a throttled
-/// write.
+/// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a read that
+/// returned no value.
 pub const FENCE_WAIT_US: u64 = FENCE_CALL_US;
+
+/// [`Fencing::fenced`] passes `FENCE_PACE_US` microseconds to [`Client::pause`] after a fence pass in which every
+/// read returned a value.
+pub const FENCE_PACE_US: u64 = 1_000;
 
 /// `fence_calls` returns two store calls for each [`AT_ONCE`] pages, a partial group included.
 pub const fn fence_calls(pages: NonZeroU16) -> u64 {
@@ -402,6 +406,7 @@ thread_local! {
     /// When `SHRINKS` is true in tests, `blocks_all` accepts any `next`, including one that drops prior coverage.
     pub(crate) static SHRINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static EXCLUDES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1412,6 +1417,10 @@ impl Coverage {
     /// apply: a nonzero version while an interval of `key` contains it, and version 0, judged by its key, while any
     /// interval of `key` is held. A saturated page of `key` excludes every version.
     pub(crate) fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
+        #[cfg(test)]
+        if let Some(answer) = EXCLUDES.get() {
+            return answer;
+        }
         if version == CacheVersion(0) {
             self.page_saturated(key) || self.find(key, self.hash(key), |_| true).is_some()
         } else {
@@ -1804,6 +1813,8 @@ struct Passed {
     /// `unread` counts reads that returned `StoreError::Unavailable`.
     unread: usize,
     unfenced: usize,
+    /// `outpaced` counts writes the store refused with `Refusal::Condition`.
+    outpaced: usize,
 }
 
 impl Passed {
@@ -2233,7 +2244,7 @@ impl Fencing {
                 client.gained(begun, now);
             }
             let held = match started {
-                Some(_) => passed.throttled + passed.unread,
+                Some(_) => passed.throttled + passed.unread + passed.outpaced,
                 None => passed.throttled,
             };
             if passed.unfenced > held {
@@ -2246,7 +2257,11 @@ impl Fencing {
             if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
-            let within = match (started, gained, client.pause(FENCE_WAIT_US)) {
+            let wait = match passed.unread {
+                0 => FENCE_PACE_US,
+                _ => FENCE_WAIT_US,
+            };
+            let within = match (started, gained, client.pause(wait)) {
                 (Some(started), Some(gained), Some(now)) => {
                     now.saturating_sub(gained) < FENCE_SPAN_US
                         && now.saturating_sub(started) < FENCE_LIMIT_US
@@ -2606,7 +2621,10 @@ impl Fencing {
                     self.adopt(*page, written, true);
                 }
                 Err(StoreError::Throttled) => passed.throttled += 1,
-                Err(StoreError::Refused(Refusal::Condition)) => passed.answered += 1,
+                Err(StoreError::Refused(Refusal::Condition)) => {
+                    passed.answered += 1;
+                    passed.outpaced += 1;
+                }
                 Err(StoreError::Unknown | StoreError::Refused(Refusal::Unsent)) => {}
                 Err(error) => return self.latched(Err(Withdraw::Store(error))),
             }

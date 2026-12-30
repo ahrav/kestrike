@@ -12,7 +12,7 @@ use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::checkpoint::SuffixLimits;
 use super::config::StorageConfig;
 use super::evict::{Commit, INTERPOSE_BEFORE_COMMIT, OBSERVE_COMMIT, SELECT_MIN, SELECT_PER_VISIT};
-use super::evict_tests::drain;
+use super::evict_tests::{drain, hold_pool_gate_during_commit};
 use super::gate::GateError;
 use super::lookup_tests::{key, lookup, publish, replace};
 use super::maintain::{DomainReport, MaintainReport, MaintainStage, RemovedMember};
@@ -25,6 +25,7 @@ use super::publication::FillPublishError;
 use super::publication_tests::{DEADLINE, filled};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
 use super::record::Crc32c;
+use super::recovery::delta::{Block, Cause, Identity, Record, UNIT_LEN, decode};
 use super::remove::InvalidateError;
 use super::reserve::ReserveError;
 use super::tables::SlotState;
@@ -32,7 +33,7 @@ use super::test_platform::TestPlatform;
 use super::volume::VolumeWatermarks;
 use super::volume_fixture::{Device, arena_with};
 use super::word::VISITED;
-use super::{ExtentLease, LookupError, Maintained, Registration};
+use super::{ExtentLease, LookupError, Maintained, Registration, SuffixShort};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix, slot_units};
 use crate::index::{HASH_CHARGE, IndexConfig, KeyHasher, ShardIndex};
 
@@ -663,9 +664,13 @@ const POOL: usize = 640;
 const QUEUE: usize = 8;
 
 fn wide() -> Layout {
+    wide_over(16)
+}
+
+fn wide_over(region: u64) -> Layout {
     let per_slot = slot_units(POOL as u64) as u32;
     Layout {
-        units: FIRST_SLOT_UNIT + 3 * u64::from(per_slot) + 16,
+        units: FIRST_SLOT_UNIT + 3 * u64::from(per_slot) + region,
         slots: 3,
         slot_units: per_slot,
         entries: POOL as u32,
@@ -702,7 +707,7 @@ fn named(n: u32) -> [u8; 32] {
 fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fills_and_an_invalidation()
  {
     const FINISHED: u32 = 4;
-    let layout = wide();
+    let layout = wide_over(64);
     let storage = recording(
         &layout,
         VolumeWatermarks {
@@ -742,14 +747,14 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
         flush_ns: 0,
         queue_blocks: QUEUE,
         oldest_ns: 1 << 40,
-        uncertified: 16,
+        uncertified: 64,
         rest_ns: 50_000_000,
     };
     let own = Suffix {
         session,
         start: 0,
         certified: 0,
-        end: 16,
+        end: 64,
     };
     let opened =
         storage.with_suffix(|log| log.open((Crc32c::detect(), shard), (limits, &layout), own, 0));
@@ -796,6 +801,289 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
         first.headroom.done && first.more_work,
         "a stage the queue ends is done with work left, as a call's one eviction is: {first:?}"
     );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ShutDoor {
+    evicted: usize,
+    refused: usize,
+    left: u64,
+    open_bytes: usize,
+    invalidated: Result<bool, InvalidateError>,
+    published: Result<(), FillPublishError>,
+}
+
+/// One upload holds its grant while the volume is `lacks` units below `low_units`.
+fn invalidated_behind_the_shut_door(lacks: u64) -> ShutDoor {
+    const REGION: u64 = 256;
+    let layout = wide_over(REGION);
+    let marks = VolumeWatermarks {
+        low_units: 1 + lacks,
+        min_free_slots: 1,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let storage = recording(&layout, marks);
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::laid_out(&storage, &buffers, layout);
+    let free_units =
+        || storage.pool_report().unwrap().ledger.unwrap().raw.free / crate::storage::IO_UNIT;
+    let mut members = 0u32;
+    while free_units() > 2 {
+        members += 1;
+        let fill = filled(&storage, &mut dev, &named(members), &[7; 40]);
+        let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut generous());
+        drop(published.unwrap());
+        let served = storage.service_fills(ShardIndex(0), TRIES, &mut generous());
+        served.unwrap();
+    }
+    let upload = filled(&storage, &mut dev, &named(1 << 20), &[9; 40]);
+    let (shard, session) = dev.pair();
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: QUEUE,
+        oldest_ns: 1 << 40,
+        uncertified: 64,
+        rest_ns: 50_000_000,
+    };
+    let own = Suffix {
+        session,
+        start: REGION - 10,
+        certified: REGION - 10,
+        end: REGION,
+    };
+    let opened =
+        storage.with_suffix(|log| log.open((Crc32c::detect(), shard), (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+    let shut = Some(Err(SuffixShort::Room));
+    assert_eq!(storage.suffix_admits(2), shut, "premise: the door is shut");
+    let (mut evicted, mut refused) = (0, 0);
+    loop {
+        let report = open(&storage, &mut generous());
+        (evicted, refused) = (evicted + report.evicted, refused + report.suffix_refused);
+        if report.evicted == 0 {
+            break;
+        }
+        let written = storage.with_suffix(|log| {
+            while let Some((lsn, _)) = super::recovery::suffix_tests::take(log) {
+                log.written(lsn);
+            }
+        });
+        written.expect("the capture mutex is free");
+    }
+    let invalidated = invalidate(&storage, &named(members)).map(|ended| ended.removed.is_some());
+    let stands = storage.with_suffix(|log| (REGION - log.head(), log.queued().1));
+    let (left, open_bytes) = stands.expect("the capture mutex is free");
+    let published = upload.publish(&mut dev.volume, DEADLINE, TRIES, &mut generous());
+    ShutDoor {
+        evicted,
+        refused,
+        left,
+        open_bytes,
+        invalidated,
+        published: published.map(drop),
+    }
+}
+
+#[test]
+fn an_invalidate_and_a_granted_upload_find_room_behind_every_eviction_of_a_shut_door() {
+    let door = invalidated_behind_the_shut_door(589);
+    assert_eq!(
+        (&door.invalidated, &door.published),
+        (&Ok(true), &Ok(())),
+        "{door:?}"
+    );
+    assert_eq!(
+        (door.left, door.refused > 0),
+        (8, true),
+        "five blocks for the upload, two for INVALIDATEs and one above the last record's: {door:?}"
+    );
+    assert!((56..=165).contains(&door.evicted), "{door:?}");
+}
+
+#[test]
+fn an_upload_of_one_unit_evicts_one_member_and_writes_the_same_bytes_behind_a_shut_door() {
+    let expected = ShutDoor {
+        evicted: 1,
+        refused: 0,
+        left: 10,
+        open_bytes: 10 + 73 + 73,
+        invalidated: Ok(true),
+        published: Ok(()),
+    };
+    assert_eq!(invalidated_behind_the_shut_door(1), expected);
+}
+
+fn sealed_beside_a_standing_waiter(waiting: u32) -> (u64, u64) {
+    const ROUNDS: u32 = 200;
+    const ROUND_NS: u64 = 100_000;
+    let layout = wide();
+    let storage = recording(
+        &layout,
+        VolumeWatermarks {
+            low_units: 590,
+            min_free_slots: 1,
+            retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
+        },
+    );
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::laid_out(&storage, &buffers, layout);
+    for n in 0..ROUNDS {
+        let fill = filled(&storage, &mut dev, &named(n), &[7; 40]);
+        drop(
+            fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut generous())
+                .unwrap(),
+        );
+        storage
+            .service_fills(ShardIndex(0), TRIES, &mut generous())
+            .unwrap();
+    }
+    let (shard, session) = dev.pair();
+    let limits = SuffixLimits {
+        flush_ns: 2_000_000,
+        queue_blocks: QUEUE,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+        rest_ns: 10_000_000,
+    };
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let opened =
+        storage.with_suffix(|log| log.open((Crc32c::detect(), shard), (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+    let head = || storage.with_suffix(|log| log.head()).unwrap();
+    let mut first = 0;
+    for round in 0..ROUNDS {
+        storage
+            .platform
+            .ticks(&[Some(1 + u64::from(round) * ROUND_NS)]);
+        let gone = invalidate(&storage, &named(round)).unwrap();
+        assert!(gone.removed.is_some(), "premise: the round has a removal");
+        if round == 0 {
+            let tail = storage.pool().suffix_tail.load(Ordering::Acquire);
+            storage.maintain.window().ahead.made(tail);
+        }
+        if waiting > 0 {
+            dev.volume.hasten_returns(waiting);
+        }
+        assert!(dev.tick_journal(16), "premise: the round writes its block");
+        if round == 0 {
+            first = head();
+        }
+    }
+    (first, head())
+}
+
+#[test]
+fn an_upload_that_waits_for_a_durable_removal_seals_one_block_early_and_leaves_the_rest_to_gather()
+{
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    use crate::storage::volume_fixture::OfKind;
+    for (kind, waiting, early, sealed) in [
+        (Ebs, 0, 0, Some(9)),
+        (Ebs, 1, 1, Some(10)),
+        (Nvme, 1, 0, Some(9)),
+        (Hdd, 1, 0, None),
+    ] {
+        let _kind = match kind {
+            Ebs => OfKind::hold(|facts| facts.kind = Ebs),
+            Nvme => OfKind::hold(|facts| facts.kind = Nvme),
+            Hdd => OfKind::hold(|facts| facts.kind = Hdd),
+        };
+        let (first, all) = sealed_beside_a_standing_waiter(waiting);
+        assert_eq!(
+            (first, sealed.map(|_| all)),
+            (early, sealed),
+            "{kind}, {waiting} waiting: the blocks sealed in the first of 200 rounds of 100 microseconds and in \
+             all. A block seals 20 rounds behind its first record and the next opens a round later: rounds 20, 41 \
+             and so on to 188, nine blocks. The early one goes in round 0, and nine follow in rounds 21, 42 and so \
+             on to 189. A log that seals its open block for as long as the upload waits seals 200"
+        );
+    }
+}
+
+/// The selection's hold copies the victim's identity, so an eviction ends the mapping and names the victim in its
+/// REMOVE record also where another thread holds the pool gate from the commit on. The form that reads the identity
+/// under a hold of its own ends that commit `Contended` and records nothing.
+#[test]
+fn an_eviction_names_its_victim_in_the_log_while_the_pool_gate_is_busy_at_its_commit() {
+    for busy in [false, true] {
+        let layout = wide();
+        let marks = VolumeWatermarks {
+            low_units: 590,
+            min_free_slots: 1,
+            retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
+        };
+        let storage: Leaked = Box::leak(Box::new(recording(&layout, marks)));
+        let buffers = arena_with(4, 9);
+        let mut dev = Device::laid_out(storage, &buffers, layout);
+        let slots = [1, 2, 3].map(|n| {
+            let fill = filled(storage, &mut dev, &named(n), &[7; 40]);
+            let lease = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut generous());
+            lease.unwrap().id()
+        });
+        let (shard, session) = dev.pair();
+        let version = storage.pool().versions()[slots[0].slot_index()].load(Ordering::Relaxed);
+        let limits = SuffixLimits {
+            flush_ns: 0,
+            queue_blocks: QUEUE,
+            oldest_ns: 1 << 40,
+            uncertified: 16,
+            rest_ns: 50_000_000,
+        };
+        let own = Suffix {
+            session,
+            start: 0,
+            certified: 0,
+            end: 16,
+        };
+        let crc = Crc32c::detect();
+        let opened = storage.with_suffix(|log| log.open((crc, shard), (limits, &layout), own, 0));
+        assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+        let holder = busy.then(|| hold_pool_gate_during_commit(storage));
+        let stepped = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+        if let Some(holder) = holder {
+            super::evict_tests::release_holder(holder);
+        }
+        assert!(
+            matches!(stepped.commit, Some(Commit::Evicted { victim, .. }) if victim == slots[0]),
+            "busy {busy}: {stepped:?}"
+        );
+        let mut unit = Box::new([0; UNIT_LEN]);
+        let lsn = storage.with_suffix(|log| {
+            log.seal_cut();
+            log.take(&mut unit)
+        });
+        let block = Block {
+            shard,
+            session,
+            lsn: lsn.unwrap().expect("the eviction recorded its removal"),
+        };
+        let parts = decode(crc, block, session, &unit[..], Vec::new()).unwrap();
+        let records: Vec<_> = (parts.iter())
+            .map(|(head, body)| Record::decode(head.kind, body))
+            .collect();
+        let identity = Identity {
+            key: named(1),
+            allocation: slots[0].record_tag(),
+            session,
+            version,
+        };
+        let cause = Cause::Evict;
+        assert_eq!(records, [Some(Record::Remove { identity, cause })]);
+    }
 }
 
 const WIDE: u8 = 200;
@@ -1079,6 +1367,104 @@ fn a_commit_a_poisoned_shard_refuses_behind_a_passed_over_member_leaves_the_hand
     );
     let domain = storage.domain_report().unwrap();
     assert_eq!(domain.members, oldest.len(), "{domain:?}");
+}
+
+#[test]
+fn members_that_the_log_or_a_busy_shard_refuses_behind_passed_over_ones_go_in_their_order_later() {
+    let marks = VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units: 3,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let two_units = crate::storage::IO_UNIT + 1;
+    for (by_the_log, refusals) in [true, false]
+        .into_iter()
+        .flat_map(|by| [0, 1, 3, 5].map(|refusals| (by, refusals)))
+    {
+        let storage = &storage_arena(24, Some(marks), two_units, 1, 0, 40);
+        for pair in 0..4 {
+            publish(storage, key(WIDE + pair), u64::MAX, &vec![0; two_units]);
+            publish(storage, key(100 + pair), u64::MAX, &[0; 1]);
+        }
+        let keys = fill_big(storage);
+        let oldest = oldest_first(storage);
+        let mut reader = storage.register().unwrap();
+        let newest = *keys.last().unwrap();
+        let lease = lookup(&mut reader, &key(newest), RETRIES).unwrap();
+        invalidate(storage, &key(newest)).unwrap();
+        let shard = super::attempt_tests::gate(storage);
+        for refusal in 0..refusals {
+            let guard = (!by_the_log).then(|| shard.try_lock().unwrap());
+            storage.with_suffix(|log| log.hold(by_the_log)).unwrap();
+            let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+            storage.with_suffix(|log| log.hold(false)).unwrap();
+            drop(guard);
+            let refused = match by_the_log {
+                true => Commit::History,
+                false => Commit::Contended,
+            };
+            assert_eq!(
+                (step.commit, step.hand_gate),
+                (Some(refused), None),
+                "premise: refusal {refusal} meets a free pool gate: {step:?}"
+            );
+        }
+        let victims: Vec<Option<usize>> = (0..4)
+            .map(|_| {
+                let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+                drain(storage);
+                match step.commit {
+                    Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
+                    _ => None,
+                }
+            })
+            .collect();
+        assert_eq!(
+            victims,
+            [1, 3, 5, 7].map(|at| Some(oldest[at])),
+            "{refusals} refusals, by the log: {by_the_log}. The queue begins with four two-unit members, each \
+             with a one-unit member behind it, and one retired unit of an allowance of 3 leaves room for one \
+             unit. Such a refusal can pass at the next step, so the one-unit members go in their order. The \
+             form that puts the hand past a refused member takes one that many places newer first"
+        );
+        drop(lease);
+    }
+}
+
+#[test]
+fn a_refused_candidate_that_a_busy_pool_gate_keeps_the_hand_from_is_the_next_step_s_victim() {
+    let storage: Leaked = Box::leak(Box::new(ready(LOW)));
+    fill_big(storage);
+    let oldest = oldest_first(storage);
+    storage.with_suffix(|log| log.hold(true)).unwrap();
+    REFUSING.set(Some(storage));
+    OBSERVE_COMMIT.set(Some(|_, commit| {
+        if commit.is_some() {
+            hold_pool_gate(REFUSING.take().unwrap());
+        }
+    }));
+    let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+    OBSERVE_COMMIT.set(None);
+    release_holder();
+    storage.with_suffix(|log| log.hold(false)).unwrap();
+    assert_eq!(
+        (step.commit, step.hand_gate, hand(storage)),
+        (
+            Some(Commit::History),
+            Some(GateError::Contended),
+            oldest[1] as u32
+        ),
+        "premise: the log refuses the oldest member, and the busy pool gate leaves the hand past it"
+    );
+    let next = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+    assert!(
+        matches!(next.commit, Some(Commit::Evicted { victim, .. }) if victim.slot_index() == oldest[0]),
+        "a step whose hand finds the pool gate busy names the refused member for the next step, which takes it. \
+         The form that names none takes the second oldest: {next:?}"
+    );
 }
 
 #[test]
