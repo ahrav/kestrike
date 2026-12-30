@@ -244,12 +244,17 @@ pub enum Placed {
     Past,
 }
 
+#[derive(Debug, Default)]
+struct Told {
+    rest: Slab<(Key, u64)>,
+    moves: Option<Slab<u64>>,
+}
+
 #[derive(Debug)]
 pub struct Table {
     held: Slab<Held>,
     gone: Slab<Gone>,
-    rest: Slab<(Key, u64)>,
-    moves: Option<Slab<u64>>,
+    told: Box<Told>,
     most: u32,
     node: u32,
     buckets: Vec<u32>,
@@ -276,8 +281,10 @@ impl Table {
         Some(Self {
             held: Slab::default(),
             gone: Slab::default(),
-            rest: Slab::default(),
-            moves: bound.tails.then(Slab::default),
+            told: Box::new(Told {
+                rest: Slab::default(),
+                moves: bound.tails.then(Slab::default),
+            }),
             most: nodes as u32,
             node: bound.node() as u32,
             buckets: vec![0; nodes.next_power_of_two()],
@@ -296,10 +303,10 @@ impl Table {
 
     fn past(&self) -> bool {
         let live = self.count.min(self.slots);
-        let short = self.gone.len - self.rest.len;
+        let short = self.gone.len - self.told.rest.len;
         let used = self.count * HELD
             + self.spans * EXTENT
-            + self.rest.len * self.node as usize
+            + self.told.rest.len * self.node as usize
             + (short * FOLDED).max(short * NAMED + live * LIVE);
         used > self.pool || self.held.len.max(self.gone.len) >= (GONE - 1) as usize
     }
@@ -369,11 +376,11 @@ impl Table {
     }
 
     fn stated(&self, gone: &Gone) -> Option<(Key, u64)> {
-        (gone.rest != SHORT).then(|| *self.rest.at(gone.rest - 1))
+        (gone.rest != SHORT).then(|| *self.told.rest.at(gone.rest - 1))
     }
 
     fn unit(&self, gone: &Gone) -> Option<u64> {
-        let moves = self.moves.as_ref().filter(|_| gone.rest != SHORT)?;
+        let moves = self.told.moves.as_ref().filter(|_| gone.rest != SHORT)?;
         Some(*moves.at(gone.rest - 1)).filter(|&unit| unit != 0)
     }
 
@@ -399,7 +406,7 @@ impl Table {
             let (next, rest) = (gone.next, gone.rest);
             if gone.name == whole.name
                 && self.stated(gone) == whole.rest
-                && let Some(moves) = &mut self.moves
+                && let Some(moves) = &mut self.told.moves
             {
                 *moves.at_mut(rest - 1) = moved.to;
                 known = true;
@@ -424,10 +431,10 @@ impl Table {
     fn name(&mut self, bucket: usize, named: &Removed, unit: u64) -> bool {
         let rest = match named.rest {
             Some(rest) => {
-                if let Some(moves) = &mut self.moves {
+                if let Some(moves) = &mut self.told.moves {
                     moves.push(unit, self.most);
                 }
-                self.rest.push(rest, self.most) + 1
+                self.told.rest.push(rest, self.most) + 1
             }
             None => SHORT,
         };
@@ -465,7 +472,7 @@ impl Table {
                     match removed.rest {
                         None => (self.gone.at_mut(at).rest, found) = (SHORT, true),
                         Some(own) if own == stated => {
-                            if let Some(moves) = &mut self.moves {
+                            if let Some(moves) = &mut self.told.moves {
                                 *moves.at_mut(rest - 1) = 0;
                             }
                             found = true;
@@ -509,12 +516,11 @@ impl Table {
         let Self {
             mut held,
             gone,
-            rest,
-            moves,
+            told,
             count,
             ..
         } = self;
-        drop((gone, rest, moves));
+        drop((gone, told));
         let (fate, slots, spans) = fates(&held, ends);
         let entries = || held.iter().filter(|(_, entry)| entry.stands());
         let mut levels = vec![false; ends.len()];
