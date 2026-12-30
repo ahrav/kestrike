@@ -25,12 +25,12 @@ use super::put_tests::{
 use super::serve::ServeConfig;
 use super::session::Caps;
 use crate::storage::Operation;
-use crate::storage::WorkBudget;
 use crate::storage::device::sim::Event;
 use crate::storage::owner_fixture::{
     Shape, sequence_storage_for_puts, sequence_storage_retiring, storage_filling_watched,
 };
 use crate::storage::seeded::SplitMix64;
+use crate::storage::{ENDED_AT, ENDED_SETS, WorkBudget};
 
 const PEER: usize = 1;
 const OTHER: usize = 0;
@@ -134,6 +134,33 @@ fn record() {
 
 fn recorded() -> Vec<Step> {
     TURN_STEPS.with(|steps| steps.borrow_mut().take().unwrap_or_default())
+}
+
+#[test]
+fn a_full_log_of_ended_writes_moves_no_publication_to_a_later_step() {
+    let steps = [ENDED_SETS, 1, 0].map(|room| {
+        let mut seen = Vec::new();
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            let object = payload(45_000, 4201);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            upload_held(&mut scene, upload, &object, count);
+            assert!(writes_out(&scene) > 0, "premise: a write at the device");
+            assert_eq!(scene.owner.put_report().published, 0, "premise");
+            ENDED_AT.set(room);
+            record();
+            scene.turns(1);
+            seen = recorded();
+            ENDED_AT.set(ENDED_SETS);
+            assert_eq!(scene.owner.put_report().published, 1, "room {room}");
+            assert_eq!(scene.fetch(5), object);
+        });
+        seen
+    });
+    let received = steps[0].iter().position(|step| *step == Step::Received);
+    let published = steps[0].iter().rposition(|step| *step == Step::Published);
+    assert!(published < received, "premise: {:?}", steps[0]);
+    assert_eq!(steps[1], steps[0], "a log of one tag");
+    assert_eq!(steps[2], steps[0], "a log of none");
 }
 
 #[test]

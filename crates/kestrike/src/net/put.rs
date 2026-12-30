@@ -997,6 +997,7 @@ pub(super) struct PutCore<'m> {
     ranked_stalled: Box<[u64]>,
     /// One bit per rank, set while the rank's PUT waits for the journal's room outside the waiting set.
     ranked_journal: Box<[u64]>,
+    ranked_ended: Box<[u64]>,
     /// `journal_waiters` counts the set bits of `ranked_journal`.
     journal_waiters: u32,
     /// `journal_at` records `journal_word()` before the last refused claim.
@@ -1126,7 +1127,7 @@ impl<'m> PutCore<'m> {
             .checked_add(words * size_of::<u64>())?
             .checked_add((slots as usize).checked_mul(size_of::<u32>())?)?
             .checked_add(ranks.checked_mul(size_of::<u32>())?)?
-            .checked_add(4 * ranks.div_ceil(u64::BITS as usize) * size_of::<u64>())?
+            .checked_add(5 * ranks.div_ceil(u64::BITS as usize) * size_of::<u64>())?
             .checked_add(2 * Deadlines::bytes(config.puts, slots))?
             .checked_add(ClientWrites::bytes(peers, slots))?
             .checked_add(
@@ -1201,6 +1202,7 @@ impl<'m> PutCore<'m> {
             ranked_waiting: vec![0; rank_words].into_boxed_slice(),
             ranked_stalled: vec![0; rank_words].into_boxed_slice(),
             ranked_journal: vec![0; rank_words].into_boxed_slice(),
+            ranked_ended: vec![0; rank_words].into_boxed_slice(),
             journal_waiters: 0,
             journal_at: (0, 0),
             journal_short: SuffixShort::Room,
@@ -1401,8 +1403,10 @@ impl<'m> PutCore<'m> {
                 return Err(format!("rank {at} names slot {slot} with live bit {live}"));
             }
             if slot == NONE {
-                if bit(&self.ranked_waiting, at) {
-                    return Err(format!("vacant rank {at} has its waiting bit set"));
+                if bit(&self.ranked_waiting, at) || bit(&self.ranked_ended, at) {
+                    return Err(format!(
+                        "vacant rank {at} has its waiting or its ended bit set"
+                    ));
                 }
                 continue;
             }
@@ -1634,6 +1638,7 @@ impl<'m> PutCore<'m> {
                     &mut self.ranked_waiting,
                     &mut self.ranked_stalled,
                     &mut self.ranked_journal,
+                    &mut self.ranked_ended,
                 ] {
                     if ranks[old / 64] & (1 << (old % 64)) != 0 {
                         ranks[old / 64] &= !(1 << (old % 64));
@@ -1651,6 +1656,15 @@ impl<'m> PutCore<'m> {
         self.ranked[rank] = NONE;
         self.ranked_live[rank / 64] &= !(1 << (rank % 64));
         self.ranked_waiting[rank / 64] &= !(1 << (rank % 64));
+        self.ranked_ended[rank / 64] &= !(1 << (rank % 64));
+    }
+
+    fn note_ended(&mut self, slot: u16) {
+        if let Some(&rank) = self.rank.get(usize::from(slot))
+            && rank != NONE
+        {
+            self.ranked_ended[rank as usize / 64] |= 1 << (rank % 64);
+        }
     }
 
     fn waiting(&self, slot: u16) -> bool {
@@ -1692,10 +1706,14 @@ impl<'m> PutCore<'m> {
     fn wake<P: Platform, D: Disk>(&mut self, volume: &mut Volume<'_, '_, P, D>) {
         let slots = self.rank.len();
         let over = volume.take_ended(|tag| {
+            self.note_ended(tag);
             if usize::from(tag) < slots && (self.is_parked(tag) || self.is_stalled(tag)) {
                 self.wait(tag);
             }
         });
+        if over {
+            self.ranked_ended.copy_from_slice(&self.ranked_live);
+        }
         if self.parked_count == 0 && self.stalled == 0 {
             return;
         }
@@ -4595,7 +4613,10 @@ impl<'m> PutCore<'m> {
             return self.refute(requests, serve, table, now_us);
         }
         if put.counted != before && put.counted == put.consumed {
-            self.counted_whole |= put.counted == put.count();
+            if put.counted == put.count() {
+                self.counted_whole = true;
+                self.note_ended(table.slot());
+            }
             self.offer(requests, serve, volume, receive, table, now_us);
         }
     }
@@ -4627,10 +4648,16 @@ impl<'m> PutCore<'m> {
         volume: &Volume<'s, 'a, P, D>,
         mut from: u32,
     ) -> Option<(u32, RequestId)> {
+        #[cfg(test)]
+        let first = from;
         let held = (self.next_rank as usize).div_ceil(u64::BITS as usize);
-        while let Some(rank) = next_set(&self.ranked_waiting[..held], from) {
+        while let Some(rank) = next_set(&self.ranked_ended[..held], from) {
             from = rank + 1;
+            self.ranked_ended[rank as usize / 64] &= !(1 << (rank % 64));
             let slot = self.ranked[rank as usize];
+            if !self.waiting(slot as u16) {
+                continue;
+            }
             let Some((table, put)) = requests.live_put(slot) else {
                 continue;
             };
@@ -4641,7 +4668,28 @@ impl<'m> PutCore<'m> {
                 FILL_READS.with(|total| total.set(total.get() + 1));
             }
             if ended(put, volume) {
+                #[cfg(test)]
+                assert_eq!(self.walk_ended(requests, volume, first), Some(rank));
                 return Some((rank, table));
+            }
+        }
+        #[cfg(test)]
+        assert_eq!(self.walk_ended(requests, volume, first), None);
+        None
+    }
+
+    #[cfg(test)]
+    fn walk_ended<'s, 'a, C, P: Platform, D: Disk>(
+        &self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        volume: &Volume<'s, 'a, P, D>,
+        mut from: u32,
+    ) -> Option<u32> {
+        while let Some(rank) = next_set(&self.ranked_waiting, from) {
+            from = rank + 1;
+            let put = requests.live_put(self.ranked[rank as usize]);
+            if put.is_some_and(|(_, put)| ended(put, volume)) {
+                return Some(rank);
             }
         }
         None

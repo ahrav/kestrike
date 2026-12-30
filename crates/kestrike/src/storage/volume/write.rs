@@ -47,6 +47,11 @@ const HOLD_PAGES: u32 = 4;
 
 pub(crate) const ENDED_SETS: usize = 256;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ENDED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(ENDED_SETS) };
+}
+
 const UNTAGGED: u16 = u16::MAX;
 
 pub(super) struct EndedSets {
@@ -65,6 +70,11 @@ impl EndedSets {
     }
 
     fn push(&mut self, tag: u16) {
+        #[cfg(test)]
+        if usize::from(self.len) >= ENDED_AT.get() {
+            self.over = true;
+            return;
+        }
         match self.tags.get_mut(usize::from(self.len)) {
             Some(entry) => {
                 *entry = tag;

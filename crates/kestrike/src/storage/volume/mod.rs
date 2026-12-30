@@ -390,3 +390,5 @@ pub use report::{
 pub use touches::ReadCount;
 pub use write::WriteProgress;
 pub(crate) use write::{ClientWrites, WriteSet};
+#[cfg(test)]
+pub(crate) use write::{ENDED_AT, ENDED_SETS};
