@@ -479,10 +479,14 @@ configuration match that declaration and the run meets the
 completing case's count pin and each kill case's mutated step.
 
 The pinned jar is an exact copy of the tlaplus `v1.8.0` build of 2026-10-06
-(tlaplus commit `94d0c50`), held as the `tla2tools.jar` asset of this
-repository's `tlc-tools-2026-10-06` release. Upstream replaces its `v1.8.0`
-asset on every master build, so the lane fetches this copy through the
-GitHub API, authenticated with `GH_TOKEN`. The workflow passes the job's
+(tlaplus commit `94d0c50`). Upstream replaces its `v1.8.0` asset on every
+master build, so the declaration names a copy, an asset of an earlier
+repository of this name. That address answers no longer and stays, since the
+lane reads it as an address; the pin is the jar's `sha256`, so a host takes the
+jar from its cache by that digest, in the entry of `~/.cache/kestrike-tlc/`
+that `lane-read tlc-prefix` prints, and the lane refuses any other bytes. Where
+the entry is absent, the lane asks the address through the GitHub API with
+`GH_TOKEN` and fails there. The workflow passes the job's
 read-only token to the TLC step. Locally, export `STABLE` with the value pinned in
 `.github/workflows/agent-checks.yml`, then run
 `GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the
