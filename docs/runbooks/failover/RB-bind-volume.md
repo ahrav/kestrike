@@ -3674,6 +3674,8 @@ root, and a mark there bars the binds and the releases of each `owner.<k>` as it
 - Behind a reboot each directory is bound again over its own record with `--earlier-boot`, the drive first. Behind it
   and ahead of the start, release each `owner.<k>` that the process does not serve, and remove any other entry of such
   a name: either one refuses the start that would lift the mark behind each later kill.
+- The first start makes each range's first shard record and volume record, and a start behind one that was cut there
+  makes what is missing.
 - A second start of the process in one boot is not refused by name. Where the first left the mark of the boot, the
   second asks for the proof of each function. Where each proof passes it lifts the mark and ends with status 10, and
   the start behind it finds none. Where one fails it is refused with status 10 too, and the act is the reboot. Behind a

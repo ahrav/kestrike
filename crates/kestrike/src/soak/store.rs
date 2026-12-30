@@ -97,10 +97,20 @@ use crate::bind::{
     DisplacedTaken, Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock,
     Place, STAGING_SUFFIX, Unconfirmed, Unlooked, Unsynced, canonical_number, sweep_at,
 };
+#[cfg(any(test, kestrike_lab))]
+use crate::failover::attachments::InstanceId;
+#[cfg(any(test, kestrike_lab))]
+use crate::failover::reconcile::{ReconcileError, Reconciler, first_volume};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
+#[cfg(any(test, kestrike_lab))]
+use crate::failover::records::{ERA, Layout, VolumeRecord};
 use crate::failover::single_reach::SingleReachCheck;
+#[cfg(any(test, kestrike_lab))]
+use crate::host::plan::INTERVALS;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
+#[cfg(any(test, kestrike_lab))]
+use crate::storage::page_coverage::page_len;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 use crate::storage::store::Admitted;
 use crate::storage::store::{
@@ -1807,6 +1817,52 @@ fn first_run<L: WatermarkLog>(
     Ok(first)
 }
 
+fn owned(record: &ShardRecord, volume: &VolumeId, reach: Reach) -> Result<(), Unopened> {
+    let shard = record.shard.get();
+    if record.active != *volume {
+        return Err(Unopened::Records(format!(
+            "soak store: shard {shard} names {}, not {}; {RESTORE}",
+            record.active.as_str(),
+            volume.as_str()
+        )));
+    }
+    if record.owner.get() != HOST {
+        return Err(Unopened::Records(format!(
+            "soak store: shard {shard} names host {} as owner, not host {HOST}; {RESTORE}",
+            record.owner.get()
+        )));
+    }
+    let recorded = record.reach;
+    if recorded != reach {
+        let code = OpenReason::SingleReach(SingleReachCheck::Reach(recorded));
+        return Err(Unopened::Records(format!(
+            "soak store: shard {shard} states {recorded:?} reach over a device of {reach:?} reach, {code}; {FORMAT}"
+        )));
+    }
+    Ok(())
+}
+
+fn first_record(shard: Shard, volume: VolumeId, reach: Reach, page_cap: NonZeroU32) -> ShardRecord {
+    ShardRecord {
+        shard,
+        generation: ShardGeneration::new(1).expect("generation 1"),
+        active: volume,
+        owner: Host::new(HOST).expect("nonzero host"),
+        attempts: 0,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages: NonZeroU16::MIN,
+        page_cap,
+        namespace: NAMESPACE,
+        ancestry: Ancestry::default(),
+        standby: None,
+        reach,
+        label: None,
+        binding: None,
+    }
+}
+
 fn open_over<S: Store, L: WatermarkLog>(
     (store, log): (S, L),
     first: bool,
@@ -1815,52 +1871,12 @@ fn open_over<S: Store, L: WatermarkLog>(
     reach: Reach,
 ) -> Result<Prepared<S, L>, Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
-    let host = Host::new(HOST).expect("nonzero host");
     let mut client = Client::open(store, log).map_err(|error| unopened(error, shown))?;
     let failed = |error: StoreError| Unopened::other(failed_call.worded(error));
-    let own = |record: &ShardRecord| {
-        if record.active != *volume {
-            return Err(Unopened::Records(format!(
-                "soak store: shard {SHARD} names {}, not {}; {RESTORE}",
-                record.active.as_str(),
-                volume.as_str()
-            )));
-        }
-        if record.owner != host {
-            return Err(Unopened::Records(format!(
-                "soak store: shard {SHARD} names host {} as owner, not host {HOST}; {RESTORE}",
-                record.owner.get()
-            )));
-        }
-        let recorded = record.reach;
-        if recorded != reach {
-            let code = OpenReason::SingleReach(SingleReachCheck::Reach(recorded));
-            return Err(Unopened::Records(format!(
-                "soak store: shard {SHARD} states {recorded:?} reach over a device of {reach:?} reach, {code}; {FORMAT}"
-            )));
-        }
-        Ok(())
-    };
+    let own = |record: &ShardRecord| owned(record, volume, reach);
     let read = if first {
         client
-            .create_shard(ShardRecord {
-                shard,
-                generation: ShardGeneration::new(1).expect("generation 1"),
-                active: *volume,
-                owner: host,
-                attempts: 0,
-                spare: None,
-                checkpoint: None,
-                cut: 0,
-                pages: NonZeroU16::MIN,
-                page_cap: NonZeroU32::MIN,
-                namespace: NAMESPACE,
-                ancestry: Ancestry::default(),
-                standby: None,
-                reach,
-                label: None,
-                binding: None,
-            })
+            .create_shard(first_record(shard, *volume, reach, NonZeroU32::MIN))
             .map_err(failed)?
     } else {
         client
@@ -2376,6 +2392,67 @@ impl<'l> RangesStore<'l> {
             owners,
             _root: std::marker::PhantomData,
         })
+    }
+
+    pub fn first_records(&self, ranges: &[(&str, Layout)], instance: &str) -> Result<(), String> {
+        if ranges.len() != usize::from(self.owners) {
+            return Err(format!(
+                "soak store: {} ranges for {} owners",
+                ranges.len(),
+                self.owners
+            ));
+        }
+        let unnamed = |what: &str| format!("soak store: {what:?} is no name that a record holds");
+        let instance = InstanceId::new(instance).ok_or_else(|| unnamed(instance))?;
+        let page_cap = u32::try_from(page_len(INTERVALS)).map_err(|error| error.to_string())?;
+        let page_cap = NonZeroU32::new(page_cap).ok_or("soak store: a page of no length")?;
+        let mut absent = Vec::new();
+        for (owner, &(range, layout)) in (0..self.owners).zip(ranges) {
+            let volume = VolumeId::new(range).ok_or_else(|| unnamed(range))?;
+            let (mut client, (shard, ..)) = self.client(owner)?;
+            match client.read::<ShardRecord>(Key::Shard(shard)) {
+                Ok(read) => {
+                    owned(read.value(), &volume, Reach::Instance).map_err(Unopened::text)?;
+                }
+                Err(StoreError::Absent) => absent.push((client, shard, volume, layout)),
+                Err(error) => return Err(self.worded(error)),
+            }
+        }
+        for (mut client, shard, volume, layout) in absent {
+            let record = first_record(shard, volume, Reach::Instance, page_cap);
+            let own = (record.owner, ERA);
+            let created = match client.read::<VolumeRecord>(Key::Volume(volume)) {
+                Err(StoreError::Absent) => Reconciler::new(client)
+                    .create_first(record, layout, ERA, Some(instance))
+                    .map_err(|error| match error {
+                        ReconcileError::Store(error) => self.worded(error),
+                        error => format!(
+                            "soak store: the first records of {range}: {error:?}",
+                            range = volume.as_str()
+                        ),
+                    }),
+                Ok(read)
+                    if *read.value()
+                        == first_volume((shard, volume), layout, own, Some(instance)) =>
+                {
+                    client
+                        .create_shard(record)
+                        .map_err(|error| self.worded(error))
+                }
+                Ok(_) => Err(format!(
+                    "soak store: shard {} is absent and {} has a record that no first start of its range left; {RESTORE}",
+                    shard.get(),
+                    volume.as_str()
+                )),
+                Err(error) => Err(self.worded(error)),
+            };
+            created?;
+        }
+        Ok(())
+    }
+
+    fn worded(&self, error: StoreError) -> String {
+        self.store.with(|held| held.store.failed.worded(error))
     }
 
     pub fn client(
