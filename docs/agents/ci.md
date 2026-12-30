@@ -2930,10 +2930,12 @@ output, so the step reads the run's reports under `evidence/tsan/tsan-run/`
 and the control's under `evidence/tsan/tsan-control/`.
 
 Four things the runtime does at a process's start, at a thread's start and
-at a process's exit change what a test reads, and the tests carry their fit
-to it, with no skip added beside the filters. The entry of 2026-12-24 on
-the cases that ThreadSanitizer's runtime ended, failed or reported on, under
-"Tests" in `docs/DECISIONS.md` gives each reason.
+at a process's exit, and two calls it answers itself, change what a test
+reads, and the tests carry their fit to it, with no skip added beside the
+filters. The entry of 2026-12-24 on
+the cases that ThreadSanitizer's runtime ended, failed or reported on, and
+the entry of 2026-12-30 on the two calls, under
+"Tests" in `docs/DECISIONS.md` give each reason.
 
 - At each thread's start the runtime reads the thread's attributes with
   `pthread_getattr_np` and ends the process where that read fails. A test
@@ -2964,6 +2966,16 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   one-case child started through `crate::exact_child::run` waits up to two
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
+- The runtime's allocator serves `realloc`, and it moves an allocation that
+  shrinks. Under `cfg(kestrike_tsan)`, as under `cfg(kestrike_asan)`,
+  `a_move_releases_the_draining_slots_where_they_stand` of
+  `crates/kestrike/src/storage/cache/coverage/tests.rs` takes the slots'
+  address again behind their release.
+- The runtime answers `mlock` with 0 and locks nothing. Under that cfg
+  `the_linux_platform_locks_this_program_or_names_the_limit_it_read` of
+  `crates/kestrike/src/storage/os/program_tests.rs` requires that the
+  program's own range reads unlocked, and leaves the count of locked bytes
+  unread.
 
 One case reads nothing in the step for a reason that is none of the four:
 the runtime's allocator stands in the C library's place, so `mallinfo2`
