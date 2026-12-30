@@ -49,7 +49,7 @@ const SIZES: Sizes = Sizes {
     volume_bytes: 1 << 30,
     keys_max: 1024,
     object_bytes: 253_888,
-    engine_bytes: crate::host::config::ENGINE_BYTES,
+    engine_bytes: Some(crate::host::config::ENGINE_BYTES),
     rates: None,
 };
 const KEYS: u64 = 8;

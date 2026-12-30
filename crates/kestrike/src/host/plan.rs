@@ -2159,6 +2159,12 @@ impl Plan {
         self.configured.volume.shared_tails
     }
 
+    /// The bytes of the storage's engine budget: `engine_bytes`, with the tables of shared tail pages on top where the
+    /// configuration omits the key.
+    pub fn engine_budget(&self) -> u64 {
+        self.storage.engine_budget().limit() as u64
+    }
+
     /// The bytes that the engine budget lacks for the tables of shared tail pages, where the plan asked for them and
     /// has none; 0 there gives no figure. `None` where the plan has the tables or its kind asks for none.
     pub fn tails_lack(&self) -> Option<u64> {
