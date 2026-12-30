@@ -595,10 +595,12 @@ evicting fills from 8 blocks, 1,300 or 750 from 32, 5,200 or 2,900 from 128, 10,
 carry them while a write ends within about 4 ms, and a record that is not durable is then the flush interval and two writes old at the most: the write that was out when its
 block sealed, and its own command's. Under longer writes the 128 blocks fill in about 32 ms, and the bound is the queue of 128 blocks, as with one block a command. While a write takes below 1 ms
 on an EBS volume whose two rates are stated,
-an acknowledged fill is on the volume within 2 ms and two writes of the journal's device, unless the pace near the
-region's bound rests its block, for 10 ms at the most. A write is the journal
-command's own time as the owner sees it, from its submission to the poll that takes its end. A power cut there loses at
-the most the fills acknowledged in that time. On a volume whose writes take longer this page states no such time.
+an acknowledged fill whose block goes to the device as soon as it is sealed is on the volume some 2 ms and two writes
+of the journal's device later. Near the region's bound the pace rests its block for up to 10 ms in place of the 2. A
+write is the journal command's own time as the owner sees it, from its submission to the poll that takes its end. A
+sealed block can also wait for its share of the recovery's I/O, or behind a checkpoint's read-back that holds the
+journal's one command place, so a power cut there can take a fill that is older. This is a time and no bound. On a
+volume whose writes take longer this page states no such time.
 On an EBS volume of which the configuration leaves out one rate or both, one block goes a command, and at most 8 blocks
 are not durable, the open one counted. A record there waits for eight writes at the most, its own block's among them, or,
 where that is longer, for the 2 ms its open block gathers and its own block's write: some 8 milliseconds where a write
