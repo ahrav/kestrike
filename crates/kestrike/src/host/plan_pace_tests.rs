@@ -673,12 +673,12 @@ fn a_new_volume_of_3_000_000_keys_turns_its_long_region_three_times_at_3_300_blo
  {
     const KEPT: Table = Table {
         unit_us: None,
-        span_us: MINUTE_US,
         ..HUGE
     };
     const NEW: Table = Table {
         region: 65_539,
-        mib: 1_980,
+        mib: 1_400,
+        span_us: MINUTE_US,
         ..KEPT
     };
     let runs = [
