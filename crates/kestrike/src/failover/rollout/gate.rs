@@ -2831,14 +2831,20 @@ impl Gate {
 
     fn time_rolls(&mut self, observation: &Observation<'_>) {
         let until_us = observation.now_us.saturating_add(observation.roll_us);
-        let earlier = std::mem::take(&mut self.rolls);
         let reports = observation.hosts.iter().filter_map(|fact| fact.report);
-        let entries = reports.flat_map(|report| &report.entries);
-        for entry in entries.filter(|entry| entry.roll_active == Some(true)) {
+        let entries: Vec<&VolumeEntry> = (reports.flat_map(|report| &report.entries))
+            .filter(|entry| entry.role != Some(RecordedRole::Standby))
+            .collect();
+        let shown: BTreeSet<Shard> = entries.iter().map(|entry| entry.shard).collect();
+        let mut earlier = std::mem::take(&mut self.rolls);
+        for entry in entries.into_iter().filter(|entry| rolling(entry)) {
             let roll = (entry.shard, entry.tenure);
             let until_us = earlier.get(&roll).copied().unwrap_or(until_us);
             self.rolls.insert(roll, until_us);
         }
+        earlier
+            .retain(|(shard, _), _| !shown.contains(shard) && observation.shard(*shard).is_some());
+        self.rolls.append(&mut earlier);
     }
 
     fn read_starts(&mut self, observation: &Observation<'_>) {
@@ -5471,11 +5477,16 @@ impl Gate {
                 let past = self.outlasted(entry, observation.now_us) && self.way_back().is_none();
                 running(entry).is_some() || rolling(entry) && (past || !own)
             };
-            let unread = |entry: &VolumeEntry| {
-                entry.roll_active.is_none() && entry.role != Some(RecordedRole::Standby)
+            let own = |entry: &&VolumeEntry| entry.role != Some(RecordedRole::Standby);
+            let stated = |shard: Shard| {
+                let mut rows = report.entries.iter().filter(own);
+                rows.any(|entry| entry.shard == shard)
             };
+            let mut rows = report.entries.iter().filter(own);
+            let unread = rows.any(|entry| entry.roll_active.is_none())
+                || (observation.owned(fact.host)).any(|record| !stated(record.shard));
             let rolls = report.entries.iter().any(rolling);
-            if report.entries.iter().any(asked) || rolls && report.entries.iter().any(unread) {
+            if report.entries.iter().any(asked) || rolls && unread {
                 hosts.push(fact.host);
             } else if rolls {
                 own.push(fact.host);
@@ -5814,7 +5825,10 @@ impl Gate {
         };
         let reporting = || {
             let ends = |entry: &VolumeEntry| {
-                fact.fresh && self.way_back().is_some() && self.outlasted(entry, observation.now_us)
+                fact.fresh
+                    && target(action).is_none()
+                    && self.way_back().is_some()
+                    && self.outlasted(entry, observation.now_us)
             };
             let rolls = |entry: &VolumeEntry| rolling(entry) && !ends(entry);
             let entry = exiting_entry(fact.report?, fact.host, records(observation), rolls)?;
