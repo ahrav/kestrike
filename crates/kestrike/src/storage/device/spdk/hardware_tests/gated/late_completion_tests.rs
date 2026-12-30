@@ -6844,7 +6844,8 @@ impl<C: Call> Call for Ending<'_, C> {
 fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_and_the_same_end_behind_no_such_hit_is_no_result()
  {
     use super::super::cell::ledger::FAILED_SYNCS;
-    use super::crash_tests::{Changing, later as opened_behind, refuse, second_session};
+    use super::super::cell::pattern::Fate;
+    use super::crash_tests::{Changing, Stale, later as opened_behind, refuse, second_session};
     let given = late(SCALED_TIMEOUT_US);
     let cycle = Cycle::new();
     let exercise = &cycle.exercise;
@@ -6903,35 +6904,60 @@ fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_
                 let (bare, _, _) = through(end, None);
                 (hit, report, bare, requests, unspent)
             });
-            // The same hit ahead of a bare error behind a refused open of the last start: start 3, whose
-            // open names no session, so the standing check adopts the owner of start 2 and holds its answers
-            // to no session.
+            // Behind a refused open of the last start, start 3, the standing check adopts the owner of start 2
+            // and holds its answers to no session. Each scan ends at the bare error in answer to the read of
+            // `later`. Three run behind an open record that names no session: one behind other bytes in the
+            // hit of `key`, one behind no such hit, and one behind a hit of `twice` with the intact bytes of
+            // its first version, which the ledger's second fill of the key superseded. The fourth is the first
+            // again behind an open record that names a session of its own, another than that owner's.
             let session = second_session(dir);
             let planted = opened_behind(exercise, (3, session), false);
             refuse(dir, 3);
-            let requests = RefCell::new(Vec::new());
-            let adopted = check_through(exercise, |exercise, acts, opening| {
-                let call = Changing {
-                    call: commands::remote(exercise, acts, opening)?,
-                    miss: None,
-                    other: Some(key),
-                    sent: Some(&requests),
-                };
-                Ok(Erring {
-                    call,
-                    session,
-                    unread: Some(later),
-                    unfilled: Vec::new(),
-                    failing: None,
-                    foreign: None,
-                })
-            });
-            let report = state::read(dir, &record_name("check", 3)).unwrap();
+            let twice = (0..later).find(|&key| cycle.acts.fate(key) == Fate::Twice);
+            let twice =
+                twice.expect("a key below the last filled one that the pattern fills twice");
+            let first = cycle.acts.issued(twice) - 1;
+            let behind_refused = |other: Option<u64>, hit: Option<(u64, Vec<u8>)>| {
+                let requests = RefCell::new(Vec::new());
+                let checked = check_through(exercise, |exercise, acts, opening| {
+                    let call = Stale {
+                        call: commands::remote(exercise, acts, opening)?,
+                        hit,
+                    };
+                    let call = Changing {
+                        call,
+                        miss: None,
+                        other,
+                        sent: Some(&requests),
+                    };
+                    Ok(Erring {
+                        call,
+                        session,
+                        unread: Some(later),
+                        unfilled: Vec::new(),
+                        failing: None,
+                        foreign: None,
+                    })
+                });
+                let name = record_name("check", 3);
+                let report = state::read(dir, &name).unwrap();
+                let _ = std::fs::remove_file(dir.join(&name));
+                (checked, report, requests.into_inner())
+            };
+            let unnamed = behind_refused(Some(key), None);
+            let bare = behind_refused(None, None);
+            let stale = behind_refused(None, Some((twice, cycle.acts.content(twice, first))));
+            let name = record_name("open", 3);
+            let open = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+            let own = session + 2;
+            (open["generation"], open["session"]) = ((own >> 32).into(), own.into());
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+            let named = behind_refused(Some(key), None);
             for name in &planted {
                 std::fs::remove_file(dir.join(name)).unwrap();
             }
-            let _ = std::fs::remove_file(dir.join(record_name("check", 3)));
-            let adopted = (adopted, report, requests.into_inner());
+            let adopted = (unnamed, bare, stale, named, twice);
             (sent.0, (key, later), scans, adopted)
         });
     assert_eq!(
@@ -6982,7 +7008,8 @@ fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_
         "a hit with other bytes read ahead of an end of the standing scan fails the cycle, and at these \
          ends the check printed no failing RESULT: {unjudged:?}"
     );
-    let (adopted, report, requests) = adopted;
+    let (unnamed, bare, stale, named, twice) = adopted;
+    let (checked, report, requests) = unnamed;
     // The connection answers the read of `later` itself, with the bare error, and hands it on to no owner.
     let below = (0..later).map(|read| (Op::Get, read));
     assert!(
@@ -6990,11 +7017,40 @@ fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_
         "premise: behind the refused open the standing check read key {key} and ended at the read of key \
          {later}: {requests:?}"
     );
+    // What the check of start 3 left behind such a scan: its exit and `RESULT`, which states the refused open,
+    // and the hits with other bytes and the read with no answer that its report of the unfinished scan names.
+    let left = |(checked, report, _): &(Checked, Option<String>, Vec<(Op, u64)>)| {
+        let report = report.as_deref().map(|report| {
+            let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+            assert_eq!(report["scan"], json!("unfinished"), "{report}");
+            (report["other"].clone(), report["scan_ended_at"].clone())
+        });
+        let refused = checked.1["open"] == json!("refused");
+        (fails_on_bytes(checked.0, &checked.1) && refused, report)
+    };
     assert_eq!(
-        (adopted, report),
+        left(&(checked, report, requests)),
+        (true, Some((json!([key]), json!(later)))),
+        "behind a refused open of the last start whose record names no session, a hit with other bytes that \
+         the standing check read through the owner that still listens fails the cycle ahead of the bare \
+         error, and the report says that the scan did not finish"
+    );
+    assert_eq!(
+        (bare.0, bare.1),
         ((1, Value::Null), None),
-        "behind a refused open of the last start the tap notes no hit, since that open names no session \
-         that a hit could come under: the check ends as the standing check did, with no RESULT and no report"
+        "the same scan behind no such hit ends as the standing check did, with no RESULT and no report"
+    );
+    assert_eq!(
+        left(&stale),
+        (true, Some((json!([twice]), json!(later)))),
+        "behind the same open the tap keeps the version of a hit, so the intact bytes of the first version of \
+         key {twice}, which the ledger's second fill superseded, fail the cycle as a hit with other bytes"
+    );
+    assert_eq!(
+        left(&named),
+        (true, Some((json!([key]), json!(later)))),
+        "behind a refused open whose record names a session of its own, the hit with other bytes that came \
+         under the adopted owner's session fails the cycle as well"
     );
 }
 
@@ -7129,6 +7185,7 @@ fn behind_an_emptied_open_a_refused_room_of_an_owed_refill_fails_the_cycle_on_a_
 #[test]
 fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidation_covers_with_check_2()
  {
+    use super::crash_tests::{Stale, later as opened_behind, refuse, second_session};
     let given = late(SCALED_TIMEOUT_US);
     let cycle = Cycle::of(12);
     let (exercise, acts) = (&cycle.exercise, &cycle.acts);
@@ -7180,10 +7237,34 @@ fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidatio
             let call = commands::remote(exercise, acts, opening)?;
             Ok(cut_short(call, opening, (None, last)))
         });
-        (sent.0, Some((gone, twice, served, own)))
+        // The served removal behind a refused open of the last start: start 3, whose open record names no
+        // session, so the standing check reads the same hit through the owner of start 2 and ends at the
+        // same bare error.
+        let session = second_session(dir);
+        let planted = opened_behind(exercise, (3, session), false);
+        refuse(dir, 3);
+        let hit = Some((gone, acts.content(gone, version)));
+        let adopted = check_through(exercise, |exercise, acts, opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(Erring {
+                call: Stale { call, hit },
+                session,
+                unread: Some(last),
+                unfilled: Vec::new(),
+                failing: None,
+                foreign: None,
+            })
+        });
+        let name = record_name("check", 3);
+        let report = state::read(dir, &name).unwrap();
+        let _ = std::fs::remove_file(dir.join(&name));
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        (sent.0, Some((gone, twice, served, own, (adopted, report))))
     });
     assert_eq!(sent, 0, "premise: the fill sent the pattern: {second:?}");
-    let (gone, twice, (cut, report, finished), own) =
+    let (gone, twice, (cut, report, finished), own, adopted) =
         scans.expect("an invalidated key and a key filled twice below the pattern's last key");
     let removal = |(exit, result): &Checked| {
         (*exit, result["ok"].as_bool(), &result["reason_code"])
@@ -7209,6 +7290,20 @@ fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidatio
         (1, Value::Null),
         "the owner's own hit of key {twice}, at the version that the ledger filled behind the key's \
          invalidation, ahead of the same bare error fails neither rule"
+    );
+    let (adopted, report) = adopted;
+    assert!(
+        removal(&adopted) && adopted.1["open"] == json!("refused"),
+        "behind a refused open of the last start whose record names no session, the tap keeps the version \
+         of the hit that the standing check read through the owner that still listens, so the same served \
+         removal ahead of the bare error fails the cycle with check:2: {adopted:?}"
+    );
+    let report = report.expect("the check report of start 3");
+    let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+    assert_eq!(
+        (&report["scan"], &report["other"], &report["invalidated"]),
+        (&json!("unfinished"), &json!([]), &json!([gone])),
+        "the report of start 3 names the hit at the invalidated version: {report}"
     );
 }
 

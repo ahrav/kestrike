@@ -1774,7 +1774,9 @@ pub(crate) fn reusing<C: Call>(
 /// each refill that its owner acknowledged: the key, the version and the reply's session;
 /// and, for a cycle behind `late` whose scan does not finish, the keys whose hit the owner's integrity check
 /// refused or whose bytes are the pattern's at no version the pattern fills the key with, for each other hit
-/// under the open record's session the version whose bytes it holds, and the key of the
+/// the version whose bytes it holds, each of the two under the session that the standing check holds its
+/// answers to, which is the open record's behind an accepted open and none behind a refused one, and the key
+/// of the
 /// first read that ended with an error, a refusal or no reply, at which a standing scan ends. For the one
 /// standing exit of 1 that is judged no further, the one behind a scan that finished, it holds what such a scan
 /// shows: the count of the pattern's keys, once a connection was made, the keys that a request named and that
@@ -1814,16 +1816,19 @@ impl Reads {
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
 /// the reply unchanged, and notes the key of each read whose first answer is a miss, each refill that the
 /// owner acknowledges, the key of each hit with other
-/// bytes that came under `session`, the open record's, the version of each other hit that came under it,
+/// bytes that came under `pinned`, the version of each other hit that came under it,
 /// the key of the first read that ended with no answer, and what a scan that finished shows
 /// ([`Reads::scanned`]). `pinned` is the session the standing check holds each answer to a read to: the open
-/// record's, and none behind a refused open.
+/// record's, and none behind a refused open, whether its record names a session or none. There that check
+/// reads through the owner that still listens, whichever session its replies name, and the tap keeps each
+/// hit as that check takes it: a hit with other bytes, and one at a version that the ledger superseded or
+/// invalidated, is a read of the cycle's first invariant, and no state of the open record takes it from the
+/// judgment.
 /// `fills` holds, for each key, the versions the pattern fills it with: the ledger's rows name no other.
 struct Tap<'n, C> {
     call: C,
     reads: &'n RefCell<Reads>,
     pattern: Pattern,
-    session: Option<u64>,
     pinned: Option<u64>,
     fills: BTreeMap<u64, Vec<u64>>,
 }
@@ -1839,7 +1844,6 @@ impl<'n, C> Tap<'n, C> {
             call,
             reads,
             pattern: pattern.clone(),
-            session: opening.session,
             pinned: (opening.session).filter(|_| opening.open != Opened::Refused),
             fills,
         }
@@ -1910,10 +1914,12 @@ impl<C: Call> Call for Tap<'_, C> {
             let refill = (request.key, request.version, reply.session);
             reads.refilled.push(refill);
         }
-        let own = Some(reply.session) == self.session;
+        // A hit is kept where the standing check takes its answer: under the session it pins, and behind a
+        // refused open, which pins none, under whichever session the reply names.
+        let pinned = self.pinned.is_none_or(|session| session == reply.session);
         match self
             .held(request.key, &reply.replied)
-            .filter(|_| read && own)
+            .filter(|_| read && pinned)
         {
             Some(Ok(version)) => {
                 reads.versions.insert(request.key, version);
@@ -1930,7 +1936,6 @@ impl<C: Call> Call for Tap<'_, C> {
         // The standing check takes a hit or a miss in answer to a read, under the session it pins. It owes a
         // read of the key behind every other answer, at which its scan ends, and behind a refill, which it
         // follows with a read of the refilled key.
-        let pinned = self.pinned.is_none_or(|session| session == reply.session);
         let taken = read && pinned && matches!(reply.replied, Replied::Hit { .. } | Replied::Miss);
         match taken {
             true => reads.owed.remove(&request.key),
@@ -2434,7 +2439,8 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// that it exited 1, printed no `RESULT` and wrote no report: a hit with other bytes that was read ahead of
 /// that end fails the cycle, as the first
 /// point of the late order of [`ruled`] has it. `tapped` holds the keys of such hits that the standing check
-/// read through its [`Tap`], the version of each other hit it read under the open record's session, and the
+/// read through its [`Tap`], the version of each other hit it read, each under the session that the standing
+/// check held its answers to, which is none behind a refused open, and the
 /// key of the read its scan ended at. `unfinished` holds each of those other hits to the standing check's
 /// rule on a hit's bytes, against the ledger as it reopens it in the pinned directory, once, under the ledger's
 /// lock, which it holds through its reads and its one publication: the ledger holds a fill
