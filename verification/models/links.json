@@ -5,7 +5,8 @@
     {"path": "tla/Recovery.tla", "kinds": ["action"]},
     {"path": "tla/Device.tla", "kinds": ["action"]},
     {"path": "tla/LossFence.tla", "kinds": ["action"]},
-    {"path": "quint/siblings.qnt", "kinds": ["action"]}
+    {"path": "quint/siblings.qnt", "kinds": ["action"]},
+    {"path": "quint/tails.qnt", "kinds": ["action"]}
   ],
   "rows": [
     {
@@ -1709,6 +1710,125 @@
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn over(", "digest": "6f67a072ecfdc5397aa95f081e8ae695469e719f666f681a49f6105a7f699aa2"}
       ],
       "note": "`Drive::over` makes each range's word `Free` with no tenure and an empty cell, on a controller that the holder's driver attached. The tenures of the model count on across the connect, where the code's count starts again. Ahead of that it reads root slots of the drive through the holder's driver, with no range lent; a read is no step of the model, and one past its bound ends the holder's driver and makes no drive. The disable inside the connect is the library's."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "begin",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(crate) fn join_tail(", "digest": "ec51d14e432a7e0f1a1c13ca94141299d57856b025e93c3d59e7ad89296d5701"}
+      ],
+      "note": "`join_tail` gives the fill a row of the open page, or opens a page for it, and counts the fill as a member of the page's run. The fill's own unit and its slot come from its reservation, which the model takes in the same step under the premises UNIT and SLOT."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "endOwn",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_member(", "digest": "9498ae2bd163cf78592fd77589af6c00d5995c4e8a5bcc740966682c7ffbc9be"}
+      ],
+      "note": "`end_member` ends one command of the fill's write set: a `Written` ending completes its units, and every other ending fails the set. The model takes the fill's own units as one write with one terminal."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "abandon",
+      "abstraction": "The fill's client leaves, or the owner refuses its publication. The model takes each cause as one step of the environment.",
+      "note": "The fill's row stays on its page, and the page still leaves for the objects that were answered from it: `cut_refused` keeps a run whose page carries an answered row."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "answer",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(super) fn answer_row(", "digest": "2de01d2b537737dded31e1f0de9cb2f6f2d7aa85fb77c58aaac22ab2d1987a7a"},
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(in crate::storage) fn hold_answered(", "digest": "b853eb10342718638c5b1b61d567eac1a89d1171fd19c021edbe56e4cd7fc7ec"},
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install_bound<D: Disk>(", "digest": "6985a1e6f4b357015af2c6d4fd4891826129d037b661d44727152dfe3438fa34"}
+      ],
+      "note": "`answer_row` takes the fill's row out of its run's count once the row is the fill's last outstanding command, and `install_bound` publishes the fill: for a fill that `answer_row` marked, the record of the publication holds the REMOVE of an incumbent whose own INSERT does not wait, and no INSERT. `hold_answered` then keeps the row and a read right in the list. A fill whose page ended first is published with its INSERT in one record, which is the model's answer behind the page's good end."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "send",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(super) fn held_page(", "digest": "a457117a9ccf3a583f5398e60b4d7357c521749c746dae6ca760b5e19ecb4486"},
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(super) fn seal_page(", "digest": "5a723dcab937d8c6482da86700608e3dfa80591003ca4b9ccb5bd6276d5fe65f"}
+      ],
+      "note": "`held_page` says whether the newest page still waits: it leaves once it is full, once its time behind its first row is over, or once a stop tells it to leave. `seal_page` seals the page into its run's buffer ahead of the one submit. The model takes the send at any step."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "endPage",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(super) fn end_page(", "digest": "ff7b9013719b8fbf9c87e978353c068c31360605c0fbe62024fab1422f3b8e2e"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_run(", "digest": "c07a6e1eee194e2cc2db5dc76b15b0d0fadab20196e54c55b7a48abb9af7d107"}
+      ],
+      "note": "`end_run` hands the page of an ended run to `end_page` with the run's ending. `end_page` gives each answered entry of the page its fate: `Landed` behind a `Written` ending, `Lost` behind every other. An entry that no publication took up leaves the list there."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "record",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/capture.rs", "quote": "pub(super) fn record_pending(", "digest": "7fd1a244006aaa4bb29254a3f12ecb2cc8312c2dd9c064f84026f433a2ecaa4c"},
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "fn record_landed(", "digest": "bd2e6ccbd22a5fbf68aac8e5baa8ba32210f071eef43402688675134f55dab25"}
+      ],
+      "note": "`record_landed` asks `record_pending` for each landed entry under the capture guard and the pool gate. `record_pending` appends the INSERT where the slot's owner is still the entry's object and its mark stands, and clears the mark. Where the object left, it records nothing and the entry leaves the list."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "expire",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "fn settle_answered(", "digest": "c9b10ff9b05b7da01b248938d75c368decae6db306aa87ac658ad393cd47f4b5"}
+      ],
+      "note": "`settle_answered` turns a landed entry whose wait ended, `until_us` of `Fate::Landed`, into a lost one ahead of `record_landed`, so no INSERT follows the end of the wait."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "leave",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "fn leave_index<P: Platform>(", "digest": "5332b66aabb6cb330fdc0d9de0e8722585a8742a6d8c153b620231eb609ac16e"}
+      ],
+      "note": "`leave_index` removes the exact object from the index and keeps the entry where the removal is refused for a while, so the entry and its row stay in the list until the object left."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "invalidate",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/remove.rs", "quote": "fn clear_member(", "digest": "f1e2cd219156655d8ed75d785fc548ac1d055931a02594f94470ac549cb4caa8"}
+      ],
+      "note": "`clear_member` removes the member of the index. For one whose INSERT waits it appends no REMOVE and clears the slot's mark, so no INSERT follows. The acknowledgment's wait for the coverage write is the premise COVERAGE."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "beginHit",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub(crate) fn read_key_prepared(", "digest": "3c9240787d71a1fe43f1d8cfd97702fc3c3748d8968cdf9dd9728afc2240a083"}
+      ],
+      "note": "`read_key_prepared` looks the key up and begins a read of the object it finds, with the lookup's right handed to the operation. The read's first command can wait for a grant, which is the gap between the model's two steps."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "endHit",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn submit_command(", "digest": "8221158a3177eea5da565fce344b7ed7293934f312620db115e8806ee209295c"},
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(super) fn row(&mut self, id: AllocationId) -> Option<&[u8]>", "digest": "5ab965ae9cd6161400a23c0d409b10c810e17f6b3b4f0a0ab72004e1f8653377"}
+      ],
+      "note": "`submit_command` takes the object's row at the read's first submit: from the table of kept last bytes, else from the list through `Tails::row` while the slot's word says that the list holds an entry for it, which a removal leaves standing. `Tails::row` finds the entry by the object's whole identity. With no row in memory the read takes the page, and it waits where the page's write has not ended. The model has the list alone."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "flush",
+      "abstraction": "The journal's writer makes its next block durable. The model takes one record as one block.",
+      "note": "The models of the suffix hold the writer's commands and their terminals."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "stop",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(crate) fn page_waits(", "digest": "134f4d4a25a435c901c8b66c186483645dc0c8a5fdfbb19867552c4f569df4ce"},
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(crate) fn pages_stand(", "digest": "7c80307f8dc4792de11a24e845ba72f59d7908cba65a0df3d8434a36a09d0121"}
+      ],
+      "note": "A drain tells the page to leave through `page_waits`, and `pages_stand` says whether a page or an answered entry still stands, which is what the stop's wait reads. A drain that is resumed takes fills again and is no step of the model."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "endStop",
+      "anchors": [
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(crate) fn unrecorded_fills("},
+        {"path": "crates/kestrike/src/storage/volume/tail.rs", "quote": "pub(super) fn settle_released(", "digest": "ebec145fab38955b6fc47b4048423f778dd26320c32a2fdc534a36a50a9cbb7d"}
+      ],
+      "note": "`unrecorded_fills` is the stop's count: the objects that left the index behind the close, and each entry of the list whose object is still its slot's pending owner. `settle_released` runs behind the proven stop and takes each remaining object out with no INSERT. The model counts the objects of the index that no INSERT names, and those are the same objects: an entry whose object an INVALIDATE or a later version took out counts in neither."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "cut",
+      "abstraction": "The power fails, or the stopped owner's process ends. No code of the owner runs at that step.",
+      "note": "A page under its write lands whole, in part or not, and the journal keeps its durable records."
+    },
+    {
+      "model": "quint/tails.qnt", "kind": "action", "name": "recover",
+      "abstraction": "The next start's load installs the journal's durable records in order and omits each entry that the tenure's coverage covers. The model takes the load as one step.",
+      "note": "The models of the suffix and of the preservation hold the load's reads, its holes and its omissions."
     }
   ]
 }
