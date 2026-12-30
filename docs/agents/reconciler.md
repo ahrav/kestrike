@@ -770,8 +770,9 @@ configuration, and no command ends by that signal.
   `directory file: <path>: zone <n>, the configuration's zone is <m>`. A
   start that ends ahead of the word ends as for `sealed`, and what
   standard output holds counts behind an exit 0 alone. On this tree no production binary seals a host report, so no host
-  writes such a file: the cases run the word over the contract's sealed
-  fixtures.
+  report exists outside a lab build, whose supervisor, where it built its host
+  agent, seals one each second into the file `report` of its state directory:
+  the cases run the word over the contract's sealed fixtures.
 
 `init`, `run`, `verdict`, `sealed` and `report` check the configuration file, then the
 directory file, then
