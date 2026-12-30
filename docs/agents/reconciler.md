@@ -2190,11 +2190,24 @@ stays under it. The tree holds no measurement of a deployed table at
 these rates.
 A table that throttles answers the reads behind its capacity with an error
 code, which the loop sends once ([above](#store-reads)): those shards read
-`Unobserved` on that tick. Each tick starts its reads at the first shard
-that the tick before it left unread, so the shards those reads reach move
-through the list: where the table answers the reads of `k` of the zone's
-`n` shards a tick, a shard stays `Unobserved` for fewer than `n / k` ticks
-in a row, rounded up, and its row's `ticks` counts them. A table that
+`Unobserved` on that tick. Under such a table the page for a lost volume
+comes late: in runs of this service against a stand-in table that gave
+fewer reads a second than the survey asks, `volume-lost` came 81 s behind
+the loss in a zone of 1,000 shards and 450 s behind it in a zone of 100,
+where a table that answered every read gave 11 s. A zone's table is sized
+so that this does not stand, by the rule above and the store table of
+[Sizing a zone](../sizing.md#a-worked-example). Each tick starts its reads
+at the first shard that the tick before it left unread, so the shards
+those reads reach move through the list. A table whose capacity refills
+while the survey runs answers the tick's first groups whole and then a few
+reads of each later call, and those go to the same two or three shards of
+each group on every tick. The start moves on by the shards read in a row
+from it alone, so a shard waits more ticks than `n / k` gives for the `k`
+shards that the document counts as read: at 1,000 shards and 300 reads a
+second, with one second of them kept, a tick read 224 shards, 112 of them
+in a row, and a shard stayed `Unobserved` for 8 ticks in a row; at 100
+shards and 34 reads a second a tick read 4 and a shard stayed `Unobserved`
+for 91. Its row's `ticks` counts them. A table that
 answers fewer reads of a tick than the first shard of a group needs, 34
 for a full group with no spare ([above](#store-reads)), leaves every
 shard `Unobserved` on every tick. The way out is the table's read
