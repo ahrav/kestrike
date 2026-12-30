@@ -1,0 +1,222 @@
+//! The tool's words and its end: `write`, and the help. `write` refuses, in this order, the
+//! command line, the directory's path, an ignored SIGCHLD, an environment or a Cargo
+//! configuration that shapes a build, and the checkout. Then it makes the directory, builds,
+//! reads the checkout again, takes the outputs and their prints, and writes the record last.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+
+use super::checkout::{self, Source};
+use super::{NAME, outputs, prints, record};
+use crate::environ::Environ;
+use crate::process::refuse_ignored_sigchld;
+use crate::text::escaped;
+use crate::tools::end_to_end_inputs::fresh::unshaped;
+use crate::tools::json_field::document::{Stop, finish};
+
+pub const USAGE: &str = "usage: build-record write --directory DIRECTORY
+       build-record -h
+Makes one release build of the seven programs a release ships and writes one record of it:
+kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record and kestrike-soak of the
+package kestrike, kestrike-owner of kestrike-aws and kestrike-reconciler of its own package.
+The record names each output by the SHA-256 of its file, with the commit the build was made
+from and the format set each output printed. kestrike-inspect formats built reads the record
+and holds laid files and captured prints to it.
+
+write runs these steps in the checkout the tool is started for:
+  1. It refuses a DIRECTORY that is no absolute UTF-8 path, holds a . or a .. component or a
+     brace, which Cargo reads as a template, or at which an entry stands.
+  2. It refuses an ignored SIGCHLD, and a variable of the environment or an entry of the
+     Cargo configuration that shapes a build: a compiler or its wrapper, flags, a target, a
+     profile or a source override. CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR pass, since the
+     run assigns both itself.
+  3. It reads the checkout's commit and whether a tracked file differs from it, by the two
+     reads the help of kestrike-bind gives for a build command, in the checkout's top with
+     GIT_DIR=.git and no other variable whose name opens with GIT_.
+  4. It makes DIRECTORY with mode 0700 and starts, for each of the three packages,
+       cargo build --locked --release --message-format=json -p PACKAGE --bin PROGRAM ...
+     with DIRECTORY as the target directory and as the build directory and the commit as
+     KESTRIKE_SOURCE_REVISION. Each package has a build of its own, so each program gets the
+     features of its own package's default build.
+  5. It makes both reads of the checkout again.
+  6. It takes, for each program, the one executable that Cargo's messages name as compiled by
+     this build, inside DIRECTORY, and computes its SHA-256.
+  7. It starts each output but the owner's by its path, with an empty environment and no
+     standard input: with --version, which answers at status 0 with the program's name and
+     the commit first, and with format-set, which prints a set at status 0 under the digest
+     of step 6. The six sets hold equal rows. It starts the owner's output once, with
+     format-set, and requires the refusal of a default build: status 2 and an empty standard
+     output.
+  8. It writes DIRECTORY/build-record as a new file and prints
+       build-record-sha256=DIGEST path=DIRECTORY/build-record
+
+The record's lines, each ended by a line feed:
+  build-record=1
+  source-revision=COMMIT
+  output=NAME executable-sha256=DIGEST set-printed-by=DIGEST
+  output=kestrike-owner executable-sha256=DIGEST set-printed-by=DIGEST because=it-prints-none
+and behind them each print whole: format-set=1, executable-sha256=DIGEST and its rows.
+Outputs and prints stand in the order of the outputs' names. The owner's line names the
+digest of the inspector, whose print stands for the owner's file: the owner prints no set of
+its own, and the record states none as the owner's.
+
+Exit 0: the record is written. Exit 1, with one line that opens with refused: on standard
+output for each cause, and no record: the checkout has no commit, a tracked file differs from
+the commit ahead of the builds or behind them, or the commit moved; Cargo's messages name no
+executable, or several, that this build compiled for a program, or one outside DIRECTORY; an
+output is not read whole, or two have one digest; an output does not answer --version with
+the commit, or prints no set under its own digest, or other rows than the first; or the
+owner's output answers format-set otherwise than a default build, as a lab build does.
+Exit 2 with one line on standard error: other words than the two forms above, with this
+text; a refused DIRECTORY, an ignored SIGCHLD, an environment or a configuration that shapes
+the build; a Git or a Cargo that does not start or fails, where the line gives its status and
+no byte of its output; a DIRECTORY that is not made; or a record that is not written. Where
+standard output or standard error refuses a line, the exit status is 120 in the place of the
+status above.
+
+A record shows what this run did on this host. It does not show:
+  - who wrote it. The record holds no signature: a file of this form can be written by hand,
+    and a reader trusts the place it took the record from.
+  - the toolchain, the native install or the host of the build, none of which it names.
+  - a file that changed and changed back while Cargo ran, and an entry that the index marks
+    assume-unchanged or skip-worktree, which Git's status passes over.
+  - what an output does. A set is what the output printed about itself under its own digest.
+The run waits for Cargo and for each output it starts and sets no limit of its own: an output
+that hangs holds the run. A run that ends otherwise than at status 0 leaves DIRECTORY with
+what Cargo built and no record.";
+
+/// The directory `given` names for the build, where the run takes the path: absolute UTF-8
+/// with no `.` or `..` component and no brace, at which no entry stands.
+///
+/// # Errors
+///
+/// A sentence with the path and the cause for which it is refused.
+fn directory(given: &OsStr) -> Result<&Path, String> {
+    let refused = |cause: &str| {
+        let shown = given.to_string_lossy();
+        Err(format!("the directory {shown} is refused: {cause}"))
+    };
+    let Some(text) = given.to_str() else {
+        return refused("the path is no UTF-8");
+    };
+    if !text.starts_with('/') {
+        return refused("the path is not absolute");
+    }
+    if text.split('/').any(|part| part == "." || part == "..") {
+        return refused("the path holds a . or a .. component");
+    }
+    if text.contains(['{', '}']) {
+        return refused("the path holds a brace, which Cargo reads as a template");
+    }
+    match fs::symlink_metadata(text) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Path::new(text)),
+        Err(error) => refused(&format!("the path is not read: {error}")),
+        Ok(_) => refused("an entry stands at that path"),
+    }
+}
+
+/// The run of `write` for the checkout at `top` into the directory `given` names, under
+/// `environ`: the line of the record it wrote, or the refusals' lines of a checkout or of
+/// outputs that it refused, behind which it wrote no record.
+///
+/// # Errors
+///
+/// The sentence of the first step that failed ahead of a judgment: the directory's path, an
+/// ignored SIGCHLD, a shaped build, Git, the directory's making, Cargo or the record's write.
+fn write(
+    top: &Path,
+    given: &OsStr,
+    environ: &Environ,
+) -> Result<Result<String, Vec<String>>, String> {
+    let directory = directory(given)?;
+    refuse_ignored_sigchld()?;
+    let top = fs::canonicalize(top)
+        .map_err(|error| format!("the top {} is not resolved: {error}", top.display()))?;
+    unshaped(environ, &top)?;
+    let commit = match checkout::read(environ, &top)? {
+        Source::Commit(commit) => commit,
+        Source::Uncommitted => {
+            return Ok(Err(vec!["refused: the checkout has no commit".to_owned()]));
+        }
+        Source::Differing(commit) => {
+            return Ok(Err(vec![format!(
+                "refused: a tracked file of the checkout differs from the commit {commit}"
+            )]));
+        }
+    };
+    let made = DirBuilder::new().mode(0o700).create(directory);
+    made.map_err(|error| format!("the directory {} is not made: {error}", directory.display()))?;
+    let built = outputs::built(environ, &top, directory, &commit)?;
+    let behind = match checkout::read(environ, &top)? {
+        Source::Commit(behind) if behind == commit => None,
+        Source::Differing(behind) if behind == commit => Some(format!(
+            "refused: a tracked file of the checkout differs from the commit {commit} behind the \
+             build"
+        )),
+        Source::Commit(behind) | Source::Differing(behind) => Some(format!(
+            "refused: the checkout's commit moved from {commit} to {behind} during the build"
+        )),
+        Source::Uncommitted => Some(format!(
+            "refused: the checkout's commit moved from {commit} to none during the build"
+        )),
+    };
+    let outputs = match (behind, built) {
+        (None, Ok(outputs)) => outputs,
+        (behind, built) => {
+            let mut lines: Vec<String> = behind.into_iter().collect();
+            lines.extend(built.err().into_iter().flatten());
+            return Ok(Err(lines));
+        }
+    };
+    let prints = match prints::printed(&outputs, &commit) {
+        Ok(prints) => prints,
+        Err(lines) => return Ok(Err(lines)),
+    };
+    let path = directory.join("build-record");
+    let text = record::text(&commit, &outputs, &prints);
+    let digest = record::write(&path, &text)
+        .map_err(|error| format!("the record {} is not written: {error}", path.display()))?;
+    Ok(Ok(format!(
+        "build-record-sha256={digest} path={}",
+        path.display()
+    )))
+}
+
+/// The standard output of `build-record` for `args` in the checkout at `top` under `environ`:
+/// the line of a written record for `write`, and the help for `-h`. Each control character of
+/// a line is escaped.
+///
+/// # Errors
+///
+/// Exit 1 with the refusals' lines on standard output; exit 2 with one sentence for a run that
+/// failed ahead of a judgment; and exit 2 with [`USAGE`] for other words.
+pub fn answer(top: &Path, args: &[OsString], environ: &Environ) -> Result<String, Stop> {
+    match args {
+        [word, option, given] if word == "write" && option == "--directory" => {
+            match write(top, given, environ) {
+                Ok(Ok(line)) => Ok(format!("{}\n", escaped(&line))),
+                Ok(Err(lines)) => {
+                    let lines: Vec<String> = lines.iter().map(|line| escaped(line)).collect();
+                    Err(Stop::exit(1, "").after(lines.join("\n") + "\n"))
+                }
+                Err(fault) => Err(Stop {
+                    code: 2,
+                    stdout: String::new(),
+                    stderr: escaped(&fault),
+                    named: true,
+                }),
+            }
+        }
+        [word] if word == "-h" || word == "--help" => Ok(format!("{USAGE}\n")),
+        _ => Err(Stop::exit(2, USAGE)),
+    }
+}
+
+/// `run` answers `args` for the checkout at `top` under this process's environment.
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    let environ: Environ = std::env::vars_os().collect();
+    finish(NAME, || answer(top, args, &environ))
+}
