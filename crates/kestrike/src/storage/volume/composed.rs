@@ -204,6 +204,7 @@ impl<'v> Composed<'v> {
             n_max: entries as usize,
             record_chunk_len: self.record.chunk_len(),
             extents: self.largest.extents() as usize,
+            tails: self.tail_slots != 0,
         }
     }
 

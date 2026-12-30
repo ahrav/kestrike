@@ -290,19 +290,42 @@ from the layout's entries:
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
 
-A full delta region in four suffixes is 736,371,941 bytes of a warm start's
-charges, and the coverage's share 214,748,364. An earlier build charged a
+A full delta region in four suffixes is 223,913,700 bytes of a warm start's
+charges at 1,000,000 keys, and the coverage's share 214,748,364. An earlier build charged a
 start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,056,909 at 1,000,000
-and 1,713,291,864 at 1,817,612, the most keys the absent `engine_bytes`
-admits there.
-An owner of 93,000 keys or fewer asks what it asked under the earlier
-charge.
-28 owners of 1,000,000 keys ask 9,640,822,380 bytes more for their starts
-than under that charge, and 219 such owners 75,405,003,615.
+1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,184,820,318 at
+1,817,612, the most keys the absent `engine_bytes` admits there. An owner of
+1,000,000 keys or fewer asks what it asked under the earlier charge.
+
+The replay of the suffixes applies each removal as it reads the removal's
+block and keeps no block behind it, so its memory follows the objects. A
+replay is charged for what the records of its blocks can leave standing:
+262,144 extents of 48 bytes for publications of more extents than one, then
+300 bytes for a publication of one extent that can live, at most one a slot,
+136 for a removal that names an entry of the checkpoint, at most one for
+each of its entries, and 212 for a publication past the slots that no
+removal names, at most the slots again for each suffix behind the first. It
+counts them in that order as far as the blocks' payload holds them, 8 bytes
+of it an extent, 96 a publication and 57 a removal, and adds 192 bytes a
+block and 10,924,584 bytes. A publication past the slots stands where a
+takeover's load left an expired entry out: the next tenure fills that slot
+again and writes no removal. A suffix whose standing records pass that count
+is no owner's, and the start refuses it `Entries` with the cause `Limit`.
+
+The start's allowance on 64 GiB with objects of 1,024 bytes under an
+`engine_bytes` of 1,073,741,824, and the replay's part of it for the region
+of each length:
+
+| `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks |
+| --- | --- | --- | --- | --- | --- |
+| 480,000 | 1,073,741,824 | 1,073,741,824 | 1,086,490,838 | 211,820,408 | 558,240,744 |
+| 1,834,944 | 1,200,381,006 | 1,796,608,922 | 1,823,807,918 | 223,913,700 | 784,141,608 |
+
+The `ebs` column is of a volume of the first region, and the others are of
+volumes of the second.
 
 An owner's process allocates a pass's memory and writes each page of it ahead
 of its read of its role, and a tenure keeps it from pass to pass: the copy in
@@ -320,8 +343,8 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,110,337,888 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 8,497 MB, the capture's headroom 3,881,394,861 bytes
-and the sum about 16,673 MB.
+allowance is about 7,968 MB, the capture's headroom 3,881,394,861 bytes
+and the sum about 16,145 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -533,8 +556,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,719,589,060 bytes and the three
-  budgets hold 3,061,766,340 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,191,117,514 bytes and the three
+  budgets hold 2,533,294,794 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -1254,7 +1277,7 @@ that alternate between 2 s and a day keep 0.31 of it. A cursor for each span
 of deadlines would keep 0.56, and 0.66 with a join that holds a run a span,
 since two streams share a write command's bytes. One run each; no device ran.
 
-## The delta region of a local volume
+## The delta region of a volume
 
 A new volume on a device of the kind `nvme` or `hdd` lays out four delta
 blocks a key up to 65,536, 65,539 with the three by which the root's unit
@@ -1262,13 +1285,47 @@ rounds its prefix up, from 16,384 keys on, and a volume on `ebs` up to
 16,384, 16,387 with the three. The figures of this page that name 16,387
 delta blocks are those of an EBS volume.
 
+On `ebs` a new volume takes the longer region of 65,536 blocks where two
+capture passes over its `keys_max` objects, at four times the recovery
+share, let more than 16,384 blocks into the journal. The count takes one
+block for each command, at nine tenths of the stated commands and at most
+3,300 a second, and 3,300 where no rate is stated: from 1,566,915 keys on,
+and from 1,915,122 at 3,000 stated commands. A sizing whose volume or engine
+budget refuses the longer region lays out the shorter one. The start prints
+a line with the region, its blocks a second and which of the two it took.
+Every other table and figure of this page for an EBS volume, those above
+1,566,914 keys among them, is of a volume of the shorter region. On 64 GiB
+with objects of 1,024 bytes the two regions compare so, with the larger of
+the absent `engine_bytes` and the plan's engine charge as `engine_bytes`:
+
+| `keys_max` | `engine_bytes`, shorter | longer | A start's budgets, shorter | longer | Blocks a second, shorter | longer |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,817,612 | 269,348,192 | 269,340,000 | 2,537,018,504 | 3,113,457,492 | 2,845 | 11,379 |
+| 2,000,000 | 328,109,408 | 328,105,312 | 2,663,672,672 | 3,253,460,049 | 2,585 | 10,341 |
+| 4,400,000 | 703,507,808 | 703,503,712 | 3,932,426,486 | 4,572,566,686 | 1,175 | 4,700 |
+
+The engine's own bytes stay the same but for a few pages. The 0.6 GB more
+are in the start's allowance: the records of the 49,152 blocks more can leave
+more publications and removals standing ([A larger owner](#a-larger-owner)). That
+charge is a bound of a warm start behind a full region, and a start asks its
+host for the whole sum. The blocks a second are a count from the pass's units and 840
+nanoseconds an object. One pass over 1.53 million objects on an EBS volume took
+2.42 s and gave the 840: two such passes fill the shorter region at 3,380
+blocks a second. The longer region has run on no device.
+
+A first open reads the longer region in 1,025 commands of 262,144 bytes on
+`ebs`, as on `hdd`. At 125,000,000 bytes a second the volume carries those
+bytes in 2.1 s, and at 1,048,576,000, the rate of 4,000 operations, in 0.3 s.
+
+A standing volume keeps its region. To move an owner to the longer one,
+give it a new volume, which starts cold and fills anew.
+
 The region stands in the volume's record for the volume's life, and a start
 plans by it: it reads the layout of its volume's record ahead of its plan
 and plans the region that layout states, the one of its kind or the 16,384
 blocks that every volume held before a kind had a region of its own. On
 every kind it plans a record of 65,536 blocks as well, so a start on `ebs`
-opens a volume of the long region, which this build lays out on `nvme` and
-`hdd` alone. Where
+opens a volume of either region. Where
 no record stands it plans a new volume. A record of another layout ends the
 start refused ahead of every write, with both layouts and the record's delta
 blocks in its words.
@@ -1289,14 +1346,14 @@ its keys. At the other counts of 58 keys or more its words say that no
 record, so a return to that build takes a new volume, which starts cold.
 
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to
-  the prefix and, for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB,
-  2,277,516,648 bytes to the most a start charges, since a warm start is
-  charged the records of every block of a full region: on `hdd`
-  3,741,285,240 bytes over 65,539 blocks where 16,387 take 1,463,768,592,
-  and on `nvme` 3,718,264,704 where they take 1,440,748,056. The three
-  budgets of an owner of 16,384 such keys sum to 4,704,275,766 bytes on
-  `hdd` and 4,691,908,356 on `nvme`, where 2,426,759,118 on `hdd` and
-  2,415,919,104 on `nvme` held a region of 16,387 blocks. A start whose host reports less memory available than that
+  the prefix, and a warm start is charged for what the records of a full
+  region can leave standing: for an owner of 1,000,000 keys of 1,024 bytes
+  on 64 GiB a start asks 1,432,751,288 bytes at the most on `hdd` over
+  65,539 blocks where 16,387 take 1,073,741,824, and on `nvme` 1,405,405,376
+  where they take 1,073,741,824. The three budgets of an owner of 16,384
+  such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on `nvme`,
+  where 2,415,919,104 on `hdd` and 2,415,919,104 on `nvme` held a region of
+  16,387 blocks. A start whose host reports less memory available than that
   sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
   region reads 268,447,744 bytes of delta blocks, in 1,025 commands of
@@ -1329,8 +1386,11 @@ record, so a return to that build takes a new volume, which starts cold.
   write, and its words say that no `keys_max` plans the recorded layout and
   that its delta region holds 65539 blocks, or four a key and three more
   under 16,384 keys. A zone goes back to such a build with its `ebs` volumes
+  of 16,387 blocks or fewer
   and with each local volume of 4,096 keys or fewer as they are, and with a
-  larger local volume only over a new one, which starts cold.
+  larger local volume only over a new one, which starts cold. The build just
+  before this one lays the longer region out on no `ebs` volume and starts
+  over one that holds it; an earlier build needs a new volume.
 
 ## How a tenure ends
 
@@ -1530,13 +1590,9 @@ every reach:
   and the delta blocks are the one bound of what a tenure records above the
   cut of its last settled checkpoint. A block holds 3,980 bytes of records
   with their part headers: a publication takes 96 of them, a removal 73 and
-  a replacement 153. A warm start is charged for each block above the cut
-  it loads, whatever the block holds: 4,096 bytes for the block and 40,837
-  bytes for its records, the 985 bytes that a replay holds for a
-  publication of one extent over the 96 bytes that record takes of the
-  block. A full region of 16,387 blocks is charged 736,324,131 bytes and
-  one of 259 blocks 11,653,443
-  (`bytes` in `crates/kestrike/src/storage/recovery/delta_replay.rs`). A
+  a replacement 153. A warm start is charged for what the blocks above
+  the cut it loads can leave standing ([A larger owner](#a-larger-owner),
+  `Bound::bytes` in `crates/kestrike/src/storage/recovery/held.rs`). A
   replay keeps the publications of up to as many extents as the storage's
   largest object takes, which is one for every plan. It counts a
   publication of more extents, keeps no entry of it and supersedes by its
@@ -1634,14 +1690,11 @@ a second. On a rotating disk the pressed rate is the paced one. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced
-pass lets in. Where one pass follows another, a pressed pass over the whole
-slot carries a journal of 8,526 blocks a second for a table of 968,000 slots
-and of 39,849 for one of 207,080: a quarter of the region of 16,387 blocks at
-each of the two pressed rates, over the 23,611 and the 5,052 units of the
-slot. The walk of the slots and the store's calls come on top of the units,
-so an owner carries fewer: the entry below on the journal's region holds what
-a simulated owner took
-(`Plan::pressed_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). A
+pass lets in. Where one pass follows another, two pressed passes fill the
+16,387 blocks of a table of 960,920 keys at 5,381 blocks a second, by a
+count of the pass's units and 840 nanoseconds an object
+(`Plan::region_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). The
+entry below on the journal's region holds what a simulated owner took. A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
 go on. A tenure that opens with its capacity more than 1,024 blocks under its
 last block, because its predecessor's roll took a checkpoint that far
@@ -2538,7 +2591,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,691,440 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 25,269,975,980 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

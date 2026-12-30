@@ -95,6 +95,7 @@ const LIMITS: LoadLimits = LoadLimits {
     n_max: 1 << 10,
     record_chunk_len: 8192,
     extents: super::geometry::EXTENT_LIMIT as usize,
+    tails: false,
 };
 
 const FOREIGN: &str =

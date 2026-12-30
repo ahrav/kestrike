@@ -16,7 +16,8 @@ use super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
     RecordLayout, ValidRecordConfig, put_chunk_crc, seal_header, verify_header,
 };
-use super::recovery::delta_replay::Member;
+use super::recovery::delta::Identity;
+use super::recovery::held::Live;
 use super::reserve::{ReserveError, RestoreRefusal, claim_refusal, give_back, take_failed};
 use super::tables::{Tables, release_extent};
 use super::word::WRITE_FAILED;
@@ -326,6 +327,13 @@ pub(super) fn adopt_tail_unit(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Member {
+    pub(crate) allocation: u64,
+    pub(crate) session: u64,
+    pub(crate) unit: u64,
+}
+
 /// `ReadPlaces` indexes decoded tail units by allocation slot.
 #[derive(Debug)]
 pub(crate) struct ReadPlaces {
@@ -379,7 +387,17 @@ impl ReadPlaces {
         }
     }
 
-    pub(super) fn replayed(&self, mut members: Vec<Member>) {
+    pub(super) fn replayed(&self, live: &Live) {
+        let member = |(named, unit): (Identity, u64)| Member {
+            allocation: named.allocation,
+            session: named.session,
+            unit,
+        };
+        self.others().extend(live.left());
+        self.took(live.members().map(member).collect());
+    }
+
+    pub(super) fn took(&self, mut members: Vec<Member>) {
         members.sort_unstable();
         for member in &members {
             if let Some(word) = self.word(member.allocation) {
@@ -394,7 +412,7 @@ impl ReadPlaces {
         self.suffix.get().map_or(&[], Vec::as_slice)
     }
 
-    pub(super) fn of(&self, allocation: u64, session: u64) -> Option<TailPlace> {
+    pub(crate) fn of(&self, allocation: u64, session: u64) -> Option<TailPlace> {
         let word = self.word(allocation)?.load(Ordering::Relaxed);
         if word & REPLAYED != 0 {
             let named = |member: &Member| (member.allocation, member.session);
@@ -438,7 +456,8 @@ impl ReadPlaces {
         };
         let suffix = self.suffix().iter().filter(|&member| !installs(member));
         let suffix = suffix.map(|member| member.unit);
-        let left = rest.chain(others.iter().copied()).chain(suffix).collect();
+        let read = rest.chain(others.iter().copied());
+        let left = read.chain(suffix).collect();
         let _ = self.left.set(left);
     }
 

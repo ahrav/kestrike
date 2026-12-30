@@ -26,7 +26,7 @@
 //!   A block that any issue of its read left without bytes is unread for this load.
 //!   The bytes of a block that was never written fail the magic check.
 //!   If a record remains open at the suffix's end, the record check fails at the suffix's last block.
-//! - The checkpoint's ancestry suffixes replay as one job beside the slot's windows, and each destination gives its
+//! - The checkpoint's ancestry suffixes replay in one job at a time beside the slot's windows, and each destination gives its
 //!   whole entries their fate under the replay's [`Patch`] and withholds those of a session the reader does not admit,
 //!   as the replay withholds them; the load is the destination's kept entries and the suffix's live entries routed to
 //!   it. The guard returns `LoadRefusal::Entries` when the final set contains more than `n_max` entries.
@@ -89,7 +89,8 @@ use super::super::record::{
 use super::super::tail_page::{ReadPlaces, TailPlace};
 use super::capture::{CaptureEntry, Captured};
 use super::delta::{BlockHole, Identity, identity_of};
-use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
+use super::delta_replay::{Checked, Fate, Fold, Patch, Seek, SuffixReport, replayed};
+use super::held::{Live, LiveEntry};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, apart_in_bounds, checked, direct, end_fits,
     entry_in_bounds, extent_range, fingerprint, key_high, shared_key,
@@ -1443,6 +1444,8 @@ impl Damage {
 
 pub const SPARES: usize = 1;
 
+pub(super) const LANDED_READS: usize = 32;
+
 /// One whole entry of a load: its identity, expiry and tail, the count of its extents in its chunk's run, and its
 /// key's routing fingerprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1476,6 +1479,17 @@ impl Loaded {
             lifetime_ms: entry.lifetime_ms,
             tail: entry.tail,
             extents: entry.extents.len() as u16,
+            print,
+        }
+    }
+
+    fn of_member(member: &LiveEntry<'_>, print: u64) -> Self {
+        Self {
+            identity: *member.identity,
+            deadline_ns: member.deadline_ns,
+            lifetime_ms: member.lifetime_ms,
+            tail: member.tail,
+            extents: member.extents.len() as u16,
             print,
         }
     }
@@ -1531,6 +1545,7 @@ impl Entries {
     }
 
     /// Appends `entry`, of at most `u16::MAX` extents, with its key's routing fingerprint `print`.
+    #[cfg(test)]
     fn push(&mut self, entry: &CaptureEntry, print: u64) {
         self.entries.push(Loaded::of(entry, print));
         self.extents.extend_from_slice(&entry.extents);
@@ -1744,7 +1759,7 @@ impl SlotLoad {
             second_reads: 0,
             first_unit_read: None,
             first_lsn_read: None,
-            patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
+            patch: Arc::new(Patch::empty()),
         }
     }
 
@@ -2430,18 +2445,29 @@ pub struct DestJob {
     refused: bool,
 }
 
-/// The replay of the checkpoint's ancestry from `cut` over the delta region of `prefix`, reading each LSN from the
-/// read that holds it in `blocks`, by first LSN; an LSN no read holds whole is unread.
 #[derive(Debug)]
 pub struct ReplayJob {
     context: Arc<Context>,
     prefix: Layout,
     cut: u64,
     ancestry: Vec<Suffix>,
-    blocks: Reads,
+    fold: Option<Result<Fold, LoadRefusal>>,
+    marks: Vec<Mark>,
+    sums: Vec<u32>,
+    reads: Vec<(u64, u64, Vec<u8>)>,
+    last: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    first: u64,
+    count: u32,
+    at: Option<std::num::NonZeroU32>,
 }
 
 type Reads = BTreeMap<u64, (u64, Vec<u8>)>;
+
+type Firsts = BTreeMap<u64, (u64, Vec<u32>)>;
 
 fn image(bytes: &[u8], place: u64) -> Option<&[u8]> {
     let at = place as usize * UNIT_LEN;
@@ -2462,14 +2488,15 @@ pub struct Replayed {
     patch: Arc<Patch>,
     report: SuffixReport,
     chunks: Vec<Chunk>,
-    unrouted: Option<Vec<CaptureEntry>>,
-    firsts: Reads,
+    unrouted: Option<Live>,
+    firsts: Firsts,
+    taken: usize,
 }
 
 #[derive(Debug)]
 pub struct RouteJob {
     context: Arc<Context>,
-    live: Vec<CaptureEntry>,
+    live: Live,
 }
 
 #[derive(Debug)]
@@ -2496,6 +2523,7 @@ pub enum Done {
     Window(Box<WindowOut>),
     Dest(Box<DestJob>),
     Replay(Box<Replayed>),
+    Folded(Box<ReplayJob>),
     Routed(Box<RoutedLive>),
 }
 
@@ -2542,7 +2570,7 @@ pub fn run(work: Work) -> Done {
             job.refused |= job.guard.key == Some(LoadRefusal::Memory);
             Done::Dest(job)
         }
-        Work::Replay(job) => Done::Replay(Box::new(job.replay())),
+        Work::Replay(job) => job.replay(),
         Work::Route(job) => {
             let RouteJob { context, live } = *job;
             let router = context.router().unwrap_or(&context.hasher);
@@ -2553,44 +2581,77 @@ pub fn run(work: Work) -> Done {
 }
 
 impl ReplayJob {
-    fn replay(self) -> Replayed {
+    fn after(&self, lsn: u64) -> Option<u64> {
+        let mut runs = replayed(&self.ancestry, self.cut, &self.prefix);
+        let run = runs.find(|run| run.start.max(lsn) < run.end)?;
+        Some(run.start.max(lsn))
+    }
+
+    fn replay(mut self: Box<Self>) -> Done {
         #[cfg(test)]
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
+        let context = Arc::clone(&self.context);
+        let fold = self.fold.get_or_insert_with(|| {
+            Fold::new(
+                (context.crc, context.write),
+                (context.checkpoint.shard, context.reader),
+                (&self.prefix, &context.limits),
+                (self.cut, &self.ancestry),
+            )
+        });
+        for (first, count, bytes) in &mut self.reads {
+            let whole = bytes.len() / UNIT_LEN == *count as usize;
+            let at = std::num::NonZeroU32::new(self.sums.len() as u32 + 1);
+            self.marks.push(Mark {
+                first: *first,
+                count: *count as u32,
+                at: at.filter(|_| whole),
+            });
+            if whole {
+                let units = bytes.as_chunks::<UNIT_LEN>().0.iter();
+                self.sums
+                    .extend(units.map(|unit| context.crc.checksum(unit)));
+            }
+            if let Ok(fold) = fold {
+                fold.take(*first, *count, bytes);
+            }
+        }
+        match self.last {
+            true => Done::Replay(Box::new(self.finish())),
+            false => Done::Folded(self),
+        }
+    }
+
+    fn finish(mut self) -> Replayed {
         #[cfg(test)]
         REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let context = Arc::clone(&self.context);
-        let replayed = patch(
-            context.write,
-            (context.crc, context.checkpoint.shard, context.reader),
-            (&self.prefix, &context.limits, context.places.as_deref()),
-            self.cut,
-            &self.ancestry,
-            |lsn, unit| match self.unit(lsn) {
-                Some(bytes) => {
-                    unit.copy_from_slice(bytes);
-                    true
-                }
-                None => false,
-            },
-        );
-        let (live, report, patch, checked) = replayed.unwrap_or_else(|_| {
-            let first = self
-                .ancestry
-                .first()
-                .map_or(self.cut, |suffix| suffix.start.max(self.cut));
-            (
-                Vec::new(),
-                SuffixReport {
+        let (live, report, patch, checked) = match self.fold.take() {
+            Some(Ok(fold)) => fold.finish(),
+            _ => {
+                let first = self
+                    .ancestry
+                    .first()
+                    .map_or(self.cut, |suffix| suffix.start.max(self.cut));
+                let report = SuffixReport {
                     unread: vec![first],
                     ..SuffixReport::default()
-                },
-                Patch::new(&SuffixReport::default(), std::iter::empty()),
-                Checked::new(),
-            )
+                };
+                (Live::default(), report, Patch::empty(), Checked::new())
+            }
+        };
+        if let Some(places) = &context.places {
+            places.replayed(&live);
+        }
+        let firsts = self.judged(&report, &checked).into_iter().map(|at| {
+            let Mark { first, count, at } = self.marks[at];
+            let sums = at.map_or_else(Vec::new, |at| {
+                let from = at.get() as usize - 1;
+                self.sums[from..from + count as usize].to_vec()
+            });
+            (first, (u64::from(count), sums))
         });
-        let judged = self.judged(&report, &checked);
-        let mut firsts = self.blocks;
-        firsts.retain(|read, _| judged.contains(read));
+        let firsts = firsts.collect();
         let (chunks, unrouted) = match context.router() {
             Some(router) => (context.routed(router, &live), None),
             None => (Vec::new(), Some(live)),
@@ -2602,15 +2663,11 @@ impl ReplayJob {
             chunks,
             unrouted,
             firsts,
+            taken: self.reads.len(),
         }
     }
 
-    fn unit(&self, lsn: u64) -> Option<&[u8]> {
-        let (first, (_, bytes)) = self.blocks.range(..=lsn).next_back()?;
-        image(bytes, lsn - first)
-    }
-
-    fn judged(&self, report: &SuffixReport, checked: &[(u64, u64)]) -> BTreeSet<u64> {
+    fn judged(&self, report: &SuffixReport, checked: &[(u64, u64)]) -> BTreeSet<usize> {
         let holes = report.damage.iter().chain(&report.tails);
         let holes = holes.filter(|hole| hole.cause != BlockHole::Unread);
         let ranges = checked.iter().flat_map(|&(from, at)| from..=at);
@@ -2618,21 +2675,24 @@ impl ReplayJob {
             .chain(report.other.iter().copied())
             .chain(ranges);
         let holding = |lsn: u64| {
-            let (&first, (count, bytes)) = self.blocks.range(..=lsn).next_back()?;
-            let whole = bytes.len() / UNIT_LEN == *count as usize;
-            (lsn - first < *count && whole).then_some(first)
+            let place = self.marks.partition_point(|mark| mark.first <= lsn);
+            let place = place.checked_sub(1)?;
+            let mark = self.marks[place];
+            (lsn - mark.first < u64::from(mark.count) && mark.at.is_some()).then_some(place)
         };
-        let mut judged: BTreeSet<u64> = rested.filter_map(holding).collect();
+        let mut judged: BTreeSet<usize> = rested.filter_map(holding).collect();
         for tail in report.tails.iter().filter(|_| report.missed == 0) {
             let mut suffixes = replayed(&self.ancestry, self.cut, &self.prefix);
             let Some(suffix) = suffixes.find(|lsns| lsns.contains(&tail.lsn)) else {
                 continue;
             };
-            let behind = |&(&first, &(count, _)): &(&u64, &(u64, Vec<u8>))| {
-                first.max(tail.lsn + 1) < suffix.end.min(first.saturating_add(count))
+            let behind = |mark: &Mark| {
+                let end = suffix
+                    .end
+                    .min(mark.first.saturating_add(u64::from(mark.count)));
+                mark.first.max(tail.lsn + 1) < end
             };
-            let later = self.blocks.range(..suffix.end).filter(behind);
-            judged.extend(later.map(|(&first, _)| first));
+            judged.extend((0..self.marks.len()).filter(|&at| behind(&self.marks[at])));
         }
         // A suffix that holds a withheld entry takes a second read of each of its blocks.
         let withheld = (report.withheld_suffixes.iter())
@@ -2868,7 +2928,7 @@ impl Window {
 /// `blocks`, returns each job through [`landed`](Self::landed), and calls [`finish`](Self::finish) once
 /// [`done`](Self::done). Windows stitch in unit order, regrouping only a window's rows before its first opening row;
 /// each destination's guard moves into one job with every stitched window it has not applied, and a window is
-/// released once every destination applied it. The replay job runs once every suffix LSN landed, and each guard seals
+/// released once every destination applied it. A replay job folds the suffix reads that landed in LSN order, and each guard seals
 /// with its patch in the job after every unit stitched. `window` returns `None` for a window it stores in `waiting`;
 /// while [`waits`](Self::waits) is `true`, [`resume`](Self::resume) selects a waiting window with the lowest `first`.
 /// [`landed`](Self::landed) queues a [`Reread::Units`] for a first read with a failed unit and a [`Reread::Blocks`] for each first read of the adopted replay.
@@ -2891,7 +2951,7 @@ pub struct SlotDecode {
     /// Rereads that [`take_reread`](Self::take_reread) returned and whose second read has yet to arrive. A completion
     /// matches one by its kind and range, so a caller delivers each issued read's completion once.
     issued: Vec<Reread>,
-    firsts: Reads,
+    firsts: Firsts,
     disputed: u32,
     /// The whole entries the stitched windows routed.
     found: u64,
@@ -2900,9 +2960,13 @@ pub struct SlotDecode {
     homes: Vec<Option<DestGuard>>,
     queues: Vec<Vec<Facts>>,
     confirmed: Vec<usize>,
-    /// The replay until it is dispatched, the suffix LSNs still to land and the suffix reads landed, and the replay's
-    /// result once it landed.
+    /// `replay` holds the job between helper runs. `suffix` holds completed reads awaiting replay, keyed by first LSN.
     replay: Option<Box<ReplayJob>>,
+    suffix: Reads,
+    fed: u64,
+    folded: bool,
+    batch: usize,
+    landed_reads: usize,
     left: u64,
     reads: usize,
     replayed: Option<Box<Replayed>>,
@@ -2957,7 +3021,11 @@ impl SlotDecode {
             prefix,
             cut,
             ancestry,
-            blocks,
+            fold,
+            marks,
+            sums,
+            reads,
+            last,
         } = *replay;
         drop(context);
         Arc::get_mut(&mut self.context)
@@ -2968,7 +3036,11 @@ impl SlotDecode {
             prefix,
             cut,
             ancestry,
-            blocks,
+            fold,
+            marks,
+            sums,
+            reads,
+            last,
         }));
     }
 
@@ -3036,8 +3108,17 @@ impl SlotDecode {
                 prefix,
                 cut,
                 ancestry: ancestry.to_vec(),
-                blocks: BTreeMap::new(),
+                fold: None,
+                marks: Vec::new(),
+                sums: Vec::new(),
+                reads: Vec::new(),
+                last: false,
             })),
+            suffix: BTreeMap::new(),
+            fed: 0,
+            folded: false,
+            batch: LANDED_READS / 2,
+            landed_reads: 0,
             left: lsns.try_fold(0, |sum: u64, lsns| {
                 sum.checked_add(lsns.end.saturating_sub(lsns.start))
             })?,
@@ -3375,19 +3456,51 @@ impl SlotDecode {
     /// the bytes count as the second read only when this call consumes the issued reread of the same LSN and count.
     pub(in crate::storage) fn blocks(&mut self, lsn: u64, count: u64, mut bytes: Vec<u8>) {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
-        if let Some(replay) = &mut self.replay {
-            if replay.blocks.contains_key(&lsn) {
+        if !self.folded {
+            if lsn < self.fed || self.suffix.contains_key(&lsn) {
                 return;
             }
             bytes.shrink_to_fit();
-            replay.blocks.insert(lsn, (count, bytes));
+            self.suffix.insert(lsn, (count, bytes));
+            self.landed_reads += 1;
         } else if self.take_issued(Reread::Blocks { lsn, count }) {
             self.compare(lsn, &bytes);
+            self.reads += 1;
+            self.landed_reads += 1;
         } else {
             return;
         }
         self.left = self.left.saturating_sub(count);
-        self.reads += 1;
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn batched(&mut self, reads: usize) {
+        self.batch = reads.max(1);
+    }
+
+    fn feed(&mut self) -> Option<Work> {
+        let job = self.replay.as_mut()?;
+        let all = self.left == 0;
+        let mut next = self.fed;
+        let landed = self.suffix.iter().take_while(|(first, (count, _))| {
+            let follows = job.after(next) == Some(**first);
+            next = first.saturating_add(*count);
+            follows
+        });
+        let ready = landed.count();
+        if !all && ready < self.batch {
+            return None;
+        }
+        let taken = if all { self.suffix.len() } else { ready };
+        while job.reads.len() < taken
+            && let Some(read) = self.suffix.first_entry()
+        {
+            let (first, (count, bytes)) = read.remove_entry();
+            self.fed = first.saturating_add(count);
+            job.reads.push((first, count, bytes));
+        }
+        (job.last, self.folded) = (all, all);
+        self.replay.take().map(Work::Replay)
     }
 
     fn compare(&mut self, read: u64, second: &[u8]) {
@@ -3401,8 +3514,10 @@ impl SlotDecode {
         if KEEP_DISPUTED.with(std::cell::Cell::get) {
             return;
         }
+        let crc = self.context.crc;
         let differing = (0..count).filter_map(|place| {
-            let (first, second) = (image(&first, place), image(second, place));
+            let first = first.get(place as usize).copied();
+            let second = image(second, place).map(|unit| crc.checksum(unit));
             if first.is_none() || first != second {
                 return Some((read + place, first.is_some() && second.is_some()));
             }
@@ -3411,20 +3526,14 @@ impl SlotDecode {
         replayed.report.withhold(differing);
     }
 
-    /// The next job, none once a helper failed a job ([`fail`](Self::fail)) or the decode failed as
-    /// [`landed`](Self::landed) states: the replay once every suffix LSN
-    /// landed, else a destination whose guard is home and unsealed and that has a stitched window to apply or, once
-    /// every unit stitched and the patch landed, its seal.
     /// When `landed` adopts the second read, the deferred window becomes available to `stitch()`.
     #[must_use]
     pub fn work(&mut self) -> Option<Work> {
         if self.helper_failed {
             return None;
         }
-        if self.left == 0
-            && let Some(replay) = self.replay.take()
-        {
-            return Some(Work::Replay(replay));
+        if let Some(work) = self.feed() {
+            return Some(work);
         }
         if self.settled
             && let Some(live) =
@@ -3511,15 +3620,26 @@ impl SlotDecode {
                 self.queues[job.dest] = job.windows;
                 self.homes[job.dest] = Some(job.guard);
             }
+            Done::Folded(mut job) if ours(&job.context) => {
+                self.reads += job.reads.len();
+                for (.., mut bytes) in job.reads.drain(..) {
+                    if self.spares.len() < SPARES {
+                        bytes.clear();
+                        self.spares.push(bytes);
+                    }
+                }
+                self.replay = Some(job);
+            }
             Done::Replay(mut replayed) if ours(&replayed.context) => {
+                self.reads += replayed.taken;
                 self.firsts = std::mem::take(&mut replayed.firsts);
                 self.left = self.firsts.values().map(|read| read.0).sum();
                 let again = self.firsts.iter();
                 let again = again.map(|(&lsn, &(count, ..))| Reread::Blocks { lsn, count });
                 self.rereads.extend(again);
-                if (replayed.unrouted.as_ref()).is_some_and(Vec::is_empty) {
+                if (replayed.unrouted.as_ref()).is_some_and(Live::is_empty) {
                     replayed.unrouted = None;
-                    replayed.chunks = self.context.routed(&self.context.hasher, &[]);
+                    replayed.chunks = self.context.routed(&self.context.hasher, &Live::default());
                 }
                 self.replayed = Some(replayed);
             }
@@ -3626,7 +3746,8 @@ impl SlotDecode {
         let applied = self.confirmed.iter().min().copied().unwrap_or(0);
         // Only the split that left `self.rest` can lie beyond `applied`.
         let waits = (self.rest.as_ref()).is_some_and(|rest| rest.after > applied);
-        applied + usize::from(waits) - self.splits + self.reads
+        let suffix = self.landed_reads.min(self.reads + LANDED_READS);
+        applied + usize::from(waits) - self.splits + suffix
     }
 
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
@@ -3864,11 +3985,24 @@ impl Context {
         Some(stated.as_ref().unwrap_or(&self.hasher))
     }
 
-    fn routed(&self, router: &KeyHasher, live: &[CaptureEntry]) -> Vec<Chunk> {
-        let mut chunks: Vec<Entries> = (0..self.destinations).map(|_| Entries::default()).collect();
-        for entry in live {
-            let (print, dest) = self.route(router, &entry.key);
-            chunks[dest].push(entry, print);
+    fn routed(&self, router: &KeyHasher, live: &Live) -> Vec<Chunk> {
+        let mut prints = Vec::with_capacity(live.len());
+        let mut rooms = vec![(0, 0); self.destinations];
+        for member in live.iter() {
+            let (print, dest) = self.route(router, &member.identity.key);
+            prints.push(print);
+            rooms[dest].0 += 1;
+            rooms[dest].1 += member.extents.len();
+        }
+        let room = |(entries, extents)| Entries {
+            entries: Vec::with_capacity(entries),
+            extents: Vec::with_capacity(extents),
+        };
+        let mut chunks: Vec<Entries> = rooms.into_iter().map(room).collect();
+        for (member, print) in live.iter().zip(prints) {
+            let dest = reduce(print, self.destinations);
+            chunks[dest].entries.push(Loaded::of_member(&member, print));
+            chunks[dest].extents.extend_from_slice(member.extents);
         }
         chunks.into_iter().map(Chunk::of).collect()
     }

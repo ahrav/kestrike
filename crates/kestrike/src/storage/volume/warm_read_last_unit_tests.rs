@@ -6,9 +6,8 @@ fn a_window_stored_for_want_of_a_charge_at_unit_0_s_landing_is_decoded_by_a_late
     use super::super::Planned;
     use crate::storage::device::sim::SimConfig;
     use crate::storage::volume_fixture::pools_maintained;
-    let (store, named, suffix, removed) = wide_tenure();
-    let kept = (1..=WIDE as u16).filter(|&n| !removed.contains(&wide_key(n)));
-    let kept: Vec<u16> = kept.collect();
+    let (store, named, ..) = wide_tenure();
+    let kept: Vec<u16> = (1..=WIDE as u16).collect();
     let windows = named.units as usize;
     let window = Charge::decode(IO_UNIT);
     let storage = wide(|limits| {
@@ -18,7 +17,7 @@ fn a_window_stored_for_want_of_a_charge_at_unit_0_s_landing_is_decoded_by_a_late
     let heap = TestPlatform::heap(4096);
     let buffers = pools_maintained(heap, (4, BUFFER), (9, BUFFER), (12, 4096), 2);
     let mut authority = crate::storage::ServingAuthority::fixture();
-    let record = manifest(named, 0, &[suffix], authority.session.generation().get());
+    let record = manifest(named, 0, &[], authority.session.generation().get());
     let source = WarmSource::new(&record, WIDE_LAYOUT, &authority.session, &fenced(&[]));
     let planned = source
         .as_ref()

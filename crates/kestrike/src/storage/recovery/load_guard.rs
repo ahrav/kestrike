@@ -26,6 +26,8 @@ pub struct LoadLimits {
     pub record_chunk_len: u32,
     /// The extent count above which suffix replay filters a range-checked INSERT from its live entries.
     pub extents: usize,
+    #[cfg_attr(test, serde(default))]
+    pub tails: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]

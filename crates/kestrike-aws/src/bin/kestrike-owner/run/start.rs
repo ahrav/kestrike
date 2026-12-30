@@ -597,6 +597,9 @@ impl Start<'_> {
                  storage's {slots} slots"
             );
         }
+        if let Some(line) = plan.region_line() {
+            let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
         let plan = match plan.seated(seated.recovery, seated.node) {
             Ok(plan) => plan,
             Err(refused) => return self.ended(End::Failed, refused),

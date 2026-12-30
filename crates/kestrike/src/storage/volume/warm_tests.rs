@@ -257,6 +257,7 @@ fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
         n_max: 1024,
         record_chunk_len: storage.record.chunk_len(),
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     }
 }
 
@@ -1934,10 +1935,7 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
         ),
         (
             |load| {
-                let withheld = super::super::super::recovery::delta::identity_of(
-                    &load.shards[0][0].captured()[0].0,
-                );
-                load.suffix.withheld.push(withheld);
+                load.suffix.withheld += 1;
             },
             LoadRefusal::Unrestorable,
         ),
@@ -6329,14 +6327,8 @@ fn other_encoding_beside_a_withheld_slot_entry(load: &mut SlotLoad) {
 }
 
 fn other_encoding_beside_a_withheld_suffix_entry(load: &mut SlotLoad) {
-    let withheld = super::super::super::recovery::delta::Identity {
-        key: [0; 32],
-        allocation: 0,
-        session: 0,
-        version: 0,
-    };
     load.suffix.other = vec![5];
-    load.suffix.withheld.push(withheld);
+    load.suffix.withheld += 1;
 }
 
 #[test]
@@ -6359,7 +6351,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         let cause = BlockHole::Content;
         lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
     }
-    let cases: [Case; 22] = [
+    let cases: [Case; 24] = [
         (
             "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
@@ -6461,6 +6453,22 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             (0, 0, 0),
         ),
         (
+            "a suffix whose standing records pass the replay's bound",
+            |load| load.suffix.crowded = Some(3),
+            false,
+            LoadRefusal::Entries,
+            Some(Limit),
+            (0, 0, 0),
+        ),
+        (
+            "a suffix whose standing records pass the replay's bound beside damage",
+            |load| (load.suffix.crowded, load.suffix.damage) = (Some(3), holes(&[3])),
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Saved),
+            (0, 0, 0),
+        ),
+        (
             "damaged suffix history",
             |load| load.suffix.damage = holes(&[3]),
             false,
@@ -6528,13 +6536,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         (
             "a withheld suffix entry beside a block that its two reads leave unread",
             |load| {
-                let withheld = super::super::super::recovery::delta::Identity {
-                    key: [0; 32],
-                    allocation: 0,
-                    session: 0,
-                    version: 0,
-                };
-                load.suffix.withheld.push(withheld);
+                load.suffix.withheld += 1;
                 (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
             },
             false,

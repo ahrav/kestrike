@@ -65,6 +65,7 @@ pub(crate) fn limits() -> LoadLimits {
         n_max: 8,
         record_chunk_len: 8192,
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     }
 }
 pub(crate) fn drain(s: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
@@ -1509,6 +1510,7 @@ pub(crate) fn recorded(seed: u64) -> CaptureTrace {
             .record
             .chunk_len,
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     };
     let loaded = guarded_load(decoded, limit, &engine());
     let load_events = loaded.events().collect();

@@ -12,11 +12,10 @@ use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::{Checkpoint, ROW_LEN};
 use super::super::super::recovery::checkpoint_tests::reseal_of;
 use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN, room};
-use super::super::super::recovery::delta_replay::Member;
 use super::super::super::recovery::delta_tests::{placed_body, remove as removal, sealed_bodies};
 use super::super::super::recovery::{CaptureEntry, LoadRefusal};
 use super::super::super::store_tests::shard;
-use super::super::super::tail_page::{ReadPlaces, TAIL_ROWS, TailPlace, member_tail};
+use super::super::super::tail_page::{Member, ReadPlaces, TAIL_ROWS, TailPlace, member_tail};
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
     Device, TestVolume, arena_with, attach_over, fenced, prefix_layout,
@@ -91,7 +90,7 @@ fn reopen_behind<R>(
         for &(allocation, unit) in rows {
             places.row(allocation, place(unit));
         }
-        places.replayed(suffix.to_vec());
+        places.took(suffix.to_vec());
         let shares = storage.pool().image.tables.shares_tails();
         volume.metadata.places = shares.then(|| Arc::new(places));
         body(storage, volume, control)
