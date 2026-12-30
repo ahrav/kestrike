@@ -9522,6 +9522,46 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
     }
 }
 
+pub(crate) use super::super::super::recovery::checkpoint_tests::canonical;
+
+/// The checkpoint row of each member of `storage`, in [`canonical`] order, read outside any capture pass.
+pub(crate) fn member_rows(storage: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
+    let pool = storage.pool();
+    let capture = pool.capture_lock().expect("the capture mutex is free");
+    let mut access = pool.try_lock_quiet().expect("the pool gate is free");
+    let mut tables = access.tables();
+    let members = (0..pool.records().len()).filter(|slot| pool.capture_step(&capture, *slot) != 0);
+    let rows = members.map(|slot| {
+        pool.capture_entry(&mut tables, slot)
+            .expect("a member's row")
+            .0
+    });
+    canonical(rows.collect())
+}
+
+/// The counter of the pass in flight and the first slot that its walk has not visited: `None` with no pass in flight
+/// and behind an abandoned one.
+pub(crate) fn walk_at(storage: &Storage<TestPlatform>) -> Option<(u32, usize)> {
+    let capture = storage
+        .pool()
+        .capture_lock()
+        .expect("the capture mutex is free");
+    let cursor = capture.cursor().ok()?;
+    Some((capture.counter(), cursor))
+}
+
+/// The delta block `lsn` of `session` that continues the session's log at record number `seq` with `record`.
+pub(crate) fn next_block(session: u64, (lsn, seq): (u64, u64), record: &Record) -> Vec<u8> {
+    let first = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let blocks = packed_at(first, [(seq, record)]);
+    assert_eq!(blocks.len(), 1, "the record fits one block");
+    blocks[0].to_vec()
+}
+
 #[path = "warm_lost_unit_tests.rs"]
 mod lost_unit_tests;
 
