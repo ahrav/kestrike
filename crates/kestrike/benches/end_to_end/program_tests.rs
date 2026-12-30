@@ -15,10 +15,12 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use kestrike::failover::rollout::{Family, Versions};
 use kestrike::native::hosted::{
     ConfigError, Failure, Outcome, Stage, StageRefusal, StartError, StopReport,
 };
 use kestrike::native::{Cause, Held, ReleaseReport, ReleaseStage};
+use kestrike::version::{self, Access, Format};
 use sha2::{Digest as _, Sha256};
 
 use super::adapter::Adapter;
@@ -1159,4 +1161,28 @@ fn no_child_outlives_a_run_with_no_session_or_a_run_stopped_at_a_read_back() {
         assert!(born.len() == 2 && runs(&command).is_empty());
         assert!(living(&dir.0).is_empty() && gone(&born));
     }
+}
+
+/// `--version` and `-V` are answered ahead of the program's two words: alone and behind the
+/// words of a run whose settings file does not stand, the program's answer is the text that
+/// `version::answer` prints for its name, its build's revision and its three formats. The
+/// answer takes no order and no start, so no child and no client starts behind such a word.
+/// A `main` that read the word as a usage fault has no such answer.
+#[test]
+fn a_version_word_is_answered_ahead_of_the_two_words_with_nothing_started() {
+    let revision = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+    let formats = [
+        Format::Family(Family::Mappings, Access::Reads),
+        Format::Family(Family::Frame, Access::Both),
+        Format::Own("samples", Versions::one(2), Access::Writes),
+    ];
+    let printed = version::text("kestrike-end-to-end", revision, &formats);
+    let run = ["measure", "/absent/settings"].map(OsString::from);
+    for word in ["--version", "-V"].map(OsString::from) {
+        let among = [&run[..], std::slice::from_ref(&word)].concat();
+        for words in [vec![word.clone()], among] {
+            assert_eq!(super::program::versioned(&words), Some(printed.clone()));
+        }
+    }
+    assert_eq!(super::program::versioned(&run), None);
 }

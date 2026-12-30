@@ -1,6 +1,8 @@
 //! The program's words and its run: `measure SETTINGS` and `load SETTINGS`, each with two
 //! further words or none, the two digests of the owner's patch set as the run's order states
 //! them. `load` is the same run, for the exercise of an owner's loss under a client's load.
+//! `--version` or `-V` among the words is answered ahead of both, through the library's
+//! `version::answer`, with that answer's status: no file is read and nothing is started.
 //!
 //! A run sets its core limit, reads its settings file, its plan and its tape, starts the two
 //! children of `page_command` where the settings file names one, starts the hosted
@@ -115,21 +117,35 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt as _};
 use std::path::Path;
 use std::process::ExitCode;
 
+use kestrike::failover::rollout::{Family, Versions};
 use kestrike::native::hosted::{Config, StartError, StopReport, start};
+use kestrike::version::{self, Access, Format};
 use sha2::{Digest as _, Sha256};
 
 use super::adapter::{Adapter, Hosted, Statuses};
 use super::driver::{Stop, drive};
 use super::page::{self, Children};
 use super::plan::Plan;
-use super::samples::{Cause, Pair, Patches, Phase};
+use super::samples::{Cause, FORM, Pair, Patches, Phase};
 use super::settings::Settings;
 use super::tape::Tape;
 
 const NAME: &str = "kestrike-end-to-end";
 
+/// The source revision this build recorded, in the library's form of one.
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+/// The formats the program reads or writes: the hosted client's mappings and its frames, and
+/// the form of the samples file.
+const FORMATS: [Format; 3] = [
+    Format::Family(Family::Mappings, Access::Reads),
+    Format::Family(Family::Frame, Access::Both),
+    Format::Own("samples", Versions::one(FORM as u32), Access::Writes),
+];
+
 const USAGE: &str = "usage: kestrike-end-to-end measure SETTINGS [OWNER_INSTALL OWNER_COMMIT]
        kestrike-end-to-end load SETTINGS [OWNER_INSTALL OWNER_COMMIT]
+       kestrike-end-to-end --version | -V
 Runs the measuring driver over a hosted client and creates the driver's samples file. SETTINGS
 is a file of lines, each a name, a space and a value, with no default: the paths plan, tape and
 samples, every value of the hosted client's configuration, the adapter's settings and the
@@ -243,6 +259,13 @@ fn counted(counts: &Statuses) -> String {
     };
     let members: Vec<String> = counts.iter().map(named).collect();
     format!("{{{}}}", members.join(","))
+}
+
+/// The text the program answers to `--version` or `-V` among `args`, ahead of its two words,
+/// as the library's `version::answer` prints it for the program's name, its build's revision
+/// and its formats; `None` where neither word stands. The call reads no file.
+pub(super) fn versioned(args: &[OsString]) -> Option<String> {
+    version::asked(args).then(|| version::text(NAME, REVISION, &FORMATS))
 }
 
 /// The program's entry ahead of the client's start, as NO KEY IN A CORE FILE holds it: calls
@@ -470,6 +493,9 @@ fn stay(why: &str, err: &mut dyn Write) -> ! {
 pub(crate) fn main() -> ExitCode {
     let program = || {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        if versioned(&args).is_some() {
+            return version::answer(NAME, REVISION, &FORMATS);
+        }
         let client = Pair::new(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
         let mut err = io::stderr();
         let order = match entered(kestrike::soak::core_bounded, &args, client, &mut err) {
