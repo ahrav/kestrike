@@ -563,8 +563,10 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
 ///
 /// Behind the open and ahead of any byte read from it, the opened file is held to the rule of a state
 /// directory's record ([`owned`], under the [`Trusted`] of the held directory): root or the directory's
-/// owner owns it, and neither its group nor others can write it. The caller signals the process this
-/// record names, so it reads no record that another user could have written. [`recorded`] and [`newest`]
+/// owner owns it, and neither its group nor others can write it. The check reads the opened file's owner
+/// and mode at that look, and no more: it says nothing of an owner or a mode the file had earlier, of
+/// another name the file has, or of who wrote the bytes it holds. The caller signals the process this
+/// record names, so it takes no record that fails the rule at the look. [`recorded`] and [`newest`]
 /// hold no such rule: they read by the path and act on nothing.
 ///
 /// # Errors

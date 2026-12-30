@@ -53,15 +53,21 @@
 //!   shows no end of it, the last `status` line that this build reads for it is of the phase `Serving`, and
 //!   the process that its `start` line names runs at the look (`running` of the kernel crate, under the
 //!   bound of that identity: a process of the same ID, start tick and command line, or one of another
-//!   boot, reads as the child). A `status` line whose phase or withdrawal label this build does not know
-//!   changes nothing, so the record is read with the build that wrote it or a later one. As a limit, the
+//!   boot, reads as the child). Each word that reads a child as one that runs, `start`,
+//!   `supervised-restart` and `kill`, stands in the PID namespace and the time namespace of the
+//!   supervisor that wrote the record: in another PID namespace the recorded ID names another process or
+//!   none, and in a time namespace that shifts the boot clock the process's start tick reads otherwise,
+//!   so there a child that runs reads as one that does not. A `status` line whose phase or withdrawal
+//!   label this build does not know changes nothing, so the record is read with the build that wrote it
+//!   or a later one. As a limit, the
 //!   supervisor takes a status as written also where its
 //!   line's write failed and writes no line for that phase again, so the record can lack a child's change
 //!   of phase for good, and the words read the phase of the last line that was written. A child that
 //!   served before the word began and still runs is one that serves. The words take the record's
 //!   children as the kernel crate's reader lists them: a whole `start` line that does not read is no
-//!   child, and this build's writer writes no such line. Behind such a line `start` and
-//!   `supervised-restart` read the child ahead of it, and `kill` refuses the record.
+//!   child, and this build's writer writes no such line. While such a line is the record's last whole
+//!   `start` line, `start` and `supervised-restart` read the child ahead of it and `kill` refuses the
+//!   record; a `start` line that reads, behind it, is the record's newest child again.
 //! - WAITS-HAVE-NO-BOUND: `start` and `supervised-restart` give their waits no bound. A child that ends
 //!   short is followed by the supervisor's next one, which can be the one that serves, so neither ends
 //!   short behind a child's end. `start` ends short where the unit reads `inactive` or `failed`.
@@ -69,10 +75,14 @@
 //!   child's end otherwise than by signal 9, and where it shows no end of that child and a child started
 //!   behind it: a child takes no line behind a later start, so no line of the record could end that wait.
 //!   Where the record shows no end of the noted child and, behind it, a whole `start` line that is no
-//!   child, the word waits on, since the reader lists no child behind the noted one.
+//!   child, the word waits on, since the reader lists no child behind the noted one. It waits so only
+//!   while that line is the record's last whole `start` line: a `start` line that reads, behind it, is a
+//!   child started behind the noted one, and the word then ends short.
 //!   The caller's deadline bounds both. The one step of the words with a bound of its own is a request of
 //!   the unit, or a look at it, under the tool runner's envelope: `systemctl` is killed 30 s behind its
-//!   start and its end awaited for 5 s more, so the step returns inside 35 s. A `start` that ends at
+//!   start and its end awaited for 5 s more, so one such run returns inside 35 s. The 35 s cover one run
+//!   of `systemctl` and no word: `start` makes one request and then one look a wait, with no bound on
+//!   their count, and `stop` one request and at the most [`STOP_LOOKS`] looks. A `start` that ends at
 //!   status 1 there can leave the unit's start queued with the service manager.
 //! - REPORTS-OR-NO-ZERO: each word's report is one line on standard output, and a word whose report that
 //!   stream refused does not end at 0.
@@ -92,15 +102,17 @@
 //! - TIMES-OF-THE-RECORD: every time the words print is a reading of the owner host's boot clock in
 //!   microseconds: the two readings the kill took around its signal, and the times of lines of the
 //!   supervisor's record. The caller of `kill` stands in the PID namespace and the time namespace of the
-//!   supervisor that wrote the record, beside the one boot. Where the clock refused a reading twice, the
-//!   first of the two readings is 0 and the second is the first one. The record holds a `status` line for a child's first status and for each
+//!   supervisor that wrote the record, beside the one boot. Each of the two readings falls back by itself
+//!   where the clock refused it twice, the first to 0 and the second to the first reading, so a first
+//!   reading of 0 can stand ahead of a second one that was read. The record holds a `status` line for a child's first status and for each
 //!   change of its phase or of its withdrawal label, and none for a status of a period, so
 //!   `last_status_us` is the time of the killed child's last such change and no time of its last status
 //!   period. `successor`, `started_us` and `serving_us` are of the first child behind the killed one that
 //!   reached `Serving`, whether or not that child still runs; `first_status_us` is the first `status`
 //!   line, behind the killed child's end, of a child whose `start` line the record holds as a child's,
-//!   whichever such child wrote it, which is an earlier child than the
-//!   successor where one ended short. The times of a restart's line compare within one boot: the record
+//!   whichever such child wrote it. Where a child ended short ahead of the successor, it is that child's
+//!   where that child wrote a `status` line, which a short child need not have done, and the successor's
+//!   own where none did. The times of a restart's line compare within one boot: the record
 //!   holds no mark of its boot, so a boot between the kill and the report voids the line.
 //!
 //! The statuses stand in one table ([`STATUSES`]), which the usage text prints.
@@ -183,8 +195,11 @@ as one that serves. A start that ends short, or that its \
 caller ends, can leave the volume bound and the unit started.
 kill prints `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T`: the child it sent \
 SIGKILL, the time of that child's start line in the supervisor's record, and the two readings around the \
-signal, which are 0 and the first reading where the clock refused a reading twice. Its caller stands in \
-the PID namespace and the time namespace of the supervisor that wrote the record. One kill runs at a \
+signal; each of the two falls back by itself where the clock refused it twice, the first to 0 and the \
+second to the first reading. Its caller stands in \
+the PID namespace and the time namespace of the supervisor that wrote the record, as the callers of \
+start and of supervised-restart do: each of the three reads a child as one that runs by the process \
+under its recorded ID, with its start tick and its command line. One kill runs at a \
 time over a state directory. A kill that sends no signal keeps the kill file of an earlier kill, but \
 for one whose signal the kernel refused, which has removed it and writes none. Behind a signal that was \
 sent no earlier kill's note stands: the kill file holds this kill's note where its write was confirmed \
@@ -207,7 +222,8 @@ last_status_us is the time of the killed \
 child's last status line, its last change of phase or of withdrawal label and no time of its last status \
 period, or `none` for a child killed ahead of its first status; first_status_us is the time of the first \
 status line, behind the killed child's end, of a child whose start line the record holds, whichever \
-such child wrote it. It ends at status 1 where the \
+such child wrote it: a child that ended short ahead of the successor need not have written one. It \
+ends at status 1 where the \
 record shows the killed child's end otherwise than by signal 9, or no end of it and a child started \
 behind it. Where no kill file names a child of \
 the record it prints `supervised-restart volume=V serving=N` once the newest child serves, as start \
@@ -216,15 +232,19 @@ and its process running at that look.
 stop prints `stop unit=U state=inactive`.
 The words read the last 16 MiB of the supervisor's record: a child whose start line stands ahead of \
 them is not seen. They take the record's children as the reader lists them: a whole start line that \
-does not read is no child. Behind such a line start and supervised-restart read the child ahead of it, \
+does not read is no child. While such a line is the record's last whole start line, start and \
+supervised-restart read the child ahead of it, \
 supervised-restart behind a kill waits on where the noted child has no end, until its caller's \
-deadline, and kill refuses the record. This build's writer writes no such line.
+deadline, and kill refuses the record; a start line that reads, behind it, is the newest child again. \
+This build's writer writes no such line.
 Every time is a reading of this host's boot clock in microseconds, and the times of a restart's line \
 compare within one boot: a boot between the kill and the report voids the line. start and \
 supervised-restart wait \
 with no bound of their own, and their caller's deadline ends them. The one step with a bound is a \
 request of the unit, or a look at it: systemctl is killed 30 s behind its start and its end awaited for \
-5 s more, so the step returns inside 35 s, and a start that ends at status 1 there can leave the unit's \
+5 s more, so one such run returns inside 35 s. The 35 s cover one run of systemctl and no word: start \
+makes one request and then one look a wait, and stop one request and at the most 360 looks. A start \
+that ends at status 1 there can leave the unit's \
 start queued.
 statuses:";
 
