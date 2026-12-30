@@ -6154,15 +6154,13 @@ fn the_withheld_module_and_the_driver_s_withheld_functions_compile_for_tests_and
     );
 }
 
-/// `BuiltHere::no_device` lets a gate stand on a host that did not build the program, so its callers are the
-/// supervisor's agent, which opens no device, and simulated cases. A further caller, a start that opens a device
-/// among them, goes past the question that the host answers.
+/// The supervisor's agent and simulated cases have exclusive use of `BuiltHere::no_device`.
 #[test]
 fn the_statement_of_no_device_stands_with_the_supervisor_s_agent_and_with_cases_alone() {
-    let callers: Vec<&str> = (tree().iter())
-        .filter(|(path, text)| path.ends_with(".rs") && text.contains("BuiltHere::no_device"))
-        .map(|(path, _)| path.as_str())
-        .filter(|path| !path.ends_with("tests.rs") && *path != BUILT)
+    let calls: Vec<(&str, usize)> = (tree().iter())
+        .filter(|(path, _)| path.ends_with(".rs") && !path.ends_with("tests.rs"))
+        .map(|(path, text)| (path.as_str(), text.matches("::no_device").count()))
+        .filter(|(path, calls)| *calls > 0 && *path != BUILT)
         .collect();
-    assert_eq!(callers, [BIND_MOD]);
+    assert_eq!(calls, [(BIND_MOD, 1)]);
 }
