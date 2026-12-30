@@ -1395,11 +1395,50 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let most = AskedRegion::of(config, mapped).region;
-        let fresh = |top| Self::regioned(config, recovery, mapped, Form { most, top });
-        fresh(true).or_else(|_| fresh(false))
+        let of = |config: &Config| {
+            let fresh = |top| Self::searched(config, recovery, mapped, Form { most, top });
+            fresh(true).or_else(|_| fresh(false))
+        };
+        of(config)?.lacking(config, of)
     }
 
     fn regioned(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        form: Form,
+    ) -> Result<Self, Refused> {
+        let of = |config: &Config| Self::searched(config, recovery, mapped, form);
+        of(config)?.lacking(config, of)
+    }
+
+    /// States the bytes that the engine budget lacks where this plan of `config` has none of the tables it asks for.
+    /// The figure is the charge of the plan `of` makes under an ample budget, less `config`'s own. A budget raised by
+    /// it is the least that gives that plan, so one raise gives the tables.
+    fn lacking(
+        mut self,
+        config: &Config,
+        of: impl FnOnce(&Config) -> Result<Self, Refused>,
+    ) -> Result<Self, Refused> {
+        if self.tails_lack().is_none() {
+            return Ok(self);
+        }
+        let ample = Config {
+            engine_bytes: AMPLE_ENGINE,
+            engine_absent: false,
+            ..config.clone()
+        };
+        if let Ok(ample) = of(&ample) {
+            let lacks = ample.charged.saturating_sub(config.engine_bytes);
+            self.configured.volume.tails_short = Some(lacks);
+            self.storage = (self.configured.validate())
+                .map_err(|error| refused(&ENGINE)(format!("storage: {error:?}")))?;
+            self.every_place = ample.every_place;
+        }
+        Ok(self)
+    }
+
+    fn searched(
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
@@ -1427,6 +1466,9 @@ impl Plan {
 
     /// TAILS-IF-THEY-FIT: where the engine budget has no room for the tables of shared pages, the plan holds none. So
     /// each configuration that planned under a build with no tables plans under this one.
+    ///
+    /// ABSENT-GROWS: a configuration that states no `engine_bytes` plans as with no tables, and its budget grows by
+    /// what the tables add to the charge of that plan. So the tables take no place from a record's last bytes there.
     fn with_free(
         config: &Config,
         recovery: CpuSet,
@@ -1435,25 +1477,26 @@ impl Plan {
         free: Option<u32>,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let plan = |tails| Self::with_tails(config, recovery, mapped, form, (free, tails));
-        match AttachShape::reads_tails(kind) {
-            true => plan((true, None)).or_else(|_| {
-                let ample = Config {
-                    engine_bytes: AMPLE_ENGINE,
-                    ..config.clone()
-                };
-                let ample =
-                    Self::with_tails(&ample, recovery, mapped, form, (free, (true, None))).ok();
-                let charged = ample.as_ref().map_or(0, |ample| ample.charged);
-                let short = charged.saturating_sub(config.engine_bytes);
-                let mut plan = plan((false, Some(short)))?;
-                if let Some(ample) = ample {
-                    plan.every_place = ample.every_place;
-                }
-                Ok(plan)
-            }),
-            false => plan((false, None)),
+        let plan = |engine_bytes, tails| {
+            let config = Config {
+                engine_bytes,
+                ..config.clone()
+            };
+            Self::with_tails(&config, recovery, mapped, form, (free, tails))
+        };
+        let own = config.engine_bytes;
+        if !AttachShape::reads_tails(kind) {
+            return plan(own, (false, None));
         }
+        if !config.engine_absent {
+            return plan(own, (true, None)).or_else(|_| plan(own, (false, Some(0))));
+        }
+        let without = plan(own, (false, Some(0)))?;
+        let grown = plan(AMPLE_ENGINE, (true, None)).and_then(|ample| {
+            let tables = ample.charged.saturating_sub(without.charged);
+            plan(own.saturating_add(tables), (true, None))
+        });
+        Ok(grown.unwrap_or(without))
     }
 
     fn with_tails(

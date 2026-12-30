@@ -79,7 +79,8 @@ const FORMAT: &str = "1";
 /// every caller of the crate passes.
 pub const RESERVATION_COMMANDS: u32 = 2;
 
-/// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes.
+/// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes. The plan of an owner on `nvme` or
+/// `hdd` adds the bytes of the tables of shared tail pages.
 pub const ENGINE_BYTES: u64 = 1 << 28;
 
 /// The loader's `owners` for a file that omits the key.
@@ -356,6 +357,9 @@ pub struct Config {
     /// The storage's engine memory limit in bytes, from the key `engine_bytes`. The loader uses [`ENGINE_BYTES`]
     /// when the file omits the key and accepts any `u64`.
     pub engine_bytes: u64,
+    /// Whether the file omits the key `engine_bytes`. The plan of a kind that holds the tables of shared tail pages
+    /// then adds the bytes of those tables to `engine_bytes`. A key that stands in the file is the whole limit.
+    pub engine_absent: bool,
     /// The clock provider a lab owner reads, from the key `clock`, whose value is one of the two words
     /// `segment` and `fixture`, matched byte for byte. The loader uses [`ClockSource::Fixture`] when the
     /// file omits the key.
@@ -694,6 +698,7 @@ impl Config {
         let keys_max = number(keys_max)?;
         let object_bytes = number(object_bytes)?;
         let attachment = typed(attachment, InstanceId::new)?;
+        let engine_absent = engine_bytes.is_none();
         let engine_bytes = match engine_bytes {
             None => ENGINE_BYTES,
             given => number((DEFAULTED[0], given))?,
@@ -773,6 +778,7 @@ impl Config {
             keys_max,
             object_bytes,
             engine_bytes,
+            engine_absent,
             clock,
             store_call_us,
             volume_iops,

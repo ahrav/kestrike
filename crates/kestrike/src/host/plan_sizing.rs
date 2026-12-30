@@ -8,7 +8,7 @@ use crate::bind::NvmeBinding;
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
-use crate::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
+use crate::host::config::{Client, ClockSource, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
 use crate::storage::{AttachShape, CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
 
@@ -39,13 +39,13 @@ pub struct Sizing {
 }
 
 impl Sizing {
-    /// `rates` are the operations and the bytes a second that the owner's file states of its volume, `None` for a
-    /// file that states neither.
+    /// `engine_bytes` is the key's value, `None` for a file that omits it. `rates` are the operations and the bytes a
+    /// second that the owner's file states of its volume, `None` for a file that states neither.
     pub fn of(
         volume_bytes: u64,
         keys_max: u64,
         object_bytes: u64,
-        engine_bytes: u64,
+        engine_bytes: impl Into<Option<u64>>,
         rates: Option<(u64, u64)>,
     ) -> Result<Self, Refused> {
         Self::on_kind(
@@ -62,7 +62,7 @@ impl Sizing {
         volume_bytes: u64,
         keys_max: u64,
         object_bytes: u64,
-        engine_bytes: u64,
+        engine_bytes: impl Into<Option<u64>>,
         rates: Option<(u64, u64)>,
         kind: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
@@ -141,8 +141,9 @@ fn configured(
     volume_bytes: u64,
     keys_max: u64,
     object_bytes: u64,
-    engine_bytes: u64,
+    engine_bytes: impl Into<Option<u64>>,
 ) -> Result<Config, String> {
+    let engine_bytes = engine_bytes.into();
     let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000)
         .map_err(|refusal| format!("reservation limits: {refusal:?}"))?;
     let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000)
@@ -169,7 +170,8 @@ fn configured(
         volume_bytes,
         keys_max,
         object_bytes,
-        engine_bytes,
+        engine_bytes: engine_bytes.unwrap_or(ENGINE_BYTES),
+        engine_absent: engine_bytes.is_none(),
         clock: ClockSource::Fixture,
         store_call_us: 0,
         volume_iops: None,
@@ -197,8 +199,7 @@ pub(crate) fn rated(
     plan: Planner,
 ) -> Result<Plan, Refused> {
     let unkeyed = |refusal: String| Refused { keys: &[], refusal };
-    let engine_bytes = crate::host::config::ENGINE_BYTES;
-    let config = configured(1 << 30, 1024, 253_888, engine_bytes).map_err(unkeyed)?;
+    let config = configured(1 << 30, 1024, 253_888, ENGINE_BYTES).map_err(unkeyed)?;
     let config = Config {
         volume_iops: operations,
         volume_bytes_per_sec: bytes,

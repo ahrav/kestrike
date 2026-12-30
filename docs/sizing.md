@@ -94,7 +94,9 @@ record.
 
 A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
 storage's memory against. A configuration that omits it plans under
-268,435,456 bytes, and the table below is for that value.
+268,435,456 bytes, and the table below is for that value. On `nvme` and `hdd`
+the bytes of [the tables of shared tail pages](#tail-pages-that-objects-share)
+come on top of it.
 [A larger owner](#a-larger-owner) gives what a higher value admits and what
 it costs the owner's host.
 
@@ -139,7 +141,7 @@ read from the provider, as step 1 of
 [RB-bind-volume](runbooks/failover/RB-bind-volume.md) reads it; no field of
 a controller's Identify data is recorded that tells the types apart.
 With `--engine-bytes <n>` the command plans under that engine budget
-in place of 268,435,456, and prints the value on its first line. Its line
+in place of the absent key's, and prints the value on its first line. Its line
 `budgets` gives the start's allowance, the capture's headroom and their sum
 with the engine budget. With `--volume-iops <n>` and
 `--volume-bytes-per-sec <n>`, both or neither, it plans an owner whose file
@@ -286,7 +288,8 @@ and again stays below nine tenths of its objects.
 - **Under the absent `engine_bytes` the plan admits a `keys_max` under two
   million, and a lower one on a larger volume.** The storage's memory, with
   its index, is charged to the engine budget, which is 268,435,456 bytes
-  where the configuration omits the key. The charge grows
+  where the configuration omits the key, and the bytes of the tables of
+  shared tail pages on `nvme` and `hdd` beside them. The charge grows
   with the keys and with the volume's units, so a larger volume leaves room
   for fewer keys.
 - **On `ebs` and `nvme` an owner keeps the last bytes of some records in
@@ -403,10 +406,13 @@ and a row in the place of two units. The tables take 8 bytes a slot and one
 byte a unit of the engine budget, for at most 64 units a slot. A warm start
 needs more for them while it loads. Where `engine_bytes` has no room for that,
 the plan leaves the tables out, and `kestrike-inspect plan` prints the bytes
-it lacks at `tails_lack_bytes`. On `nvme` the tables come ahead of the places
-in memory for the last bytes of each object. At 978,469 keys of 4,096 bytes on
-64 GiB the absent `engine_bytes` gives 595,099 of 985,549 slots a place, and
-an `engine_bytes` of 321,536,600 gives each slot one.
+it lacks at `tails_lack_bytes`. A configuration that omits
+`engine_bytes` gets the tables on top of the 268,435,456 bytes, so they take no
+room from anything else. A stated `engine_bytes` is the whole limit, and the
+tables come out of it ahead of the places in memory for the last bytes of each
+object. At 978,469 keys of 4,096 bytes on 64 GiB an owner on `nvme` with the
+absent key keeps a place for 775,263 of 985,549 slots. A stated 268,435,456
+gives 595,099 slots one, and a stated 321,536,600 gives each slot one.
 
 - **The page's room comes back with its last object.** An object that leaves
   gives its own units back once its removal is certified. The page stays
@@ -834,7 +840,7 @@ each takes:
   hugepages for an arena of 44,040,192 bytes, 21 pages of 2 MiB at a
   `registrant_max` of 8 and with no stated rate; a rated owner's arena is
   larger ([Under a stated rate](#under-a-stated-rate)). Where the
-  configuration omits `engine_bytes` and
+  configuration of an owner on `ebs` omits `engine_bytes` and
   the start budget stands at that size, the engine budget and the two
   budgets
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
@@ -2087,8 +2093,8 @@ record, so a return to that build takes a new volume, which starts cold.
   on 64 GiB a start asks 1,545,312,371 bytes at the most on `hdd` over
   65,539 blocks where 16,387 take 1,073,741,824, and on `nvme` 1,530,957,272
   where they take 1,073,741,824. The three budgets of an owner of 16,384
-  such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on `nvme`,
-  where 2,415,919,104 on `hdd` and 2,415,919,104 on `nvme` held a region of
+  such keys sum to 2,417,176,576 bytes on `hdd` and 2,417,176,576 on `nvme`,
+  where 2,417,180,672 on `hdd` and 2,417,180,672 on `nvme` held a region of
   16,387 blocks. A start whose host reports less memory available than that
   sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer

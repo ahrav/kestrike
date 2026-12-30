@@ -1267,7 +1267,7 @@ mod plan_word {
     use super::format_words::put;
 
     const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
-  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key, and on nvme and hdd the bytes of the tables of shared tail pages beside it; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
@@ -1409,7 +1409,7 @@ mod plan_word {
         };
         let counts = count(names[0], &volume, 0).and_then(|volume| {
             let (keys, object) = (count(names[1], &keys, 0)?, count(names[2], &object, 0)?);
-            let engine = engine.map_or(Ok(ENGINE_BYTES), |engine| count(names[3], &engine, 0))?;
+            let engine = (engine.map(|engine| count(names[3], &engine, 0))).transpose()?;
             let rates = rates.map(|(iops, bytes)| {
                 Ok::<_, String>((count(names[4], &iops, 1)?, count(names[5], &bytes, 1)?))
             });
@@ -1431,7 +1431,8 @@ mod plan_word {
         let kind = kind.as_ref();
         let planned = kind.map_or_else(String::new, |entry| format!(" kind={}", entry.kind));
         let asked = format!(
-            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={engine}{stated}{planned}\n"
+            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={}{stated}{planned}\n",
+            engine.unwrap_or(ENGINE_BYTES)
         );
         match Sizing::on_kind(volume, keys, object, engine, rates, kind) {
             Ok(sizing) => put("plan", &format!("{asked}{}", figures(&sizing)), 0),

@@ -602,6 +602,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        engine_absent: true,
         clock: ClockSource::Fixture,
         store_call_us: 0,
         volume_iops: None,
@@ -614,6 +615,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     // The parser accepts `engine_bytes` after the format line and preserves the values of all other fields.
     let keyed = Config {
         engine_bytes: 536_870_912,
+        engine_absent: false,
         ..expected
     };
     assert_eq!(parse(&and("engine_bytes=536870912")), Ok(keyed.clone()));
