@@ -201,9 +201,9 @@ type AtReclaim = Box<dyn FnOnce(Vec<Noted>) + Send>;
 
 /// What a case asks of a link's owner side, each by a shard number.
 #[derive(Debug, Clone, Copy)]
-enum Order {
-    /// The owner ends and another starts at its address under the shard.
-    Relaunch(u32),
+pub(crate) enum Order {
+    /// The owner ends and another starts at its address under the shard, at the shard generation the order names behind it.
+    Relaunch(u32, u64),
     /// A HOLDER of the shard, sealed under the owner's key and carried by no session, is queued toward the driver.
     Holder(u32),
 }
@@ -849,7 +849,7 @@ pub(crate) enum Custody {
 }
 
 /// A runtime from `config` over the simulated link beside an owner: the polling thread builds the link, the owner and the driver's side, runs the runtime's body over the lent end, and turns the owner between two turns unless `gate` says it is silent. The link has no stage to release, so the thread reports a release of the port's proven stop alone, or of no stage under [`Custody::Unproven`].
-fn link_start(
+pub(crate) fn link_start(
     config: Config,
     plant: Option<Plant>,
     gate: &Arc<Gate>,
@@ -953,7 +953,9 @@ fn link_start(
                     *gate.asked.lock().unwrap() = (shell.lock.now_us(), until_us);
                     let mut order = gate.order.lock().unwrap();
                     match order.take() {
-                        Some(Order::Relaunch(shard)) => owner.relaunch(shard, shell.lock.now_us()),
+                        Some(Order::Relaunch(shard, generation)) => {
+                            owner.relaunch((shard, generation), shell.lock.now_us());
+                        }
                         Some(Order::Holder(shard)) => owner.holder(shard),
                         None => {}
                     }
@@ -2972,7 +2974,7 @@ fn a_row_reads_each_change_of_a_silent_owner_s_endpoint_behind_a_turn_that_chang
 }
 
 /// Hands the link's owner side `order` and returns once the polling thread's hook carried it out and two passes more went by, so what the order left on the link has reached a turn of the driver.
-fn ordered(gate: &Gate, order: Order) {
+pub(crate) fn ordered(gate: &Gate, order: Order) {
     *gate.order.lock().unwrap() = Some(order);
     let began = Instant::now();
     while gate.order.lock().unwrap().is_some() {
@@ -3108,12 +3110,12 @@ fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool, late:
         runtime
     } else {
         let (runtime, _) = link_heard(config, &gate);
-        ordered(&gate, Order::Relaunch(other));
+        ordered(&gate, Order::Relaunch(other, 1));
         passed_over(&runtime.handle(), other);
         runtime
     };
     let handle = runtime.handle();
-    ordered(&gate, Order::Relaunch(declared));
+    ordered(&gate, Order::Relaunch(declared, 1));
     if late {
         passed_over_late(&handle, declared);
     } else {
