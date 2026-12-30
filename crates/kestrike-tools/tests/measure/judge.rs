@@ -4194,6 +4194,28 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     assert_eq!(run.stdout, read(&golden("raw-measures.txt")));
 }
 
+/// The three readers of a receipt take a device's word by `held_number`.
+#[test]
+fn a_device_s_word_is_a_descriptor_s_name_in_its_one_spelling() {
+    use kestrike_tools::tools::measure_judge::held_number;
+    for (word, number) in [
+        ("/proc/self/fd/0/0", Some(0)),
+        ("/proc/self/fd/0/9", Some(9)),
+        ("/proc/self/fd/0/10", Some(10)),
+        ("/proc/self/fd/0/", None),
+        ("/proc/self/fd/0/09", None),
+        ("/proc/self/fd/0/+9", None),
+        ("/proc/self/fd/0/9/a", None),
+        ("/proc/self/fd/0/9 ", None),
+        ("/proc/self/fd/0/4294967296", None),
+        ("/proc/self/fd/1/9", None),
+        ("/proc/self/fd/9", None),
+        (" /proc/self/fd/0/9", None),
+    ] {
+        assert_eq!(held_number(word), number, "{word:?}");
+    }
+}
+
 #[test]
 fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets() {
     let scratch = Bench::new();
