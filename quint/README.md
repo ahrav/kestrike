@@ -4147,12 +4147,17 @@ possibly named and consistent with the pending Publishes, and a tenure floor
 at the highest issued tenure; the version step is RESTORE's instance change,
 so a Publish issued to the rolled-back instance applies as a lost version race.
 
-A mechanized inductiveness check is an open obligation. A hand-encoded
-Apalache 0.62.1 probe built an arbitrary typed initial state over write ids 0
-to 6, LSNs 0 to 3 and tenures 0 to 3, assumed `Preserved`, took one model
-step and checked `Preserved`; it returned no verdict in 29 minutes and was
-stopped. It is not a registered case, and the native
-`quint verify --inductive-invariant` form remains to run.
+No mechanized check that each step keeps `Preserved` stands, and none is
+claimed: a hand-encoded Apalache 0.62.1 probe built an arbitrary typed initial
+state over write ids 0 to 6, LSNs 0 to 3 and tenures 0 to 3, assumed
+`Preserved`, took one model step and checked `Preserved`; it returned no
+verdict in 29 minutes, was stopped, and is no registered case. Two searches
+check `Preserved` from the initial state within the model's constants:
+`preserve-safety` under the free scheduler at `BOUND = 9`, and
+`preserve-safety-damage`, which adds `corrupt` to that scheduler, at
+`BOUND = 8`. A claim that cites `Preserved` or `Retained` states the bound of
+the cases that its record names, and a case with a root, a recipe or a
+scheduler of its own has its own bound and not that of the two searches.
 
 ### Cases and bounds
 
@@ -4386,10 +4391,12 @@ takes `warmTakeover`, `chainABC`, `fencedCrash`, `tombCompleted`, `tombLanded`,
 their last state by a registered trace. In that replay the removal record of
 `tombCompleted` is durable and not certified by the store, so the certified one
 of the table is a hand-written history's alone. No registered trace takes
-`faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a `-no-end` twin, a suffix
-run or a mutant of the table to its last state, and for those it remains open;
-the takeover record lists it among the activation blockers. In a hand-written
-history a tenure
+`faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a `-no-end` twin or either
+mutant of the table to its last state, and for those it remains open;
+the takeover record lists it among the activation blockers. The
+[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain)
+takes the table's two suffix runs, `tombLost` and `wrapRefused`, to their last
+state. In a hand-written history a tenure
 writes its payloads and its checkpoint through the volume, the takeover
 sequence runs over the store double, the reconciler's steps designate a fresh
 host, the successor attaches the same simulated media warm, and a client reads
@@ -4619,12 +4626,17 @@ These preservation runs have no witness:
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
 | `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. Each restores the store's record, and no store restoration stands in the code. |
 
-These suffix runs and mutant have no witness:
+These suffix runs and mutant have no witness in a takeover history. A
+registered trace takes each run of the table to its last state, `logFull` in the
+[replay against the suffix log](#replay-against-the-suffix-log-and-its-store-steps)
+and the others in the
+[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain);
+the mutant has none:
 
 | Runs | Reason |
 |---|---|
 | `replaceOther`, `splitCut`, `replaceWhole` | Each needs a record split across two blocks, with one landed or both; every record the tests append or place seals one block, so the replacement test witnesses a one-block REPLACE only. |
-| `frontierBehindHole` | Needs a hole inside a landed suffix, which no test builds. |
+| `frontierBehindHole` | Needs a hole inside a landed suffix, which no takeover history builds. |
 | `midRegion`, `logFull`, `chainABC`, `ringReuse`, `exhaustedSuccessor`, `staleUnit` | Each needs a checkpoint publish, an extension or a successor's own suffix appends, which belong to the owner's capture and suffix writer. |
 | `mutant-release-before-durable` | Varies a rule of that writer. The test `a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved` writes the state it reaches as an injected end state. |
 | `removeLostInsertRetained`, `sameLevelDamage`, `crossLevelDamage` | Outcomes unreached, as stated above. |
@@ -5216,15 +5228,23 @@ block packing, sequence continuity, the record codec, the slot half of the
 one-owner rule and the admission bounds are checked by the Rust tests of
 `storage::recovery::delta`, `delta_replay` and `suffix`. A released payload
 unit is held until its tombstone's block completes and is then reusable by
-the same tenure; the model has no quarantine for a stale payload attempt, so
-that rule rests on the preservation model's barrier and on the record format's
-identity check at the hit. [attempt.qnt](attempt.qnt)
+the same tenure. That release is the product's own rule (`reusable` of
+`crates/kestrike/src/storage/recovery/durable.rs`, which also waits for the
+certified end that the store acknowledged), and
+the model has no quarantine for a stale payload attempt.
+The preservation model frees such a unit at a barrier; the product runs no
+barrier inside a tenure for a payload unit. That a write whose completion the
+device posted with a success status lands no later is
+COMPLETED-LANDS-NO-LATER of `docs/storage-assumptions.md`, an external
+assumption that nothing in the repository establishes.
+[attempt.qnt](attempt.qnt)
 ([Stale attempt at a reused unit](#stale-attempt-at-a-reused-unit)) puts the
-write right and the read's two checks in the barrier's place. The record
-`stale-attempt-on-a-reused-extent-serves-no-byte` holds that check in two
-simulated cases: once a stale header write has landed on a reused extent, the
-reads of the object that refilled the extent end in an identity refusal and
-serve no byte.
+write right and the read's two checks in the barrier's place. Where the
+premise fails, a late landing can cost the later entry its hit, and the record
+`stale-attempt-on-a-reused-extent-serves-no-byte` bounds the fault at the hit
+in two simulated cases: once a stale header write has landed on a reused
+extent, the reads of the object that refilled the extent end in an identity
+refusal and serve no byte.
 Unlike the preservation model, journal blocks may
 be damaged here: a damaged tombstone brings its entry back, in what a refused
 load computes or, above the certified end, in what a load installs, and the
