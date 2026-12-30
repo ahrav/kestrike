@@ -3479,8 +3479,9 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
 /// What the seeded action's failed-terminal step leaves at the volume, at
 /// the device and in the witnesses, read from outside the action. The
 /// action runs on a fresh churn of each seed, for a fill of the churn's
-/// largest body, whose three writes it holds, and for one of half that
-/// body, which gives two, once in each of the actions 1, 2, 3 and 4,
+/// largest body, whose three writes it holds, for one of half that body,
+/// which gives two, and for a small one, which gives one and leaves the
+/// step out with no draw, once in each of the actions 1, 2, 3 and 4,
 /// numbers that a seeded run's actions take.
 /// Two are of even number and two of odd number, and the two of each
 /// parity differ in the number's second bit, so a last terminal scripted
@@ -3499,11 +3500,11 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
 /// that witness did not fire. The device's capture gives the terminals in
 /// their order and the volume counts them by their status. The witness of
 /// the write custody after cancellation fired once either way, and the
-/// seeds reach both draws in each action.
+/// seeds reach both draws in each action that draws.
 #[test]
 fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind_a_failure_alone() {
     let runs = (0..SEEDS).map(|seed| (seed, false)).chain([(0, true)]);
-    for (body, writes) in [(BODY_CAP, 3), (BODY_CAP / 2, 2)] {
+    for (body, writes) in [(BODY_CAP, 3), (BODY_CAP / 2, 2), (SMALL.1, 1)] {
         for action in [1, 2, 3, 4] {
             // The number of seeds whose draw left the step out, and of those
             // whose draw took it.
@@ -3520,10 +3521,9 @@ fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind
                 let mut w = Witnesses::default();
                 let first = advanced.then(|| churn.rng.next_u64().is_multiple_of(2));
                 let mut draws = churn.rng.clone();
-                let stepped = draws.next_u64().is_multiple_of(2);
-                assert_ne!(
-                    first,
-                    Some(stepped),
+                let stepped = writes > 1 && draws.next_u64().is_multiple_of(2);
+                assert!(
+                    writes == 1 || first != Some(stepped),
                     "the first two words draw apart: {run}"
                 );
                 // The write that fails first.
@@ -3582,7 +3582,7 @@ fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind
                 }
             }
             assert!(
-                seeds[0] > 0 && seeds[1] > 0,
+                seeds[0] > 0 && (writes == 1 || seeds[1] > 0),
                 "the seeds reach an abort without the step and one with it for {writes} writes in action {action}: {seeds:?}"
             );
         }
