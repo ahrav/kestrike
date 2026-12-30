@@ -807,6 +807,11 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1672,6 +1677,11 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1913,6 +1923,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],
@@ -3574,6 +3589,11 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3816,6 +3836,11 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -4057,6 +4082,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],
