@@ -834,7 +834,7 @@
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::MediaEffect => \"permitted-media-effect\","},
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Completion => \"completion-posting-and-delivery\","},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "ffd45daa5bc1f36eba428a915d877fdcce40a9737f3e734426fd733880cdf88e"},
-        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "c687123455256e864c19e221b2e6927312c007fcd5fb5744081c4f4549da8edb"},
+        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "3b032b211f948837e4b2b609197504c7528e1a56ae9ec6e1b37f5636d6faed07"},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write_list(", "digest": "04bd9928262462a279a0c687a0dedfab928a08129be86b522b171e7814f40782"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "b8a60733dc35faa1f9586d3e53203d8c782317231aefd19713325acd8447b942"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "2b39fb2f01456ea5dff9386f87985ff144017399be966e1e3fec1e8138526391"},
