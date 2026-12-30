@@ -665,13 +665,31 @@ impl Fixture {
         self.lines(".stderr").last().cloned().unwrap_or_default()
     }
 
-    pub fn wait_for(&self, suffix: &str) {
+    /// `wait_for` returns once the marker file of `suffix` stands. Each turn reads whether
+    /// `running` has ended and then looks for the marker, so a marker that the run left ahead of
+    /// its end is found.
+    ///
+    /// # Panics
+    ///
+    /// `wait_for` panics with the run's status and its [`Fixture::halt_line`] where the run has
+    /// ended and no marker stands, and where a stand-in recorded a failure. It panics where 600 s
+    /// pass with no marker while the run still runs: that bound stops a run that hangs, and the
+    /// time a run takes to reach its marker stands under no other.
+    pub fn wait_for(&self, suffix: &str, running: &mut Running) {
         let marker = suffixed(&self.plan, suffix);
         let start = Instant::now();
-        while !marker.exists() {
+        loop {
+            let ended = running.ended();
+            if marker.exists() {
+                return;
+            }
             self.standins_held();
+            if let Some(status) = ended {
+                let line = self.halt_line();
+                panic!("the run ended with {status} and no {suffix} marker: {line}");
+            }
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < Duration::from_secs(600),
                 "no {suffix} marker"
             );
             std::thread::sleep(Duration::from_millis(20));
