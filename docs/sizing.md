@@ -402,7 +402,8 @@ a body of 4,096 bytes whose header and metadata fit in 128 takes one unit
 and a row in the place of two units. The tables take 8 bytes a slot and one
 byte a unit of the engine budget, for at most 64 units a slot. A warm start
 needs more for them while it loads. Where `engine_bytes` has no room for that,
-the plan leaves the tables out. On `nvme` the tables come ahead of the places
+the plan leaves the tables out, and `kestrike-inspect plan` prints the bytes
+it lacks at `tails_lack_bytes`. On `nvme` the tables come ahead of the places
 in memory for the last bytes of each object. At 978,469 keys of 4,096 bytes on
 64 GiB the absent `engine_bytes` gives 595,099 of 985,549 slots a place, and
 an `engine_bytes` of 321,536,600 gives each slot one.

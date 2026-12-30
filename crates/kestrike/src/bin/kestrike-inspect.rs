@@ -1271,10 +1271,10 @@ mod plan_word {
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
-  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, and kept_places, the object slots of an ebs owner that such a place backs; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
-  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these
+  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
@@ -1285,6 +1285,10 @@ mod plan_word {
         parsed
             .filter(|count| *count >= least && count.to_string() == given)
             .ok_or_else(|| format!("{name} needs a decimal count from {least} to {}", u64::MAX))
+    }
+
+    fn lacks(tails: Option<u64>) -> String {
+        tails.map_or_else(|| "-".to_owned(), |bytes| bytes.to_string())
     }
 
     fn figures(sizing: &Sizing) -> String {
@@ -1298,6 +1302,7 @@ mod plan_word {
             delta_blocks,
             engine_charge,
             kept_places,
+            tails_lack,
             engine_budget,
             allowance,
             headroom,
@@ -1313,11 +1318,12 @@ mod plan_word {
         let pages = arena_bytes / arena_page;
         format!(
             "layout units={units} slots={slots} slot_units={slot_units} entries={entries} delta_blocks={delta_blocks}\n\
-             engine charge_bytes={engine_charge} budget_bytes={engine_budget} kept_places={kept_places}\n\
+             engine charge_bytes={engine_charge} budget_bytes={engine_budget} kept_places={kept_places} tails_lack_bytes={}\n\
              budgets start_bytes={allowance} headroom_bytes={headroom} sum_bytes={budgets}\n\
              rest objects={rest} placed_bytes={placed_bytes}\n\
              journal{}\n\
              arena pages={pages} page_bytes={arena_page} bytes={arena_bytes}\n",
+            lacks(tails_lack),
             journal.concat()
         )
     }
@@ -1343,10 +1349,11 @@ mod plan_word {
         let plan = Plan::starting(&config, CpuSet::empty(), Some(&mapped))
             .map_err(|refused| (true, refused.to_string()))?;
         Ok(format!(
-            "shape={} kind={} body_check_threads={}\n",
+            "shape={} kind={} body_check_threads={} tails_lack_bytes={}\n",
             plan.run_bounds(),
             mapped.kind,
-            plan.body_checkers()
+            plan.body_checkers(),
+            lacks(plan.tails_lack())
         ))
     }
 
