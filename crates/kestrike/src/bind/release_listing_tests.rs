@@ -252,12 +252,13 @@ fn a_bind_and_a_release_that_name_no_eni_start_no_ip_and_meet_no_floor() {
     );
 }
 
-/// A host with a bridge, whose timers `ip` prints as fractions under
-/// `-details`, and with a link whose peer's network namespace has no id,
-/// which `ip` prints as a `link_netnsid` of `-1`, releases as a host
-/// without them: the first listing reads neither member, finds the ENI
-/// alone at its index, and the release restores the ENI and removes the
-/// record.
+/// A link listing that holds numbers of another form in members a release
+/// does not read restores as one without them: the `link_netnsid` of `-1`
+/// that `ip` prints for a link whose peer's network namespace has no id,
+/// and a bridge's timers as fractions, as `ip` prints them where it is
+/// asked for `-details`. The first listing reads neither member, finds
+/// the ENI alone at its index, and the release restores the ENI and
+/// removes the record.
 #[test]
 fn a_release_beside_a_bridge_and_a_link_of_an_unnamed_namespace_restores_the_eni() {
     let bridge = Link::ether(9, "docker0", "02:42:ac:11:00:01").with(

@@ -1,6 +1,6 @@
 //! The links and addresses a scripted `ip` lists: a typed description of
 //! each device and of each address, and the JSON `ip` prints for them, in
-//! a link listing (`ip -json -details link show`) and in the address
+//! a link listing (`ip -json link show`) and in the address
 //! listing of one device (`ip -json -details -N addr show dev <name>`).
 //!
 //! A case describes the host's devices once, and both link listings a
@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use super::fixture::{ENI_MAC, FakeKernel};
 
 /// The command line of each of a restore's two link listings.
-pub(super) const LINKS: &str = "ip -json -details link show";
+pub(super) const LINKS: &str = "ip -json link show";
 /// The command line of the listing a bind and a release read the tool's
 /// version from.
 pub(super) const VERSION: &str = "ip -V";
@@ -43,7 +43,8 @@ pub(super) struct Link {
     /// The name of the device this one is stacked on, which the JSON
     /// prints as the member `link`.
     pub(super) lower: Option<String>,
-    /// JSON members printed as they stand behind `max_mtu`, each led by a
+    /// JSON members printed as they stand behind `max_mtu`, or behind the
+    /// device's address in a listing without `-details`, each led by a
     /// comma, for a member the binder does not read: `,"link_netnsid":-1`.
     pub(super) members: String,
 }
@@ -289,9 +290,10 @@ pub(super) fn quoted(text: &str) -> String {
     quoted + "\""
 }
 
-/// What `ip -json -details link show` prints for `links`: one array and a
+/// What `ip -json link show` prints for `links`: one array and a
 /// newline, each device an object whose typed members stand in the tool's
-/// order, with the members a case gave raw at their fixed place.
+/// order, with the members a case gave raw at their fixed place. The
+/// members the tool prints under `-details` alone are left out.
 pub(super) fn json(links: &[Link]) -> String {
     let devices: Vec<String> = (links.iter())
         .map(|link| object(link, false, None))
@@ -300,8 +302,8 @@ pub(super) fn json(links: &[Link]) -> String {
 }
 
 /// What `ip -json -details -N link show` prints for `links`, as [`json`]
-/// does without `-N`: a device's group and its link type print as their
-/// numbers.
+/// does without the two flags: a device's group and its link type print
+/// as their numbers, and the members of `-details` stand in it.
 pub(super) fn json_numeric(links: &[Link]) -> String {
     let devices: Vec<String> = (links.iter())
         .map(|link| object(link, true, None))
@@ -344,14 +346,18 @@ fn object(link: &Link, numeric: bool, addresses: Option<&[Address]>) -> String {
             quoted(address)
         );
     }
-    let _ = write!(
-        device,
-        ",\"promiscuity\":0,\"allmulti\":0,\"min_mtu\":128,\"max_mtu\":9216{},\
-         \"num_tx_queues\":2,\"num_rx_queues\":2,\"gso_max_size\":65536,\
-         \"gso_max_segs\":65535,\"tso_max_size\":65536,\"tso_max_segs\":65535,\
-         \"gro_max_size\":65536",
-        link.members,
-    );
+    // The listings under `-N` are the two a capture reads, each under `-details` as well.
+    if numeric {
+        device.push_str(",\"promiscuity\":0,\"allmulti\":0,\"min_mtu\":128,\"max_mtu\":9216");
+    }
+    device.push_str(&link.members);
+    if numeric {
+        device.push_str(
+            ",\"num_tx_queues\":2,\"num_rx_queues\":2,\"gso_max_size\":65536,\
+             \"gso_max_segs\":65535,\"tso_max_size\":65536,\"tso_max_segs\":65535,\
+             \"gro_max_size\":65536",
+        );
+    }
     if let Some(alias) = &link.alias {
         let _ = write!(device, ",\"ifalias\":{}", quoted(alias));
     }

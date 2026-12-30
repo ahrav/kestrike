@@ -396,7 +396,7 @@ refuses the bind as well: the tool refuses once and ends, and one more
 run of the same command reads the neighbors afresh, while under
 RB-bind-volume its step 3 escalates the line. A release
 reads the host's links as the
-JSON `ip -json -details link show` prints, ahead of its first command and
+JSON `ip -json link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an
 unsigned whole number, its `ifname` a string and its `altnames`, where

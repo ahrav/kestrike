@@ -176,7 +176,7 @@ impl Kernel for Reuse<'_> {
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         match (program, args) {
             ("ip", ["-batch", "-"]) => self.batch(input),
-            ("ip", ["-json", "-details", "link", "show"]) => {
+            ("ip", ["-json", "link", "show"]) => {
                 let listing = self.inner.run(program, args, input)?;
                 let names = self.names.borrow();
                 let (Some(other), Some(altname)) = (names.1.as_deref(), self.altname) else {

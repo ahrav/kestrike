@@ -92,8 +92,10 @@ thread_local! {
 /// behind the route listings of its route read: every device of the
 /// host, each a JSON object with its interface index, its name and its
 /// alternative names. `ip link show` reads no `if<N>` word as an index, so
-/// the listing names no device.
-const LINKS: [&str; 4] = ["-json", "-details", "link", "show"];
+/// the listing names no device. It is asked without `-details`: the tool
+/// prints each member a restore reads without that flag, and the flag
+/// adds none of them.
+const LINKS: [&str; 3] = ["-json", "link", "show"];
 
 /// `formed_boot_id` returns `true` for the kernel's boot ID form: five
 /// groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits joined by
@@ -2773,7 +2775,7 @@ impl<K: Kernel> Binder<K> {
     ///
     /// `ip` reads a device word as a name or altname before it reads `if<N>`
     /// as an index, so the word counts only when a link listing, the
-    /// JSON of `ip -json -details link show` read in the binder's closed
+    /// JSON of `ip -json link show` read in the binder's closed
     /// form ([`listing`]), shows one device at the index and no other
     /// device holding the word as its name or among its alternative names
     /// ([`listing::device_at`]). The replay lists the links twice

@@ -660,8 +660,9 @@ impl<'v> Link<'v> {
     }
 }
 
-/// The devices of `listing`, the array `ip -json -details link show`
-/// printed.
+/// The devices of `listing`, the array of a link listing: what
+/// `ip -json link show` printed at a restore, and what the `link show` of
+/// a capture's IPv6 program printed.
 ///
 /// # Errors
 ///
