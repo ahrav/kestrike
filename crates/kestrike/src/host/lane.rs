@@ -765,6 +765,8 @@ fn placed<'scope, T: Send + 'scope>(
 ) -> std::io::Result<ScopedJoinHandle<'scope, Option<T>>> {
     let (placed, placement) = mpsc::sync_channel(1);
     let owner = super::panic_note::owner();
+    #[cfg(any(test, kestrike_lab))]
+    let split = super::plan::split_volumes();
     let builder = std::thread::Builder::new().name(name.to_owned());
     #[expect(
         clippy::disallowed_methods,
@@ -772,6 +774,8 @@ fn placed<'scope, T: Send + 'scope>(
     )]
     let handle = builder.spawn_scoped(scope, move || {
         super::panic_note::adopt(owner);
+        #[cfg(any(test, kestrike_lab))]
+        let _split = split.then(super::plan::SplitVolumes::admitted);
         let applied = cpus.apply_current();
         let stands = applied.is_ok();
         let _ = placed.send(applied);

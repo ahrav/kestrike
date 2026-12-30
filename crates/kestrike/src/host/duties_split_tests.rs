@@ -3,6 +3,7 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::identity::Split;
 use crate::failover::records::{Follow, VolumeRecord};
 use crate::host::fencer_tests::{Driving, fencer_of};
+use crate::host::lane::tests::{Locked, landed, locked_client};
 use crate::host::plan::SplitVolumes;
 use crate::host::recover::Sources;
 use crate::host::recover::split::{self, Lead, Ranges};
@@ -258,14 +259,20 @@ fn payload(range: usize, n: u8, round: u64) -> Vec<u8> {
     [&object_key(n)[..4], &bytes[..]].concat()
 }
 
-fn tenure(world: &World, range: usize, mut stage: Stage<'_>, keys: &[u8]) -> Result<(), String> {
+fn tenure(world: &World, range: usize, stage: Stage<'_>, keys: &[u8]) -> Result<(), String> {
+    let client = client(&stage.store);
+    let lane = Lane::inline(client, stage.storage);
+    tenure_in(world, range, (stage, lane), keys)
+}
+
+fn tenure_in<S: Store, L: crate::storage::store::WatermarkLog>(
+    world: &World,
+    range: usize,
+    (mut stage, lane): (Stage<'_>, Lane<'_, S, L, TestPlatform>),
+    keys: &[u8],
+) -> Result<(), String> {
     let _reserve = plan_reserve_in_small();
-    let mut duties = step_duties_on(
-        &stage,
-        stage.store.clone(),
-        Some(policy_every(1_000_000)),
-        STEP_US,
-    );
+    let mut duties = step_duties_in(lane, Some(policy_every(1_000_000)), STEP_US);
     duties.periods =
         crate::host::duties::tests::brisk_periods().with_step(NonZeroU64::new(STEP_US).unwrap());
     let storage = stage.storage;
@@ -300,6 +307,7 @@ fn tenure(world: &World, range: usize, mut stage: Stage<'_>, keys: &[u8]) -> Res
         },
         |owner, now| {
             let exit = duties.turn(owner, now);
+            landed(&duties.lane);
             tick_fills(storage, now);
             turns += 1;
             if turns > CYCLE_TURNS {
@@ -335,6 +343,7 @@ fn tenure(world: &World, range: usize, mut stage: Stage<'_>, keys: &[u8]) -> Res
             exit
         },
     );
+    drop(duties.end());
     if let Some(failure) = failure.take() {
         return Err(failure);
     }
@@ -684,5 +693,36 @@ fn a_leading_tenure_that_another_write_ended_opens_neither_range() {
         other.bump(&read).unwrap();
         let opened = world.open(&lead, range).map(drop);
         assert_eq!(opened, Err((Exit::Deposed, 0)), "range {range}");
+    }
+}
+
+#[test]
+fn a_store_lane_with_a_thread_of_its_own_publishes_the_checkpoint_of_each_range() {
+    for range in 0..2 {
+        let (world, fuse) = (World::new(), Fuse::default());
+        world.rounds.set(1);
+        let lead = world.lead(&fuse).expect("the holder's start");
+        let checkpoint = ranged(&world, (&lead, &fuse), range, |stage| {
+            let stage = stage.unwrap_or_else(|_| panic!("range {range} opens"));
+            let store = Locked::of(&stage.store);
+            let storage = stage.storage;
+            std::thread::scope(|scope| {
+                let lane = Lane::start(
+                    &HostGate::qualified(),
+                    scope,
+                    &mut Some(locked_client(&store)),
+                    storage,
+                    crate::storage::CpuSet::current().unwrap(),
+                );
+                let lane = lane.expect("the lane's thread starts");
+                tenure_in(&world, range, (stage, lane), &[1, 2, 3])
+            })?;
+            let read = locked_client(&store).read::<ShardRecord>(Key::Shard(shards()[range]));
+            Ok::<_, String>(read.unwrap().value().checkpoint)
+        });
+        assert!(
+            matches!(checkpoint, Ok(Some(_))),
+            "range {range}: {checkpoint:?}"
+        );
     }
 }

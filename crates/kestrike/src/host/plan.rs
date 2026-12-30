@@ -601,23 +601,23 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
 /// treats a shared volume as belonging to one owner.
 const SPLIT_VOLUMES: bool = false;
 
-#[cfg(test)]
+#[cfg(any(test, kestrike_lab))]
 thread_local! {
     static ADMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn split_volumes() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, kestrike_lab))]
     if ADMITTED.get() {
         return true;
     }
     SPLIT_VOLUMES
 }
 
-#[cfg(test)]
+#[cfg(any(test, kestrike_lab))]
 pub(crate) struct SplitVolumes(std::marker::PhantomData<*const ()>);
 
-#[cfg(test)]
+#[cfg(any(test, kestrike_lab))]
 impl SplitVolumes {
     pub(crate) fn admitted() -> Self {
         ADMITTED.set(true);
@@ -625,7 +625,7 @@ impl SplitVolumes {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, kestrike_lab))]
 impl Drop for SplitVolumes {
     fn drop(&mut self) {
         ADMITTED.set(false);

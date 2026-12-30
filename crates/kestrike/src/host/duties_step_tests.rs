@@ -226,12 +226,20 @@ pub(super) fn step_duties_on<'w, S: crate::storage::store::Store, D: crate::stor
     step_us: u64,
 ) -> Duties<'w, S, MemLog, TestPlatform> {
     let client = Client::open(store, MemLog::default()).unwrap();
+    step_duties_in(Lane::inline(client, stage.storage), policy, step_us)
+}
+
+fn step_duties_in<'w, S: Store, L: crate::storage::store::WatermarkLog>(
+    lane: Lane<'w, S, L, TestPlatform>,
+    policy: Option<CapturePolicy>,
+    step_us: u64,
+) -> Duties<'w, S, L, TestPlatform> {
     let duties = Duties::new(
         (
             &HostGate::qualified(),
             crate::failover::reconcile::StandbyGate::qualified(),
         ),
-        Lane::inline(client, stage.storage),
+        lane,
         records(),
         None,
         wide(),
