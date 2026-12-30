@@ -2959,8 +2959,12 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   cases prints `not run` and starts no such thread, so its three cases of
   `cell::commands_tests` and one of `cell::channel_tests` read nothing
   there; the cases that run such a thread alone in a child keep it.
-- At a process's exit the runtime reports each thread that has ended and
-  is neither joined nor detached, as a thread leak, and exits 66. A
+- At a process's exit the runtime can report each thread that has ended and
+  is neither joined nor detached, as a thread leak, and exit 66. The run and
+  the control set `report_thread_leaks=0`, since a contained hosted client
+  gives up its polling thread's handle on purpose, `unjoined` of
+  `crates/kestrike/src/native/hosted/runtime.rs`; the option leaves every
+  report of a race. A
   one-case child started through `crate::exact_child::run` waits up to two
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
