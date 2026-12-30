@@ -347,11 +347,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(super) fn page_stands_last(&mut self) -> Option<u32> {
         let index = self.held_page()?;
+        self.stand_last(index);
+        Some(index)
+    }
+
+    pub(super) fn stand_last(&mut self, index: u32) {
         if self.open_runs.back() != Some(&index) {
             self.open_runs.retain(|&at| at != index);
             self.open_runs.push_back(index);
         }
-        Some(index)
     }
 
     pub(super) fn tails_at(&mut self, now_us: u64) {
