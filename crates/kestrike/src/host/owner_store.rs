@@ -8,10 +8,11 @@
 //! Invariants:
 //!
 //! - LOG-UNDER-THE-LOCK: the watermark log is the file [`WATERMARK_NAME`] of the state directory the owner
-//!   lock holds, named through the lock's descriptor of that directory. [`opened`] and [`seeded`] take the
-//!   lock exclusively, and the client [`opened`] returns keeps that borrow for its life, so the log has one
-//!   writer in the process, and the file lock keeps every other process's out under the two conditions the
-//!   lab door states of it.
+//!   lock holds, named through the lock's descriptor of that directory. [`opened`], [`seeded`] and
+//!   [`first_log`], the three that sweep or write the log, take the lock exclusively, and the client
+//!   [`opened`] returns keeps that borrow for its life, so the log has one writer in the process and no
+//!   first record is written beside a client. The file lock keeps every other process's writer out under
+//!   the two conditions the lab door states of it.
 //! - RESET-RECORDS-THE-LOG: a host records the empty watermark before its first client opens, and only
 //!   then. [`first_log`] records it, where the log's name links nothing, and its one caller is the reset of
 //!   a cycle's start, behind its emptying: a host that seeds nothing opens behind its reset as the host
@@ -131,13 +132,14 @@ fn unopened(error: &io::Error) -> String {
 
 /// Records the empty watermark of the session under `lock`, the watermark log's first record, where the
 /// log's name links nothing (RESET-RECORDS-THE-LOG). Its caller is the reset, behind its removal of the log
-/// that stood.
+/// that stood. It takes the lock's exclusive borrow, which a client keeps for its life, so its sweep of the
+/// log's staging entries and its write run beside no client of this process (LOG-UNDER-THE-LOCK).
 ///
 /// # Errors
 ///
 /// As the text its caller prints to its operator: the log's name refused, a staging entry the sweep kept,
 /// and the record's own failure, a log that stands among them.
-pub(crate) fn first_log(lock: &OwnerLock) -> Result<(), String> {
+pub(crate) fn first_log(lock: &mut OwnerLock) -> Result<(), String> {
     let (mut log, _) = log(lock)?;
     log.seed()
         .map_err(|error| format!("owner store: the watermark log's first record: {error}"))

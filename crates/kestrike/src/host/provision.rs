@@ -920,8 +920,8 @@ impl Provision {
     /// ([`reset_files`], [`emptied_in_place`]): ahead of the first removal each of them is held to a
     /// regular file with one link that is neither the configuration nor the key file under another name, so
     /// a refusal there removes and empties nothing. Last it records the empty watermark of the store
-    /// session, the log's first record ([`first_log`](super::owner_store::first_log)), so a session opens
-    /// behind a reset that ran to its end and behind no other. The reset takes no lock of a supervisor,
+    /// session, the log's first record ([`first_log`](super::owner_store::first_log)), so a session's
+    /// first open stands behind a reset that ran to its end. The reset takes no lock of a supervisor,
     /// which is the state directory's: it runs under the owner lock, so with no owner over the directory.
     /// Returns the count of entries removed, which counts none of those record files.
     ///

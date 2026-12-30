@@ -48,8 +48,8 @@ fn lock(state: &Scratch) -> OwnerLock {
 
 /// The lock of `state` behind a reset's last act, the watermark log's first record.
 fn reset(state: &Scratch) -> OwnerLock {
-    let lock = lock(state);
-    first_log(&lock).expect("the log's first record");
+    let mut lock = lock(state);
+    first_log(&mut lock).expect("the log's first record");
     lock
 }
 
@@ -199,12 +199,12 @@ fn no_open_records_a_watermark_log_and_behind_a_reset_s_record_a_host_that_seeds
     assert!(!fs::exists(state.path(WATERMARK_NAME)).unwrap());
     assert_eq!(store.0.borrow().received(), 0);
 
-    assert_eq!(first_log(&lock), Ok(()));
+    assert_eq!(first_log(&mut lock), Ok(()));
     let named = opened(&mut lock, &nvme, store.clone()).map(|(_, _, (named, _))| named);
     assert_eq!(named, Ok(shard()));
     assert_eq!(store.0.borrow().received(), 0);
     let recorded = fs::read(state.path(WATERMARK_NAME)).unwrap();
-    let again = first_log(&lock);
+    let again = first_log(&mut lock);
     assert!(
         again.as_ref().is_err_and(|text| {
             text.starts_with("owner store: the watermark log's first record: ")
