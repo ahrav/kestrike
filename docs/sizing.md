@@ -1333,8 +1333,10 @@ bytes reads it in two commands of 131,072 bytes. A volume of 16,000
 operations and 4,000,000,000 bytes has 1.05 operations for each 262,144
 bytes and reads it in one command, as an owner with no stated rate does. The
 table's shares, the gets and the puts are those of whole buffers at each
-count, so a read's further commands take read commands that stand free and
-wait where none does.
+count, so a read's commands take read commands that stand free. On `ebs` a
+read that finds fewer free than it has commands waits until it finds them all,
+the reads that come later wait behind it, and its commands leave one behind
+another.
 
 A volume of 256,000 operations and the same bytes has 16 for each 262,144. A
 read there holds 7 commands ahead of its first, over the same 1,024 buffers. A
