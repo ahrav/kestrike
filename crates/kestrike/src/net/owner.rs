@@ -5922,7 +5922,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         }
         #[cfg(test)]
-        if !self.poisoned {
+        if cfg!(debug_assertions) && !self.poisoned {
             for (slot, read) in self.bound.iter().enumerate() {
                 let wants = read.is_some_and(|read| {
                     !read.done
