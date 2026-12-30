@@ -4052,10 +4052,10 @@ const PAGES: usize = 1024;
 
 /// Frees the full pipe `output` page by page and fills each page again through `filler`, a second open
 /// of the pipe that does not block, while the tool `pid` has text to write there on its descriptor 1.
-/// The tool polls that pipe and then writes, and the fill comes a while behind the free, so that for
-/// some page it takes the room between the two: by the page's number from none to 16 microseconds, about
+/// The tool polls that pipe and then writes, and the fill comes a while behind the free, so that it can
+/// take the room between the two: by the page's number from none to 16 microseconds, about
 /// the time in which an idle host wakes the tool, and at every other page to 192, for a host that is
-/// slower. Once
+/// slower. The host's timing decides whether a page is taken there. Once
 /// the pipe is full again and the tool sleeps, `contended` looks where. It returns that place, behind
 /// the look that finds the tool in a `write` on the descriptor the case gave it, which it then leaves
 /// asleep, and else behind [`PAGES`] pages.
