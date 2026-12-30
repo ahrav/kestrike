@@ -47,6 +47,9 @@ impl<'a> WayBack<'a> {
         observation: &Observation<'_>,
         progress_us: u64,
     ) -> bool {
+        if std::env::var_os("NO_Q698").is_some() {
+            return false;
+        }
         let host = action.host;
         let beside = |fact: &ShardFact<'_>| {
             let paired = fact.record.filter(|record| record.standby == Some(host));

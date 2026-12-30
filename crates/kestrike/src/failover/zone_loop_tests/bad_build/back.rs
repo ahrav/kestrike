@@ -86,3 +86,52 @@ fn a_rollback_returns_every_host_of_a_build_that_strikes_owners_on_either_build_
         returns_every_host(outage, (10, 40));
     }
 }
+
+#[test]
+fn probe_the_plays_and_print_them() {
+    let rows = [
+        (Fault::Pairs, 300, 1),
+        (Fault::Either, 400, 3),
+        (Fault::Pairs, 300, 3),
+        (Fault::Pairs, 700, 3),
+    ];
+    let rule = std::env::var_os("NO_Q698").is_none();
+    let shape = |day: &Day| {
+        let sick = day.declared(&day.records()).len();
+        format!(
+            "build {} out {} taken {} sick {sick}",
+            on_the_build(day),
+            unserved(day),
+            day.taken
+        )
+    };
+    for (fault, late, cap) in rows {
+        for ahead in [false, true] {
+            for wait in [0, 60, 120, 300] {
+                let outage = Outage {
+                    fault,
+                    late_us: late * S,
+                    cap,
+                    ahead,
+                };
+                let (end, mut day) = outage.forward();
+                let halted = shape(&day);
+                for _ in 0..wait {
+                    day.tick();
+                }
+                let waited = shape(&day);
+                let begun = day.cell.now_us;
+                let ends = returned(&mut day);
+                let back = shape(&day);
+                let ticks = (day.cell.now_us - begun) / (10 * S);
+                for _ in 0..100 {
+                    day.tick();
+                }
+                println!(
+                    "PLAY {fault:?} {late} s cap {cap} ahead {ahead} rule {rule} | {end:?} {halted} | {wait} ticks: {waited} | {ends:?} {back} in {ticks} | 100 on: {}",
+                    shape(&day)
+                );
+            }
+        }
+    }
+}
