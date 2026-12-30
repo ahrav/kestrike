@@ -1963,7 +1963,8 @@ driver from the rig's own bind adds `restart-attach` there, at the write behind 
 device the restart connects through the cache, so the record of a restart whose open was accepted states
 `attachment-listing` alone. The record of a restart whose open was refused, or whose owner ended ahead of
 that write, states nothing of the attach. A record written ahead of this word states none either: its
-restart took the rig's bind.
+restart took the rig's bind. The fifteen members are form 3 of the record: form 2 holds the first thirteen
+and form 1 the first twelve, and `check` reads a record of each form by that form's count.
 
 The thirteenth member, `queue`, states the queue pairs of the start's driver: `pairs_requested`, the
 pairs that the row of the driver's kind asks (2 on `nvme`, 1 on `ebs` and `hdd`), which is what the

@@ -23334,6 +23334,51 @@ fn check_takes_a_gated_start_s_record_of_form_1_with_its_twelve_members_and_no_q
     }
 }
 
+/// `check` reads a record of form 2 by its thirteen members: beside a warm or a cold open it judges the literal
+/// line, and it exits 2 where that line gains `ceiling_ns`, gains `ceiling_ns` and `recovery`, or states form 3
+/// over the thirteen. The literal line keeps the reading of form 2 independent of the record writer, which writes
+/// form 3.
+#[test]
+fn check_takes_a_gated_start_s_record_of_form_2_with_its_thirteen_members() {
+    for open in [Opened::Warm, Opened::Cold] {
+        let (cell, mut mem) = gated_cell(open);
+        cell.pattern_published();
+        let base = &cell.exercise.base;
+        let before = format!(
+            "{{\"checkpoint_named\":false,\"cycle\":{},\"first_publish\":{{\"cause\":\"cold-open\",\"turn_us\":7}},\"form\":2,\"keys\":{},\"ordinal\":1,\"owner\":\"gated\",\"played\":[\"attachment-listing\"],\"queue\":null,\"run\":\"{}\",\"seed\":{},\"seeded\":[\"shard-0\"],\"why\":\"both owners stand\"}}\n",
+            base.cycle, cell.exercise.keys, base.run, cell.exercise.seed,
+        );
+        let noted = |line: &str| {
+            state::publish(&cell.held(), &record_name("gated", 1), line.as_bytes()).unwrap();
+        };
+        let ceiling = before.replace(
+            "\"checkpoint_named\":",
+            "\"ceiling_ns\":1000000,\"checkpoint_named\":",
+        );
+        let recovered = ceiling.replace("\"run\":", "\"recovery\":null,\"run\":");
+        let third = before.replace("\"form\":2", "\"form\":3");
+        for (what, line) in [
+            ("form 2 with a ceiling", ceiling),
+            ("form 2 with a ceiling and a recovery", recovered),
+            ("form 3 with thirteen members", third),
+        ] {
+            assert_ne!(line, before, "{what}");
+            noted(&line);
+            let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+            assert_eq!((exit, out.as_str()), (2, ""), "{open:?}: {what}");
+        }
+        noted(&before);
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "{open:?}: {out}");
+        let result = tagged(&out, "RESULT").unwrap_or_else(|| panic!("{open:?}: {out}"));
+        let expected = match open {
+            Opened::Warm => "opened warm",
+            _ => "opened cold",
+        };
+        assert_eq!(result["reason_code"], expected, "{open:?}");
+    }
+}
+
 /// The parse of a gated open record leaves its checkpoint note unread. `judged_under` refuses a cold open whose
 /// note is unread ahead of its first request, with the ledger as it stood, though the start's record would admit
 /// the open. The same open read through `composed` is judged, with its refills.
