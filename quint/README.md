@@ -15355,7 +15355,10 @@ The steps are those of a host, of a thread and of the store:
   record, `follow` its write, with an answer or with none, and `landFollow` the
   late landing of a write with no answer. A commit refuses every follow that
   stands on the older record. `load` fences the page and takes what the record
-  names, `lapse` ends a window and `stop` a thread.
+  names, behind the follow for a follower. For the leading shard the process
+  does so once, ahead of that shard's own thread and its Report. `lapse` ends a
+  window and `stop` a thread, the leading shard's among them, behind which the
+  others can serve on until they are stopped.
 - `leave` is the exit of the leading process for a transfer or for a flip that
   its host asks for. `transfer` and `flip` are the landings of the write that it
   sent. A flip lands behind the mark as well.
@@ -15422,7 +15425,7 @@ state of their instance:
 | Case | Instance | Distinct states |
 |---|---|---|
 | `following-safety` | One follower, `ENDS` empty | 108,903 |
-| `following-leading-shard-safety` | The leading shard alone, `ENDS` empty | 2,419 |
+| `following-leading-shard-safety` | The leading shard alone, `ENDS` empty | 2,107 |
 | `following-late-attach-ended-by-the-preempt` | One follower with a late attach, `hitReadsItsOwnWrite` alone | 303,299 |
 | `following-progress` | One follower, with the step behind which the environment stops | 217,806 |
 
@@ -15461,11 +15464,16 @@ Two larger instances were searched outside the cases, each to its end with no
 violation of `safety`. They hold several shards at once, which the reduction to
 one follower leaves out:
 
-- The leading shard and one follower, `ENDS` empty: 6,680,375 states.
+- The leading shard and one follower, `ENDS` empty: 4,045,181 states. In some of
+  them the follower can answer a hit behind the end of its leader's thread.
 - Two followers, with a preempt that ends the leading shard's writes alone and
   one follow of a record with no answer at a time: 68,432,471 states.
 
-LIMITS: a finite instance of a model written by hand, and of no code. It has
+LIMITS: a finite instance of a model written by hand, and of no code. How long a
+follower can stay out ahead of the stop of every range is a time, and the count of
+rounds in which a thread reads and follows again a bound: the model has neither. A
+range created under a later generation is outside, and that a range is lent again
+only once its open writes ended is a premise. It has
 two hosts, one key and one place a shard, one open write a range, one flip and
 at most two follows of a record with no answer at once. It has no clock: a
 window can end at any step, and a view of a record is a thread's stop at any

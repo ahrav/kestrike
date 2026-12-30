@@ -181,12 +181,12 @@ const CONTROLS: [Control; 18] = [
     ("late-attach-passes-over-an-INVALIDATE", REMOVED, LATE_ATTACH_ENDED,
      &[SERVES, FILLS, MARKED, BACK_AGAIN, REPORTS, PREEMPTS, HEIR_SERVES, HEIR_REMOVES], &[]),
     ("late-attach-with-one-owner", REMOVED, ONE_OWNER,
-     &[&["report(\"a\", 0)", "load(\"a\", 0)", "publish(\"a\", 0)", "land(\"a\", 0)"], MARKED, BACK_AGAIN,
-       &["report(\"a\", 0)"], PREEMPTS, &["report(\"b\", 0)", "load(\"b\", 0)", "invalidate(\"b\", 0)"]], &[]),
+     &[&["load(\"a\", 0)", "report(\"a\", 0)", "publish(\"a\", 0)", "land(\"a\", 0)"], MARKED, BACK_AGAIN,
+       &["report(\"a\", 0)"], PREEMPTS, &["load(\"b\", 0)", "report(\"b\", 0)", "invalidate(\"b\", 0)"]], &[]),
     ("late-attach-lands-a-write-with-one-owner", BYTES,
      &[("SHARDS", "Set(0)"), ("RELISTS", "true")],
-     &[&["report(\"a\", 0)", "load(\"a\", 0)"], MARKED, BACK_AGAIN, &["report(\"a\", 0)", "publish(\"a\", 0)"],
-       PREEMPTS, &["report(\"b\", 0)", "load(\"b\", 0)", "publish(\"b\", 0)", "land(\"b\", 0)", "land(\"a\", 0)"]], &[]),
+     &[&["load(\"a\", 0)", "report(\"a\", 0)"], MARKED, BACK_AGAIN, &["report(\"a\", 0)", "publish(\"a\", 0)"],
+       PREEMPTS, &["load(\"b\", 0)", "report(\"b\", 0)", "publish(\"b\", 0)", "land(\"b\", 0)", "land(\"a\", 0)"]], &[]),
 ];
 
 const ABOVE: &str = "r.g > p.g or (r.g == p.g and r.under > p.e)";

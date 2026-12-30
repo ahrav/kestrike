@@ -741,7 +741,7 @@
     "following-control-under-alone-shuts-a-new-generation-out": {"outcome": "violation leaderMayFollow"},
     "following-control-window-opens-with-no-Report": {"outcome": "violation removedStaysRemoved"},
     "following-late-attach-ended-by-the-preempt": {"outcome": "ok hitReadsItsOwnWrite", "distinct": 303299},
-    "following-leading-shard-safety": {"outcome": "ok safety", "distinct": 2419},
+    "following-leading-shard-safety": {"outcome": "ok safety", "distinct": 2107},
     "following-progress": {"outcome": "ok progress", "distinct": 217806},
     "following-reach-certify-behind-the-read-refuses-the-follow": {"outcome": "violation unreached"},
     "following-reach-displaced-host-takes-the-volume-back": {"outcome": "violation unreached"},

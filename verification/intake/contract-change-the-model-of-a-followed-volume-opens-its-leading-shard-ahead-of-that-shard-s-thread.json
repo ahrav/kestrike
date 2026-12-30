@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-the-model-of-a-followed-volume-opens-its-leading-shard-ahead-of-that-shard-s-thread",
+  "kind": "contract-change",
+  "changed": "One record changes its invariant, and no record is new. quint/following.qnt fenced the leading shard's page behind the Report of that shard's own thread, and let that thread end with its process alone. The design's code fences the page and takes what the record names in the process, ahead of the thread and its Report, and the thread that leads can end ahead of the others, which are stopped behind it. The model does both now. The leading shard alone holds safety in 2,107 distinct states, 2,419 before; the searches of one follower keep their counts, 108,903 and 217,806 and 303,299. One run outside the cases, the leading shard with one live follower, held safety in 4,045,181 distinct states, and a follower that can answer a hit behind the end of its leader's thread is reached there. The controls late-attach-with-one-owner and late-attach-lands-a-write-with-one-owner take the two steps in the new order and stay red. LIMITS: no shipped build turns the design on; the time for which a follower can stay out, the count of rounds and a range created under a later generation are outside the model.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "followers-of-one-volume-serve-under-its-leader-model"
+  }
+}

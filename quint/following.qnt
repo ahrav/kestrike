@@ -1,7 +1,8 @@
 /// One volume that several owner threads share: a leading shard, 0, whose record carries the volume's registration
 /// and reservation, and follower shards with a record, a key and a coverage page each. A host runs one process, and
 /// in it one thread a shard. The process takes the leading record (`takeover`, `restart`) and preempts (`preempt`).
-/// Each thread then sends a Report on its own queue pair (`report`), which opens its serving window. A follower's
+/// Behind that, and ahead of the threads, it fences the leading shard's page and takes what that record names
+/// (`load`). Each thread sends a Report on its own queue pair (`report`), which opens its serving window. A follower's
 /// thread reads its shard's record (`read`) and follows (`follow`): one exact-version write that names the leader's
 /// `E` in `under` and raises the shard's own `E`. Behind the acknowledged write it fences its coverage page, takes
 /// what the record names and serves (`load`). The model describes a design that no code of the tree runs.
@@ -258,12 +259,12 @@ module following {
     not(calm), st.processes.get(h).ph != "down", moved(emptied(st, h, DOWN))
   }
 
-  /// A passing Report of the thread's own queue pair opens its window. An idle thread starts with it, on a range
-  /// with no open write, while its process lends.
+  /// A passing Report of the thread's own queue pair opens its window. A follower's idle thread starts with it, on a
+  /// range with no open write, while its process lends.
   action report(h: str, k: int): bool = {
     val t = st.threads.get((h, k))
     val starts = t.ph == "idle"
-    all { if (starts) st.processes.get(h).ph == "fenced" and st.writes.get((h, k)) == 0 else not(t.open),
+    all { if (starts) st.processes.get(h).ph == "fenced" and k != 0 and st.writes.get((h, k)) == 0 else not(t.open),
       holds(st, h),
       moved({ ...st, threads: st.threads.set((h, k),
         { ...t, ph: if (starts) "reported" else t.ph, open: true }) }) }
@@ -291,9 +292,9 @@ module following {
   action landFollow(k: int, w: Follow): bool = all {
     st.late.get(k).contains(w), moved(committed(st, k, followed(st.records.get(k), w)))
   }
-  /// The thread fences its page and reads its range, both behind its own tenure: the leading record's for shard 0, the
-  /// acknowledged follow's for a follower. It holds what the record names unless the page removed it, and serves. A
-  /// thread whose host does not hold, or whose page a later tenure fenced, ends.
+  /// A follower's thread fences its page and reads its range behind its acknowledged follow. For shard 0 the process
+  /// does so once in its tenure, ahead of that thread's Report. The thread holds what the record names unless the page
+  /// removed it, and serves. A thread whose host does not hold, or whose page a later tenure fenced, ends.
   action load(h: str, k: int): bool = {
     val p = st.processes.get(h)
     val t = st.threads.get((h, k))
@@ -301,7 +302,8 @@ module following {
     val mine = if (k == 0) { ...t, e: p.e, entry: st.records.get(0).named } else t
     val entry = if (mine.entry > page.removed) mine.entry else 0
     val fences = holds(st, h) and (page.g < p.g or (page.g == p.g and page.e <= mine.e))
-    all { t.ph == (if (k == 0) "reported" else "followed"), k == 0 implies leads(st, h),
+    all { t.ph == (if (k == 0) "idle" else "followed"),
+      k == 0 implies (p.ph == "fenced" and leads(st, h) and page != { ...page, g: p.g, e: p.e }),
       moved(
         if (fences) { ...st, threads: st.threads.set((h, k), { ...mine, ph: "serving", entry: entry }),
           pages: st.pages.set(k, { ...page, g: p.g, e: mine.e }) }
@@ -312,9 +314,10 @@ module following {
     not(calm), st.threads.get((h, k)).open,
     moved({ ...st, threads: st.threads.setBy((h, k), t => { ...t, open: false }) })
   }
-  /// A follower's thread ends at any point: by what a record or its Report shows, by a fault or on request.
+  /// A thread ends at any point: by what a record or its Report shows, by a fault or on request. The leading shard's
+  /// starts no second time in its process, whose other threads can serve on until they are stopped.
   action stop(h: str, k: int): bool = all {
-    not(calm), k != 0, st.threads.get((h, k)).ph != "idle", moved(seated(st, (h, k), IDLE))
+    not(calm), st.threads.get((h, k)).ph != "idle", moved(seated(st, (h, k), IDLE))
   }
   /// The process of the leading owner exits for a transfer or for a flip that the host asks for, and sends that write.
   /// Each follower's thread has withdrawn, for a transfer each write has its completion, and the leading thread
