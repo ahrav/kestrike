@@ -1706,8 +1706,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             None
         };
-        if let (Some(index), None) = (held, page) {
+        if let Some(index) = held {
             self.stand_last(index);
+            page.into_iter().for_each(|page| self.stand_last(page));
         }
         if by_place {
             self.sort_by_place();
