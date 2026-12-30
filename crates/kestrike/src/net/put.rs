@@ -3779,6 +3779,7 @@ impl<'m> PutCore<'m> {
             self.release_rank(table.slot());
             self.deadlines.remove(table.slot());
             self.ahead_deadlines.remove(table.slot());
+            self.body = self.body.filter(|body| *body != table);
             self.live -= 1;
             self.peers[usize::from(peer.0)] -= 1;
             self.released = true;

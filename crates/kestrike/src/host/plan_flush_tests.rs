@@ -2264,6 +2264,6 @@ fn clients_that_die_with_grants_stop_the_others_until_30_s_under_256_keys_and_at
     let rows = [(255, 3, 2), (255, 2, 1), (256, 3, 2), (256, 2, 1)];
     let [both, one, none, neither] = super::on_threads(rows, longest_pause_beside);
     assert_eq!(both, (29_000, 30_000));
-    assert!(one.0 > 25_000 && one.1 == 30_000, "{one:?}");
+    assert_eq!((one.0 / 1_000, one.1), (28, 30_000), "{one:?}");
     assert!(none.0 < 10 && neither.0 < 10, "{none:?} {neither:?}");
 }

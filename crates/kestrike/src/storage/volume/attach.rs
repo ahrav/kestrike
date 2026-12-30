@@ -2421,6 +2421,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         super::tick::quarantine(&mut self.table, &mut self.report, token);
     }
 
+    /// The storage and the claims that wait for the owner's next uploads.
+    #[inline]
+    pub(crate) fn storage_and_claims(&mut self) -> (&'s Storage<P>, &mut ClaimsAhead<'s, P>) {
+        (self.storage, &mut self.claims_ahead)
+    }
+
     /// Closes admission and works toward a proven quiesce; idempotent, also on a lost volume, and once `Quiesced` every later call reports `Quiesced`.
     ///
     /// The first call puts every read waiting for its next command, granted or not, into the ready set, except a record whose submit unwound, which waits for the proven stop; later ticks end each one without submitting, `Quiesced` unless its deadline passed or the volume is lost.
@@ -2429,12 +2435,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A proven stop ends device access to host memory only: writes outstanding at the stop have unknown outcomes, and their sets fail when a tick applies their `Quiesced` terminals.
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
     /// When only following reads remain outstanding, `close` returns `Draining` during the FOLLOW-CLOSE wait. When the wait ends, `close` quiesces the table.
-    /// The storage and the claims that wait for the owner's next uploads.
-    #[inline]
-    pub(crate) fn storage_and_claims(&mut self) -> (&'s Storage<P>, &mut ClaimsAhead<'s, P>) {
-        (self.storage, &mut self.claims_ahead)
-    }
-
     pub fn close(&mut self) -> QuiesceProgress {
         self.close_behind(false)
     }
