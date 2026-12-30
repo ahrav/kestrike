@@ -69,12 +69,13 @@
 //! test program as failed and its call ends above 0. The entry ends FILE's open last line once
 //! `exec_last` has taken the start: a start that `exec_last` refuses, as for a name that no file
 //! can have, adds no byte to FILE, and a start that fails at `execve` itself has ended that line.
-//! The entry tries to set a handler of SIGXFSZ and to ignore
+//! The entry sets a handler of SIGXFSZ and ignores
 //! SIGPIPE ahead of its one line, so that a write to a pipe with no reader, or past the file size
 //! limit, fails and the
 //! entry still returns its status; a write to a full pipe whose reader stays open waits for that
-//! reader. It reads the result of neither setting: where one did not take, that write can end the
-//! entry by the signal, with no status. A program that starts gets neither setting.
+//! reader. Where one of the two settings fails, the entry writes no line, since under that
+//! signal's default action such a write would end it by the signal, with no status: it returns its
+//! status alone. A program that starts gets neither setting.
 
 use std::cell::Cell;
 use std::ffi::{CString, OsStr, OsString};
@@ -403,7 +404,7 @@ fn line_ended(mut errors: &File) -> io::Result<()> {
 
 /// Runs the entry over the words behind [`ENTRY`]: FILE, PROGRAM and the program's arguments. It
 /// returns only where the program did not start, behind one line on the standard error the entry was
-/// started with, which [`entered`] drops in one case: 2 where the words name no file and program, 1 where FILE is refused, cannot be
+/// started with, which [`entered`] drops in two cases: 2 where the words name no file and program, 1 where FILE is refused, cannot be
 /// opened for appending or holds an open last line that cannot be ended, and 126 where the program
 /// cannot be started, a program that is not found
 /// among them.
@@ -420,22 +421,25 @@ pub(super) fn run(words: &[OsString]) -> u8 {
 /// error of making it. Where the copy could not be made, the entry's line goes to descriptor 2 while
 /// that is still the entry's own: for a refusal ahead of the try of the replacement, a start that
 /// [`exec_last`] refuses among them. Behind that try descriptor 2 may be FILE, and the line is
-/// dropped. Each refusal tries to set a handler of SIGXFSZ and to ignore SIGPIPE for the whole
-/// process, ahead of its line, reads the result of neither, and sets back neither that took as it
-/// returns.
+/// dropped. Each refusal sets a handler of SIGXFSZ and ignores SIGPIPE for the whole
+/// process, ahead of its line, and sets back neither as it returns. Where one of the two settings
+/// fails, the line is dropped as well, and the status stands.
 pub(super) fn entered(words: &[OsString], inherited: io::Result<File>) -> u8 {
-    // Ahead of the line the entry tries to set a handler of SIGXFSZ and to ignore SIGPIPE, each by
-    // itself, and reads the result of neither: the standard library sets SIGPIPE to its default
-    // ahead of the replacement. Where a setting took, a write of the line that would raise its
-    // signal, to a pipe with no reader or past the file size limit, fails, and the entry returns
-    // its status. Where one did not take and its signal stands unblocked at its default action,
-    // such a write ends the entry by that signal, with no status. The entry sets back neither
-    // setting that took.
+    // The line is written only behind both settings, a handler of SIGXFSZ and SIGPIPE ignored: the
+    // standard library sets SIGPIPE to its default ahead of the replacement. Behind them a write of
+    // the line that would raise its signal, to a pipe with no reader or past the file size limit,
+    // fails, and the entry returns its status. Where a setting failed, its signal can stand
+    // unblocked at its default action, under which such a write ends the entry by that signal,
+    // with no status. The entry sets back neither setting that took.
     let replaced = Cell::new(false);
     let say = |line: String| {
-        let _ = catch_file_size_signal();
+        if catch_file_size_signal().is_err() {
+            return;
+        }
         // SAFETY: `signal` sets the disposition of SIGPIPE to ignore, which runs no handler.
-        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        if unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } == libc::SIG_ERR {
+            return;
+        }
         let _ = match inherited.as_ref() {
             Ok(mut stream) => stream.write_all(line.as_bytes()),
             Err(_) if replaced.get() => Ok(()),

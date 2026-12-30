@@ -288,7 +288,8 @@
 //! own: it goes to each command that still runs, also to one that a stop signal of that number
 //! went to or was refused for, with a line of its own where the kernel refuses it.
 //! The tool catches SIGXFSZ, ahead of the stop signals' handlers, so a write
-//! past the caller's file size limit is a write that fails, with the end stated below.
+//! past the caller's file size limit is a write that fails, with the end stated below. Where the
+//! signal cannot be caught, the tool ends 1 with no line, having started no command.
 //!
 //! On
 //! SIGTERM, SIGINT or SIGHUP it sends that signal once to each command that runs, or to each command it
@@ -1560,8 +1561,10 @@ mod linux {
     }
 
     pub fn run_tool(top: &Path, arguments: &[OsString], tmpdir: Option<&OsStr>) -> u8 {
-        if let Err(error) = catch_file_size_signal() {
-            say(&format!("{NAME}: cannot catch SIGXFSZ: {error}\n"));
+        if catch_file_size_signal().is_err() {
+            // The signal keeps the action it had. Under its default action a write past the file size
+            // limit that moves no byte ends the tool by the signal, with no status, so the tool
+            // writes no line here: its exit status alone states the end.
             return 1;
         }
         if let Err(error) = install_handlers() {
@@ -1627,14 +1630,14 @@ mod linux {
     /// replaces the calling process with
     /// the program the words name, and returns only where that program did not start. It can then
     /// return with the process's standard error turned to the entry's file, with a handler of
-    /// SIGXFSZ installed and with SIGPIPE ignored, the two settings it tries to make ahead of its
-    /// one line; it reads the result of neither, and where one did not take, the write of that line
-    /// can end the entry by the signal, with no status. Every other
+    /// SIGXFSZ installed and with SIGPIPE ignored, the two settings it makes ahead of its
+    /// one line; where one of them fails, it writes no line and returns its status. Every other
     /// `args` is a run of the suite, and the rest of this comment is about that run.
     ///
     /// It installs handlers of SIGXFSZ, SIGTERM,
     /// SIGINT and SIGHUP that stay behind its return, unblocks the three stop signals in the calling
-    /// thread, and keeps a stop signal that the process ignored at its start ignored. It sets no
+    /// thread, and keeps a stop signal that the process ignored at its start ignored. Where SIGXFSZ
+    /// cannot be caught, it returns 1 and writes no line. It sets no
     /// disposition of SIGPIPE: the calling process is to ignore that signal, as the startup of a Rust
     /// binary does, so that a write to a pipe with no reader fails and is the fault the module
     /// states. Under that signal's default action, and with the signal unblocked in the thread that

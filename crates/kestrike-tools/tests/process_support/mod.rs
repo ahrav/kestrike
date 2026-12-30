@@ -1545,6 +1545,38 @@ pub(crate) fn call_answered(call: libc::c_long, errno: libc::c_int) {
     assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
 }
 
+/// Loads the low 32 bits of the call's argument `place`, counted from 0. `seccomp_data` holds each
+/// argument as 8 bytes from offset 16. A big-endian target stores an argument's low word 4 bytes
+/// further.
+fn argument(place: u32) -> libc::sock_filter {
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let at = 16 + 8 * place + low;
+    statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, at)
+}
+
+/// `argument_answered` installs on the calling thread a filter that answers with `errno` each call
+/// of number `call` whose argument `place`, counted from 0, holds `word` in its low 32 bits, and
+/// lets every other call through.
+///
+/// # Panics
+///
+/// `argument_answered` panics if `errno` is negative or the kernel refuses the filter.
+pub(crate) fn argument_answered(call: libc::c_long, place: u32, word: u32, errno: libc::c_int) {
+    let call = u32::try_from(call).expect("a system call number");
+    let answer = libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        statement(equal, 0, 3, call),
+        argument(place),
+        statement(equal, 0, 1, word),
+        statement(libc::BPF_RET, 0, 0, answer),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let installed = installed(&mut filter, 0);
+    assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+}
+
 /// `STATUS_AT` identifies the syscall that reads file metadata by path relative to a directory
 /// descriptor.
 #[cfg(any(target_arch = "arm", target_arch = "x86"))]
@@ -1563,13 +1595,6 @@ fn status_answered(errno: libc::c_int) {
 /// descriptor `kept`. It allows every other system call, the status of a name among them.
 fn number_status_refused(kept: libc::c_int) {
     let number = |call: libc::c_long| u32::try_from(call).expect("a system call number");
-    // `seccomp_data` holds each argument as 8 bytes from offset 16. A big-endian target stores
-    // an argument's low word 4 bytes further.
-    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
-    let load = |index: u32| {
-        let at = 16 + 8 * index + low;
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, at)
-    };
     let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
     let empty = u32::try_from(libc::AT_EMPTY_PATH).expect("the flag fits");
     let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an errno");
@@ -1577,9 +1602,9 @@ fn number_status_refused(kept: libc::c_int) {
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
         statement(equal, 3, 0, number(libc::SYS_fstat)),
         statement(equal, 0, 5, number(STATUS_AT)),
-        load(3),
+        argument(3),
         statement(equal, 0, 3, empty),
-        load(0),
+        argument(0),
         statement(equal, 1, 0, kept.cast_unsigned()),
         statement(libc::BPF_RET, 0, 0, refusal),
         statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
