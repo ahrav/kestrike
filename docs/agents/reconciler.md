@@ -5199,7 +5199,8 @@ standard error:
 
 ```text
 kestrike-reconciler: tick 7: looked-up record volume#vol-0f does not decode (Version); read it with kestrike-record 'volume#vol-0f'
-kestrike-reconciler: tick 9: 5 looked-up records do not decode: replacement#3 (Length), volume#vol-0a (Version), volume#vol-0b (Version) and 2 more; read each with kestrike-record, the first as kestrike-record 'replacement#3'
+kestrike-reconciler: tick 9: 5 looked-up records do not decode: volume#vol-0a (Version), volume#vol-0b (Version), volume#vol-0c (Version) and 2 more; read each with kestrike-record, the first as kestrike-record 'volume#vol-0a'
+kestrike-reconciler: tick 10: 2 looked-up records do not decode: volume#vol-0d (Version), replacement#3 (Length); read each with kestrike-record, the first as kestrike-record 'volume#vol-0d'
 ```
 
 - The key is the item's `pk`, the key `kestrike-record` takes. The word
@@ -5209,10 +5210,16 @@ kestrike-reconciler: tick 9: 5 looked-up records do not decode: replacement#3 (L
   on the item's bytes prints the format field that a `Version` refusal
   met
   ([reading a store record](../runbooks/failover/README.md#reading-a-store-record)).
-- A record is named on the first tick that reads it so, and again on a
-  tick that reads it under another word. A tick with several new records
-  prints one line, which names the first three in read order, receipts
-  ahead of volumes, and counts the others.
+- A record is named once, and again on a tick that reads it under
+  another word. A tick that reads records that no line has named prints
+  one line. It names at most three of them in key order, volume records
+  ahead of receipts, volume ids of one length by their characters and
+  receipts by their shard number, and counts the others; the number that
+  opens the line counts all of them. The run remembers the records a line
+  named and none that it counted, so each later tick that still reads
+  counted records names the next three: the five records above are named
+  by the lines of two ticks, and 300 by the lines of 100. A record that a
+  line counted and that decodes by the next tick is named by no line.
 - The run forgets a record on a tick whose `complete` holds `store` and
   `volumes` and whose lookups read it otherwise or not at all, so a record
   that stops decoding again after that is named again. A tick that read no
