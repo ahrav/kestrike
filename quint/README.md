@@ -9732,11 +9732,11 @@ of any health:
   or lost volumes.
 
 `retiredIsLost` holds of a history of `step`, whose abandon starts over a
-created volume the step observed lost, and `safety` keeps it. A history of
-`withdrawing` retires a volume that reads healthy, so its searches hold
-`withdrawnSafety`, each statement of `safety` but that one.
-`namedActiveNotRetired` holds in both that no shard record names a retired
-volume active.
+created volume the step observed lost, and `safety` keeps it. Under
+`withdrawing` the operator or the loop may retire a healthy volume, and
+never one that a shard record names active (`namedActiveNotRetired`). Its
+searches therefore hold `withdrawnSafety`, each statement of `safety` but
+`retiredIsLost`.
 
 Three roots search `withdrawnSafety` under `withdrawing`, 6 free actions
 behind each prefix:
@@ -9783,7 +9783,12 @@ What the model does not say of these steps:
 - The replay binds no trace of a history of `withdrawing`. Its abandon
   runs `Reconciler::retire` with `Reconciler::abandon`; a withdrawal
   through `Reconciler::retire_spare` and the operator's command have no
-  replayed trace.
+  replayed trace. The code's own version check at the spare's removal
+  rests on the reconciler's own cases:
+  `a_flip_and_a_withdrawal_of_two_loops_commit_once_and_the_loser_reads_the_winner`
+  of `crates/kestrike/src/failover/zone_loop_tests/replace_closure.rs`
+  parks a peer's flip beside a loop's withdrawal and holds, in either
+  order, that one of the two commits and the other is refused.
 
 `safety` conjoins thirteen invariants. Ten of them conjoin named statements,
 31 statements in all, and each statement has witnesses that reach the states
@@ -10043,7 +10048,11 @@ eight workers on an
 with that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 `loss-safety-init` took 398 seconds of them with the host at rest. Compiler
 builds then held cores beside the cases from `loss-safety-opened` to the
-directed runs, so the total overstates a run on a host at rest. These
+directed runs, so the total overstates a run on a host at rest. On a
+32-vCPU Graviton4 host with nothing beside it, in one run at eight
+workers, the model's 169 checker cases took 4,252 case-seconds: 4,041 for
+the 158 that search `step`, whose graph the scheduler `withdrawing` leaves
+as it was, and 211 for the eleven under `withdrawing`. These
 are finite checks at the stated bounds. The replay below ties the model to
 the reconciler for the schedules its committed traces record.
 

@@ -224,7 +224,7 @@ const REACH_TWINS: [(&str, usize); 30] = [
     ("identity", 2),
     ("keyops", 8),
     ("lookup", 3),
-    ("loss", 12),
+    ("loss", 10),
     ("marklog", 3),
     ("mempool", 4),
     ("parked", 6),
