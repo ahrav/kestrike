@@ -4089,9 +4089,10 @@ of every layout whose unit is below 262,144 bytes, so no root stands there behin
 read failed at a warm open is unread, and the warm gate's rule for an unread slot decides it as before.
 
 A first format and a cold reset over a valid root read the delta region of the layout the attach bound twice ahead of
-their root writes (`stage_survey` in `storage/volume/metadata.rs`), one command of the maintenance buffer's length
-behind the other. Over the 16,387 delta blocks of an EBS volume those are 257 reads of up to 262,144 bytes,
-67,121,152 bytes, for each of the two readings. Over the 65,539 of a local volume of 16,384 keys or more they are
+their root writes (`stage_survey` in `storage/volume/metadata.rs`), in commands of the maintenance buffer's length,
+of which an owner keeps up to sixteen at the device (`survey_reads` in the same file). Over 16,387 delta blocks, the
+least of an EBS volume of 4,096 keys or more, those are 257 reads of up to 262,144 bytes,
+67,121,152 bytes, for each of the two readings. Over 65,539, the least of a local volume of 16,384 keys or more, they are
 1,025 such reads on a rotating disk and 2,049 of up to 131,072 bytes on an NVMe device, 268,447,744 bytes for each.
 The second reading
 runs only where the first found no unit to zero, and the roots are written only where neither did. Two readings
