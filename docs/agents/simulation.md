@@ -813,6 +813,11 @@ documentation states what each returns and where it panics:
 2. The oracle's preservation rule over each group of at most `MAX_KEYS` objects
    (`World::key_groups`): each member of a retained set is served or lies on
    damage that a row records. A row that names no object stands in every group.
+   A restore of any object tells an eviction ahead of it, which may be the
+   recovery's refusal, from a later one. So the World reads the first restore
+   of each activation from its cut over the whole history, and each group that
+   leaves out the restored object holds a mark in its place
+   (`World::first_restores`).
 3. The ownership monitor over the steps that the volume's tenures emitted
    (`World::ownership`).
 4. The two legs of `report_match`, which hold each load's own report to the

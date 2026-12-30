@@ -179,6 +179,33 @@ pub(crate) enum Inconclusive {
     UnknownExclusion {
         op: OpId,
     },
+    /// `op` is a captured entry of a key that no one legal order decides,
+    /// for one of the six reasons of the retention module's list. Beside a
+    /// witnessed publication of a captured label that the cut can hold, a
+    /// captured label has an acknowledged publication that the cut cannot
+    /// hold; or a cancelled or timed-out one stands ahead of a use of it.
+    /// Beside a witness that a cut of the key can hold, an earlier
+    /// activated tenure restores, uses or ends a captured label of the key
+    /// while a cancelled or timed-out effect of the key is open. With any
+    /// witness or none, an acknowledged publication with the witness
+    /// stands below an activated tenure that uses or restores its label; a
+    /// restore or a use of the activated tenure stands on no publication
+    /// that the cut can hold, beside one that it cannot; or what excuses
+    /// the missing restore of a label supplies no use of it, beside a
+    /// witnessed publication behind the capture that no load holds: damage
+    /// excuses a required entry, the capture names no publication behind
+    /// no acknowledged invalidation with no version, or
+    /// visibility ends or an eviction behind the tenure's first restore
+    /// alone name the label; or behind such an excuse a cancelled or
+    /// timed-out publication without the witness alone could supply the
+    /// use, and no row shows that a load brought it. The key model lands a
+    /// label once and the joint
+    /// order is asked inside one activation, so no one legal order says
+    /// which publication a row of the label names, and the key's captured
+    /// entries are neither required nor live-only.
+    Republished {
+        op: OpId,
+    },
     /// The geometry fails [`Geometry::defines_windows`](super::content::Geometry::defines_windows):
     /// its chunk is zero or its header is longer than its chunk, and the
     /// oracle judges bytes only against chunk windows.

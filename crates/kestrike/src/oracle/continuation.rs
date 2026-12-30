@@ -289,7 +289,8 @@ impl Continuation {
                 | Inconclusive::PoisonedReport { op, .. }
                 | Inconclusive::AbsentReport { op, .. }
                 | Inconclusive::UnloggedTenure { op, .. }
-                | Inconclusive::UnplacedSample { op },
+                | Inconclusive::UnplacedSample { op }
+                | Inconclusive::Republished { op },
             ) => op,
             _ => return None,
         };
