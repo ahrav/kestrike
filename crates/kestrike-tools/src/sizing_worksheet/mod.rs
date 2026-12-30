@@ -177,8 +177,8 @@
 //! the evaluation makes ends the process: the standard library writes
 //! `memory allocation of N bytes failed` on standard error and raises `SIGABRT`, or, for a copy of
 //! a [`Text`] or of a sentence built from one, the process aborts with no line, apart from the
-//! limbs of a measured input's exceedance count. If that reservation fails, the command reports a
-//! refusal and exits 2.
+//! limbs of a measured input's exceedance count. If that reservation fails, the command prints
+//! `sizing-worksheet: refused: ` as well and exits 2.
 
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};

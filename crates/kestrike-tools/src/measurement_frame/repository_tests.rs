@@ -1305,3 +1305,27 @@ fn a_fresh_value_holds_the_defaults_and_a_setting_drops_the_kept_listing() {
         git(&scratch.0, &["rm", "--cached", "--quiet", "later.rs"]);
     }
 }
+
+/// A `git` whose output found no room for its buffer is the marked fault, made with nothing asked
+/// of the allocator. A start that the system refuses for want of memory is a failed system call
+/// and keeps its sentence, as every other error of `git` does.
+#[test]
+fn a_git_whose_output_finds_no_room_is_the_marked_fault_and_a_failed_start_keeps_its_sentence() {
+    use std::io;
+    let roomless = git::GitError::Start(io::ErrorKind::OutOfMemory.into());
+    let (marked, bytes) = crate::heap::asked(|| unshown(roomless));
+    assert!(marked.is_unfit(), "{marked:?}");
+    assert_eq!(bytes, 0, "bytes asked");
+    let starved = unshown(git::GitError::Start(io::Error::from_raw_os_error(
+        libc::ENOMEM,
+    )));
+    assert_eq!(starved.kind(), Kind::Fault);
+    assert!(!starved.is_unfit());
+    assert_eq!(
+        starved.to_string(),
+        "git: Cannot allocate memory (os error 12)"
+    );
+    let failed = unshown(git::GitError::Failed("git show: bad object".to_owned()));
+    assert!(!failed.is_unfit());
+    assert_eq!(failed.to_string(), "git show: bad object");
+}

@@ -663,8 +663,6 @@ fn ranks_yields_each_pair_when_it_is_asked_for() {
     );
 }
 
-const RESERVATION: &str = "the integer's limbs exceed the memory the allocator grants";
-
 fn run_at(n: u64) -> Ranks {
     let mut carried = start(0.25).unwrap();
     carried.n = n;
@@ -674,10 +672,14 @@ fn run_at(n: u64) -> Ranks {
     }
 }
 
+/// A run carried to 2^63 values asks for limbs the allocator refuses: the marked fault, which holds
+/// no sentence, is the run's last item.
 #[test]
 fn a_refused_reservation_inside_a_run_is_its_last_item() {
     let mut run = run_at(1 << 63);
-    assert_eq!(fault(run.next().expect("an item")), RESERVATION);
+    let refusal = run.next().expect("an item").expect_err("a fault");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert!(refusal.is_unfit(), "{refusal:?}");
     assert!(run.next().is_none());
     let mut taken = run_at(3);
     assert_eq!(taken.next(), Some(Ok((4, 1))));

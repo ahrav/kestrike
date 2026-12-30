@@ -26,7 +26,7 @@ use std::process::{Child, ExitStatus, Stdio};
 use crate::environ::{self, Environ};
 use crate::fixtures::{close, fits};
 use crate::git;
-use crate::hit_gate::{Form, Refusal, read_file};
+use crate::hit_gate::{Form, Refusal, found_no_room, read_file};
 use crate::json::{self, Object, Value};
 use crate::measure::sha256::is_hex;
 use crate::plants::files::strerror;
@@ -708,9 +708,17 @@ fn rewound(mut file: &File) -> Result<(), Refusal> {
     file.seek(SeekFrom::Start(0)).map(drop).map_err(unread)
 }
 
+/// `read_all` returns the bytes of `file` from its offset to its end. A buffer for them that finds
+/// no room is [`Refusal::unfit`], which holds no sentence; every other failed read is the fault of
+/// [`unread`].
 fn read_all(mut file: &File) -> Result<Vec<u8>, Refusal> {
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(unread)?;
+    file.read_to_end(&mut bytes).map_err(|error| {
+        if found_no_room(&error) {
+            return Refusal::unfit();
+        }
+        unread(error)
+    })?;
     Ok(bytes)
 }
 

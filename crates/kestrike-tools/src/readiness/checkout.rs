@@ -14,7 +14,7 @@ use std::process::{Child, ExitStatus, Stdio};
 use crate::environ::{self, Environ};
 use crate::git::{self, drained};
 use crate::hardware_host::{RevisionError, git_revision};
-use crate::hit_gate::{Refusal, Seen};
+use crate::hit_gate::{Refusal, Seen, found_no_room};
 use crate::paths::pure_bytes;
 use crate::python;
 use crate::red_green::tree::{EXECUTABLE, FILE, named_entries};
@@ -33,17 +33,24 @@ type Look<'a> = &'a mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>;
 /// A `git` that exits other than 0 with both outputs in UTF-8 is a refusal: `the checkout's commit
 /// cannot be read: ` and the text of [`RevisionError::Exited`]. Output that is no UTF-8 on either
 /// stream is a fault whatever the exit code, and so are a `git` that cannot start or be waited on and
-/// a refused environment, each with the text of its [`RevisionError`].
+/// a refused environment, each with the text of its [`RevisionError`]. A buffer for `git`'s output
+/// that finds no room is a [`Refusal::unfit`], which holds no sentence.
 pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal> {
-    git_revision(&pure(top), environ).map_err(|error| match error {
+    git_revision(&pure(top), environ).map_err(unread_commit)
+}
+
+/// `unread_commit` is the refusal [`checkout_commit`] returns for `error`.
+fn unread_commit(error: RevisionError) -> Refusal {
+    match &error {
         RevisionError::Exited { .. } => Refusal::refused(text!(
             "the checkout's commit cannot be read: ",
             error.to_string()
         )),
+        RevisionError::Start(start) if found_no_room(start) => Refusal::unfit(),
         RevisionError::Start(_) | RevisionError::Undecodable => {
             Refusal::fault(text!(error.to_string()))
         }
-    })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

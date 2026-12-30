@@ -2575,6 +2575,27 @@ fn a_cell_that_repeats_a_run_identity_is_passed_over_before_its_samples_are_read
 
 #[test]
 fn a_refusal_or_a_fault_of_the_samples_reader_is_the_cells_reason() {
+    // The reader's own fault for a samples file of 4,096 lines read under a limit of 64 KiB, below
+    // the room of its samples and above the header's and each line's requests: a reservation that
+    // has just failed, and not a mark made for the case.
+    let starved = {
+        let data = samples_file(&vec![700; 4096], "hit", "request-weighted", 0, &[]);
+        let workload = Text::from("request-weighted");
+        let policy = committed().0.get(RecordKind::Policy).document();
+        let qualification = crate::measurement_frame::samples_support::qualification();
+        let read = |limit: usize| {
+            crate::heap::limited(limit, || {
+                per_request(&data, &workload, policy, qualification, 2.0).map(drop)
+            })
+        };
+        assert_eq!(
+            read(usize::MAX),
+            Ok(()),
+            "the file reads with the limit lifted"
+        );
+        read(64 << 10).expect_err("the samples find no room")
+    };
+    assert!(starved.is_unfit(), "{starved:?}");
     let mut c = campaign();
     let cell = c.hit(None, &[]);
     for (failure, expected) in [
@@ -2587,6 +2608,7 @@ fn a_refusal_or_a_fault_of_the_samples_reader_is_the_cells_reason() {
             "the reader faults",
         ),
         (Refusal::unfit(), "MemoryError: "),
+        (starved, "MemoryError: "),
     ] {
         let failing = move |_: &[u8], _: &Text, _: &Value, _: &Value, _: f64| Err(failure.clone());
         let seams = Seams::default().pair(bound(&cell)).reader(failing);

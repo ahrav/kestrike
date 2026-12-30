@@ -339,8 +339,17 @@ fn shown(sources: &Sources, args: &[&str], last: &OsStr) -> Result<Output, Refus
     full.push(last);
     environ::check(&sources.environ)
         .map_err(|error| Refusal::fault(text!("git: ", error.to_string())))?;
-    git::output(&sources.environ, &full)
-        .map_err(|error| Refusal::fault(Text::from(error.to_string())))
+    git::output(&sources.environ, &full).map_err(unshown)
+}
+
+/// `unshown` is the fault [`shown`] returns for `error`, which holds the error's own text. Where
+/// `error` is of a buffer for Git's output that found no room
+/// ([`found_no_room`](hit_gate::found_no_room)), it is [`Refusal::unfit`], which holds no sentence.
+fn unshown(error: git::GitError) -> Refusal {
+    match &error {
+        git::GitError::Start(start) if hit_gate::found_no_room(start) => Refusal::unfit(),
+        _ => Refusal::fault(Text::from(error.to_string())),
+    }
 }
 
 fn argument(text: &Text) -> Result<OsString, Refusal> {

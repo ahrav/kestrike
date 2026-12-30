@@ -1,6 +1,6 @@
 use super::*;
 use crate::decimal::Decimal;
-use crate::heap::asked;
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::Kind;
 use crate::json::Integer;
 
@@ -153,11 +153,15 @@ fn the_order_is_the_u128_order() {
     assert!(natural(1).shifted(128).unwrap() > natural(u128::MAX));
 }
 
+/// A shift by 2^63 bits asks for 2^57 limbs, 2^60 bytes, which the allocator itself refuses: the
+/// shift returns the marked fault, which holds no sentence.
 #[test]
 fn a_shift_whose_limbs_the_allocator_refuses_is_a_fault() {
     let one = natural(1);
     let (refused, bytes) = asked(|| one.shifted(1 << 63));
-    assert_eq!(fault(refused), RESERVATION);
+    let refusal = refused.expect_err("the limbs find no room");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert!(refusal.is_unfit(), "{refusal:?}");
     assert!(
         bytes >= 1 << 60,
         "the shift asked the allocator for {bytes} bytes"
@@ -168,6 +172,23 @@ fn a_shift_whose_limbs_the_allocator_refuses_is_a_fault() {
         bytes < 1 << 10,
         "the shift asked the allocator for {bytes} bytes"
     );
+}
+
+/// A one-limb value shifted by 1,022 limbs under a limit below the room of its 1,024 limbs: the one
+/// request is that room, the limit refuses it, and the shift returns the marked fault with nothing
+/// more asked. Under a limit of 0 the same holds.
+#[test]
+fn a_shift_whose_limbs_a_limit_refuses_is_the_marked_fault_and_asks_no_more() {
+    let one = natural(1);
+    for limit in [4096, 0] {
+        let ((shifted, turned_back), bytes) =
+            limited(limit, || asked(|| refusals(|| one.shifted(64 * 1022))));
+        let refusal = shifted.expect_err("the limbs find no room");
+        assert!(refusal.is_unfit(), "{limit}: {refusal:?}");
+        assert_eq!(turned_back, 1, "{limit}: requests the limit refused");
+        assert_eq!(bytes, 1024 * size_of::<u64>(), "{limit}: bytes asked");
+    }
+    assert_eq!(one.shifted(64 * 1022).unwrap().limbs.len(), 1023);
 }
 
 fn decimal(value: &Natural) -> Decimal {

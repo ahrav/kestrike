@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use super::{GRANTS, parse_samples, per_request, summarize};
+use super::{GRANTS, parse_samples, per_request, reserve, summarize};
 use crate::decimal::Decimal;
-use crate::heap::limited;
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::judgment::reason;
 use crate::hit_gate::test_support::UNFIT_LIMIT;
 use crate::hit_gate::{Kind, QUANTILES, Refusal, Sample, microseconds};
@@ -1011,26 +1011,24 @@ fn refusal(result: Result<Value, Refusal>) -> (Kind, String) {
 
 #[test]
 fn a_refused_reservation_of_the_samples_is_a_fault_behind_every_refusal_of_the_lines() {
-    let at = |name: &str, grants| refusal(granting(grants, || run(case(name))));
-    assert_eq!(
-        at(GOOD, 0),
-        (
-            Kind::Fault,
-            "the samples of the file do not fit in memory".to_owned()
-        )
-    );
-    let (kind, sentence) = at("a sample line that is no JSON", 0);
+    let at = |name: &str, grants| granting(grants, || run(case(name)));
+    let marked = at(GOOD, 0).expect_err("the samples' reservation is refused");
+    assert_eq!(marked.kind(), Kind::Fault);
+    assert!(marked.is_unfit(), "{marked:?}");
+    let (kind, sentence) = refusal(at("a sample line that is no JSON", 0));
     assert_eq!(kind, Kind::Refused);
     assert!(sentence.starts_with("a sample is not JSON: "), "{sentence}");
     assert_eq!(
-        at("a malformed sample before a sample", 0),
+        refusal(at("a malformed sample before a sample", 0)),
         (Kind::Refused, SHAPE.to_owned())
     );
     taken(GOOD);
 }
 
+/// Each reservation of `per_request` that is refused, at its place in the count, ends the call in the
+/// marked fault, which names no list; seven grants give both reader fields.
 #[test]
-fn each_refused_reservation_of_per_request_is_a_fault_that_names_its_list() {
+fn each_refused_reservation_of_per_request_is_the_marked_fault() {
     let data = samples_file(&[700], "hit", "request-weighted", 0, &[]);
     let call = || {
         per_request(&data, &request_weighted(), policy(), qualification(), 2.0)
@@ -1042,16 +1040,33 @@ fn each_refused_reservation_of_per_request_is_a_fault_that_names_its_list() {
         (5, "the hit latencies of a record size"),
         (6, "the routed hit latencies"),
     ] {
-        assert_eq!(
-            refusal(granting(grants, call)),
-            (Kind::Fault, format!("{list} do not fit in memory")),
-            "{grants}"
-        );
+        let refused = granting(grants, call).expect_err(list);
+        assert_eq!(refused.kind(), Kind::Fault, "{grants}, {list}");
+        assert!(refused.is_unfit(), "{grants}, {list}: {refused:?}");
     }
     assert_eq!(
         granting(7, call).expect("both reader fields"),
         call().expect("both reader fields")
     );
+}
+
+/// A list of one latency asked for 1,024 more under a limit below that room: the one request is the
+/// list's new room of 1,025 members, the limit refuses it, and the reservation returns the marked
+/// fault with nothing more asked. Under a limit of 0 the same holds.
+#[test]
+fn a_reservation_the_allocator_refuses_is_the_marked_fault_and_asks_no_more() {
+    for limit in [4096, 0] {
+        let mut values: Vec<u64> = vec![7];
+        values.shrink_to_fit();
+        assert_eq!(values.capacity(), 1);
+        let ((refused, turned_back), bytes) =
+            limited(limit, || asked(|| refusals(|| reserve(&mut values, 1024))));
+        let refusal = refused.expect_err("the list finds no room");
+        assert!(refusal.is_unfit(), "{limit}: {refusal:?}");
+        assert_eq!(turned_back, 1, "{limit}: requests the limit refused");
+        assert_eq!(bytes, 1025 * size_of::<u64>(), "{limit}: bytes asked");
+        assert_eq!(values, [7], "{limit}");
+    }
 }
 
 #[test]

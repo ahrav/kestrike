@@ -13,7 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Ended, LOOKING, Pipes, joined, milliseconds, nonblocking, output_within, read, within,
+    CHUNK, Drained, Ended, LOOKING, Pipes, joined, milliseconds, nonblocking, output_within, read,
+    within,
 };
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -1741,4 +1742,49 @@ fn a_marked_fault_beside_another_failure_joins_to_the_marked_fault() {
         both.to_string(),
         "`git`: it cannot be killed: gone; `git`: it cannot be waited for: lost"
     );
+}
+
+/// The drain's chunk and the room of a read's bytes, each under a limit below it: the one request
+/// is that room, the limit refuses it, and each returns the marked fault with nothing more asked,
+/// no sentence that names the program among it. Under a limit of 0 the same holds.
+#[test]
+fn an_output_whose_room_the_allocator_refuses_is_the_marked_fault_and_asks_no_more() {
+    use crate::heap::{asked, limited, refusals};
+    let program = OsStr::new("prog");
+    for limit in [CHUNK / 2, 0] {
+        let pipes = Pipes {
+            stdin: None,
+            input: &[],
+            stdout: None,
+            stderr: None,
+            out: Vec::new(),
+            err: Vec::new(),
+        };
+        let mut now = Instant::now;
+        let ((drained, turned_back), bytes) = limited(limit, || {
+            asked(|| refusals(|| pipes.drain(program, None, &mut now)))
+        });
+        let Drained::Failed(refusal) = drained else {
+            panic!("{limit}: the drain's chunk finds no room");
+        };
+        assert!(refusal.is_unfit(), "{limit}: {refusal:?}");
+        assert_eq!(turned_back, 1, "{limit}: requests the limit refused");
+        assert_eq!(bytes, CHUNK, "{limit}: bytes asked");
+    }
+    let printed = [7_u8; 8192];
+    let mut chunk = vec![0; 8192];
+    for limit in [4096, 0] {
+        let mut into = vec![1_u8];
+        into.shrink_to_fit();
+        assert_eq!(into.capacity(), 1);
+        let mut stream = Some(&printed[..]);
+        let ((outcome, turned_back), bytes) = limited(limit, || {
+            asked(|| refusals(|| read(&mut stream, &mut into, libc::POLLIN, program, &mut chunk)))
+        });
+        let refusal = outcome.expect_err("the bytes find no room");
+        assert!(refusal.is_unfit(), "{limit}: {refusal:?}");
+        assert_eq!(turned_back, 1, "{limit}: requests the limit refused");
+        assert_eq!(bytes, 1 + printed.len(), "{limit}: bytes asked");
+        assert_eq!(into, [1], "{limit}");
+    }
 }

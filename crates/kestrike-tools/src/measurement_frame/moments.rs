@@ -11,8 +11,9 @@ fn refusal(sentence: &str) -> Refusal {
 }
 
 /// The middle of `values` in ascending order, or the mean `(a + b) / 2` of the two middle ones; a fault
-/// where `values` is empty or holds a NaN. Equal values keep their input order, so of equal zeros the
-/// earlier stays first.
+/// where `values` is empty or holds a NaN, and a [`Refusal::unfit`], which holds no sentence, where
+/// the reservation for the order of the values fails. Equal values keep their input order, so of
+/// equal zeros the earlier stays first.
 pub fn median(values: &[f64]) -> Result<f64, Refusal> {
     if values.iter().any(|x| x.is_nan()) {
         return Err(refusal("a value of the median is NaN"));
@@ -23,7 +24,7 @@ pub fn median(values: &[f64]) -> Result<f64, Refusal> {
     let mut order: Vec<usize> = Vec::new();
     order
         .try_reserve_exact(values.len())
-        .map_err(|_| refusal("the median's copy exceeds the memory the allocator grants"))?;
+        .map_err(|_| Refusal::unfit())?;
     order.extend(0..values.len());
     order.sort_unstable_by(|&a, &b| {
         values[a]

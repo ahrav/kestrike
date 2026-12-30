@@ -78,9 +78,10 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 ///
 /// After the spawn, the call returns a [`Refusal::fault`] when a pipe cannot be set nonblocking, for a
 /// failed poll or read of a pipe, for a failed write of the input unless the child closed its input
-/// or exited, for output that cannot be held in memory, for a failed kill, and for a failed look at
+/// or exited, for a failed kill, and for a failed look at
 /// the child's status or a failed wait. A look that fails with `ECHILD` returns its fault
-/// immediately.
+/// immediately. Where a reservation for the child's output fails, the call stops the child and
+/// returns [`Refusal::unfit`], which holds no sentence, also where the stop fails beside it.
 pub(crate) fn output_within<S: AsRef<OsStr>>(
     program: &OsStr,
     args: &[S],
@@ -354,8 +355,8 @@ impl<'a> Pipes<'a> {
         now: &mut impl FnMut() -> Instant,
     ) -> Drained {
         let mut chunk = Vec::new();
-        if let Err(error) = chunk.try_reserve_exact(CHUNK) {
-            return Drained::Failed(fault(program, "its output cannot be held", &error));
+        if chunk.try_reserve_exact(CHUNK).is_err() {
+            return Drained::Failed(Refusal::unfit());
         }
         chunk.resize(CHUNK, 0);
         while self.stdin.is_some() || self.stdout.is_some() || self.stderr.is_some() {
@@ -447,8 +448,7 @@ fn read(
     match reader.read(chunk) {
         Ok(0) => *stream = None,
         Ok(count) => {
-            into.try_reserve(count)
-                .map_err(|error| fault(program, "its output cannot be held", &error))?;
+            into.try_reserve(count).map_err(|_| Refusal::unfit())?;
             into.extend_from_slice(&chunk[..count]);
         }
         Err(error)

@@ -18,14 +18,18 @@ fn reservation_fault() -> Refusal {
     Refusal::fault(Text::from(RESERVATION))
 }
 
+/// `reserved` is an empty list with room for `count` limbs, or [`Refusal::unfit`], which holds no
+/// sentence, where the reservation fails.
 fn reserved(count: usize) -> Result<Vec<u64>, Refusal> {
     let mut limbs = Vec::new();
     limbs
         .try_reserve_exact(count)
-        .map_err(|_| reservation_fault())?;
+        .map_err(|_| Refusal::unfit())?;
     Ok(limbs)
 }
 
+/// `grown` is `count + more`, or the fault of a count of limbs past a `usize`: arithmetic, which
+/// asks nothing of the allocator and keeps its sentence.
 fn grown(count: usize, more: usize) -> Result<usize, Refusal> {
     count.checked_add(more).ok_or_else(reservation_fault)
 }

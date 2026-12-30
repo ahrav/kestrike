@@ -232,3 +232,21 @@ fn the_median_asks_the_allocator_for_one_index_buffer_alone() {
     assert_eq!(got.unwrap(), 2047.5);
     assert_eq!(bytes, given.len() * std::mem::size_of::<usize>());
 }
+
+/// A median of 1,024 values under a limit below the room of their order: the one request is that
+/// room, the limit refuses it, and the median returns the marked fault with nothing more asked.
+/// Under a limit of 0 the same holds, so no request stands ahead of the refused one or behind it.
+#[test]
+fn a_median_whose_order_the_allocator_refuses_is_the_marked_fault_and_asks_no_more() {
+    let values: Vec<f64> = (0..1024).map(f64::from).collect();
+    for limit in [4096, 0] {
+        let ((middle, turned_back), bytes) = crate::heap::limited(limit, || {
+            asked(|| crate::heap::refusals(|| median(&values)))
+        });
+        let refusal = middle.expect_err("the order finds no room");
+        assert!(refusal.is_unfit(), "{limit}: {refusal:?}");
+        assert_eq!(turned_back, 1, "{limit}: requests the limit refused");
+        assert_eq!(bytes, 1024 * size_of::<usize>(), "{limit}: bytes asked");
+    }
+    assert_eq!(median(&values).unwrap(), 511.5);
+}

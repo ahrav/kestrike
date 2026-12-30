@@ -1531,3 +1531,32 @@ fn the_stored_entries_are_the_commit_s_own_under_a_replace_ref() {
     );
     assert_eq!(refused(held(&replaced)), (Kind::Refused, differs));
 }
+
+/// A `git rev-parse` whose output found no room for its buffer is the marked fault, made with
+/// nothing asked of the allocator. A start that the system refuses for want of memory is a failed
+/// system call and keeps its sentence, and an exit other than 0 stays a refusal.
+#[test]
+fn a_commit_whose_output_finds_no_room_is_the_marked_fault_and_a_failed_start_keeps_its_sentence() {
+    use crate::hardware_host::RevisionError;
+    let roomless = RevisionError::Start(io::ErrorKind::OutOfMemory.into());
+    let (marked, bytes) = crate::heap::asked(|| super::unread_commit(roomless));
+    assert!(marked.is_unfit(), "{marked:?}");
+    assert_eq!(bytes, 0, "bytes asked");
+    let starved = RevisionError::Start(io::Error::from_raw_os_error(libc::ENOMEM));
+    let starved = super::unread_commit(starved);
+    assert_eq!(starved.kind(), Kind::Fault);
+    assert!(!starved.is_unfit());
+    assert_eq!(
+        starved.to_string(),
+        "git rev-parse HEAD cannot start: Cannot allocate memory (os error 12)"
+    );
+    let exited = super::unread_commit(RevisionError::Exited {
+        code: 128,
+        stderr: "fatal: not a git repository".to_owned(),
+    });
+    assert_eq!(exited.kind(), Kind::Refused);
+    assert_eq!(
+        exited.to_string(),
+        "the checkout's commit cannot be read: git rev-parse HEAD exited 128: fatal: not a git repository"
+    );
+}

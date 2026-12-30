@@ -101,8 +101,9 @@ fn edge(
 /// [`MAX_REQUESTS`] lines beside the header or another count than a non-null `protocol.requests`, or
 /// if the header or a sample violates the hit gate's samples format. It returns a fault if
 /// `qualification` lacks `protocol.requests` or the workload `workload`, if that workload lacks
-/// `records` or `weights`, if a sample check requires the length of `records` and `records` has
-/// none, or if the samples do not fit in memory.
+/// `records` or `weights`, or if a sample check requires the length of `records` and `records` has
+/// none. It returns a [`Refusal::unfit`], which holds no sentence, if the reservation for the
+/// samples fails.
 pub fn parse_samples(
     data: &[u8],
     workload: &Text,
@@ -231,7 +232,7 @@ fn checked_samples(
 ) -> Result<Vec<Sample>, Refusal> {
     let what = Text::from("a sample");
     let mut samples = Vec::new();
-    let unreserved = reserve(&mut samples, count, "the samples of the file").err();
+    let unreserved = reserve(&mut samples, count).err();
     let length = python::len(records);
     // The first sample-validation failure, then a refused reservation, takes effect only if every line
     // parses, so a later line that is no JSON refuses the file with the parse's sentence.
@@ -316,10 +317,10 @@ fn typed(
 ///
 /// `per_request` propagates the refusals and faults of [`parse_samples`] and [`summarize`]. It returns
 /// a fault if a routed hit's record holds no size, if the policy holds no `h.edge` object or no
-/// `request_tail_edge_ms` object, if an edge limit names no member of the workload, if the member an
-/// edge names or a `request_tail_edge_ms` value other than null is not a finite number, or if latency
-/// allocation fails. A record holds a size where it is a nonempty list, whose first member is the
-/// size.
+/// `request_tail_edge_ms` object, if an edge limit names no member of the workload, or if the member an
+/// edge names or a `request_tail_edge_ms` value other than null is not a finite number. It returns a
+/// [`Refusal::unfit`] if a reservation for a list of latencies fails. A record holds a size where it
+/// is a nonempty list, whose first member is the size.
 pub fn per_request(
     data: &[u8],
     workload: &Text,
@@ -342,7 +343,7 @@ pub fn per_request(
     }
     let mut buckets: [Vec<u64>; STRATA.len()] = Default::default();
     for (bucket, count) in buckets.iter_mut().zip(strata) {
-        reserve(bucket, count, "the latencies of a stratum")?;
+        reserve(bucket, count)?;
     }
     let mut routed = [0_usize; STRATA.len()];
     let mut residual = [0_usize; STRATA.len()];
@@ -374,7 +375,7 @@ pub fn per_request(
                     at
                 }
             };
-            reserve(&mut lists[at], 1, "the hit latencies of a record size")?;
+            reserve(&mut lists[at], 1)?;
             lists[at].push(latency);
         }
     }
@@ -383,11 +384,7 @@ pub fn per_request(
     }
     let edge = edge_limits(policy, spec, workload)?;
     let mut hits = Vec::new();
-    reserve(
-        &mut hits,
-        routed[Stratum::Hit as usize],
-        "the routed hit latencies",
-    )?;
+    reserve(&mut hits, routed[Stratum::Hit as usize])?;
     hits.extend(lists.iter().flatten());
     hits.sort_unstable();
     let mut h = Object::new();
@@ -543,11 +540,14 @@ fn granted() -> bool {
     true
 }
 
-fn reserve<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
+/// `reserve` reserves space in `values` for at least `count` more members, or returns
+/// [`Refusal::unfit`] where the reservation fails, by the allocator's refusal or for a count past
+/// what a vector holds.
+fn reserve<T>(values: &mut Vec<T>, count: usize) -> Result<(), Refusal> {
     if granted() && values.try_reserve(count).is_ok() {
         Ok(())
     } else {
-        Err(Refusal::fault(text!(what, " do not fit in memory")))
+        Err(Refusal::unfit())
     }
 }
 

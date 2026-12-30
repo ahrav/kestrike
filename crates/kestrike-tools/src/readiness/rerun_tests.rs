@@ -3218,3 +3218,26 @@ fn a_failed_draw_and_ten_thousand_taken_names_are_faults_that_unlink_nothing() {
     assert_eq!(fs::read(&taken).expect("the file reads"), b"planted\n");
     assert_eq!(names_in(&scratch.0), ["output-aaaaaaaa"]);
 }
+
+/// An output file of 65,536 bytes read under a limit below it: the one request is the buffer of the
+/// file's size, the limit refuses it, and the read returns the marked fault with nothing more
+/// asked, no sentence among it. Under a limit of 0 the same holds. With room the file reads whole.
+#[test]
+fn an_output_whose_buffer_the_allocator_refuses_is_the_marked_fault_and_asks_no_more() {
+    use crate::heap::{asked, limited, refusals};
+    const SIZE: usize = 65_536;
+    let scratch = Scratch::new("readiness-rerun-read");
+    let path = scratch.0.join("output");
+    fs::write(&path, vec![b'x'; SIZE]).expect("the output is written");
+    for limit in [4096, 0] {
+        let file = File::open(&path).expect("the output opens");
+        let ((read, turned_back), bytes) =
+            limited(limit, || asked(|| refusals(|| read_all(&file))));
+        let refusal = read.expect_err("the buffer finds no room");
+        assert!(refusal.is_unfit(), "{limit}: {refusal:?}");
+        assert_eq!(turned_back, 1, "{limit}: requests the limit refused");
+        assert_eq!(bytes, SIZE, "{limit}: bytes asked");
+    }
+    let file = File::open(&path).expect("the output opens");
+    assert_eq!(read_all(&file).expect("the output reads").len(), SIZE);
+}
