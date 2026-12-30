@@ -124,7 +124,9 @@
 //!     let host = kestrike::bind::Host::system();
 //!     let config = std::path::Path::new("owner.conf");
 //!     let (provision, _) = kestrike::host::lab::lab_provision(config, &host).unwrap();
-//!     let client = kestrike::host::lab::lab_store(&mut lock, nvme, store);
+//!     let Ok((_, client, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, store) else {
+//!         return;
+//!     };
 //!     let removed = provision.reset(&mut lock);
 //!     drop((client, removed));
 //! }

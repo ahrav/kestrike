@@ -369,8 +369,10 @@ pub(crate) fn recorded_layout<S: Store>(
 ///
 /// Three functions are refused, each by the borrow the call takes: one that drops the lock ahead of its
 /// client, one that opens a second session while the first client lives, and one that passes a shared borrow
-/// of the lock, under which a second call would compile. The blocks are compiled where this item is, under
-/// the lab cfg alone, so a run of the documentation's cases without that cfg holds none of them:
+/// of the lock, under which a second call would compile. The first two bind the client alone of the open's
+/// result, so the client's own borrow of the lock refuses them and not the lock's view beside it. The
+/// blocks are compiled where this item is, under the lab cfg alone, so a run of the documentation's cases
+/// without that cfg holds none of them:
 ///
 /// ```compile_fail,E0505
 /// fn outlives<S: kestrike::storage::store::Store + Send>(
@@ -378,7 +380,9 @@ pub(crate) fn recorded_layout<S: Store>(
 ///     nvme: &kestrike::bind::NvmeBinding,
 ///     store: S,
 /// ) {
-///     let client = kestrike::host::lab::lab_store(&mut lock, nvme, store);
+///     let Ok((_, client, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, store) else {
+///         return;
+///     };
 ///     drop(lock);
 ///     drop(client);
 /// }
@@ -390,7 +394,9 @@ pub(crate) fn recorded_layout<S: Store>(
 ///     nvme: &kestrike::bind::NvmeBinding,
 ///     stores: (S, S),
 /// ) {
-///     let first = kestrike::host::lab::lab_store(&mut lock, nvme, stores.0);
+///     let Ok((_, first, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, stores.0) else {
+///         return;
+///     };
 ///     let second = kestrike::host::lab::lab_store(&mut lock, nvme, stores.1);
 ///     drop(first);
 ///     drop(second);
