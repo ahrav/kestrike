@@ -384,20 +384,17 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
     Ok(standing_armed(dir)?.map(|(header, _)| header))
 }
 
-pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
-    Ok(arming(dir)?.map(|(_, behind)| behind))
-}
-
-/// `arming` is what the arming line of the writes record in `dir` states, the record's second: the instant of
-/// the hold it armed, and whether that hold waits for a publication, as a crash's point does. `None` where no
-/// entry stands at the record's name and where no whole arming line stands behind the header.
+/// `pointing` is whether the hold that the arming line of the writes record in `dir` states, the record's
+/// second, waits for a publication, as a crash's point does. `None` where no entry stands at the record's name
+/// and where no whole arming line stands behind the header.
 /// A whole arming line is the serialization of its parsed value and has `armed` as its one key ([`armed_in`]).
 ///
 /// # Errors
 ///
 /// The reason, for an entry that is no regular file or does not open or read.
-pub(crate) fn arming(dir: &Path) -> Result<Option<(Instant, bool)>, String> {
-    Ok(prefix(dir)?.as_deref().and_then(armed_in))
+pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
+    let armed = prefix(dir)?.as_deref().and_then(armed_in);
+    Ok(armed.map(|(_, behind)| behind))
 }
 
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
