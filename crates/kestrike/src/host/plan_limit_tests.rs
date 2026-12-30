@@ -19,6 +19,8 @@ use crate::storage::{Rest, WorkBudget};
 const KEYS: u64 = 956_874;
 /// The PUTs that each of two clients keeps in flight: half of the plan's small places.
 const EACH: usize = 104;
+/// The turns of an owner that one round of a load stands for.
+const OWNER_TURNS: u32 = 8;
 
 fn rated(volume_iops: u64, volume_bytes_per_sec: u64) -> Config {
     Config {
@@ -95,8 +97,10 @@ const FAST_EBS: Loaded = Loaded {
 };
 
 /// The PUTs of `loaded` for `span_us`, each of a key of its own, over a volume that holds as many objects as it takes,
-/// so each PUT evicts one. The store answers a call in `store_us`, and a view is read each `view_us`. The
-/// owner's one turn a round does the work of eight. On the simulated volume a device command takes two rounds.
+/// so each PUT evicts one. The store answers a call in `store_us`, and a view is read each `view_us`. A round of 100
+/// microseconds stands for eight turns: the owner's one turn has the caps of eight, and the script makes the seven
+/// maintenance calls it leaves out, each at the storage's least, which an owner with room gives a call. On the simulated
+/// volume a device command takes two rounds.
 fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64, u64)) -> Load {
     let _memory = super::holding_mib(1_380);
     let Loaded {
@@ -135,7 +139,7 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
     SLOTS.set(Some(each as u32));
     SOURCES.set(Some(256));
     WINDOW.set(Some(16));
-    TURNS.set(8);
+    TURNS.set(OWNER_TURNS);
     if !single_reach {
         LIMITS.set(Some(config.limits));
     }
@@ -172,6 +176,11 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
                 LISTED.set(0);
                 now
             });
+        for _ in 1..OWNER_TURNS {
+            let least = round.storage.maintain_minimum();
+            let called = round.storage.maintain(&mut WorkBudget::new(least));
+            called.expect("a live storage serves a maintenance call");
+        }
         let domain = round.storage.domain_report().expect("the domain reads");
         least_free = least_free.min(domain.free_slots);
         let certified = (volume.shard().ancestry.as_slice().last()).map_or(0, |own| own.certified);
@@ -324,9 +333,8 @@ fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds
 /// At 50,000 fills a second the same `nvme` mark carries a store of 60 ms: 3,508 slots until the step is asked and 9,000
 /// in three calls.
 ///
-/// Marks that hold what the rate retires in 80 ms, or in 120 where the file states it, leave no slot free: for 31 ms
-/// on `nvme`, 74 and 41 on the two others, no PUT of the owner is published. Beside the store of 60 ms those marks
-/// stand the PUTs for up to 64 ms and refuse 22 of 250,000 in 5 s.
+/// Marks that hold what the rate retires in 80 ms, or in 120 where the file states it, leave no slot free: for 44 ms
+/// on `nvme`, 38 and 41 on the two others and 25 beside the store of 60 ms, no PUT of the owner is published.
 #[test]
 fn a_full_owner_keeps_a_slot_free_beside_a_store_of_44_and_of_60_milliseconds_with_a_call_out_and_a_view_ahead_of_its_step()
  {
@@ -345,7 +353,10 @@ fn a_full_owner_keeps_a_slot_free_beside_a_store_of_44_and_of_60_milliseconds_wi
     };
     let rows = [
         (DRIVE, CALL_US, 150_000, 3),
-        (DRIVE, CALL_US, 200_000, 2),
+        (DRIVE, CALL_US, 200_000, 3),
+        (DRIVE, CALL_US, 250_000, 3),
+        (DRIVE, CALL_US, 300_000, 3),
+        (DRIVE, CALL_US, 500_000, 3),
         (FAST_EBS, CALL_US, 200_000, 3),
         (mapped, CALL_US, 250_000, 2),
         (slower, SLOWER_US, 200_000, 3),
