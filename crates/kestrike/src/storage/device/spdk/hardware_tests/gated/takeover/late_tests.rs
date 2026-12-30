@@ -235,7 +235,7 @@ fn the_late_record_states_each_command_that_the_driver_did_not_take_or_end() {
         "asked for its stop"
     );
 
-    let lost: Ends = |_, inner, _| inner.0.borrow_mut().lost = true;
+    let lost: Ends = |_, inner, _| inner.0.borrow_mut().loss.latch();
     let left = handed_back(Form::Refused, (ended(), &[gone()], refused()), lost);
     assert_eq!(
         (left.taken.len(), terminals(&left)),

@@ -178,6 +178,7 @@ macro_rules! row {
 const ROWS: &[Row] = &[
     row!(Latching, "device/sim.rs", "SimDisk", "device/loss_pairing.rs"),
     row!(Latching, "device/spdk/disk.rs", "SpdkDisk", "device/spdk/disk_tests.rs"),
+    row!(Latching, "device/spdk/hardware_tests/gated/takeover/disk_tests.rs", "Handle"),
     row!(Wrapper, "volume/gate_fixture.rs", "Reserving", "device/loss_pairing.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/cell/cap.rs", "Capped", "device/spdk/hardware_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Sampled", "device/spdk/hardware_tests/gated/relay_tests.rs"),
@@ -201,7 +202,6 @@ const ROWS: &[Row] = &[
     Row { kind: Kind::Wrapper, file: "crates/kestrike/src/net/host_pair_tests/lent.rs", ty: "Lent", case: "crates/kestrike/src/net/host_pair_tests/lent.rs" },
     row!(NoLatch, "device/spdk/hardware_tests/cell/shape.rs", "Dry", "device/spdk/hardware_tests.rs"),
     row!(NoLatch, "device/spdk/hardware_tests/gated/hold_tests.rs", "Unwinding"),
-    row!(NoLatch, "device/spdk/hardware_tests/gated/takeover/disk_tests.rs", "Handle"),
     row!(NoLatch, "device/table_charge_tests.rs", "Reserving"),
     row!(NoLatch, "device/refused_report_bytes_tests.rs", "Reporting"),
     row!(NoLatch, "device/reserved_completion_tests.rs", "Scripted"),

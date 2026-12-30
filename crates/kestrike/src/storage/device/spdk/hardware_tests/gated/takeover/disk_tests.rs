@@ -42,7 +42,7 @@ use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
 use crate::failover::identity::Exhid;
 use crate::failover::poll_tests::volume;
 use crate::failover::records::{Host, VolumeRecord, VolumeState, attachment_key};
-use crate::storage::device::loss_pairing::{Subject, reports, unlatched};
+use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{SimControl, SimDisk};
 use crate::storage::device::table::Operation;
 use crate::storage::gate_fixture;
@@ -50,8 +50,8 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{attached, config_for};
 use crate::storage::{
     BufferArena, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
-    DeviceStatus, Disk, DmaRange, EndedPreempt, Fenced, PoolKind, QuiesceStatus, RefusalReason,
-    ReservationCommand, SubmitRefusal,
+    DeviceStatus, Disk, DmaRange, EndedPreempt, Fenced, LossLatch, LossWord, PoolKind,
+    QuiesceStatus, RefusalReason, ReservationCommand, SubmitRefusal,
 };
 
 /// The first named extent under the fixture's 64 MiB, by hand: 67,108,864 less four units.
@@ -71,8 +71,7 @@ pub(super) struct Bare {
     pub(super) medium: BTreeMap<u64, Vec<u8>>,
     pub(super) takes: Option<usize>,
     pub(super) unwinds: bool,
-    /// The driver tells that it lost its device.
-    pub(super) lost: bool,
+    pub(super) loss: LossLatch,
     /// The next pick unwinds behind its pushes, where it finds no completion in `late`.
     pub(super) pick_unwinds: bool,
     /// The completions that come to the driver behind its next pick.
@@ -223,7 +222,11 @@ unsafe impl Disk for Handle {
     }
 
     fn lost(&self) -> bool {
-        self.0.borrow().lost
+        self.0.borrow().loss.word().is_lost()
+    }
+
+    fn loss_word(&self) -> Option<LossWord> {
+        Some(self.0.borrow().loss.word())
     }
 
     fn admit_medium(&mut self, _: &Fenced) {
@@ -1380,10 +1383,18 @@ fn a_cap_with_no_room_for_four_extents_takes_no_write_of_the_disk() {
     assert_eq!(standing(&setup), None);
 }
 
-/// `Handle` keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.
 #[test]
-fn the_bare_double_keeps_the_default_loss_answers() {
-    unlatched::<Handle>(&Handle::default());
+fn the_bare_double_reports_the_loss_that_a_case_latches_in_it() {
+    reports::<Handle>(|| {
+        Subject::new(
+            Handle::default(),
+            |disk| disk.0.borrow_mut().loss.latch(),
+            |disk| {
+                disk.0.borrow_mut().stops = true;
+                disk.quiesce()
+            },
+        )
+    });
 }
 
 #[test]
