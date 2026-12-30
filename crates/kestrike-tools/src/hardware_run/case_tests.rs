@@ -1386,7 +1386,8 @@ fn killed_at_its_point(label: &str, dead: bool) -> Ran {
     })
 }
 
-/// A kill role is credited only where the lane's kill ended the leader. The leader of the case
+/// A kill role is credited only where the lane's read just ahead of its send found the leader
+/// running. The leader of the case
 /// takes a SIGKILL of its own beside a living member of its group, between the kill's first
 /// read of the group and its read just ahead of the send: the lane still kills the group and
 /// appends the `killed` event, which holds the leader's status as `ended`, and the case exits

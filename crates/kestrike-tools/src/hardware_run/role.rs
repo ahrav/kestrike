@@ -46,7 +46,7 @@ const BUILD_ENVIRONMENT: [&str; 9] = [
 /// One role between its preparation and its end. `rows` maps each hardware-privileged registry row's
 /// `id` to the row the registry check returned. `directory` is the descriptor of the run directory
 /// that the execution holds from the first call of [`Execution::run_directory`] whose open
-/// succeeds; [`Execution::execute`] makes the first call behind the run's `open`.
+/// succeeds.
 pub(super) struct Execution<'a> {
     pub(super) args: &'a Options,
     pub(super) host: &'a RoleHost<'a>,
@@ -387,10 +387,8 @@ impl<'a> Execution<'a> {
     /// The run directory as a save names it, and none where the run has no directory:
     /// `/proc/self/fd/<descriptor>/.` of the descriptor this execution holds of that directory,
     /// by [`within`]. The first call whose open succeeds holds the directory, with no link
-    /// followed at its last name, and [`Execution::execute`] makes the first call behind the
-    /// run's `open`, which made the
-    /// directory, ahead of the build and of every case: a name under that path resolves in the
-    /// directory that stood at the run's path at that open, whatever a case has put at the
+    /// followed at its last name: a name under that path resolves in the
+    /// directory that stood at the run's path at that open, whatever has been put at the
     /// path since, and under whatever name that directory stands then.
     fn run_directory(&mut self) -> io::Result<Option<PathBuf>> {
         let Some(dir) = self.prepared.run.dir() else {

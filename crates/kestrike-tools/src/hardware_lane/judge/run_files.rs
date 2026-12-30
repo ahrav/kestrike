@@ -68,11 +68,14 @@
 //! two reads gave one digest; a writer who changes the log as well as the receipt is not
 //! refused; and the callers of the pass that read no file of a run take the entry's digests.
 //!
-//! The reads hold the role to its end as well. The lane appends the role's `end` event behind the
-//! last case and behind the receipt's last write, with the role's code as `status`: 0 for a role
+//! The reads hold the role to its end as well. For a role that ran a case and has a run
+//! directory, the lane appends the role's `end` event behind the
+//! last case and behind its write of the receipt, with the code it decided as `status`: 0 for
+//! a role
 //! it credits, and
-//! another status for each cause that leaves nothing in a case's entry, as a signal behind the
-//! last case does. It writes into that event, as `last_exit`, the `ordinal` of the exit event
+//! another status for each cause that leaves nothing in a case's entry, as a signal that the
+//! one check at the role's end sees does. It writes into that event, as `last_exit`, the
+//! `ordinal` of the exit event
 //! that the receipt's last case records, which its observer gave that event under the log's
 //! lock: the event names the run it ends. So the first event of kind `end` of the receipt's
 //! episode, profile and role
@@ -119,24 +122,27 @@
 //! The lane's `finish` appends no `end` event of the status 0 for a role whose code it decided
 //! otherwise: it decides the
 //! role's code ahead of its write of the receipt and appends the event behind that write, with
-//! the code the write left. An append that fails with no line under the code 0 ends the role
-//! with the code 2 and no event, and behind the event
+//! the code the write left. An append that fails with no line under the code 0 sets that code
+//! to 2 and leaves no event. On each path
 //! the custody status 4 and the status 1 of a failed write of the
-//! role's output still change how the role's process exits, so the two can
+//! role's output still decide how the role's process exits, so the two can
 //! follow an `end` event of 0. An `end` event that holds no `last_exit`, as a lane that wrote
 //! no such member leaves it and as the event of a role that the lane refused ahead of its first
 //! start, names no exit event: the reads credit no `end` event by its place alone, so the
 //! receipt of such a lane's whole run earns no credit. A log cut ahead of the role's `end` event
 //! takes the credit of
 //! a whole run. Where another run of the role under the same episode appends at the same time,
-//! its start event or its `end` event, whatever its status, between a whole run's last exit
-//! event and its `end` event, or its `end` event between two of the whole run's exit events, or
+//! its start event between a whole run's last exit
+//! event and its `end` event, or its `end` event there whose `last_exit` is absent or another
+//! integer than that exit event's ordinal or whose status is not 0, or its `end` event between
+//! two of the whole run's exit events, or
 //! its start event there, or
 //! its `end` event or its start event of a case between that case's start event and its exit
 //! event in the whole run,
 //! takes the whole run's credit; its `end` event behind the last exit event
-//! of a run that ended otherwise, or left no `end` event, names another exit event and credits
-//! no such run, where no two events of the log hold one `ordinal`: the observer numbers an
+//! of a run that ended otherwise, or left no `end` event, credits that run only where its
+//! `last_exit` is the integer ordinal of that exit event and its status is 0. The observer
+//! numbers an
 //! event one past the log's nonblank lines under the log's lock unless the caller's fields
 //! name an `ordinal`, the lane's appends name none, and the reads do not check that a
 //! log's ordinals are unique. A receipt that is

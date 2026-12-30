@@ -517,7 +517,8 @@ fn a_leader_that_ended_ahead_of_the_kill_s_send_stands_in_what_the_lane_stores_o
 }
 
 /// A lane with no observer log appends no `killed` event, and what it stores of its kill still
-/// says whether the kill ended the leader. Where the leader ran at the read just ahead of the
+/// says whether the read just ahead of the send found the leader ended. Where the leader ran
+/// at the read just ahead of the
 /// send, the entry's `killed` is null. Where the leader had ended by a SIGKILL of its own
 /// beside a living member of its group, it is an object that holds the leader's status, -9, as
 /// `ended` and no other member. The log holds the readiness event alone in both arms. A lane

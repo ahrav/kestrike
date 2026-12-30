@@ -511,8 +511,8 @@ impl Execution<'_> {
     /// holds `ended`: the leader had then ended ahead of the lane's send, as by a SIGKILL of its
     /// own, and the kill at the declared point did not end it. An entry that holds custody
     /// beside its `killed` fails by its group's outliving the kill, in those words' place, and
-    /// the words are the role's first failure only where no earlier one stands, as a kill whose
-    /// `killed` append reported an error leaves one.
+    /// the words are the role's first failure only where no earlier one stands, as a kill that
+    /// the lane stored as `unrecorded` leaves one.
     #[expect(clippy::too_many_arguments)]
     fn after_case(
         &mut self,
