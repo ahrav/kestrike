@@ -882,6 +882,8 @@ pub struct PutReport {
     pub room_waits: u64,
     pub record_waits: u64,
     pub record_waiters: u32,
+    /// `record_refused` counts waits for the journal behind a written body that ended at their bound with no room; each also increments `failed_publish`.
+    pub record_refused: u64,
     pub run_wait_refused: u64,
     pub run_waiters: u32,
     /// BEGINs refused because another attempt holds the key.
@@ -3656,6 +3658,7 @@ impl<'m> PutCore<'m> {
                 }
                 Some(Stage::Filling(Filling::Ready, _)) if put.recording => {
                     self.report.failed_publish += 1;
+                    self.report.record_refused += 1;
                     let short = SuffixShort::of_stamp(self.recorded_at);
                     publish_status(FillPublishError::History(short))
                 }
