@@ -176,8 +176,8 @@ fn a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_un
 /// serving tenure loads. The entry of the test's fill of object 9 lands in that tenure's suffix, and the tenure
 /// publishes nothing, so no checkpoint holds it. A warm restart hits both. One byte of the checkpoint's data unit
 /// then changes on the media. The next load is refused, and its settlement clears the record's checkpoint, cut and
-/// ancestry. The byte is set back, so the media holds the checkpoint and the suffixes as the warm restart read them,
-/// and the restart behind the clear installs nothing and misses both.
+/// ancestry. The byte is set back, and the media then holds every byte that it held ahead of the change, so the clear
+/// alone is left. The restart behind it installs nothing and misses both.
 #[test]
 fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held()
  {
@@ -229,6 +229,7 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
         "the record names the loaded checkpoint, of a header and one data unit, and two suffixes"
     );
 
+    let whole = media.borrow().clone();
     let flip = || media.borrow_mut()[row_unit(named, 0) as usize * IO_UNIT + IO_UNIT / 2] ^= 0xff;
     flip();
     let link = Link::default();
@@ -238,6 +239,10 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
         Some((settled.cause.to_string(), settled.fallback))
     });
     flip();
+    assert!(
+        *media.borrow() == whole,
+        "the refused start and its settlement left the media as it was"
+    );
     let misses = [1, 9].map(|n| (n, Fetched::Missing, Vec::new())).to_vec();
     assert_eq!(restarted(), (0, misses), "the cold open behind the clear");
     let (cause, fallback) = settled.expect("the load over the changed unit ends short of Live");

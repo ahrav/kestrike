@@ -642,6 +642,7 @@ impl<'w, D: crate::storage::Disk> Shorted<'w, D> {
             (&link.status, std::num::NonZeroU32::MIN),
             (|| self.rounds.round(), 1_000_000),
         );
+        assert!(!self.rounds.capped.get(), "the tenure never ended");
         assert!(
             matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
             "the settled start releases its custody down to the driver"
