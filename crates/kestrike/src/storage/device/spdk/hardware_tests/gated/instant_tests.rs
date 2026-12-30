@@ -511,9 +511,9 @@ fn a_word_neither_reader_takes_ends_the_start_and_the_owner_with_2_at_their_firs
 /// timeout's variable, the word and the instant's variable, or the point and the point's variable, and the
 /// cell's usage text once. `root-slot-landed`
 /// keeps the kind's own refusal. Each row beside the pair differs from it in one setting and is told no such
-/// line: the word with no timeout, the point with no timeout, the timeout with no word, the pair under the
-/// control arm, where the word names no state, and the timeout beside a crash's instant. In the host's PID
-/// namespace the first four of those rows reach their launch.
+/// line: the word with no timeout, the timeout with no word, the pair under the control arm, where the word
+/// names no state, the point with no timeout, and the timeout beside a crash's instant. In the host's PID
+/// namespace the first three of those rows reach their launch.
 #[test]
 fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahead_of_its_bind() {
     // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
@@ -647,13 +647,13 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
             }
             let beside = [
                 ((Some("event"), Some("segment-write"), None), None, true),
-                ((None, None, Some("segment-write")), None, true),
                 ((None, None, None), Some("200000"), true),
                 (
                     (Some("control"), Some("segment-write"), None),
                     Some("200000"),
                     true,
                 ),
+                ((None, None, Some("segment-write")), None, false),
                 (
                     (None, Some("payload-write-outstanding"), None),
                     Some("200000"),
