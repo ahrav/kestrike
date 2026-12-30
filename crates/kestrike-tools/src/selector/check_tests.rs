@@ -1241,6 +1241,9 @@ fn a_plant_that_names_another_target_than_its_proof_s_is_a_problem() {
     );
 }
 
+/// `copy_tree` writes each file of `from` under `to` from the bytes it read and gives it the file's
+/// mode. A copy that `fs::copy` makes shares the source's blocks on a file system that clones a file,
+/// and holds no page of its own in memory, so each read of it by the case waits on the device.
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir(to).expect("the directory is made");
     for entry in fs::read_dir(from).expect("the directory lists") {
@@ -1252,7 +1255,10 @@ fn copy_tree(from: &Path, to: &Path) {
         if entry.file_type().expect("the entry's type").is_dir() {
             copy_tree(&entry.path(), &target);
         } else {
-            fs::copy(entry.path(), &target).expect("the file is copied");
+            let bytes = fs::read(entry.path()).expect("the file reads");
+            fs::write(&target, bytes).expect("the file is copied");
+            let mode = fs::metadata(entry.path()).expect("the file's mode reads");
+            fs::set_permissions(&target, mode.permissions()).expect("the copy takes the mode");
         }
     }
 }
