@@ -694,7 +694,7 @@ const SMALL_BYTES: u64 = 16_384;
 /// An upload of `SMALL_BYTES` has at most `SHORT_BODY` fragments, because a first fragment shorter than [`FRAGMENT_LEN`] adds one.
 const SHORT_BODY: u32 = (SMALL_BYTES / FRAGMENT_LEN as u64) as u32 + 1;
 
-/// A GET that waits for a read seat: its request, its record bytes and, where the GET joined a fill and its read of the published version found no seat, that version's identity. Such a GET holds no right on the version while it waits, so the read its seat starts checks the identity against the key's object.
+/// A GET that waits for a read seat: its request, its record bytes and, where the GET joined a fill and its read of the published version found no seat, that version's identity. Such a GET holds no right on the version while it waits, so the read its seat starts checks the identity against the object its lookup of the key finds.
 type Waiter = (RequestId, u64, Option<AllocationId>);
 
 /// `most` and `out` count reads, record bytes and response buffers, in that order. A read counts its record bytes while the drive holds it, and its place and its buffers until its request releases it.

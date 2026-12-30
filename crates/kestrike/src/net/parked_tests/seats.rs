@@ -1,7 +1,8 @@
 //! A GET that joined a fill and finds every read seat taken at the fill's end: it waits for a seat with the
 //! identity of the version it joined and holds no right on that version meanwhile. When the seat comes it reads
-//! that version where the version is still the key's object, and ends with a status where it is not. A GET that
-//! joined no fill waits with no version and reads the object its key holds when its seat comes.
+//! that version where the object its lookup of the key finds is still that version, and ends with a status
+//! where it is not. A GET that joined no fill waits with no version and reads the object its key holds when its
+//! seat comes.
 
 use crate::net::adapters::{FRAGMENT, upload};
 use crate::net::fetch::Outcome;
