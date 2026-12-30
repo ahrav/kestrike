@@ -359,7 +359,7 @@ pub(super) struct Mutations<'w> {
     target: Option<(u8, Vec<u8>)>,
     fills: u64,
     removals: u64,
-    refusals: BTreeMap<String, u64>,
+    pub(super) refusals: BTreeMap<String, u64>,
     ever: BTreeSet<(u8, Vec<u8>)>,
     last: Option<u8>,
     pub(super) placed: Vec<(u8, u64)>,
