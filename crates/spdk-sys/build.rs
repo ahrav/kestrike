@@ -27,9 +27,11 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes. The headers differ where the digest of the install's headers is
 //! not the selected record's, by the stream the paragraph on the header check
-//! below states, and the check claims no more. The `cc` that `PATH` names is
-//! GCC, whose form of a listing alone `native/header-digest.sh` reads: the
-//! build fails by row L1 of that script's table for another driver. A change
+//! below states, and the check claims no more. The `cc` that `PATH` names must
+//! be GCC, whose form of a listing alone `native/header-digest.sh` reads: the
+//! build fails by row L1 of that script's table for a driver whose probe fails
+//! or answers otherwise than GCC's does, and the row proves no more of the
+//! driver. A change
 //! of `PATH` alone, and a header that appears in the crate directory, where a
 //! compiler looks for a forced include first, rerun no script: the script's
 //! next run reads them.

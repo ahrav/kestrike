@@ -22,11 +22,13 @@
 //! naming this prerequisite, when the metadata, an archive, the pinned
 //! version or the headers the bindings were generated from are missing or
 //! differ; the headers differ where their digest, which this section states
-//! below, is not the selected record's. The `cc` that `PATH` names is GCC for
-//! the build, for `native/install.sh record`, and so for the last step of
+//! below, is not the selected record's. The `cc` that `PATH` names must be GCC
+//! for the build, for `native/install.sh record`, and so for the last step of
 //! `native/install.sh build`, and for `regenerate.sh`: the header digest
-//! reads GCC's form of a listing and refuses another driver by row L1 of the
-//! table in `native/header-digest.sh`. `CC` selects the compiler of SPDK
+//! reads GCC's form of a listing and refuses, by row L1 of the table in
+//! `native/header-digest.sh`, a driver whose probe fails or answers otherwise
+//! than GCC's does. The row proves no more of the driver. `CC` selects the
+//! compiler of SPDK
 //! alone and does not meet this. The pinned install is SPDK tag `v25.05.1` (commit
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
