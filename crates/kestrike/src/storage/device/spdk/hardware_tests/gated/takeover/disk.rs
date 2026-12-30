@@ -329,7 +329,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
     /// `ceased` is whether the disk submits no further command of its own in this tenure (ONE-STREAM), of a stream or
     /// of a check. It reads the desk, which no caller holds borrowed across the call.
     fn ceased(&self) -> bool {
-        self.deposed || self.halted || self.desk.borrow().unconfirmed || self.disk.lost()
+        self.deposed || self.halted || !self.desk.borrow().confirms() || self.disk.lost()
     }
 
     /// `ending` is whether the stream that runs takes no further write: it ceased, or an ask for a check ended it.
@@ -838,14 +838,14 @@ impl<'a, D: Disk> Recorder<'a, D> {
     }
 
     /// `last_tried` submits the late commands where LATE-LAST has them, takes the terminals that come inside the armed
-    /// patience of the writes and of the reads, and leaves their record on the desk, also where a call of the driver unwound.
-    /// An `idle` driver holds no command of the disk. With no such Report and with no ask that the disk took it does
-    /// nothing.
+    /// patience of the writes and of the reads, and leaves their record on the desk, also where a call of the driver unwound
+    /// behind the four places. An `idle` driver holds no command of the disk. With no such Report and with no ask that the
+    /// disk took it does nothing.
     ///
     /// # Errors
     ///
-    /// The payload of a pick, a submit or a loss query that unwound, behind which it submits nothing: the driver goes back
-    /// all the same.
+    /// The payload of a pick, a submit or a query of the driver that unwound, behind which it submits nothing: the driver
+    /// goes back all the same.
     fn last_tried(&mut self, idle: bool) -> thread::Result<()> {
         let (late, limit_us, confirms) = {
             let desk = self.desk.borrow();
@@ -855,7 +855,8 @@ impl<'a, D: Disk> Recorder<'a, D> {
         let (true, Some(gone), Some(of)) = (late, gone, self.last.take()) else {
             return Ok(());
         };
-        let Some(starts) = extents(self.disk.geometry().capacity) else {
+        let named = || extents(self.disk.geometry().capacity);
+        let Some(starts) = catch_unwind(AssertUnwindSafe(named))? else {
             return Ok(());
         };
         let row = |start| Attempts {

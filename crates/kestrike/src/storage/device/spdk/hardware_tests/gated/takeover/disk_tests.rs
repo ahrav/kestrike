@@ -74,6 +74,8 @@ pub(super) struct Bare {
     pub(super) loss: LossLatch,
     /// The next loss query unwinds.
     pub(super) loss_unwinds: bool,
+    /// The next query of the geometry unwinds.
+    pub(super) geometry_unwinds: bool,
     /// The next pick latches the loss behind its pushes.
     pub(super) loses: bool,
     /// The count of the commands that the driver takes ahead of one that it refuses.
@@ -169,6 +171,8 @@ pub(super) fn own(token: CommandToken) -> bool {
 // once, as a case ends it.
 unsafe impl Disk for Handle {
     fn geometry(&self) -> DeviceGeometry {
+        let unwinds = std::mem::take(&mut self.0.borrow_mut().geometry_unwinds);
+        assert!(!unwinds, "the query of the geometry unwinds");
         DeviceGeometry {
             capacity: shape().bytes + self.0.borrow().spare,
             max_transfer: 1 << 20,

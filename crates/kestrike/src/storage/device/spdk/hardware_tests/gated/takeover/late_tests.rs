@@ -114,6 +114,12 @@ fn handed_back_by(
     }
 }
 
+thread_local! {
+    /// The count of the readings ahead of the one that [`a_late_terminal_counts_inside_the_wait_of_its_own_command_alone`]
+    /// has the clock not give.
+    static BLIND: Cell<u64> = const { Cell::new(u64::MAX) };
+}
+
 fn refused() -> Answers {
     vec![Some(CONFLICT); 2 * EXTENTS]
 }
@@ -333,12 +339,36 @@ fn the_late_record_states_each_command_that_the_driver_did_not_take_or_end() {
         "an unwound loss query"
     );
 
+    let unwinds: Ends = |_, inner, _| inner.0.borrow_mut().geometry_unwinds = true;
+    let left = handed_back(Form::Refused, (ended(), &[gone()], refused()), unwinds);
+    assert_eq!(
+        (left.taken.len(), left.record, left.unwound),
+        (0, None, true),
+        "an unwound geometry"
+    );
+
     let worker = |piece: &Piece| {
         let fence = matches!(piece, Piece::Record { kind: "fence", .. });
         assert!(!fence, "the worker unwinds on a record");
     };
     AHEAD.set(Some(Box::new(worker)));
     let left = handed_back(Form::Refused, (ended(), &[gone()], refused()), |_, _, _| {});
+    assert_eq!((left.taken.len(), left.record), (0, None), "no worker");
+
+    // The stream's writes landed, so each pick would refill it. The worker ends at the record of the fence.
+    AHEAD.set(Some(Box::new(worker)));
+    let refills: Ends = |disk, inner, _| {
+        let gone = || !disk.desk.borrow().confirms();
+        assert!(gone(), "the worker is known to be gone");
+        let taken = inner.0.borrow().taken.len();
+        for token in inner.own(taken - EXTENTS) {
+            inner.ends(token, LANDED);
+        }
+        turned(disk, 8);
+        assert_eq!(inner.0.borrow().taken.len(), taken, "a write behind it");
+    };
+    let landed = vec![Some(LANDED); EXTENTS];
+    let left = handed_back(Form::Refused, (landed, &[gone()], refused()), refills);
     assert_eq!((left.taken.len(), left.record), (0, None), "no worker");
 
     let untold: Ends = |disk, _, _| disk.desk.borrow_mut().unconfirmed = true;
@@ -398,6 +428,21 @@ fn a_late_terminal_counts_inside_the_wait_of_its_own_command_alone() {
     expected[1] = [null.clone(), null.clone()];
     let refuses = ran(refused(), &|bare| bare.refuses = Some(1));
     assert_eq!(refuses, (6, expected, 0), "a write refused at its submit");
+
+    // The hand-back reads the clock once ahead of the first write, once for each write and behind that for its wait.
+    let blind: fn() -> Option<u64> = || {
+        let left = BLIND.replace(BLIND.get().wrapping_sub(1));
+        stepped().filter(|_| left != 0)
+    };
+    let stream = (vec![Some(CONFLICT); EXTENTS], &[gone()][..], refused());
+    let left = handed_back(Form::Refused, stream, |disk, _, _| {
+        BLIND.set(2);
+        disk.desk.borrow_mut().clock = blind;
+    });
+    let mut expected = all(&conflict, &conflict);
+    expected[1] = [null.clone(), null.clone()];
+    let given = (left.taken.len(), terminals(&left));
+    assert_eq!(given, (6, expected), "no reading for the second write");
 
     let loses = ran(refused(), &|bare| bare.loses = true);
     assert_eq!(loses, (4, all(&conflict, &null), 0), "a loss in the wait");
@@ -485,7 +530,16 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
     let aborted = ended(json!({"nvme": 0x1b << 1}), json!(0x1b));
     let kernel = |count: i32| ended(json!({"kernel": count}), Value::Null);
     let read = "/extents/3/read/terminal";
-    let rows: [(&str, i32, bool, Value); 41] = [
+    let rows: [(&str, i32, bool, Value); 42] = [
+        (
+            "an accepted read behind a write with no terminal",
+            1,
+            false,
+            row(&[
+                (&write(3), json!("none")),
+                ("/extents/3/read/terminal", landed.clone()),
+            ]),
+        ),
         (
             "a Report that lists nobody",
             1,

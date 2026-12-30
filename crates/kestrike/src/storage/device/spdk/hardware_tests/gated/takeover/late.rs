@@ -154,7 +154,8 @@ impl Answer for Late {
     }
 
     /// A terminal that states another code than its status holds contradicts itself, and so does a record that states a
-    /// read submitted ahead of a write, a limit of no time or the number of no ask. Equal readings are one microsecond's.
+    /// read submitted ahead of a write, a read of an extent whose write has no terminal inside the limit, a limit of no
+    /// time or the number of no ask. Equal readings are one microsecond's.
     fn states(&self, ranges: &Ranges) -> bool {
         let coded = |attempt: Attempt| match attempt.terminal {
             Terminal::Ended { status, .. } => attempt.terminal == status.into(),
@@ -165,8 +166,10 @@ impl Answer for Late {
         let writes = self.extents.iter().filter_map(|row| submitted(row.write));
         let reads = self.extents.iter().filter_map(|row| submitted(row.read));
         let ordered = (writes.max().zip(reads.min())).is_none_or(|(last, first)| last <= first);
+        let paired = |row: &Attempts| row.read.is_none() || row.write.is_some_and(Attempt::ended);
         placed
             && ordered
+            && self.extents.iter().all(paired)
             && self.limit_us > 0
             && self.of.ask > 0
             && self
