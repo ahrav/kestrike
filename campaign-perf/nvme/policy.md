@@ -20,7 +20,9 @@ three builds, and files of the cell's harness have changed since that commit. Th
 things the series does not show. Its order was fixed, so a slow drift over the series
 would look like a plant. No null build was among its builds, so a difference that two
 builds of other bytes bring would look like a plant too. No rule says which of two
-series decides.
+series decides. The tree records neither the builds nor the host nor the count of the
+earlier runs under `whole` that this file cites in two places, so those two figures
+are background and decide nothing.
 
 The contract stands in a directory of its own because a contract pins one host, and the
 host of `campaign-perf/project.toml` attaches an EBS volume. The units pin an
@@ -88,7 +90,10 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   the form they read and an exit of 0, to the run, the kind, the seed, the workload, the
   shape, the compare and the clock that they launched, the samples file to the SHA-256 that the
   record states, and the samples' first line to the run, the kind, the seed and the
-  workload that they launched. Each ends at 128 where one of these does not hold. Each
+  workload that they launched. Each ends at 128 where one of these does not hold, the
+  check behind a measure's exit 0 and the driver behind a check's exit 0; the correctness
+  bullet of `campaign-perf/policy.md` states what the check reads from another end of
+  the measure. Each
   also holds the record's `executable_sha256` to the SHA-256 of the program that stands
   published at `target/campaign-perf/measure`: the record states the digest of the
   published program, so a record that a program of another build wrote with its own digest
@@ -99,7 +104,9 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   earlier build. The driver alone reads
   the lines `BUSY` and `FILL-BUSY`: it takes exactly one valid line of each word, holds
   their spans, hits and fills to the samples file, and ends at 128 where one of those does
-  not hold.
+  not hold. Behind a check that exited 0 it also ends at 128, with no figure, where the
+  saturation of the samples file holds a get row that is no hit; the check of this tree
+  fails such a run by its assertion first, and the driver forwards that status.
 - **The generator's bound (working).** The record states `generator.share_ppm`, the time of
   the harness's own compare over the saturation's span, in parts per million. The driver
   computes it from the generator's members, and at 250,000 or more, with no such
@@ -115,8 +122,9 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
 - **Correctness.** The correctness command names `--compare whole`, so it holds every byte
   of every hit to its key's pattern at the version the read reports. It also holds that
   version to the get's own, which is 1 in this workload. The check fails a run by an
-  assertion where the measure exits with another status than 0, but for the three unknown
-  ends that `campaign-perf/policy.md` names under its correctness command, where a get
+  assertion where the measure exits 1 and no record of this launch states exit 0, as
+  `campaign-perf/policy.md` states under its correctness command beside the four ends
+  that read unknown, where a get
   reads `mismatched`, where a get of the
   saturation reads `error`, `refused` or `miss`, or where the saturation holds no hit. A candidate that hands off
   other bytes between a record's first and last 64 is refused there; a bench run would
