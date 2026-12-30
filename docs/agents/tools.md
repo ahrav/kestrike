@@ -5918,7 +5918,11 @@ kind: the record's `kind`, the targets file's and the prefix of every target agr
 is refused. No input states the digest of the workload that the run played, so the tool cannot
 tell a run of another workload from a run of the record's: its caller holds the run's workload
 file to the record's `workload_sha256`, as the client case of the hardware profile `end-to-end`
-does ahead of its first child (`crates/kestrike/src/net/host_pair_tests/end_to_end.rs`).
+does ahead of its first child (`crates/kestrike/src/net/host_pair_tests/end_to_end.rs`). The tool
+opens its files by path, behind that case's read of them. The case reads the record, the workload
+file and the targets file again behind the comparison's end and fails where one of them has
+another SHA-256 than at its first read: a file that is replaced during the run fails the case,
+and one that is replaced and put back between the two reads is not seen.
 
 The record is one JSON object of ten members and no other: `form`, the whole number 1; `kind`;
 `hosts`, with `client`, `owner` and `volume`; `workload_sha256`; `seal`, with `id` and `sha256`;
