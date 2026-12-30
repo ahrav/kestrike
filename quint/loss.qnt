@@ -13,7 +13,9 @@
 /// write. The record of a shard's first volume names none until a flip of its shard displaces it: shard 1's starts
 /// provisioned, the unused record `Reconciler::provision` leaves until the volume's first use, and shard 2's starts
 /// active. The operator also runs a step whose caller names the shard by hand (`typed`), the step that puts those
-/// judgments to another shard's volume.
+/// judgments to another shard's volume. A history that opens with `named` holds first volume records as the
+/// create of a shard's first records stores them: each names its shard and stands provisioned, and a flip writes
+/// the record it displaces there as well.
 ///
 /// The scheduler `withdrawing` adds three things to `step`. A reconciler's loop withdraws an attempt by its own
 /// choice (`withdraw`): it abandons the created, unheld volume whatever its health and takes it out of the shard
@@ -284,6 +286,8 @@ module loss {
       if (vrec.state != PROVISIONED) done("conflict")
       else if (not(activates(vrec.shard, p.shard))) done("foreign")
       else go({...p, vver: vrec.ver}, "displaced")
+    else if (p.op == "flip" and p.pc == "displaced" and displaced.shard == p.shard and displaced.state < ACTIVE)
+      go({...p, dver: displaced.ver}, "fence")
     else if (p.op == "flip" and p.pc == "displaced")
       if (not(nameable(displaced.shard, p.shard))) done("foreign")
       else go({...p, dver: if (displaced.shard == p.shard) 0 else displaced.ver}, "fence")
@@ -316,6 +320,11 @@ module loss {
     turn' = 0
   }
   action count = all {turn < BOUND, turn' = turn + 1}
+  /// The first action of a history whose first volume records the create of a shard's first records stored: each
+  /// names its shard and stands provisioned, short of active.
+  action named: bool = all {ev.act == "init", count,
+    st' = {...st, vrecs: SHARDS.mapBy(s => {state: PROVISIONED, ver: 1, shard: s}), ev: envEvent("named", 0)}
+  }
   /// An idle process starts a step on `shard` and observes the control plane: the operator releases, and a
   /// reconciler runs any other step. The step keeps its shard's lost volumes for `replacement` and `abandon`, which
   /// read them once, and whether the other shard has an impaired or lost volume for the steps that decide on it:
@@ -700,6 +709,9 @@ module loss {
   /// volume, provisioned.
   val witnessSpareUnnamed = ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign"
     and volRecs.get(ev.vol) == {state: PROVISIONED, ver: 1, shard: 0}
+  /// A flip reads the record of the volume it displaces naming its shard short of active, and owes it a write.
+  val witnessNamedFirstOwed = ev.op == "flip" and ev.pc == "displaced" and processes.get(ev.proc).dver != 0
+    and volRecs.get(first(ev.shard)).shard == ev.shard
   /// A flip names its shard on the volume it displaces.
   val witnessDisplacedNamed = ev.act == "write" and ev.pc == "displace" and ev.res == "ok"
   /// A flip finds the volume it displaces named by the other reconciler's flip and owes it no write.

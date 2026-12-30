@@ -20,7 +20,7 @@ const SOURCES: Sources<'_> = Sources {
     module_path: "quint/loss_check.py",
     module_blob: "47e32e7f68c9d1109f5c1d6a5da2e90470361a27",
     model_path: "quint/loss.qnt",
-    model_blob: "760a5b87f080c30884310303e45c9323dc1dde11",
+    model_blob: "eadb910ff1dd658a4b030053103ea49f1a2a2dbb",
 };
 
 const REFUSALS: &[(&str, i32)] = &[
