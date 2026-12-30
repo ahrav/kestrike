@@ -235,7 +235,7 @@ pub(super) unsafe fn poll_out<N: Native>(
             continue;
         }
         // SAFETY: no native call is in progress, and the caller alone uses the cell.
-        unsafe { slots.staging() }.poll(Some(pair));
+        unsafe { slots.staging() }.poll(Some(pair as u32));
         // SAFETY: the caller alone polls the pair, and its callbacks reach the cell alone.
         let rc = unsafe { N::process_completions(handle.as_ptr(), depth) };
         // SAFETY: `ctrlr` remains attached during the flag read.
@@ -555,7 +555,7 @@ impl<'l, N: Native> Drive<'l, N> {
                     name,
                     slice,
                     own,
-                    slots: Slots::preferring(limits.depth, rings.into(), limits.commands, turn),
+                    slots: Slots::preferring(limits.depth, rings, limits.commands, turn),
                     since: None,
                 }
             })
@@ -880,6 +880,7 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             ctrlr: seat.ctrlr,
             ns: seat.ns,
             segments,
+            reaps: super::completion_cap(seat.limits.io_queue_size),
             pairs: seat.pairs,
             ring_memory: Vec::new(),
             turn: 0,

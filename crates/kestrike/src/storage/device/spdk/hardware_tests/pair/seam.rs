@@ -289,14 +289,17 @@ unsafe impl<N: Native> Native for Seam<N> {
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         entries: u32,
     ) -> *mut sys::spdk_nvme_cpl {
+        // SAFETY: The caller must satisfy `N::completion_ring`'s preconditions for `ctrlr`.
         unsafe { N::completion_ring(ctrlr, entries) }
     }
 
     unsafe fn free_completion_ring(ring: NonNull<sys::spdk_nvme_cpl>) {
+        // SAFETY: The caller must satisfy `N::free_completion_ring`'s preconditions for `ring`.
         unsafe { N::free_completion_ring(ring) }
     }
 
     unsafe fn posted(status: *const u16, phase: u16) -> bool {
+        // SAFETY: The caller must satisfy `N::posted`'s preconditions for `status`.
         unsafe { N::posted(status, phase) }
     }
 

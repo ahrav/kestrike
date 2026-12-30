@@ -84,7 +84,7 @@ pub(crate) struct Staging {
     /// `failed_write` is `true` once a write accepted since the last `discard` staged an error status.
     pub(crate) failed_write: bool,
     /// `polled` identifies the active completion poll's qpair.
-    polled: Option<usize>,
+    polled: Option<u32>,
     pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
@@ -116,18 +116,18 @@ impl Slots {
     /// Staging for `depth` accepted commands, with each record's stable callback context.
     #[cfg(test)]
     pub(crate) fn new(depth: u32) -> Self {
-        Self::over(depth, [Ring::new(std::ptr::null(), 1)].into(), depth)
+        Self::over(depth, &[Ring::new(std::ptr::null(), 1)], depth)
     }
 
     /// Staging accepts `depth` commands across the qpairs served by `rings`. Each qpair holds `commands` commands, and
     /// `depth` is at most `rings.len() * commands`.
-    pub(crate) fn over(depth: u32, rings: Box<[Ring]>, commands: u32) -> Self {
+    pub(crate) fn over(depth: u32, rings: &[Ring], commands: u32) -> Self {
         Self::preferring(depth, rings, commands, (0, 0))
     }
 
     pub(crate) fn preferring(
         depth: u32,
-        rings: Box<[Ring]>,
+        rings: &[Ring],
         commands: u32,
         (first, second_at): (usize, u32),
     ) -> Self {
@@ -378,7 +378,7 @@ impl Staging {
         }
     }
 
-    pub(crate) fn poll(&mut self, pair: Option<usize>) {
+    pub(crate) fn poll(&mut self, pair: Option<u32>) {
         self.polled = pair;
     }
 
@@ -419,9 +419,9 @@ impl Staging {
             self.note_event(index, status);
         }
         self.ranges[index as usize] = NO_READ;
-        let pair = self.placed[index as usize] as usize;
+        let pair = self.placed[index as usize];
         self.crossed += u64::from(self.polled != Some(pair));
-        let out = &mut self.queues[pair].out;
+        let out = &mut self.queues[pair as usize].out;
         *out = out.saturating_sub(1);
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {
@@ -466,7 +466,8 @@ impl Staging {
         let count = certify::deliverable(limit, self.certified);
         for _ in 0..count {
             let index = self.fifo[self.head];
-            self.head = (self.head + 1) % self.fifo.len();
+            let next = self.head + 1;
+            self.head = if next == self.fifo.len() { 0 } else { next };
             self.len -= 1;
             self.certified -= 1;
             if let Some((token, status)) = certify::terminal(self.records[index as usize]) {
