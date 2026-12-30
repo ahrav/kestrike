@@ -11779,6 +11779,9 @@ mod first_pass;
 #[path = "plan_pace_tests.rs"]
 mod pace;
 
+#[path = "plan_four_sizes_tests.rs"]
+mod four_sizes;
+
 #[path = "plan_spread_tests.rs"]
 mod spread;
 
