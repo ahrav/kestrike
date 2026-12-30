@@ -694,7 +694,8 @@ exec "$git" "$@"
 /// second package's integration test bears a name of its own, `guest_it`, and the first
 /// package builds its own under no feature. Under `spoil-target` the listing that the command
 /// asks with no dependencies adds a line to the target of the fixture's mutant, in the copy
-/// it runs in; the reproducer's own listing adds none.
+/// it runs in; the reproducer's own listing adds none. Under `link-target` that same listing
+/// makes the target a second name of the checkout's own file.
 /// A build is asked over the workspace's packages, with `--workspace` and no `-p`, and fails
 /// otherwise. It names two test executables of the target's kind and name, each by the
 /// identity of its package as the metadata states it: first that of a sibling package
@@ -804,6 +805,8 @@ case "$1" in
     esac
     case "${ROW_STANDIN-}: $* " in
       spoil-target:*" --no-deps "*) echo '// A line of the listing.' >> crates/replay/src/lib.rs ;;
+      link-target:*" --no-deps "*)
+        ln -f "${PWD%/tmp/verify-receipts-row-*/tree}/checkout/crates/replay/src/lib.rs" crates/replay/src/lib.rs || exit 9 ;;
     esac
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
     guest='{"kind": ["lib"], "name": "replay_guest", "test": false, "doctest": false}'
@@ -1375,6 +1378,11 @@ fn built(
         }
     }
     edited(top, case.committed);
+    // The row's one new file is held to the execute bit that the commit gives the target.
+    if case.standin == "link-target" {
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(beneath(top, TARGET, true), runs).expect("the execute bit is set");
+    }
     let run = |words: &[&str]| {
         let printed = git(top, words).unwrap_or_else(|failure| panic!("{}: {failure}", case.name));
         String::from_utf8(printed)
@@ -2805,6 +2813,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a mutant the row's own check rejects, by a record",
         shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; the inventory lists the record's test under the executable replay, which Cargo's metadata of the judged commit gives as the package's library, and the test is rerun from the library; the home directory of that reading, which the command moves aside in the copy ahead of the rerun, is gone with the copy, and the temporary directory holds no entry behind the run; exit 1",
         said: REJECTION, ..REJECTED },
+    Case { name: "a mutant whose target a child of the copy made a second name of the checkout's own file",
+        shows: "the receipt is the one write: a file of the checkout changed through a hard link that a child of the run left in the copy: the stand-in Cargo, started in the mutant's own copy to list the packages, makes the target there a second name of the checkout's file, which holds the commit's bytes, so no comparison of the copy tells the two apart; the mutant's text is a new file that takes the target's name, so the checkout's file keeps its bytes and the row's own check rejects the mutant in the copy; the judged commit gives the target its execute bit, which the comparison of the copy asks of the new file as well; exit 1",
+        standin: "link-target", said: REJECTION, ..REJECTED },
     Case { name: "a record's test under an integration test of the package's name, beside a library of another name",
         shows: "the rejection is the row's own check's: a surviving mutant from another target's test: the inventory lists the record's test under the executable replay, which is the package's integration test, its library being replay_core; the library holds a test of that id which passes under the mutant, and a rerun that took the package's name for its library would report a surviving mutant at exit 0; the target is read of Cargo's metadata of the judged commit, the rerun is built from the integration test, and the record's own target rejects the mutant; exit 1",
         standin: "library-renamed", said: REJECTION, ..REJECTED },

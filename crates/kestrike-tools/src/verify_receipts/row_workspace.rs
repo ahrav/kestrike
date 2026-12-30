@@ -67,6 +67,7 @@ use super::shared::dict_of;
 use super::starts::STARTUP_FILES;
 use super::unheld::LANE_SCRIPT;
 use crate::environ::{self, Environ};
+use crate::hit_gate;
 use crate::json::{self, Integer, Text, Value};
 use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
@@ -1402,7 +1403,11 @@ fn selections(
 /// the reproducer, with a build directory and a home directory beside the copy's worktree,
 /// under the lane's
 /// compiler and profile and in the workspace's selection, by [`step`], and without the caller's
-/// step files, start-up files, lock file's path, profile variables, run names and evidence. It ends as a mismatch at
+/// step files, start-up files, lock file's path, profile variables, run names and evidence. The
+/// mutant's text is a new file that takes the target's name and mode, by
+/// [`hit_gate::write_receipt`], and no write to the file that stands there: a child of the copy
+/// can have made the target a second name of a file outside the copy, one of the checkout's
+/// among them, and that file keeps its bytes. `rerun` ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, with the detail
 /// and the line that [`step`] gives it, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
@@ -1423,7 +1428,8 @@ fn selections(
 ///
 /// # Errors
 ///
-/// The mutant's old text does not stand exactly once in its target; the copy differs from the
+/// The mutant's old text does not stand exactly once in its target; the mutant's text cannot be
+/// written, where the refusal names the target and the step that failed; the copy differs from the
 /// judged commit in another file than the target, or its `HEAD` names another commit, ahead
 /// of the first rerun or behind one; the children's environment is refused, by [`children`]; the
 /// refusals of [`selections`]; the
@@ -1440,8 +1446,14 @@ pub(super) fn rerun(
     let file = copy.tree().join(path);
     let unread = |error: std::io::Error| Fault::system(&file, &error);
     let before = fs::read_to_string(&file).map_err(unread)?;
+    let mode = fs::metadata(&file).map_err(unread)?.permissions();
     let changed = run.mutant.applied(&before)?;
-    fs::write(&file, &changed).map_err(unread)?;
+    hit_gate::write_receipt(&file, &changed).map_err(|refused| {
+        let from = format!("--output {}", Text::from_os(file.as_os_str()).repr());
+        let to = format!("the mutant's target {path} in the scratch copy");
+        refusal(refused.sentence().to_string().replacen(&from, &to, 1))
+    })?;
+    fs::set_permissions(&file, mode).map_err(unread)?;
     let alone = || {
         copy.held()?;
         match copy.differs(Some((path, changed.as_bytes())))? {
