@@ -31,6 +31,7 @@ use super::tools::{Pinned, Tools};
 use crate::bind::{DeviceKind, Imds, Metadata, NvmeBinding};
 use crate::failover::attachments::InstanceId;
 use crate::failover::restart::LocalSource;
+use crate::host::plan::sizing::Sizing;
 use crate::storage::CpuSet;
 
 pub(crate) const OWNER: &str = "OWNER";
@@ -51,7 +52,8 @@ pub(super) struct Turned {
     sends: u64,
     asks: Vec<Ask<'static>>,
     young_keys: Option<u64>,
-    engine_bytes: u64,
+    /// `None` where the word is unset.
+    engine_bytes: Option<u64>,
     keys_above: u64,
     zeroed: Option<u64>,
     answers: Option<PathBuf>,
@@ -506,7 +508,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         sends: count(SENDS, 1..=SENDS_MOST)?.unwrap_or(20_000),
         asks: Ask::named(var)?,
         young_keys: count(YOUNG, 1..=u64::MAX)?,
-        engine_bytes: count(ENGINE, any.clone())?.unwrap_or(ENGINE_BYTES),
+        engine_bytes: count(ENGINE, any.clone())?,
         keys_above: count(ABOVE, any.clone())?.unwrap_or(0),
         zeroed: count(ZEROED, any)?,
         answers: reader.set(ANSWERS)?.map(answering).transpose()?,
@@ -556,15 +558,23 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     }))
 }
 
-/// The compare and the engine budget of a run of the product's owner, and `None` where the words name no such owner. Such a
-/// run compares the edges of its hits where no word states its compare.
-pub(crate) fn stated(var: Var<'_>) -> Result<Option<(Compare, usize)>, String> {
+/// The compare and the stated engine budget of a run of the product's owner, and `None` where the words name no such owner.
+/// Such a run compares the edges of its hits where no word states its compare.
+pub(crate) fn stated(var: Var<'_>) -> Result<Option<(Compare, Option<usize>)>, String> {
     let Some(turned) = asked(var)? else {
         return Ok(None);
     };
-    let budget = usize::try_from(turned.engine_bytes);
+    let budget = turned.engine_bytes.map(usize::try_from).transpose();
     let budget = budget.map_err(|_| format!("{}: a count of bytes", Reader::name(ENGINE)))?;
     Ok(Some((turned.compare, budget)))
+}
+
+/// The engine budget of an owner of `kind` whose file states no `engine_bytes`, by its plan of the three sizes, and the
+/// loader's value where that plan is refused.
+pub(crate) fn unstated_budget(kind: &str, (volume, keys, object): (u64, u64, u64)) -> usize {
+    let mapped = NvmeBinding::of_kind(kind);
+    let sizing = Sizing::on_kind(volume, keys, object, None::<u64>, None, mapped.as_ref());
+    sizing.map_or(ENGINE_BYTES as usize, |sizing| sizing.engine_budget)
 }
 
 /// Judges the words of a run of the shipped owner on an `ebs` volume ahead of the bind, and moves the calling thread
