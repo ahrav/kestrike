@@ -47,7 +47,7 @@ const NANOS: u64 = 1_000_000_000;
 /// A fill that takes device references fits in one extent. `LENT` allows one extra fragment because the first can be short.
 const LENT: u32 = (crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32 + 1;
 
-const RUN: usize = 32;
+const RUN: u32 = 32;
 
 const ANSWER_HOLD_US: u64 = FetchConfig::DEFAULT_RETRY_US / 2;
 
@@ -3827,21 +3827,23 @@ impl<'m> PutCore<'m> {
             let (lends, index) = (put.lends(), put.consumed);
             if lends && index > 0 {
                 let count = put.count();
-                let mut run: [Option<PacketLease<'m>>; RUN] = std::array::from_fn(|_| None);
-                run[0] = Some(held);
-                let mut gathered = 1;
-                while gathered < RUN && index + (gathered as u32) < count {
-                    let next = index + gathered as u32;
-                    let slot = &mut self.lanes[lane].ring[(next % window) as usize];
-                    if !(slot.as_ref()).is_some_and(|held| raw_index(held.bytes()) == next) {
+                let Lane { ring, kept, .. } = &mut self.lanes[lane];
+                let mut kept = std::mem::take(kept);
+                kept[index as usize] = Some(held);
+                let (mut end, mut from) = (index + 1, at);
+                while end < count && end - index < RUN {
+                    from = if from + 1 == ring.len() { 0 } else { from + 1 };
+                    let next = ring[from].take_if(|held| raw_index(held.bytes()) == end);
+                    let Some(next) = next else {
                         break;
-                    }
-                    run[gathered] = slot.take();
-                    gathered += 1;
+                    };
+                    kept[end as usize] = Some(next);
+                    end += 1;
                 }
+                let run = index as usize..end as usize;
                 let mut taken = 0;
                 let result = {
-                    let mut pieces = run[..gathered].iter_mut().map_while(|slot| {
+                    let mut pieces = kept[run.clone()].iter_mut().map_while(|slot| {
                         let packet = slot.as_mut()?;
                         let (at, end) = (put_body_at(packet.bytes()), packet.len());
                         let checksum = raw_body_crc(packet.bytes());
@@ -3852,14 +3854,11 @@ impl<'m> PutCore<'m> {
                     let offer = Piece::Offered(&mut pieces, &mut taken);
                     self.receive(put, volume, commands, offer)
                 };
-                for (at, slot) in run.iter_mut().enumerate().take(gathered) {
-                    let fragment = index + at as u32;
-                    if at < taken {
-                        self.lanes[lane].kept[fragment as usize] = slot.take();
-                    } else {
-                        self.lanes[lane].ring[(fragment % window) as usize] = slot.take();
-                    }
+                for fragment in run.skip(taken) {
+                    let at = fragment % window as usize;
+                    self.lanes[lane].ring[at] = kept[fragment].take();
                 }
+                self.lanes[lane].kept = kept;
                 put.held -= taken as u32;
                 put.consumed += taken as u32;
                 moved |= taken > 0;
