@@ -473,8 +473,10 @@
 //! Two more ignored cases run the step `successor` of a takeover's cycle, one on each owner host, as
 //! root: the cases of the profile `owner-standby-takeover`, whose role `standby` starts once the role
 //! `owner` printed its readiness line. Each takes `KESTRIKE_OWNER_BINARY`, `KESTRIKE_OWNER_CONFIG`,
-//! `KESTRIKE_OWNER_BIND` and `KESTRIKE_OWNER_STATE` of its own host as the cases above do, binds inside
-//! itself and prints the bind's and the release's witness lines as they do.
+//! `KESTRIKE_OWNER_BIND` and `KESTRIKE_OWNER_STATE` of its own host as the cases above do, reads its
+//! times and holds its state word to its configuration ahead of its first act on the host as they do,
+//! binds inside itself, releases with `--volume` of its own start's line, and prints the bind's and the
+//! release's witness lines as they do: the release's behind the tool's one verdict `released`.
 //!
 //! - The owner's case runs `start`, prints `owner supervised and serving`, serves its time, masks its
 //!   unit for the running boot and has the service manager send `SIGKILL` to the unit's control group,
@@ -3586,6 +3588,27 @@ fn hold_seconds(word: &dyn Fn(&str) -> Option<String>) -> Result<u64, String> {
     counted(word, "KESTRIKE_HOLD_SECONDS", HOLD_SECONDS)
 }
 
+/// The witness line of a takeover case's release, by the rule of the first owner-side cases: the bind
+/// tool ended at 0, its standard output `out` holds the one verdict `released` ([`released`]), and the
+/// mappings file is gone, which `absent` says. Status 0 and no mappings file alone are no release: the
+/// tool ends so over a record it skipped or cleared as well.
+///
+/// # Errors
+///
+/// What did not hold, for the case's failure.
+fn release_witnessed(status: Option<i32>, out: &str, absent: bool) -> Result<&'static str, String> {
+    if status != Some(0) {
+        return Err(format!("the release: {out}"));
+    }
+    if !released(out) {
+        return Err(format!("the release's verdict: {out}"));
+    }
+    if !absent {
+        return Err("the release left the mappings file".to_owned());
+    }
+    Ok("observe: release status 0 with the verdict released and no mappings file")
+}
+
 /// Which owner host of a takeover's cycle a case runs on.
 #[derive(Clone, Copy)]
 enum Side {
@@ -3611,6 +3634,9 @@ fn succeeded(side: Side) {
     };
     let (binary, config) = (word("KESTRIKE_OWNER_BINARY"), word("KESTRIKE_OWNER_CONFIG"));
     let (bind, state) = (word("KESTRIKE_OWNER_BIND"), word("KESTRIKE_OWNER_STATE"));
+    // The configuration loads, and its state directory is the stated one.
+    one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
+        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let bind: Vec<&str> = bind.split(' ').collect();
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -3627,7 +3653,8 @@ fn succeeded(side: Side) {
         "observe: {}",
         bound(&out).expect("start printed the bind's status 0")
     );
-    match side {
+    // The line of the role's own child, whose volume the release names.
+    let child = match side {
         Side::Owner => {
             let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
@@ -3659,6 +3686,7 @@ fn succeeded(side: Side) {
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
             std::thread::sleep(hold.expect("the owner's hold, read ahead of the start"));
+            serving
         }
         Side::Standby => {
             let waits = waiting(&out).expect("start printed a child that waits");
@@ -3675,12 +3703,18 @@ fn succeeded(side: Side) {
             std::thread::sleep(serve);
             let (status, out) = ran(&binary, &["stop", "--config", &config]);
             assert_eq!(status, Some(0), "stop: {out}");
+            waits
         }
-    }
-    let (status, out) = ran(bind[0], &["--release", "--state-dir", &state]);
-    assert_eq!(status, Some(0), "the release: {out}");
-    assert!(absent(), "the release left the mappings file");
-    eprintln!("observe: release status 0 and no mappings file");
+    };
+    // The release names the volume of the role's start line, so the bind tool holds its record to it.
+    let volume = (child.split(' ')).find_map(|word| word.strip_prefix("volume="));
+    let volume = volume.expect("the start's line names its volume");
+    let (status, out) = ran(
+        bind[0],
+        &["--release", "--state-dir", &state, "--volume", volume],
+    );
+    let witness = release_witnessed(status, &out, absent());
+    eprintln!("{}", witness.unwrap_or_else(|failed| panic!("{failed}")));
 }
 
 /// The owner's side of the profile `owner-standby-takeover` (the module's text states the inputs and the
@@ -3780,6 +3814,32 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         serve + UNIT_STATE_SECONDS + HOLD_SECONDS <= owner.0,
         "the serve time, the wait for the unit's state and the hold fit the deadline"
     );
+}
+
+/// A takeover case's release gives its witness line where the bind tool ended at 0 with the one verdict
+/// `released` and the mappings file is gone, and the line opens as the profile's witness does. A tool
+/// that ended at 0 over a record it skipped, cleared or did not find leaves no mappings file either and
+/// gives no witness, by the verdict; a status other than 0 and a mappings file that stands give none. A
+/// case that took status 0 and the file's absence alone would print the release's line for the three
+/// verdicts that released nothing.
+#[test]
+fn a_takeover_case_s_release_is_witnessed_by_status_0_the_verdict_released_and_no_mappings_file() {
+    let witness = release_witnessed(Some(0), "kestrike-bind: owner lock: kept\nreleased\n", true);
+    let line = witness.expect("a release");
+    assert!(line.starts_with("observe: release status 0 "), "{line}");
+    for out in [
+        "nothing to release: the state directory /var/lib/kestrike/owner holds no mappings record\n",
+        "skipped the controller 0000:00:1f.0, whose PCI function has left the host, and removed the record\n",
+        "cleared the record of the earlier boot 7\n",
+    ] {
+        let unreleased = Err(format!("the release's verdict: {out}"));
+        assert_eq!(release_witnessed(Some(0), out, true), unreleased);
+    }
+    let refused = Err("the release: released\n".to_owned());
+    assert_eq!(release_witnessed(Some(1), "released\n", true), refused);
+    assert_eq!(release_witnessed(None, "released\n", true), refused);
+    let left = Err("the release left the mappings file".to_owned());
+    assert_eq!(release_witnessed(Some(0), "released\n", false), left);
 }
 
 /// The owner's hold is read as a whole number by its word's name: 2,820 s where the word is unset, a
