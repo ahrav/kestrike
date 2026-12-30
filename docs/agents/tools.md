@@ -2601,8 +2601,9 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   repetition, as a macro's call does, the reading passes over it and the start is read.
   The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
-  string literal that spells a script's text, its first line opening with `#!` and a word, in which
-  the word behind an `exec` is such an absolute path. The word ends at white space and at a shell
+  string literal that spells a script's text, its first line opening with `#!` and a word that does
+  not open with `[`, in which the word behind an `exec` on a later line is such an absolute path.
+  The word ends at white space and at a shell
   operator and counts with the quote marks at its ends aside; where it opens with a quote mark it
   counts as the bytes up to the mark that closes it as well, which in double quotes is no mark that
   a backslash takes, and either reading is a finding. The word behind each `exec` is read, the one
@@ -2678,9 +2679,10 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
 The rule reads a Rust source by a reader of its own in `rule.rs`, which finds the comments, the char
 literals and the string literals of the text: the build script compiles the rule with the standard
 library alone, as [Where the rule runs](#where-the-rule-runs) states, so the crate's reader of Rust
-text is out of its reach. The rule cuts a Rust source into its pieces only where the source's bytes,
-its comments among them, spell the name directly behind a `/`, or directly behind a `"` in a source
-that holds the word `Command`, in each case with or without a backslash at a line's end between the
+text is out of its reach. For the class on a program's name the rule cuts a Rust source into its
+pieces only where the source's bytes, its comments among them, spell the name directly behind a
+`/`, or directly behind a `"` where they hold `Command` as well, as a word or inside a longer one,
+and behind either mark with or without a backslash at a line's end between the
 two; every other source is held whole and read no further for that class. For the two forms of a
 literal's text and the second form in a source's code the rule cuts a source, and reads a
 literal's bytes, only where the
@@ -2711,7 +2713,8 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   pieces or builds at run time, a name that a `let`, a parameter or a field holds, as in
   `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
   this file shares its name with, a program that a function looks up on
-  the `PATH`, a start behind another program or through a function other than `Command::new`,
+  the `PATH`, a string literal that spells the name as an argument of a function of another name
+  than `new`, as in `Command::new("sh").arg("-c").arg("python3")` and `host_program("python3")`,
   a line of a script's text that the shell itself joins with the next, the code of a
   doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
   a start through an alias of `Command`. Among the texts that are refused though they may start
@@ -2811,9 +2814,11 @@ by line: a line of a Rust source that names an interpreter as a program to start
 without a row. A line of a Rust source that a form of a literal's text or of the code makes a
 starting line passes on a row
 as every starting line does; the list holds none, and the case
-`no_python::rule::each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads` holds the
-checkout's list to the files the rule reads line by line, so the change that lists such a line
-brings that case to it. A line that holds the first form of a literal's text can wait in no row,
+`no_python::rule::each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads` holds each
+row of the checkout's list to two tests of the rule: the test of a file read line by line, asked of
+the row's path alone, and the reading by lines, asked of the row's line. A change that lists a row
+which either refuses, as the row of such a starting line of a source outside `scripts/`, changes
+the case with it. A line that holds the first form of a literal's text can wait in no row,
 since a row's text ends at the first `"#` and such a line holds one: its cure is its removal.
 A listed line keeps its bytes and its path, white space included, until its port: a
 change of either leaves a row that no line takes and a line that no row takes, and the port, with
@@ -2843,7 +2848,7 @@ readings of the checkout's list to the same rows.
 | Entry | Tree | Started by |
 | --- | --- | --- |
 | `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path once, at its stage 2, the side of the branch being merged into, and where that side holds none at stage 3, else at stage 1 | `.githooks/pre-commit`, behind the comment-marker scan and the tool `tracker-references` |
-| `no-python --pushed` | The tree of each ref line's local commit on standard input, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
+| `no-python --pushed` | The tree that each ref line on standard input names by its local id, the id of a commit, of an annotated tag or of a tree, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
 | The build script of `crates/no-python` | The index of the checkout Cargo builds, read as `--staged` reads it | A build that selects the whole workspace, as `cargo check --workspace`, `cargo clippy --workspace` and `cargo test --workspace`; a build of named packages (`-p kestrike`) leaves the package out |
 | `no-python --commit HEAD --since BASE` | The tree of the checkout's head, a pull request's test merge, and the tree of each other commit on the head's first-parent chain that `BASE` does not reach. `BASE` is the test merge's first parent on a pull request, the commit `main` held before a push, and `origin/main` on the schedule and on a manual start | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
 
@@ -2897,9 +2902,10 @@ paths alone, and a path that ends in `.sh` tells a shell file with no byte of it
 source of such a parent is scanned, no line check runs on it and no file of it but the port list is
 held whole, so a file of such a parent that the comparison does not read keeps no commit of the
 range from its verdict. These sentences hold for a commit whose list gains no row. For a commit
-whose list holds a row that its first parent's list lacks, the tool reads one file more of that
-parent, in the range or outside it: the file at the row's path, whole and by the rule, a Rust source
-where the path names one, as the sentences above on a row that enters state. For that read the tool
+whose list holds a row that its first parent's list lacks, the tool reads more of that parent, in
+the range or outside it: the regular file at the path of each such row, where the parent's tree
+holds one there, as it reads a file of a tree it judges, and as the sentences above on a row that
+enters state. For that read the tool
 lists the parent's tree once more, and holds that listing to 16,777,216 bytes: a parent whose
 listing takes more, or for whose listing the memory is refused, gives the range no verdict. The
 cap is on that one listing: the listing of a tree that the tool judges, and the listing of a first
@@ -2971,10 +2977,12 @@ the rows that the parent's list lacks, their paths, the starting lines that the 
 in the files at those paths, and the count of those lines. A tree whose lists take more, or
 for which the memory is refused, has no verdict in one line.
 The pieces that the rule cuts one Rust source into and the lists that its reader makes of them are
-held to 134,217,728 bytes together. The bytes counted are the room the reader asks for them ahead
-of each growth, not the bytes they fill, so a source whose pieces and lists would fit in less can
-pass the limit; a source whose request passes it, and one for which the memory is refused, has no
-verdict in one line that names it.
+held to 134,217,728 bytes together once the source is cut. While the reader cuts it, the list of
+the pieces and the list of the counts that place its char literals are each held to that limit
+alone, so the two can stand reserved above it together until the cutting ends. The bytes counted
+are the room the reader asks for them ahead of each growth, not the bytes they fill, so a source
+whose pieces and lists would fit in less can pass the limit; a source whose requests pass it
+together, and one for which the memory is refused, has no verdict in one line that names it.
 The lists that the reader makes of a source's pieces are charged to the same room, among them one
 name for each rename it follows, the words that may end the path of a `use` with a repetition and,
 for a source with a start, or a `$(` of a `use`, that asks where a group ends, two indexes for each
@@ -3015,15 +3023,16 @@ which the kernel reaps a child and may give its process id to another process.
 
 `--pushed` reads a ref line from its right: the remote id, the remote ref name and the local id
 are its last three fields with one space between two, and every byte before them is the push
-source, which may hold spaces. A remote ref name may hold any white space but an ASCII control
-byte. The local id's tree is listed by that id, and the listing's ids must have its length. The
+source, which may hold spaces. A remote ref name may hold white space outside ASCII, as U+00A0,
+and holds no ASCII control byte and no space, which ends its field. The local id's tree is listed
+by that id, and the listing's ids must have its length. The
 hook's second reader, `pre-push-checks`, cuts a line at any white space and refuses a line that
 this reader takes for its white space. A file that is in the work tree and not in the
 index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
-| 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the full id the entry judged by, a commit's but for a pushed annotated tag, whose own id it is |
+| 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the full id the entry judged by: a commit's under `--commit`, and under `--pushed` the local id of the ref line, whatever object it names |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
 | 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or more than 16,777,216 bytes of the listing of a first parent's tree that a gained row has it read, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
@@ -3041,7 +3050,8 @@ lists a line which its first parent held under a constant that named the interpr
 rows enter against a first parent that holds a Rust source over the limit, and on a commit
 that adds a shell file with no Python. They hold the listing that the range check asks of a
 first parent for a row that enters to its cap, and the lines it counts of that parent to the
-lines that hold a form, each once. The cases `no_python::readers` hold
+lines that the reading by lines takes or on which one of the two forms stands, each once. The
+cases `no_python::readers` hold
 the build script to the index of each build, the listings to Git's order, the ref lines to Git's
 fields and the repository's id length, the reads to the bound on one file, and each Git child to
 its limit and to no fetch. Two more of them hold the range check and the reader's limit through

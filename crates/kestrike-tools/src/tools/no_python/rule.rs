@@ -836,7 +836,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
-///   `#!` and a word, in which the word behind an `exec` is such an absolute path.
+///   `#!` and a word that does not open with `[`, in which the word behind an `exec` on a later
+///   line is such an absolute path.
 ///
 /// A comment and a char literal hold no form. A literal of the first two forms counts by the
 /// bytes the source spells between its quotes, and a script's text by the bytes [`spelled`]
@@ -844,13 +845,15 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// spells in pieces, with an escape or builds at run time, a name that a `let`, a parameter or
 /// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
 /// source that no constant of this source shares its name with, a
-/// program that a function looks up on the `PATH`, a start behind another program or through a
-/// function other than `Command::new`, a line of a script's text that the shell itself joins
-/// with the next, a literal in parentheses, and the code of a doctest, which stands in a
-/// comment. Two kinds of start through another function draw their lines, as cases pin: the
-/// constructor of another type with a type argument named `Command`, as in
-/// `Factory::<Command>::new("python3")`, and the `new` of a type in angle brackets that ends
-/// in the word `Command` and is no path to it, as in `<&Command>::new("python3")`. Behind
+/// program that a function looks up on the `PATH`, a string literal that spells the name as an
+/// argument of a function of another name than `new`, as in
+/// `Command::new("sh").arg("-c").arg("python3")` and `host_program("python3")`, a line of a
+/// script's text that the shell itself joins with the next, a literal in parentheses, and the
+/// code of a doctest, which stands in a comment. As cases pin, three starts by the `new` of
+/// another type pass, `Pair::<Command, u8>::new("python3")`,
+/// `<Factory<Command>>::new("python3")` and `(<&Command>::new)("python3")`, and two draw their
+/// lines: `Factory::<Command>::new("python3")` and `<&Command>::new("python3")`, whose type in
+/// angle brackets ends in the word `Command` and is no path to it. Behind
 /// either receiver a generic list of `new` is read by the count of `<` and `>` alone, so
 /// `<&Command>::new::<fn() -> u8>("python3")` passes and `<&Command>::new::<u8>("python3")`
 /// draws its line. One list is read otherwise behind the second receiver, where its
@@ -897,9 +900,11 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// `*mut`, `dyn`, `impl` or `fn` and is no path, ahead of a list
 /// that both readings end at one `>`, the places of its
 /// findings and its lines,
-/// take `most` bytes at the most together, [`SCRATCH`] for a tree. The bytes counted are the
-/// room that the reader asks for them ahead of each growth, so a source whose pieces and lists
-/// would fit in less can pass the limit: a source whose request passes it has no list of
+/// take `most` bytes at the most together, [`SCRATCH`] for a tree, once the source is cut:
+/// while [`pieces`] cuts it, each of the two lists that it gives is held to `most` alone, so the
+/// two can stand reserved above it together until then. The bytes counted are the room that
+/// the reader asks for them ahead of each growth, so a source whose pieces and lists would fit
+/// in less can pass the limit: a source whose requests pass it together has no list of
 /// lines, `None`, and so has one for which the memory is refused, the memory for the copy of a
 /// script's text among it. Successive repetitions of one `use` that may stand no time and
 /// open with `as`, as `$( as A )?$( as B )?`, record a number of renames that grows with
@@ -1589,9 +1594,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     Some(lines)
 }
 
-/// The most bytes that the pieces of one Rust source and the lists read from them take while
-/// the rule reads it, and, counted apart from those, the most that the list of a shell text's
-/// lines takes in [`forms`].
+/// The most bytes that the pieces of one Rust source and the lists read from them take
+/// together in each of its two readings, [`launches`] and [`invokes`], once the source is cut:
+/// until then each of the two lists that [`pieces`] gives is held to it alone. Counted apart
+/// from those, it is the most that the list of a shell text's lines takes in [`forms`].
 pub const SCRATCH: usize = 1 << 27;
 
 /// Why [`bounded`] gives no findings, [`faults_within`] no lines and [`listed`] no rows.
@@ -1847,10 +1853,11 @@ fn calls(ahead: &[u8]) -> bool {
 /// that a literal spells in pieces, with another escape than [`spelled`] reads or builds at run
 /// time.
 ///
-/// The pieces of the source and the two lists the reader makes of them, the places of its
-/// findings and its lines, take `most` bytes at the most together, as [`launches`] counts
-/// them: a source whose request passes that limit has no list of lines, `None`, and so has one
-/// for which the memory is refused, the memory for the copy of a literal's text among it.
+/// The pieces of the source, the counts that [`pieces`] gives beside them and the two lists the
+/// reader makes of the pieces, the places of its findings and its lines, take `most` bytes at
+/// the most together once the source is cut, as [`launches`] counts them: a source whose
+/// requests pass that limit together has no list of lines, `None`, and so has one for which the
+/// memory is refused, the memory for the copy of a literal's text among it.
 pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // A source whose bytes pass neither test holds no literal that passes one, which spares
     // each build the cutting of nearly every source. The bytes ahead of `clear` spell a first

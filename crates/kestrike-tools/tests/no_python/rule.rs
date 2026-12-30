@@ -335,8 +335,9 @@ fn the_faults_name_each_path_and_stand_in_the_order_of_the_paths() {
     );
 }
 
-/// Each row's line is one the rule takes in a file the rule reads, so a row can stand for a line
-/// of the tree; a row of another kind would fail every tree.
+/// `scanned` takes each row's path with an empty first line, and `starts` takes each row's line,
+/// which a row's text can hold: a row of a Rust source outside `scripts/` fails here, though the
+/// tree that holds its line passes where a form makes it a starting line.
 #[test]
 fn each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads() {
     for (path, line) in LEFT {

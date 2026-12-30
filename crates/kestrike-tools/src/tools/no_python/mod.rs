@@ -94,10 +94,11 @@ fn help() -> String {
         "{USAGE}\n\n\
          Fail a tree that holds Python. A tree fails for each path whose name ends in .py, .pyi,\n\
          .pyw or .ipynb in any case, for each regular file whose first line opens with #! and a\n\
-         word and holds the letters python in any case, and for each line that starts a Python\n\
-         interpreter in a file whose name ends in .sh, a file whose first line opens with #! and\n\
-         a word, a .yml or .yaml file under .github/, a Makefile, and a file under scripts/ other\n\
-         than a .json or .jsonl file, where the file's name does not end in .rs. A file whose\n\
+         word that does not open with [, and holds the letters python in any case, and for each\n\
+         line that starts a Python interpreter in a file whose name ends in .sh, a file whose\n\
+         first line opens with #! and such a word, a .yml or .yaml file under .github/, a\n\
+         Makefile, and a file under scripts/ other than a .json or .jsonl file, where the file's\n\
+         name does not end in .rs. A file whose\n\
          name ends in .rs and whose first line is a shell's, as a shell file's below, is a\n\
          shell text: it is read line by line as well, and as every file whose name ends in .rs\n\
          is read, by the two paragraphs below, where a line counts once, as a line of the first\n\
@@ -116,14 +117,16 @@ fn help() -> String {
          itself or as the last part of a path, or a constant or static of the file whose value\n\
          is such a literal; a constant or static whose value is a literal that spells an\n\
          absolute path to such a name; and a literal that spells a script's text, opening with\n\
-         #! and a word, in which the word behind an exec is such an absolute path. A comment\n\
+         #! and a word that does not open with [, in which the word behind an exec on a later\n\
+         line is such an absolute path. A comment\n\
          passes, and so does a start the file spells in no such form.\n\n\
          A line of a file whose name ends in .rs, outside the rule's own directories\n\
          crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
          starts a Python interpreter as well, and passes on a row of the port list as every\n\
          starting line does, where it holds one of two forms in a string literal's text and\n\
          names no interpreter as a program to start: the opening of a literal whose first line\n\
-         opens with #! and a word and holds the letters python in any case; or exec or env,\n\
+         opens with #! and a word that does not open with [, and holds the letters python in\n\
+         any case; or exec or env,\n\
          spaces or tabs, and python, alone or with a version, as the executable's one shell\n\
          word, by itself or as the last part of a path. The text is read one line at a time,\n\
          with the escapes \\n, \\r, \\t, \\0, \\\\, \\' and \\\" as the bytes they spell, and the\n\
@@ -146,7 +149,8 @@ fn help() -> String {
          enters only for a line the parent's tree already holds. To tell, the tool reads the\n\
          parent's file at the path of each row that the parent's list lacks. Such a commit fails\n\
          as well for each shell file it adds against its first parent: a path that ends in .sh,\n\
-         or a file whose first line opens with #! and a word and holds a piece that ends in sh,\n\
+         or a file whose first line opens with #! and a word that does not open with [, and\n\
+         holds a piece that ends in sh,\n\
          cut at white space, /, = and quote marks. A commit whose stored header names no parent\n\
          is read by its tree alone. A range that a shallow history cuts has no verdict: where the\n\
          repository leaves out a parent of a commit of the range, and where it cuts BASE's\n\
@@ -274,9 +278,10 @@ fn commit(start: Start<'_>, option: &str, rev: &OsStr) -> Result<String, String>
     }
 }
 
-/// `verdicts` judges each tree of `mode` and returns its label, `the index` or the commit's
-/// full object ID, alongside that tree's faults. The fault lines of every tree are charged to
-/// `room`.
+/// `verdicts` judges each tree of `mode` and returns its label, `the index` or the full object
+/// ID that the tree was judged by, alongside that tree's faults. The ID is a commit's under
+/// `--commit` and, under `--pushed`, one that [`tips`] returned, whatever object it names. The
+/// fault lines of every tree are charged to `room`.
 fn verdicts(
     start: Start<'_>,
     mode: &Mode,
