@@ -737,6 +737,49 @@ fn a_ring_behind_a_reaping_pick_polls_the_pair_it_left_entries_unrung_on_and_cou
     }
 }
 
+/// An ordinary poll rings the submission doorbell only for the polled queue pair.
+#[test]
+fn a_poll_of_the_first_pair_leaves_the_second_pair_s_retried_read_unrung() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-retried", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..3 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1, 0]);
+    SCRIPT.with_borrow_mut(|script| {
+        script.finished.extend([1, 1, 0, 0]);
+        script.retries.extend([1, 1]);
+    });
+    assert_eq!(
+        [take(&mut disk, 8), take(&mut disk, 8)],
+        [(2, vec![]), (0, vec![])],
+        "premise: the library retries the oldest read of each pair, and the next pick starts at the first pair"
+    );
+    let unrung = || {
+        SCRIPT.with_borrow(|script| {
+            (script.unrung.iter())
+                .map(|&at| script.submits[at].qpair - SCRIPTED_QPAIR)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(unrung(), [0, 1], "premise: one retried read a pair");
+    let mark = calls().len();
+    let first = pick(&mut disk, 1);
+    assert_eq!(
+        (first, polled_from(mark), unrung()),
+        (vec![2], vec![0], vec![1]),
+        "(the read handed over, the pairs polled, the pairs of the retried reads still unrung)"
+    );
+    let mark = calls().len();
+    let second = pick(&mut disk, 1);
+    assert_eq!(
+        (second, polled_from(mark), unrung()),
+        (vec![0], vec![1, 0], vec![]),
+        "the second pair's poll rings its own read and finds nothing finished ahead of that ring"
+    );
+    assert_eq!(pick(&mut disk, 1), [1], "the second pair's read comes last");
+}
+
 #[test]
 fn a_failed_poll_of_the_second_pair_turns_the_driver_gone_behind_the_first_pair_s_delivery() {
     let mut pages = vec![0u8; 4 * PAGE];
