@@ -834,6 +834,7 @@ fn told() -> Told {
         evicted: 0,
         record_waits: 0,
         dropped_by: json!({}),
+        rewrites: Value::Null,
         work: json!({}),
         turned_away: 0,
         passes: json!({}),

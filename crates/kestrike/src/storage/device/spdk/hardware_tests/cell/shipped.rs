@@ -74,7 +74,7 @@ use crate::storage::store::{
 };
 use crate::storage::{
     AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CpuSet, Disk, EngineBudget,
-    FormatId, HeadSlots, LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus,
+    FormatId, HeadSlots, LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus, ReadCount,
     ReportCounts, ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
 };
 
@@ -588,6 +588,8 @@ pub(super) struct Report {
     pub record_waits: Vec<serde_json::Value>,
     /// For each phase, the datagrams the owner dropped, by the name of each `DropReason` that grew.
     pub dropped_by: Vec<serde_json::Value>,
+    /// Each entry reports the owner's in-place rewrites during one phase and the counts of 64 KiB blocks touched by reads at phase start and end. Volumes without read counts yield `null`.
+    pub rewrites: Vec<serde_json::Value>,
     pub arena_bytes: u64,
     pub hugepages: serde_json::Value,
     pub engine_bytes: u64,
@@ -841,6 +843,32 @@ impl Passed {
             "each": each,
         })
     }
+}
+
+fn rewrites(
+    (before, after): (Option<ReadCount>, Option<ReadCount>),
+) -> serde_json::Value {
+    let Some((before, after)) = before.zip(after) else {
+        return serde_json::Value::Null;
+    };
+    serde_json::json!({
+        "from": "the owner's Volume::read_count",
+        "begun": after.begun - before.begun,
+        "ended": after.rewrites - before.rewrites,
+        "given_up": after.given_up - before.given_up,
+        "refused": after.refused - before.refused,
+        "failed": after.failed - before.failed,
+        "abandoned": after.rewrites_abandoned - before.rewrites_abandoned,
+        "moved_bytes": after.rewritten_bytes - before.rewritten_bytes,
+        "read_bytes": after.bytes - before.bytes,
+        "off": after.off,
+        "blocks_touched": [before.blocks, after.blocks],
+        "most_of_one_stretch": [before.stretch, after.stretch],
+        "touched_ahead_of_the_attach": match after.earlier {
+            Some(blocks) => serde_json::json!(blocks),
+            None => serde_json::json!("unknown"),
+        },
+    })
 }
 
 fn commands_stated() -> serde_json::Value {
@@ -1515,6 +1543,8 @@ where
     let mut waits_before = 0_u64;
     let drops = RefCell::new(Vec::new());
     let mut drops_before = [0_u64; DropReason::COUNT];
+    let moves = RefCell::new(Vec::new());
+    let mut count_before = None::<ReadCount>;
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -1655,6 +1685,12 @@ where
                         placed(phase as usize - 1, grown.into(), &mut drops.borrow_mut());
                     }
                     drops_before = dropped;
+                    let count = owner.read_count();
+                    if phase != 0 {
+                        let share = rewrites((count_before, count));
+                        placed(phase as usize - 1, share, &mut moves.borrow_mut());
+                    }
+                    count_before = count;
                     hashed_before = (tag, crc);
                     let span = passed.closed();
                     if phase != 0 {
@@ -1868,6 +1904,7 @@ where
         evicted: evictions.take(),
         record_waits: waits.take(),
         dropped_by: drops.take(),
+        rewrites: moves.take(),
         passes: passes.take(),
         stood: stood.take(),
         commands: driven.take(),

@@ -1279,6 +1279,7 @@ impl Stated {
             evicted,
             record_waits,
             dropped_by,
+            rewrites,
             work,
             turned_away,
             passes,
@@ -1327,6 +1328,7 @@ impl Stated {
             "sent_again": {"gets": self.again[0], "puts": self.again[1]},
             "frames_written_ahead": self.written_ahead,
             "record_waits": {"fills": record_waits, "from": RECORD_WAITS},
+            "rewrites": rewrites,
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,
@@ -1433,6 +1435,7 @@ pub(super) struct Told {
     pub(super) stands: &'static str,
     /// The datagrams the owner dropped in the phase, by the reason of each.
     pub(super) dropped_by: Value,
+    pub(super) rewrites: Value,
     pub(super) index: usize,
 }
 
@@ -1584,6 +1587,7 @@ pub(super) fn record(
     if !dropped.iter().all(Value::is_object) {
         return Err("the owner's report states no object in dropped_by".to_owned());
     }
+    let rewrites = phased("rewrites")?;
     let bounded = |entry: &&Value| {
         let left = entry
             .get("left_out")
@@ -1689,6 +1693,7 @@ pub(super) fn record(
         .enumerate())
     .map(|(at, (((refused, hashed), work), evicted))| Told {
         dropped_by: dropped[at].clone(),
+        rewrites: rewrites[at].clone(),
         owner_refused: refused.clone(),
         hashed,
         work: work.clone(),
@@ -1748,6 +1753,7 @@ pub(super) fn record(
                     | "commands"
                     | "record_waits"
                     | "dropped_by"
+                    | "rewrites"
             )
         })
         .map(|(name, member)| (name.as_str(), member.clone()));

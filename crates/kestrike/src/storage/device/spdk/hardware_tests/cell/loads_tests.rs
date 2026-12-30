@@ -720,6 +720,7 @@ fn report() -> Value {
         "evicted": [0, 0],
         "record_waits": [0, 3],
         "dropped_by": [{}, {"Unauthenticated": 1}],
+        "rewrites": [null, {"begun": 2, "moved_bytes": 24_576}],
         "phase_work": [
             {"busy_ns": 700, "own_ns": 200, "left_out": {"over_shortest_ns": 0}},
             {"busy_ns": 900, "own_ns": 100, "left_out": {"over_shortest_ns": 30}},
@@ -766,6 +767,10 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     assert_eq!(made["phases"][1]["record_waits"], waits);
     assert_eq!(made["phases"][0]["record_waits"]["fills"], 0);
     assert_eq!(made.get("record_waits"), None);
+    let moved = json!({"begun": 2, "moved_bytes": 24_576});
+    assert_eq!(made["phases"][1]["rewrites"], moved);
+    assert_eq!(made["phases"][0]["rewrites"], Value::Null);
+    assert_eq!(made.get("rewrites"), None);
     assert_eq!(made["conditioned"], "once, at the begin of the boot");
     assert_eq!(made["since_trim_bytes"], 1_u64 << 40);
     assert_eq!(made["executable"], "test");
@@ -794,7 +799,8 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         unread,
         Err("the owner's report could not read ran.gets".to_owned())
     );
-    let refused: [&dyn Fn(&mut Value); 14] = [
+    let refused: [&dyn Fn(&mut Value); 15] = [
+        &|report| report["rewrites"] = json!([null]),
         &|report| report["dropped_by"] = json!([{}]),
         &|report| report["dropped_by"] = json!([{}, 1]),
         &|report| report["record_waits"] = json!([0]),
@@ -1158,6 +1164,7 @@ fn told() -> Told {
         evicted: 0,
         record_waits: 0,
         dropped_by: json!({}),
+        rewrites: Value::Null,
         work: json!({}),
         turned_away: 0,
         passes: json!({}),

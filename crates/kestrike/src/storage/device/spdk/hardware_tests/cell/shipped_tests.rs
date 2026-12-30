@@ -290,6 +290,10 @@ fn load() -> Load {
 }
 
 fn load_of(keys: u64) -> Load {
+    load_over(keys, &CLASSES)
+}
+
+fn load_over(keys: u64, classes: &[Class]) -> Load {
     let rows = |op| {
         let row = |key| Row {
             offset_us: None,
@@ -297,17 +301,17 @@ fn load_of(keys: u64) -> Load {
                 op,
                 key,
                 version: 1,
-                class: (key % 2) as usize,
+                class: (key % classes.len() as u64) as usize,
             },
         };
         (0..keys).map(row).collect::<Vec<_>>()
     };
-    let pool = Pool::drawn(7, 200_064, BLOCKS * BLOCK * 64).expect("a pool");
+    let pool = Pool::drawn(7, 253_888, BLOCKS * BLOCK * 64).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
     Load::new(
         &laid,
         &asked,
-        CLASSES.to_vec(),
+        classes.to_vec(),
         pool,
         Compare::Whole,
         late_ns(DeviceKind::Nvme),
@@ -382,8 +386,9 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.commands,
             &report.record_waits,
             &report.dropped_by,
+            &report.rewrites,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 10], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 11], "{report:?}");
         for phase in &report.phase_work {
             let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
             let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));
@@ -462,6 +467,62 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
     }
 }
 
+#[test]
+fn each_phase_states_what_the_owner_rewrote_in_place_and_the_blocks_that_its_reads_touched() {
+    const READINGS: u64 = 90;
+    let turned = asked(&words(&product())).expect("the words read");
+    let turned = turned.expect("the product's owner is named");
+    let kind = DeviceKind::Nvme;
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let classes = [(64, 8_192), (64, 200_000)].map(|(metadata, body)| Class { metadata, body });
+    let (mut ground, mut load) = (ground(kind, 0), load_over(KEYS, &classes));
+    let hits = |readings| Ask::Hits {
+        pace: Pace::Closed,
+        sends: KEYS * readings,
+    };
+    let lives = [
+        ("fresh", vec![Ask::Standing, hits(READINGS), hits(READINGS)]),
+        ("warm", vec![hits(READINGS)]),
+    ];
+    for (incarnation, (start, asks)) in (1..).zip(lives) {
+        let mut tenure = lived(&mut ground, incarnation, &mut load, (&asks, false));
+        assert_eq!(tenure.cut, None, "{start}: {:?}", tenure.report);
+        logged(
+            tenure.report.as_ref().expect("a report"),
+            &mut tenure.phases,
+        );
+        let record = said(&turned, (incarnation, None, BOOT), tenure);
+        assert_eq!(record["exit"], 0, "{start}: {record}");
+        let phases = record["phases"].as_array().expect("the phases");
+        let (mut open, mut touched) = (0, 0);
+        for phase in phases {
+            let moves = &phase["rewrites"];
+            let of = |name: &str| moves[name].as_u64().unwrap_or_else(|| panic!("{name}: {moves}"));
+            let ended = of("ended") + of("failed") + of("abandoned");
+            open = open + of("begun") - ended - (of("given_up") - of("refused"));
+            assert!(open <= 2, "each rewrite that began ended: {moves}");
+            assert_eq!(of("moved_bytes"), of("ended") * 17 * 512, "{moves}");
+            assert_eq!(moves["off"], false, "{moves}");
+            let blocks = |at: usize| moves["blocks_touched"][at].as_u64().expect("a count");
+            assert_eq!(blocks(0), touched, "the phases meet: {moves}");
+            touched = blocks(1);
+            let most = moves["most_of_one_stretch"][1].as_u64();
+            assert_eq!(most, Some(touched), "a drive of one stretch: {moves}");
+        }
+        let hits = &phases[phases.len() - 1]["rewrites"];
+        assert!(
+            hits["ended"].as_u64() >= Some(KEYS / 2),
+            "90 readings hold two bars of each of the {} small keys: {hits}",
+            KEYS / 2
+        );
+        let ahead = match start {
+            "fresh" => serde_json::json!(0),
+            _ => serde_json::json!("unknown"),
+        };
+        assert_eq!(hits["touched_ahead_of_the_attach"], ahead, "{start}");
+    }
+}
+
 /// The plan holds 1,024 keys, so the owner evicts at least 140 of the 1,164 that the first life fills. The owner behind the
 /// stop answers each key that the first one answered, but for as many as were evicted.
 #[test]
@@ -503,6 +564,10 @@ fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_
             }
             let record = said(&turned, (incarnation, None, BOOT), tenure);
             assert_eq!(record["exit"], 0, "{kind:?}: {record}");
+            for phase in record["phases"].as_array().expect("the phases") {
+                let counted = phase["rewrites"].is_object();
+                assert_eq!(counted, kind == DeviceKind::Nvme, "{kind:?}: {phase}");
+            }
         }
     }
 }
@@ -1080,7 +1145,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 43] = [
+const REACHES: [(&str, &str, &str); 44] = [
     (
         "shipped.rs",
         "owner.volume_disk",
@@ -1200,6 +1265,7 @@ const REACHES: [(&str, &str, &str); 43] = [
     ),
     ("shipped.rs", "owner.hits_hashed", "reads a count"),
     ("shipped.rs", "owner.put_report", "reads counters"),
+    ("shipped.rs", "owner.read_count", "reads counters"),
     ("shipped.rs", "owner.report", "reads counters"),
     ("shipped.rs", "owner.serve_report", "reads counters"),
     (

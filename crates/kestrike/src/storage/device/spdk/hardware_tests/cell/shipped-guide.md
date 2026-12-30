@@ -101,6 +101,10 @@ Read these first:
 - `phases[i].evicted` and `standing_missed`: the owner's evictions in the phase, and gets of laid keys that missed;
 - `phases[i].commands`, `passes`, `drain` and `turned_away`: the device's commands with their times, the journal's
   passes, the time from the last answer of the phase before, and the refusals as the client and the owner count them;
+- `phases[i].rewrites` on `nvme`: what the owner wrote once more in place, by its own count. `begun`, `ended`, `given_up`,
+  `refused`, `failed`, `abandoned`, `moved_bytes` and `read_bytes` are of the phase, `blocks_touched` and
+  `most_of_one_stretch` stand at its begin and its end, counted since the owner's start in blocks of 64 KiB, and `off` is
+  true once a failed or an abandoned rewrite ended the act. Of `given_up`, `refused` never began;
 - `volume_full` and `phases[i].set_read`: whether the owner evicted at all, and whether the set was read as it was laid;
 - `held_back` on `ebs` and `hdd`: how long the volume held commands back and how many it ended, for each second;
 - `build`: the executable, its commit and both switches. A row counts from `release` alone.
