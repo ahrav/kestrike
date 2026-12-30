@@ -43,20 +43,27 @@ use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
 mod crowd;
-mod ended;
-mod full_volume;
+#[cfg(test)]
+test_module! { mod ended; }
+#[cfg(test)]
+test_module! { mod full_volume; }
 mod hardware_transport;
-mod invalidates;
+#[cfg(test)]
+test_module! { mod invalidates; }
 mod linked_owners;
-mod occupied;
-mod offers;
+#[cfg(test)]
+test_module! { mod occupied; }
+#[cfg(test)]
+test_module! { mod offers; }
 mod owners;
 mod purges;
+mod put_ahead_boots;
 mod questions;
 mod refused_sends;
 mod session_limits;
 mod sessions;
-mod waits;
+#[cfg(test)]
+test_module! { mod waits; }
 
 pub(crate) use linked_owners::{LinkedOwners, OwnersSide, linked_owners};
 
@@ -175,6 +182,9 @@ pub(super) enum Plant {
     LentKept,
     /// A pass offers each waiting INVALIDATE, also behind one that its endpoint's transport refused in that turn.
     EveryInvalidateOffered,
+    /// The poll touched the request slot and left it unread.
+    TouchedUnread,
+    RestedUndrained,
 }
 
 thread_local! {
@@ -310,6 +320,8 @@ struct Sizes {
     retries: Option<(u64, u64)>,
     /// The client's fetch boxes, each a data buffer of the driver's receive pool.
     boxes: u32,
+    /// The client uses `4.max(asked.put.peer_puts)` source slots when `sources` is `None`.
+    sources: Option<u32>,
 }
 
 /// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`FOUR_SLOTS`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, an owner under [`FOUR_SLOTS`], the fixtures' one PUT a peer, and the fixtures' retry intervals, 3,000 microseconds for the fetch and for the upload.
@@ -327,6 +339,7 @@ const SIZES: Sizes = Sizes {
     retired: (2, 1),
     retries: None,
     boxes: 16,
+    sources: None,
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, or the fetch boxes of `sizes` where they are more, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`FOUR_SLOTS`] the storage keeps six read operation records, one for each request slot past the owner's PUT cap of two, and each other width is the fixtures' own value.
@@ -405,7 +418,7 @@ fn scene_of(
         batch: sizes.batch,
         ..SHAPE
     };
-    let sourced = 4.max(asked.put.peer_puts);
+    let sourced = (sizes.sources).unwrap_or(4.max(asked.put.peer_puts));
     let (packets, sourcing) = (
         test_arena(sizes.batch + sizes.boxes.max(24), 16384),
         arena(sourced),
@@ -1030,6 +1043,10 @@ impl<'m> Scene<'_, 'm> {
 
     /// Starts the next owner at the address, over a spare storage and from a boot nonce of its own: it holds no session, no object and no coverage, and serves a later tenure of the shard.
     fn launch(&mut self) {
+        self.launch_under(FOUR_SLOTS);
+    }
+
+    fn launch_under(&mut self, config: super::OwnerConfig) {
         let (storage, device) = self.spares.pop().expect("a spare storage");
         let nonce = crate::entropy::fixed_draws([0xA0 + self.launched; 16]);
         self.launched += 1;
@@ -1038,7 +1055,7 @@ impl<'m> Scene<'_, 'm> {
             storage,
             self.owner_receive,
             vec![self.address.rejoin()],
-            (FOUR_SLOTS, &PRINCIPALS[..1]),
+            (config, &PRINCIPALS[..1]),
             nonce,
         )
         .map_err(|(refused, _)| refused)
@@ -5063,7 +5080,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         let refusals = refused_publications(&scene);
         let refused = scene.submit(key(2), put, &sent, 80_000);
         let mut seen = Vec::new();
-        let terminal = end_noting(&mut scene, refused, 700, &mut seen);
+        let terminal = end_noting(&mut scene, refused, 800, &mut seen);
         assert_eq!(
             (terminal.outcome, terminal.status, terminal.endpoint),
             (Outcome::Failed, Some(Status::Contended), Some(0)),

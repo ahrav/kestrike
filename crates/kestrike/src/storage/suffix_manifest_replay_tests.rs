@@ -545,7 +545,7 @@ fn compare_rows(
         let found = (&report.damage, &report.unread, &report.other);
         return Err(format!("holes {found:?}"));
     }
-    if slot.damage.is_some() || slot.slot_withheld != 0 || !slot.suffix.withheld.is_empty() {
+    if slot.damage.is_some() || slot.slot_withheld != 0 || slot.suffix.withheld > 0 {
         return Err("load has slot damage or withheld entries".into());
     }
     let GuardedLoad::Warm(entries) = slot.load() else {

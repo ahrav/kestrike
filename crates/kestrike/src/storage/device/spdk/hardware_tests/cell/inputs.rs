@@ -406,6 +406,8 @@ words of a run under product:
                                     behind its get's miss, and a tape whose open section asks no laid key plays
                                     its fills alone; the record counts those gets as gets_left_out
     KESTRIKE_CELL_YOUNG_KEYS        the gets of each owner ask the last so many keys laid, every laid key where unset
+    KESTRIKE_CELL_CHANGED_BYTE      1, where one fill of each paced phase carries one changed byte in the body laid
+                                    ahead of it. Each phase states how the owner dropped it and is no row
     KESTRIKE_CELL_KEYS_ABOVE        the keys that the plan holds above the population, 0 where unset
     KESTRIKE_CELL_ENGINE_BYTES      the owner's engine memory, 268435456 where unset
     KESTRIKE_CELL_PEER              ahead, which an unset variable reads, where the peer lays each body ahead of

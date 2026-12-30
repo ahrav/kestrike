@@ -33,10 +33,13 @@ use super::crash::{
     filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed,
     unreached, watched,
 };
+use super::hold::Arming;
 use super::instant_tests::heard;
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
-use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape};
+use super::reading_tests::By;
+use super::takeover;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
@@ -47,14 +50,14 @@ const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/work
 
 /// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, and
 /// the pattern that exercise's workload gives.
-struct Cycle {
-    setup: Setup,
-    exercise: Exercise,
+pub(super) struct Cycle {
+    pub(super) setup: Setup,
+    pub(super) exercise: Exercise,
     acts: Acts,
 }
 
 impl Cycle {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let setup = owner_setup();
         super::owner_tests::bind_alone(&setup);
         let exercise = Exercise {
@@ -82,16 +85,16 @@ impl Cycle {
         }
     }
 
-    fn dir(&self) -> &Path {
+    pub(super) fn dir(&self) -> &Path {
         &self.setup.state
     }
 
-    fn base(&self) -> &Base {
+    pub(super) fn base(&self) -> &Base {
         &self.exercise.base
     }
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
-    /// and ready records, and the armed record of a start that was given an instant.
+    /// and ready records, the armed record of a start that was given an instant, and the record of a takeover's form.
     fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
@@ -102,9 +105,10 @@ impl Cycle {
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
+        takeover::lodged(base, ordinal, given.takeover).unwrap();
     }
 
-    fn ledger(&self) -> Ledger {
+    pub(super) fn ledger(&self) -> Ledger {
         let held = Book::open(self.dir(), &self.exercise.header()).unwrap();
         held.expect("the cycle's ledger").0
     }
@@ -122,21 +126,36 @@ impl Cycle {
     }
 
     /// The end record that the owner's command writes behind a tenure of `ordinal` that stopped clean.
-    fn ended(&self, ordinal: u64) {
+    pub(super) fn ended(&self, ordinal: u64) {
         let end = end_record(self.base(), ordinal, Ended::Clean);
         state::publish(self.dir(), &record_name("end", ordinal), end.as_bytes()).unwrap();
     }
 }
 
+/// What a case does to the device of a serving tenure: it runs at each service of the owner's rig.
+pub(super) type Device = Box<dyn FnMut(&SimControl)>;
+
+pub(super) fn untouched() -> Device {
+    Box::new(|_| {})
+}
+
 /// `killable` arms the kill of a simulated owner: once `kill` is raised, no device command executes from the
-/// owner's next service on, and the tenure's `stop` is raised.
-fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
+/// owner's next service on, and the tenure's `stop` is raised. `device` runs ahead of each look at `kill`.
+fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>, mut device: Device) {
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let watched = Rc::clone(&attached);
     rig.watch = Some(Box::new(move |control| {
-        *watched.borrow_mut() = control.cloned();
+        let ended = watched.replace(control.cloned());
+        // The rig drops its driver behind this call. The cache's table knows none of the recording disk's writes, so
+        // without this a copy of the control could still land one from a buffer that the stop gave back.
+        if let (None, Some(ended)) = (control, ended) {
+            ended.drop_pending();
+        }
     }));
     let servicing = move || {
+        if let Some(control) = attached.borrow().as_ref() {
+            device(control);
+        }
         if !kill.load(Ordering::Acquire) {
             return;
         }
@@ -156,8 +175,21 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
 /// how often the owner parked.
 fn tenure<T: Send>(
     cycle: &Cycle,
+    rigs: (&mut Sim<'_>, &mut Doubled),
+    start: (u64, &Given),
+    commands: impl FnOnce(&AtomicBool) -> T + Send,
+) -> (Tenured, T, u32) {
+    tenure_over(cycle, rigs, start, untouched(), commands)
+}
+
+/// `tenure_over` is [`tenure`] with `device` run at each service. A start that was given a takeover's form runs
+/// over the recording disk and its shortened shape, as the owner's command runs one; the disk waits for no
+/// terminal at its hand-back, since nothing services the simulated device there.
+pub(super) fn tenure_over<T: Send>(
+    cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
+    device: Device,
     commands: impl FnOnce(&AtomicBool) -> T + Send,
 ) -> (Tenured, T, u32) {
     cycle.started(ordinal, given);
@@ -165,7 +197,7 @@ fn tenure<T: Send>(
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     );
-    killable(rig, Arc::clone(&kill), Arc::clone(&stop));
+    killable(rig, Arc::clone(&kill), Arc::clone(&stop), device);
     let (parks, unkilled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
     let (parked, expired) = (Rc::clone(&parks), Rc::clone(&unkilled));
     let (killing, raised) = (Arc::clone(&kill), Arc::clone(&stop));
@@ -204,9 +236,20 @@ fn tenure<T: Send>(
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             serving_clock: &Paced::open,
             ticks_ns: &|| turns.read(),
+            shape: takeover::shortened(shape(), given.takeover).unwrap(),
             ..Run::of(ordinal)
         };
-        let tenured = tenured_by(rig, doubled, &cycle.setup, run);
+        let inside = doubled.again();
+        let armed = given.takeover.map(|_| takeover::Armed {
+            dir: cycle.dir().to_path_buf(),
+            base: cycle.base().clone(),
+            ordinal,
+            ends: takeover::shortened(shape(), given.takeover).unwrap().bytes,
+            clock: clock_us,
+            patience_us: 0,
+        });
+        let by = By(&cycle.setup, run);
+        let (tenured, _) = takeover::tenured(rig, inside, Arming::Plain, by, armed);
         (tenured, client.join().unwrap())
     });
     drop(watching);
@@ -218,7 +261,7 @@ fn tenure<T: Send>(
     (tenured, done, parks.get())
 }
 
-fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
+pub(super) fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
     let exit = filling(
@@ -348,7 +391,14 @@ fn check_into(exercise: &Exercise, out: &mut impl std::io::Write) -> i32 {
     };
     let seams = (commands::answering, commands::remote);
     let exercise = exercise.clone();
-    checking(exercise, own_euid(), &seen, seams, &mut clock_us, out)
+    checking(
+        exercise,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        out,
+    )
 }
 
 /// The report that a standing check of start `ordinal` hands: the record's name and `text`.
@@ -360,7 +410,7 @@ fn handed(ordinal: u64, text: &str) -> Handed {
 }
 
 /// The object of the line `out` holds under `tag`.
-fn tagged(out: &str, tag: &str) -> Option<Value> {
+pub(super) fn tagged(out: &str, tag: &str) -> Option<Value> {
     let line = (out.lines()).find_map(|line| line.strip_prefix(tag)?.strip_prefix(' '))?;
     serde_json::from_str(line).ok()
 }
@@ -856,7 +906,14 @@ fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Val
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     let out = String::from_utf8(out).unwrap();
     let result = tagged(&out, "RESULT");
     // The command prints a verdict as an object with `CLOCK` behind it, and beside no verdict it prints no line.
@@ -1745,7 +1802,7 @@ fn a_fill_a_reuse_and_a_check_act_in_the_directory_their_caller_hands_them_behin
         let (seams, mut out) = ((commands::answering, commands::remote), Vec::new());
         let checked = checking(
             exercise.clone(),
-            held,
+            (held, None),
             &seen,
             seams,
             &mut clock_us,
@@ -1960,7 +2017,14 @@ fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -2047,7 +2111,14 @@ fn check_reading(
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -5227,7 +5298,14 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
                 let mut out = Vec::new();
                 let seams = (commands::answering, noting);
                 let held = exercise.clone();
-                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+                let exit = checking(
+                    held,
+                    (own_euid(), None),
+                    &seen,
+                    seams,
+                    &mut clock_us,
+                    &mut out,
+                );
                 let report = state::read(dir, &record_name("check", 1)).unwrap();
                 let checked = (
                     exit,
@@ -5245,7 +5323,14 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
                 let mut out = Vec::new();
                 let seams = (commands::answering, noting);
                 let held = exercise.clone();
-                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+                let exit = checking(
+                    held,
+                    (own_euid(), None),
+                    &seen,
+                    seams,
+                    &mut clock_us,
+                    &mut out,
+                );
                 let opened = SCANNED.with(|hook| hook.borrow_mut().take().is_none());
                 let report = state::read(dir, &record_name("check", 1)).unwrap();
                 let moved = (
@@ -5299,7 +5384,14 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
         let mut out = Vec::new();
         let seams = (commands::answering, noting);
         let held = exercise.clone();
-        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let exit = checking(
+            held,
+            (own_euid(), None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
         assert_eq!(
             (exit, out, dialed.get(), stands("check")),
             (1, Vec::new(), 0, false),
@@ -5343,7 +5435,14 @@ fn a_check_with_no_pattern_record_exits_2_behind_a_serving_owner_and_leaves_a_to
             let mut out = Vec::new();
             let seams = (commands::answering, noting);
             let held = exercise.clone();
-            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let exit = checking(
+                held,
+                (own_euid(), None),
+                &seen,
+                seams,
+                &mut clock_us,
+                &mut out,
+            );
             let report = state::read(dir, &record_name("check", 1)).unwrap();
             let checked = (exit, out, dialed.get(), report.is_some());
             (checked, torn, std::fs::read(&path).unwrap())
@@ -5777,7 +5876,14 @@ fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
         let mut out = Vec::new();
         let seams = (|_: &Path| Ok(false), commands::remote);
         let held = returning.clone();
-        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let exit = checking(
+            held,
+            (own_euid(), None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
         (exit, String::from_utf8(out).unwrap())
     };
     let whole = check();
@@ -7551,7 +7657,14 @@ fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_o
             let mut out = Vec::new();
             let seams = (commands::answering, connect);
             let judged = successor.clone();
-            let checked = checking(judged, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let checked = checking(
+                judged,
+                (own_euid(), None),
+                &seen,
+                seams,
+                &mut clock_us,
+                &mut out,
+            );
             let reported = state::read(dir, &record_name("check", 2)).unwrap();
             let check = (checked, made.get(), out.is_empty(), reported.is_some());
             (reuse, check)
@@ -9786,7 +9899,14 @@ fn a_check_is_no_result_where_the_judged_start_opened_under_the_interrupted_star
             let mut out = Vec::new();
             let seams = (commands::answering, connect);
             let held = exercise.clone();
-            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let exit = checking(
+                held,
+                (own_euid(), None),
+                &seen,
+                seams,
+                &mut clock_us,
+                &mut out,
+            );
             (exit, String::from_utf8(out).unwrap(), report())
         };
         let apart = check_under(served);
@@ -9961,7 +10081,14 @@ fn refilled_behind_a_clean_start(shared: bool, carried: bool) -> (i32, Value, Va
         let mut out = Vec::new();
         let seams = (commands::answering, connect);
         let held = exercise.clone();
-        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let exit = checking(
+            held,
+            (own_euid(), None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
         let out = String::from_utf8(out).unwrap();
         let report = state::read(dir, &record_name("check", last)).unwrap();
         let report = serde_json::from_str::<Value>(report.expect("the check report").trim_end());

@@ -240,6 +240,10 @@ impl Store for Probe {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// Names an attach entry that `write` adds to `volume`'s record for a host other than its shard's owner while the
@@ -292,6 +296,10 @@ impl Store for HostStore {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 

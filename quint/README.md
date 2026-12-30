@@ -286,8 +286,8 @@ The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
 `grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
 `pool_fixtures`, `prefix_fixtures`, `preserve_fixtures`, `put_fixtures`,
 `read_fixtures`, `reclaim_fixtures`, `register_fixtures`, `settle_fixtures`,
-`starting_fixtures`, `suffix_fixtures`, `visit_fixtures` and
-`watchdog_fixtures` share the sequential writer of
+`siblings_fixtures`, `starting_fixtures`, `suffix_fixtures`, `visit_fixtures`
+and `watchdog_fixtures` share the sequential writer of
 `crates/kestrike-tools/src/fixtures/write.rs`. For each
 trace it makes the work directory `DIR/<name>/`, which must be new, writes
 the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
@@ -4818,8 +4818,8 @@ the certified end by the same rule: a block states its distance from its
 command's first LSN, 0 to 255, under its checksum (BLOCK-NAMES-COMMAND of
 `storage/recovery/delta.rs`), and a checked block of a command that starts
 above the hole makes it damage. A writer of run form 2 sends up to 64 blocks in
-a command on `hdd` and 1 on `nvme` and `ebs`, a writer of run form 3 sends up
-to 256 on `hdd`, and this build sends 1 on every kind. Distance from the hole alone cannot tell a lost block from a torn
+a command, and a writer of run form 3 sends up to 256. Distance from the hole
+alone cannot tell a lost block from a torn
 command: `mutant-reader-by-distance` is that rule in the model, and
 it takes a lost block with a later command's block one LSN behind it for the
 tail. The replay through the restarts of a chain writes each block under the
@@ -5196,7 +5196,7 @@ behind the publish, and the next takeover does not load the entry.
 
 A load reads a suffix that a later one follows only below its certified end, and
 the chain's last suffix up to its reserved end (`readEnd`; `closed`, `replayed`
-and `records` in `storage/recovery/delta_replay.rs`). `ClosedEndExact` states what
+and `Fold::records` in `storage/recovery/delta_replay.rs`). `ClosedEndExact` states what
 that rule owes: once a later tenure's suffix is recorded, each later load that
 installs takes from the earlier suffix exactly what the load which established its
 end took. The ghost `applied` holds what that load put into its inserted and its
@@ -10782,6 +10782,67 @@ without W0:
 | 1 | 3 | wide | 1 | 1,349,166,564 |
 | 2 | 2 | `{2}` and `{2}` | 2 | 407,926,706 |
 
+## Overtaken generation model
+
+[overtaken.qnt](overtaken.qnt) gives one generation a second owner. The host
+that the generation's flip named owns it first. Its standby takes the shard
+over within the generation, beside the step that seals coverage page 0 for the
+next one ([the unfenced generation model](#unfenced-generation-model)). That
+model holds one owner a generation. The seal stands above every session of the
+generation, so an owner that took the shard over ahead of it, or takes it over
+behind it, fences no page and serves nothing.
+
+The state is the shard record (its owner, its attempt `E` and whether it names
+the standby), page 0's fence, one process for each host, two reconcilers and
+one designation. A designation reads the record, then page 0, then writes the
+record. The step reads page 0, then the record, then writes page 0, as
+`Reconciler::seal` does. A write is refused where its record moved behind its
+read, a write can commit with its reply lost, and a host can end ahead of any
+request. Three attempts bound `E`. The state holds whether each read still
+stands and no version number, so each search covers the instance's whole state
+graph.
+
+`OwnerAboveSeal` is the statement: no seal stands over the generation of an
+owner that took the shard over within it. The frame of a case chooses the
+instance by three constants. `GUARD`: the step ends at a record that names a
+standby. `RULE`: a designation requires a session's fence of page 0. `NAMED`:
+the record names the standby at the start.
+
+| Case | `GUARD` | `RULE` | `NAMED` | Outcome | Distinct states |
+|---|---|---|---|---|---|
+| `safety-named` | true | true | true | holds | 4,227 |
+| `safety-designated` | true | true | false | holds | 13,314 |
+| `safety-designated-unguarded` | false | true | false | holds | 13,082 |
+| `mutant-seal-over-a-standby` | false | true | true | broken | |
+| `mutant-name-over-an-unfenced-page` | true | false | false | broken | |
+| `mutant-seal-ignores-version` | true | true | false | broken | |
+
+The first control is the step without the guard: the seal commits, the standby
+takes the shard over, and the statement breaks. The second writes the name with
+no look at page 0: a name that lands between the step's read of the record and
+its write of page 0 passes the guard, so the guard rests on the designation's
+rule. The third writes the seal whatever page 0's version, over the fence that
+let the standby be named.
+
+Five witnesses are reached: a seal commits, the step ends at a named standby,
+the owner's fence refuses a seal behind which the record names a standby, the
+seal refuses a designation, and the standby takes the shard over and serves.
+
+[The loss family](../crates/kestrike-tools/src/quint_check/loss_overtaken.rs)
+lists the module's 12 cases behind those of `succession.qnt`. They took 47 case-seconds in
+one run at eight workers, one case at a time, on a 32-vCPU Graviton4 (Neoverse
+V2) host, under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64
+builds of Node.js v24.22.3 and Temurin 21.0.12.1. The module
+imports nothing: over `unfenced.qnt` a case with that model's prefix hands
+Apalache 20.4 million characters, above the bound of 20,000,000 that the loss
+model's section states.
+
+These are finite checks of a hand-written model. The flip, the spare, the
+receipt, the fence mark that a takeover needs and the volumes are absent. That
+a standby serves once the step stands back is held by the cases of the
+production loop in
+`crates/kestrike/src/failover/zone_loop_tests/unfenced_exit.rs`.
+
 ## Lookup model
 
 [lookup.qnt](lookup.qnt) models the lookups of two keys on a live indexed
@@ -13869,7 +13930,8 @@ process. The model states the rules by which one owner stops, ends or loses
 the drive beside the other, and by which the process ends. The drive that
 lends its ranges
 ([drive.rs](../crates/kestrike/src/storage/device/spdk/drive.rs)) runs these
-rules, and no case replays the model against it.
+rules, and [a replay](#replay-against-the-drive-that-lends-its-ranges) drives
+it through the model's five directed runs.
 
 The finite instance has two ranges, at most three tenures a range, at most
 two writes a range that can still land, and one restart of the process. An
@@ -13878,6 +13940,13 @@ call the driver) or `quiet` (it has given up its native calls). The
 controller is `up`, `lost` or `disabled`, and the process is `running`,
 `kept` or `ended`. An owner that takes no further step stands for a stuck
 thread.
+
+Beside the owner's own state each range has a `word`, the phase that the
+holder reads for it. An owner stores its start, its stop and the end of its
+native calls there. The holder stores `overdue` once its bound for the range
+passed. The two differ behind that bound, while the owner still serves or
+stops, and behind a loss, which stops an owner at a turn that stores no
+phase. The holder's start, disable and keep read the words alone.
 
 A write stays in its range's table while it can still land, and it can land
 at any step while it stands there, behind a kill as well. A completion that
@@ -13891,7 +13960,8 @@ completion leave `owed` as it is, so the range of such a write stays
 undrained for the rest of the process.
 
 - `start` opens a range's next tenure in a running process, on a controller
-  that is up, for an owner that is down or quiet, once the range is drained.
+  that is up, for a range whose word reads `down` or `quiet`, once the range
+  is drained.
 - `submit` is one accepted write of a serving owner, `land` its landing,
   `complete` its one completion and `hit` one hit a serving owner admits.
 - `stop` moves a serving owner to `stopping`. It stands for a planned stop
@@ -13901,13 +13971,18 @@ undrained for the rest of the process.
   on a controller that is lost or disabled: its poll reads the flag, and
   behind a loss it stops a serving owner.
 - `giveUp` moves a stopping owner to `quiet`, drained or not.
-- `disable` comes once no owner serves and every owner has given up its
-  native calls. It clears the failure flag, ends each write that can still
-  land and every tenure, and lowers no `owed`.
+- `overdue` is the end of the holder's bound for one range whose word reads
+  `serving` or `stopping`. The owner's own state stays.
+- `outlived` is a store by the driver of the tenure before the range's latest
+  one, which the process still holds. The word names the latest tenure, so
+  the store moves nothing.
+- `disable` comes once no word reads `serving`, `stopping` or `overdue`. It
+  clears the failure flag, ends each write that can still land and every
+  tenure, and lowers no `owed`.
 - `end` is the process's own end, on a disabled controller alone. `keep` is
-  the holder's finding that a stopping owner does not give up, once no owner
-  serves: the process is kept, its owner never gives up, and a kill alone
-  ends it.
+  the holder's finding that an owner has not given up at its bound: the
+  process is kept, beside a sibling that still serves as well, its owner
+  never gives up, and a kill alone ends it.
 - `kill` ends the process at any step, with its writes still able to land.
   `connect` starts the next process: its disable ends each write and every
   tenure, both ranges are down, and the process has accepted nothing.
@@ -13932,7 +14007,18 @@ Abstractions:
   the one call to the driver that the model holds behind a disable.
 - A completion is read only while the owner serves or stops. A quiet owner's
   range drains no further.
-- A disable is one whose stop the driver proved.
+- A disable is one whose stop the driver proved. Where no register read
+  proves the stop within the holder's bound, the drive answers
+  `Turn::Kept` with every owner quiet. The model has no such state.
+- A kept process ends by a kill alone. The drive's `Turn::Kept` is no last
+  state: an owner that gives up later lets the holder's next turn start the
+  disable.
+- The model holds no time, so the holder's bound for a range passes at any
+  step. The drive's bound of each range runs from its own first sight of the
+  range's stop, and of a range that still serves only once the drive closes.
+- A range that drained starts again beside one that did not. The drive is
+  the stricter one: behind a range that gave up undrained it closes and
+  lends nothing.
 - The model holds writes alone. The code's drain waits for every accepted
   command, a read among them, and no property speaks of a read that still
   fills an owner's arena.
@@ -13959,7 +14045,7 @@ Abstractions:
 The siblings cases, which
 [the siblings family](../crates/kestrike-tools/src/quint_check/siblings.rs)
 declares, check `safety`, the conjunction of the six, with the free
-scheduler at `BOUND = 16` steps: 1,287,869 distinct states. Six witnesses,
+scheduler at `BOUND = 16` steps: 2,947,301 distinct states. Six witnesses,
 each checked as the inverted invariant `not(witness)`, show that the search
 reaches the states the properties speak of: a range that serves its second
 tenure beside a sibling that serves its first, the process's own end beside
@@ -13967,32 +14053,94 @@ a range that had not drained, both ranges serving behind the connect that
 followed a kill with a write able to land, a loss that finds both owners
 serving, a kept process beside an owner that has not given up, and both
 ranges serving behind the connect that followed the process's own end.
-Five directed runs are checked with `BOUND` set to the recipe's length,
-each with its reachability case. In `siblings-run-restart-beside-sibling`
-one range stops with a write open, drains and starts again while the other
-serves through all of it. In `siblings-run-undrained-ends-process` a range
-that does not drain ends the process behind the disable, with one write
-owed and none able to land. `siblings-run-kill-then-two-tenures` is a kill
-with writes open, a landing behind it, a connect and two new tenures.
-`siblings-run-loss-stops-both` is a loss that each owner serves through
-until its own turn stops it, and `siblings-run-stuck-owner-kept` an owner
-that never gives up, which leaves the process kept.
+Five directed runs are checked with `BOUND` set to the recipe's length, each
+with its reachability case. In `siblings-run-restart-beside-sibling` one range
+stops with a write open, drains and starts again while the other serves
+through all of it, and the first tenure's driver then stores a phase that
+moves nothing. In `siblings-run-undrained-ends-process` a range that is
+undrained at the holder's bound ends the process behind the disable, with one
+write owed and none able to land. `siblings-run-kill-then-two-tenures` is a
+kill with writes open, a landing behind it, a connect and two new tenures.
+`siblings-run-loss-stops-both` is a loss that each owner serves through until
+its own turn stops it, and `siblings-run-stuck-owner-kept` an owner that has
+not given up at the holder's bound, which leaves the process kept.
 
-Eight mutations each break one property at the last action of a recipe.
-Three break `tenuresLandInOrder`: a start that waits for no drain
+Ten mutations each break one property at the last action of a recipe. Three
+break `tenuresLandInOrder`: a start that waits for no drain
 (`siblings-mutant-start-ahead-of-the-drain`), and an `owed` that a made-up
 completion or a posted error lowers
 (`siblings-mutant-made-up-completion-counts`,
 `siblings-mutant-posted-error-counts`). A submit on the other range's unit
 breaks `writesStayInRange`. A disable beside a serving sibling breaks
-`resetEndsEveryTenure` (`siblings-mutant-disable-spares-the-sibling`), and
-one beside a stopping owner, which then polls, breaks
-`disableWaitsForEvery` (`siblings-mutant-disable-ahead-of-a-give-up`): each
-drops one of the disable's two guards. A loss that stops one owner alone
-breaks `lossReachesEvery`, and an end with no owner serving and no disable
-breaks `noEndWithOpenCommand`. The family declares the depth of the safety
-search, 17, and holds each witness's trace to at most 17 states. These are
-finite checks of the model at the stated bounds, and of no code.
+`resetEndsEveryTenure` (`siblings-mutant-disable-spares-the-sibling`), and one
+beside a stopping owner, which then polls, breaks `disableWaitsForEvery`
+(`siblings-mutant-disable-ahead-of-a-give-up`): each drops one of the
+disable's two guards. A holder that takes an overdue range for one whose owner
+gave up breaks `disableWaitsForEvery` as well
+(`siblings-mutant-disable-ahead-of-an-overdue-owner`). A store of an earlier
+tenure's driver that is taken leaves the word of a serving range at `quiet`,
+so the disable comes beside it and breaks `resetEndsEveryTenure`
+(`siblings-mutant-older-tenure-moves-the-word`). A loss that stops one owner
+alone breaks `lossReachesEvery`, and an end with no owner serving and no
+disable breaks `noEndWithOpenCommand`. The family declares the depth of the
+safety search, 17, and holds each witness's trace to at most 17 states. These
+are finite checks of the model at the stated bounds, and of no code. [The
+model links registry](../verification/models/links.json) names the function of
+each of the sixteen actions, or states that it has none.
+
+### Replay against the drive that lends its ranges
+
+`bash scripts/tool.sh siblings_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes one
+trace for each of the five directed runs, with the recipe that the family
+declares. They are committed under
+`crates/kestrike/src/storage/device/spdk/drive_tests/siblings_replay_fixtures`,
+each naming the model's sha256, its recipe and its step count.
+`drive::tests::siblings_replay` drives each of them on one thread against a
+`Drive` of two ranges and the drivers it lends, over the scripted native
+layer:
+
+| Step | Calls |
+|---|---|
+| `start` | `Drive::lend` and the driver of the seat |
+| `submit` | one write of the range's first unit |
+| `land` | none; the case reads the block that the write's command names |
+| `complete` | one native completion, read by the driver's pick or by its stop's poll |
+| `hit` | the driver's loss query |
+| `stop` | the driver's quiesce with a read open |
+| `giveUp` | the driver's quiesce, behind the read's completion in a drained range |
+| `poll` | picks until the driver reads the loss |
+| `overdue`, `keep` | the holder's turn one bound later |
+| `outlived` | each store, the quiesce, a pick and the drop of the first tenure's driver, behind the lend of the second |
+| `lose` | none; the script requests the controller's removal |
+| `disable` | the holder's turns up to the proven stop |
+| `end` | each owner's stop proof and the drive's detach |
+| `kill` | none; the drive and its drivers are left as they stand |
+| `connect` | `Drive::over` a new controller |
+
+A range with no command open stops and gives up in one call, so each stop
+holds one read open, which the model does not hold.
+
+Behind each step the replay compares the drive with the trace's state: each
+range's phase and tenure number, the commands that no healthy poll certified,
+the refusal of each lend that the model does not enable, the refusal of a
+write by each driver that does not serve, and whether the disable was sent.
+While a word reads `serving`, `stopping` or `overdue` it gives the holder one
+more turn at the same time, which must call the native layer for nothing but
+an ended range's polls and move nothing but a drained range to free. The word
+stands for a phase as follows: `down` for `Free`, `serving` for `Lent`,
+`stopping` for `Stopping`, `overdue` for `Overdue`, and `quiet` for `Quiet`
+where a write is owed and otherwise for `Drained`, then `Free` from the
+holder's next turn on. The tenure counts from the last connect. Behind the
+kill nothing is compared until the connect.
+
+A second case drives the restart's trace with the stop as the driver's drop.
+The range then reads `Ended`, and the holder's turns poll its pairs in the
+driver's place and free it. Three controls plant a fault and fail at the step
+it changes: a holder that lends a stopping range again, a holder that disables
+the controller beside a lent range, and a store of `Drained` by the first
+tenure's driver that is taken behind the second lend. Five schedules are no
+search, no case shows two threads in the native layer at once, and no trace
+holds an error or a made-up completion.
 
 ## Payload-ahead model
 
@@ -14003,8 +14151,10 @@ H, claims the piece's place, sends the piece, and checks T beside the write.
 Only behind T does the piece count for an acknowledgment and the entry. By
 default the record's first page leaves behind T of every piece as well, and with
 the constant `BESIDE` it leaves in the last piece's command. The model states the
-order that this form needs. The PUT of `crates/kestrike/src/net/put.rs` checks
-each frame whole ahead of its claim, so no byte it sends to a drive is unchecked.
+order that this form needs. The PUT of `crates/kestrike/src/net/put.rs` has this
+form: `claim_place` takes a piece's place behind the check of its header, a piece
+of an upload that lends its packets can go to the drive from there, and
+`settle_place` takes the result of its body's check.
 
 An instance is a drive of three to six pages, an object `OLD` that is on it at
 the start, and one or two uploads that take pages one after the other, two
@@ -14710,29 +14860,33 @@ rows up to date.
 this form lies on a first page of its own, which holds its header with its name and
 its checks and the start of its body, and on a row of a tail page, which holds its
 allocation word and the end of its body. The fills that share a tail page send their
-first pages each by itself, and one write carries every row. The form has no code
-yet, and the model states its rules ahead of it.
+first pages each by itself, and one write carries every row. The model states the
+rules of the form's writer ahead of its code. A row takes 98 bytes with the record's
+header of version 4, and 40 rows fit a page.
 
 An instance is a drive of four units. At the start the objects 1 and 2 share the
 tail page on unit 0 and have their first pages on the units 2 and 3, and unit 1 is
 free. With a third owner the drive has five units. One or two new objects come, under
 keys of their own or as later versions of object 1's key, and two or three tenures
-follow one another. The last tenure of an instance serves reads alone. Two or three
-owners of a page stand for the up to 32 of the form.
+follow one another. The last tenure of an instance serves reads alone. One to three
+owners of a page stand for the up to 40 of the form. An instance that has one owner at
+the start, or a mover, can have one to three more free units.
 
 | Step | What it does |
 |---|---|
 | `begin` | A fill takes a free unit for its first page, sends that page, and joins a tail page that is open or opens one on a free unit. A later version of a key can also have no row. No row joins a page behind its send. |
 | `end`, `giveBack` | A cancel, a deadline, an INVALIDATE of the key or a lost authority takes a fill's right to publish at any step ahead of its publication, with its first page's write ended or not and its tail page open, sent or written. Its first page comes back behind its own write's terminal, whatever the tail page does. |
-| `send`, `drop` | A tail page leaves at any step or never, with the rows of ended fills or without them. A page that leaves by no step ends with its tenure. An open page with no fill left can go back unsent. |
-| `turnEnds` | With `TURNS`, and in the place of `send`: at the end of a turn each open page leaves, but for one that waited for no turn yet while the device is busy. |
+| `send`, `drop` | A tail page leaves full or by its own time, which the model takes as any step or never, with the rows of ended fills or without them. A page that leaves by no step ends with its tenure. An open page with no member left can go back unsent. |
 | `endFirst`, `endTail`, `land` | The terminals of a fill's two writes, in either order, each with success or badly. Behind a bad end, and behind the owner's end, a write can still land, whole or in part. |
 | `publish` | The entry and its INSERT, behind the success of both writes and while the fill has its right. Where an earlier version of the key is installed, the block is a REPLACE and takes that version out as well. |
-| `ask`, `answered` | A hit reads both pages of an entry, at any step until its answer. |
+| `acknowledge`, `insert` | With `AHEAD`: [the answer behind the first page alone](#a-fill-answered-ahead-of-its-tail-page), and the INSERT behind the tail page. |
+| `copy`, `queueMove`, `repeatMove`, `release` | With `MOVES`: [a row that moves to another page](#a-row-that-moves-to-another-page). |
+| `ask`, `answered` | A hit reads both pages of an entry, at any step until its answer. It takes the row of a fill that has no INSERT yet from memory. |
 | `evict`, `flush`, `reuse` | An object leaves the index with a removal in the journal. It gives up its first page and its part of the tail page's count once no later start can name it and no hit reads it. |
 | `sweep` | The pass over the bytes, one unit a step at any time behind the Publish that ends the bits. |
 | `cover` | An INVALIDATE of the key is acknowledged behind a mark that covers every version up to the newest one. |
 | `askEnd`, `openLog`, `askPublish`, `answer` | The store writes of [the payload-ahead model](#payload-ahead-model), as they stand there. |
+| `close` | A planned stop: it closes once every tail page has ended and the journal holds each visible object behind a flush. |
 | `crash`, `cease`, `recover` | The owner ends at any step, its writes end, and the next start loads what the shard record names. The start can take a damaged block for the journal's tail, leave out the rows of a checkpoint unit that fails its read, omit an entry for a reason of its own, and find a tail page that it cannot read or reads damaged. A later start can read all of it whole. |
 
 ### When a shared page comes back
@@ -14821,24 +14975,118 @@ the allocation word of the row. With every wait of the rule on units off, each h
 that finds another object's page is still refused by one of the two
 (`tail-names-alone`). They refuse it as well where the pass runs behind a Publish that
 keeps an earlier suffix, and where the bit stands on every unit: two searches outside
-the cases held `HitServesItsOwnBytes` in whole graphs of 3,188,879 and 8,995,386
-distinct states. Without the header's name a hit hands out the first page of the
+the cases, on an earlier text of the model, held `HitServesItsOwnBytes` in whole graphs
+of 3,188,879 and 8,995,386 distinct states. Without the header's name a hit hands out the first page of the
 object that took the unit, and without the row's word it hands out the end of another
 object's body. The rule on units keeps the object itself: where it holds, each object
 that a later start can name has both of its pages (`OtherOwnersStand`).
 
+### A fill answered ahead of its tail page
+
+On a drive where a page waits for its fills, `AHEAD`, a publication has two steps.
+
+| Step | Behind what | What it does |
+|---|---|---|
+| ANSWERED, `acknowledge` | The success of the fill's own first page. | The entry is visible, and a hit takes the row from memory. The REMOVE of a recorded earlier version joins the journal in this step. |
+| RECORDED, `insert` | The success of the tail page, for a fill that is still visible. | The INSERT joins the journal, and the fill counts on the page. |
+
+On the other drives, and for a fill whose tail page landed ahead of its first page, both
+are one step (`publish`). The searches with `AHEAD` hold both forms, since the answer
+ahead of the page is one choice of the search. So they hold as well for a fill that the
+owner answers behind its page because no memory keeps its row.
+
+- **What each step may claim.** A visible object has its first page on the drive, and its
+  row in memory until its INSERT is queued. One that the journal or a checkpoint names has
+  both pages on the drive
+  (`ListedIsWritten`, `tail-control-answer-ahead-of-the-first-page`,
+  `tail-control-INSERT-ahead-of-the-tail-page-s-end`). A checkpoint leaves out each
+  pending fill, and the INSERT then stands at or above the cut
+  (`tail-control-checkpoint-lists-a-pending-fill`,
+  `tail-reach-checkpoint-leaves-a-pending-fill-out-and-its-INSERT-follows`).
+- **The earlier version.** Its REMOVE is queued at the answer, and its flush and its
+  certified end wait for no tail page. The units of that version can be used again
+  while the new version's page is still open
+  (`tail-reach-replaced-version-s-units-used-again-while-the-new-page-waits`), and below
+  the certified end alone
+  (`tail-control-replaced-version-s-units-back-ahead-of-the-certified-end`).
+- **A fill that leaves while its page is pending.** An INVALIDATE, an eviction or a newer
+  version drops its INSERT for good (`EndedFillIsUnlisted`,
+  `tail-control-dropped-INSERT-that-still-comes`). Nothing on the drive names it, so it
+  gets no REMOVE, and its first page comes back once no hit reads it. Where the INSERT
+  is queued already, a REMOVE follows it
+  (`tail-reach-fill-that-left-behind-its-INSERT-gets-a-REMOVE`).
+- **The slot and the tail page stay held to the end of the page's write**, also with
+  every fill gone. The page finds its fills by their slots, so a slot used again earlier
+  puts the INSERT of another fill, whose page is still open, into the journal
+  (`tail-control-slot-used-again-ahead-of-the-tail-page-s-end`).
+- **A failed page** takes each pending fill out of the index and publishes none
+  (`tail-control-failed-page-s-answered-fills-stay-visible`). It is held for the attach
+  with their first pages, as every failed page is.
+- **The page leaves full or by its own time**, which runs from the first row and asks for
+  no later fill. In the model that is fairness: `progress` holds with one fill alone, and
+  `tail-control-page-waits-for-a-second-fill` breaks it.
+- **A planned stop** ends each page and journals its fills ahead of the close
+  (`PlannedStopRecordsEach`, `tail-control-planned-stop-with-a-page-open`).
+
+**When an older version comes back.** A cut takes what stands in memory alone, so the new
+version of a key can be lost behind its answer. The older one then returns only where the
+REMOVE that was queued at that answer had not reached the drive, or where the start reads
+its block as damaged above the certified end. An unflushed REPLACE does the same without
+`AHEAD`. That is the property `ReplacedVersionStaysOut`:
+
+| History | What the next start serves |
+|---|---|
+| A cut ahead of the REMOVE's flush, `tail-reach-older-version-back-where-the-cut-took-the-REMOVE` | The older version. |
+| A cut between the flushed REMOVE and the INSERT, `tail-reach-older-version-out-behind-a-cut-between-REMOVE-and-INSERT` | A miss. |
+| A cut ahead of the tail page's end, where the REMOVE waits for that end, `tail-control-REMOVE-behind-the-tail-page-s-end` | The older version, with no REMOVE queued that the cut could have taken. The property is broken. |
+
+An INVALIDATE has a mark, so no cut brings a version back that it covers
+(`tail-reach-INVALIDATE-between-the-answer-and-the-INSERT`).
+
+### A row that moves to another page
+
+A tail page with few owners left gives its unit back once their rows stand on another
+page. The mover copies the row of a live owner to a page that is open or that it opens.
+Behind the success of that page it queues the moving record, which names the key and the
+allocation, the old page and the new one. In that step the entry takes the new page.
+
+- **The record installs nothing and excludes nothing.** A load applies it to a live
+  object that it finds at the old page. One that finds its object at another page, or
+  finds none, is skipped alone, and the load reads the rest of its block
+  (`tail-control-moving-record-installs-its-object`,
+  `tail-control-skipped-moving-record-drops-the-rest-of-its-block`). The rest can be the
+  REMOVE of another object whose units are already used again.
+- **Both pages count the object** until the record lies below the certified end and each
+  hit that read the old page has its answer
+  (`tail-control-moved-row-s-old-page-back-at-the-durable-end`,
+  `tail-control-old-page-back-under-a-hit-that-read-it`). A start can take the record's
+  block for the tail, and it then serves the object from the old page
+  (`tail-reach-moving-record-lost-at-the-tail`).
+- **The owner keeps the place of the record that it queued.** A search of the journal for
+  an equal record can find an earlier one: the same move of an earlier time, or one that
+  this start took for the tail. The old page then comes back too early
+  (`tail-control-moved-row-s-old-page-back-behind-an-equal-earlier-record`).
+- **A load counts the object at the page where it ends**
+  (`tail-control-load-counts-a-moved-object-at-its-old-page`).
+- A failed new page leaves each owner at its old one
+  (`tail-reach-failed-new-page-leaves-its-owner-at-the-old-one`), and an owner that left
+  the index ahead of the page's end gets no record.
+- The record can stand twice in the journal, and behind a REMOVE of its object
+  (`tail-reach-moving-record-doubled`, `tail-reach-moving-record-under-a-REMOVE`).
+
 ### What a waiting page costs
 
 A tail page stays taken for its last owner, and nothing copies that owner's row
-elsewhere. The count is by hand, for objects of 4,096 bytes with 32 rows a page:
+elsewhere, unless the mover does. The count is by hand, for objects of 4,096 bytes with
+40 rows a page and no mover:
 
 | A full volume of N units | Units an object | Objects |
 |---|---|---|
-| Every tail page has its 32 owners. | 33 / 32 | 0.970 N |
+| Every tail page has its 40 owners. | 41 / 40 | 0.976 N |
 | Every tail page has one owner left. | 2 | 0.500 N |
 
-So the worst case holds 48 percent fewer objects than the best one, and half of the
-volume is tail pages with 124 live bytes in 4,096. The bound comes from one rule: a
+So the worst case holds 49 percent fewer objects than the best one, and half of the
+volume is tail pages with 98 live bytes in 4,096. The bound comes from one rule: a
 page with no owner left goes back. There are then no more tail pages at rest than
 objects, and an object never takes more than the two units that a record of this size
 takes with a tail of its own. A fill that opens a page needs one unit more than it has
@@ -14846,7 +15094,7 @@ objects. Where each removal on a full volume gives back a first page alone, n fi
 of one page wait for n + 1 removals.
 
 That rule bounds no page without an owner. A tail page whose write failed is held for
-the attach together with its owners' first pages, up to 33 units, where a failed fill
+the attach together with its owners' first pages, up to 41 units, where a failed fill
 with a tail of its own holds two. The model names no bound on the number of such pages.
 
 ### What the shared tail page keeps
@@ -14855,20 +15103,21 @@ with a tail of its own holds two. The model names no bound on the number of such
 |---|---|
 | `HandedOutIsUnnamed` | No unit that an unpublished fill has, that an open or sent tail page has, or that a write can still reach lies under an object that a later load can name. Owners of one tail page share it. |
 | `HitServesItsOwnBytes` | A hit hands out bytes of its own object alone, one under way on an object that left the index among them. |
-| `ListedIsWritten` | Every live entry, row and INSERT is of an object whose first page and whose tail page were both written with success. |
-| `EndedFillIsUnlisted` | A fill that lost its right publishes nothing. |
+| `ListedIsWritten` | Every row and INSERT is of an object whose first page and whose tail page were both written with success. Every other live entry is of a fill whose first page is on the drive and whose row is in memory. |
+| `EndedFillIsUnlisted` | A fill that lost its right publishes nothing, and an answered one that left gets no INSERT. |
 | `FailedPageIsKept` | A tail page whose write ended badly or in part publishes none of its owners, and in that attach no fill gets the page or their first pages. A first page whose write ended badly is held as well. |
 | `UnitWaitsForItsWrites` | A unit with a write still to land is held by the objects of that write alone. |
 | `TailIsWrittenOnce` | A tail page has one write in its life, and its rows are the ones that this write carried. |
 | `LostPageLosesItsOwnersAlone` | A start that cannot read a tail page, or reads it damaged, takes each owner of it out of the index, reports it, and takes out no other one. |
 | `LostPageIsHeld` | While a later load can name a lost owner, neither the page nor that owner's first page is handed out. |
-| `OtherOwnersStand` | An object that leaves takes no other one out of the index. Every object that is listed, under a hit or within reach of a later load has both of its pages on the drive. |
-| `PageWaitsOneTurnAtMost` | Under the rule on turns a page stays open behind the end of one turn at most, and only while the device is busy. |
+| `OtherOwnersStand` | An object that leaves takes no other one out of the index. Every object that is listed, under a hit or within reach of a later load has both of its pages on the drive, at each tail page where a load can find it. |
 | `PoolIsFree` | No unit in the pool is one that an object still holds, that the writer's hold keeps or that failed, and no unit comes back that is in the pool. |
 | `CoveredIsNotServed` | No start serves a version of the key that an acknowledged INVALIDATE covers, whether a REPLACE took it out or not. |
-| `progress` | Where turns end and each write has its terminal, every fill is published or ends. The rule holds with no later fill and on a device that stays busy. |
+| `ReplacedVersionStaysOut` | A recorded version that a later one took out comes back only where a cut took the removal queued with the later one's answer, or where the start reads that block as damaged. |
+| `PlannedStopRecordsEach` | A planned stop leaves each visible object in the journal or in the checkpoint. |
+| `progress` | Where the time of each open page comes and each write has its terminal, no page stays open, and every fill is recorded or leaves. The rule holds with no later fill. |
 
-`safety` is the conjunction of the thirteen properties ahead of the last one, which is
+`safety` is the conjunction of the fourteen properties ahead of the last one, which is
 temporal.
 
 Premises, which the model takes as given: COMPLETED-LANDS-NO-LATER and DURABLE of
@@ -14883,7 +15132,8 @@ What the form asks of a model ahead of its writer, and where it stands:
   page's.
 - A page lost or torn with all its members: `recover` and `land`, under
   `LostPageLosesItsOwnersAlone`, `LostPageIsHeld` and `FailedPageIsKept`.
-- An INVALIDATE while the fill is pending: `end`, under `EndedFillIsUnlisted`.
+- An INVALIDATE while the fill is pending: `end` ahead of the answer and `evict` behind
+  it, under `EndedFillIsUnlisted`.
 - A unit used again while one member's removal stands above the certified end and a
   start follows: `HandedOutIsUnnamed` rules it out.
   `unit-freed-at-the-last-removal-s-flush` lets it happen, and in
@@ -14897,84 +15147,120 @@ What the form asks of a model ahead of its writer, and where it stands:
   REPLACE.
 - A failed page that is kept for the attach with its members' first pages:
   `FailedPageIsKept`. The bound on their number is no part of the model.
-- A wait of one turn at most, only while the device is busy, under which a lone fill on
-  an idle device publishes with no later fill: `PageWaitsOneTurnAtMost` and `progress`.
-  A case on the code stays owed.
+- A page that leaves by its own time, under which a lone fill is recorded with no later
+  fill: `progress`. A case on the code stays owed.
+- The REMOVE at the answer, the INSERT behind the page's end, a dropped INSERT, a
+  checkpoint without the pending fills, the slot held to the page's end, and the old unit
+  held to the certified end: [the part above](#a-fill-answered-ahead-of-its-tail-page),
+  each with a control.
 
-The model says nothing of the record's format and the order in which builds learn to
-read it, the header's size, kills on a device, the latency of the fills, the gain on a
-full volume that turns over, and hits that find no kept copy of their row.
+Not in the model: the page's time in microseconds, the number of rows at which a page is
+full, and the drive. The model says nothing of the record's format and the order in
+which builds learn to read it, the header's size, kills on a device, the latency of the
+fills, the gain on a full volume that turns over, and hits that find no kept copy of
+their row.
 
 ### The cases of the shared tail page
 
-[The tail family](../crates/kestrike-tools/src/quint_check/tail.rs) declares 75 cases.
+[The tail family](../crates/kestrike-tools/src/quint_check/tail.rs) declares 118 cases.
 A case with no recipe binds `BOUND` to 0, where the model counts no step, so a search
 that passes held its property in every state of the instance and not up to a depth. T
-counts the tenures and F the new objects. Two objects share the tail page at the start
-where the row names no third one.
+counts the tenures and F the new objects. A graph of T tenures holds T - 1 cuts: each
+tenure but the last can end at any of its steps, and the cut takes any part of the
+journal that is not flushed. Two objects share the tail page at the start where the row
+names no other number.
 
-| Case | T, F | Instance | Outcome | Seconds |
+| Case | T, cuts, F | Instance | Outcome | Seconds |
 |---|---|---|---|---|
-| `tail-safety` | 2, 1 | The base: a page of the checkpoint names the first two objects. | `safety` holds in 22,908 distinct states. | 9 |
-| `tail-block-safety` | 2, 1 | The last two blocks of the journal name them, below no certified end. | `safety` holds in 28,126 distinct states. | 9 |
-| `tail-hit-safety` | 2, 1 | A hit can be under way. | `safety` holds in 33,364 distinct states. | 9 |
-| `tail-two-fills-safety` | 2, 2 | Two fills, on one tail page or on two. | `safety` holds in 1,113,597 distinct states. | 51 |
-| `tail-turns-safety` | 2, 1 | A page leaves by the rule on turns. | `safety` holds in 24,476 distinct states. | 9 |
-| `tail-later-version-safety` | 2, 1 | The new object is a later version of a key, with a row or without one. | `safety` holds in 76,960 distinct states. | 11 |
-| `tail-omitted-version-safety` | 2, 1 | The start found two versions of a key and omitted the earlier one, and the new object is a third. | `safety` holds in 23,603 distinct states. | 9 |
-| `tail-omitted-version-third-tenure-safety` | 3, 1 | The same, and the third tenure reads. | `safety` holds in 634,581 distinct states. | 31 |
-| `tail-three-owners-safety` | 2, 1 | Three objects share the tail page. | `safety` holds in 450,176 distinct states. | 51 |
-| `tail-three-owners-one-omitted-safety` | 2, 1 | The same behind a start that omitted one of them. | `safety` holds in 123,360 distinct states. | 17 |
-| `tail-third-tenure-safety` | 3, 1 | The second tenure fills, and the third one reads. | `safety` holds in 1,936,943 distinct states. | 83 |
-| `tail-names-alone` | 2, 1 | A hit can be under way, and every wait of the rule on units is off. | `HitServesItsOwnBytes` holds in 173,917 distinct states. | 15 |
-| `tail-progress` | 2, 1 | A page leaves by the rule on turns. | `progress` holds in 24,476 distinct states. | 10 |
-| `tail-broad-two-fills-hit-safety` | 2, 2 | A hit can be under way. | `safety` holds in 1,474,135 distinct states. | 61 |
-| `tail-broad-two-fills-turns-safety` | 2, 2 | Pages leave by the rule on turns. | `safety` holds in 1,246,831 distinct states. | 54 |
-| `tail-broad-block-third-tenure-safety` | 3, 1 | The journal names the first two objects, and a hit can be under way. | `safety` holds in 3,128,519 distinct states. | 148 |
-| `tail-broad-any-role-two-fills-safety` | 2, 2 | Every unit takes either kind of page. | `safety` holds in 6,566,507 distinct states. | 285 |
-| `tail-broad-any-role-third-tenure-safety` | 3, 1 | Every unit takes either kind of page. | `safety` holds in 4,763,003 distinct states. | 184 |
-| `tail-broad-two-later-versions-safety` | 2, 2 | Both new objects are later versions of one key. | `safety` holds in 5,403,746 distinct states. | 193 |
-| `tail-broad-later-version-third-tenure-safety` | 3, 1 | The new object is a later version of a key. | `safety` holds in 6,780,217 distinct states. | 270 |
+| `tail-safety` | 2, 1, 1 | The base: a page of the checkpoint names the first two objects. | `safety` holds in 22,908 distinct states. | 11 |
+| `tail-block-safety` | 2, 1, 1 | The last two blocks of the journal name them, below no certified end. | `safety` holds in 28,126 distinct states. | 11 |
+| `tail-hit-safety` | 2, 1, 1 | A hit can be under way. | `safety` holds in 33,364 distinct states. | 11 |
+| `tail-two-fills-safety` | 2, 1, 2 | Two fills, on one tail page or on two. | `safety` holds in 1,407,254 distinct states. | 77 |
+| `tail-later-version-safety` | 2, 1, 1 | The new object is a later version of a key, with a row or without one. | `safety` holds in 77,000 distinct states. | 13 |
+| `tail-omitted-version-safety` | 2, 1, 1 | The start found two versions of a key and omitted the earlier one, and the new object is a third. | `safety` holds in 23,643 distinct states. | 10 |
+| `tail-omitted-version-third-tenure-safety` | 3, 2, 1 | The same, and the third tenure reads. | `safety` holds in 637,683 distinct states. | 40 |
+| `tail-three-owners-safety` | 2, 1, 1 | Three objects share the tail page. | `safety` holds in 450,176 distinct states. | 65 |
+| `tail-three-owners-one-omitted-safety` | 2, 1, 1 | The same behind a start that omitted one of them. | `safety` holds in 123,360 distinct states. | 22 |
+| `tail-third-tenure-safety` | 3, 2, 1 | The second tenure fills, and the third one reads. | `safety` holds in 1,936,943 distinct states. | 109 |
+| `tail-names-alone` | 2, 1, 1 | A hit can be under way, and every wait of the rule on units is off. | `HitServesItsOwnBytes` holds in 173,917 distinct states. | 19 |
+| `tail-broad-two-fills-hit-safety` | 2, 1, 2 | A hit can be under way. | `safety` holds in 1,816,420 distinct states. | 93 |
+| `tail-broad-block-third-tenure-safety` | 3, 2, 1 | The journal names the first two objects, and a hit can be under way. | `safety` holds in 3,128,519 distinct states. | 189 |
+| `tail-broad-any-role-two-fills-safety` | 2, 1, 2 | Every unit takes either kind of page. | `safety` holds in 8,304,519 distinct states. | 429 |
+| `tail-broad-any-role-third-tenure-safety` | 3, 2, 1 | Every unit takes either kind of page. | `safety` holds in 4,763,003 distinct states. | 247 |
+| `tail-broad-two-later-versions-safety` | 2, 1, 2 | Both new objects are later versions of one key. | `safety` holds in 6,845,141 distinct states. | 317 |
+| `tail-broad-later-version-third-tenure-safety` | 3, 2, 1 | The new object is a later version of a key. | `safety` holds in 6,784,617 distinct states. | 359 |
+| `tail-answered-first-safety` | 2, 1, 1 | A fill is answered ahead of its tail page or behind it. | `safety` holds in 25,456 distinct states. | 10 |
+| `tail-answered-first-hit-safety` | 2, 1, 1 | The same, and a hit can be under way. | `safety` holds in 39,604 distinct states. | 11 |
+| `tail-answered-first-later-version-safety` | 2, 1, 1 | The answered fill is a later version of a key, and an INVALIDATE can come between its answer and its INSERT. | `safety` holds in 87,268 distinct states. | 14 |
+| `tail-answered-first-two-fills-safety` | 2, 1, 2 | Two answered fills of other keys, on one tail page or on two. | `safety` holds in 1,775,346 distinct states. | 89 |
+| `tail-answered-first-three-versions-safety` | 2, 1, 2 | Three versions of one key. One object lies on the drive at the start, and two of the versions wait for different pages. | `safety` holds in 2,239,659 distinct states. | 92 |
+| `tail-broad-answered-first-three-versions-on-three-pages-safety` | 2, 1, 2 | The same with three more free units, so that no version waits for the units of an earlier one. | `safety` holds in 5,491,170 distinct states. | 231 |
+| `tail-broad-answered-first-block-third-tenure-safety` | 3, 2, 1 | Fills are answered first, and the journal names the first two objects. | `safety` holds in 2,591,406 distinct states. | 169 |
+| `tail-broad-answered-first-later-version-third-tenure-safety` | 3, 2, 1 | The answered fill is a later version of a key. | `safety` holds in 7,555,557 distinct states. | 379 |
+| `tail-answered-first-move-safety` | 2, 1, 1 | One object lies on the drive at the start. Its row can move once, and a fill is answered ahead of the page that the two can share. | `safety` holds in 77,728 distinct states. | 16 |
+| `tail-move-doubled-record-safety` | 2, 1, 1 | One object, whose row can move once. Its record can stand twice in the journal, also behind the REMOVE. | `safety` holds in 439,057 distinct states. | 86 |
+| `tail-move-hit-safety` | 2, 1, 1 | One object, whose row can move once under a hit. | `safety` holds in 127,692 distinct states. | 19 |
+| `tail-move-there-and-back-safety` | 2, 1, 1 | One object, whose row can move twice. | `safety` holds in 350,166 distinct states. | 61 |
+| `tail-move-doubled-record-third-tenure-safety` | 3, 2, 0 | One object, whose row can move once in each tenure, with a record that can stand twice. | `safety` holds in 79,047 distinct states. | 14 |
+| `tail-broad-move-two-owners-safety` | 2, 1, 1 | The rows of both owners can move, each once. | `safety` holds in 1,185,947 distinct states. | 165 |
+| `tail-progress` | 2, 1, 1 | The base. | `progress` holds in 22,908 distinct states. | 11 |
+| `tail-answered-first-progress` | 2, 1, 1 | A fill is answered ahead of its tail page. | `progress` holds in 25,456 distinct states. | 11 |
 
-Run the searches ahead of the broad ones, `tail-progress`, the directed runs and the
-controls on every change of the model or of the family. The searches with
-`tail-progress` took 312 seconds and the directed runs and the controls 389, one case
+Run the searches that are not broad, the two of `progress`, the directed runs and the
+controls on every change of the model or of the family. The searches with the two of
+`progress` took 823 seconds and the directed runs and the controls 711, one case
 at a time at eight workers on eight CPUs, beside three such runs on the other CPUs of
-the host. The seven broad searches took 1195, and the scheduled lane runs them with the
+the host. The ten broad searches took 2579, and the scheduled lane runs them with the
 rest.
 
-Twenty directed runs reach what their names say, each behind `tail-reach-`:
+Thirty-five directed runs reach what their names say, each behind `tail-reach-`:
 `later-version-on-another-page-and-the-old-page-back`,
 `later-version-on-the-page-of-the-one-it-replaces`, `later-version-with-no-row`,
 `misread-REPLACE-brings-the-earlier-version-back`,
 `covered-version-stays-out-behind-a-misread-REPLACE`,
 `fill-takes-a-page-ahead-of-the-pass-s-last-unit`,
-`one-owner-leaves-one-is-omitted-and-one-stays`,
-`lone-fill-on-an-idle-device-leaves-with-its-turn`,
-`page-waits-one-turn-and-takes-the-next-turn-s-fill`,
-`one-owner-left-and-the-other-is-hit`, `page-back-behind-both-owners`,
-`start-loses-one-page-and-serves-the-other`,
+`one-owner-leaves-one-is-omitted-and-one-stays`, `one-owner-left-and-the-other-is-hit`,
+`page-back-behind-both-owners`, `start-loses-one-page-and-serves-the-other`,
 `lost-page-read-whole-at-the-next-start`,
 `lost-page-used-again-behind-its-owners-removals`,
 `omitted-owner-s-page-used-again-behind-the-Publish`,
 `page-under-a-damaged-checkpoint-unit-used-again-behind-the-Publish`,
 `first-page-used-again-beside-the-open-tail-page`, `open-tail-page-never-leaves`,
-`one-first-page-fails-and-the-other-owner-is-published` and
-`failed-page-lands-in-part-and-the-next-tenure-uses-it`.
+`one-first-page-fails-and-the-other-owner-is-published`,
+`failed-page-lands-in-part-and-the-next-tenure-uses-it`,
+`lone-fill-answered-ahead-of-its-page-and-recorded-behind-it`,
+`three-versions-of-a-key-the-second-dropped-while-its-page-waits`,
+`replaced-version-s-units-used-again-while-the-new-page-waits`,
+`older-version-back-where-the-cut-took-the-REMOVE`,
+`older-version-out-behind-a-cut-between-REMOVE-and-INSERT`,
+`INVALIDATE-between-the-answer-and-the-INSERT`,
+`checkpoint-leaves-a-pending-fill-out-and-its-INSERT-follows`,
+`failed-page-turns-its-answered-fill-into-a-miss`,
+`page-held-to-its-end-with-every-fill-gone`,
+`fill-that-left-behind-its-INSERT-gets-a-REMOVE`,
+`planned-stop-keeps-each-answered-fill`,
+`hit-from-memory-outlives-the-page-of-a-fill-that-left`,
+`moving-record-lost-at-the-tail`, `moving-record-under-a-REMOVE`,
+`moving-record-doubled`, `old-page-back-behind-its-last-moved-owner` and
+`failed-new-page-leaves-its-owner-at-the-old-one`.
 
-Each control changes one place of the model, and the two on the names a hit compares
-also let the units come back at a removal's flush. A recipe ends at the first state
-that breaks the property of its row. A search with no recipe on the control's instance
-ended in the same violation for each of the 33 that have a recipe. Each recipe was also
-run against the twelve other properties of `safety`. The two on the names break
+Each control changes one rule of the model, and the two on the names a hit compares also
+let the units come back at a removal's flush. A recipe ends at the first state that
+breaks the property of its row. A search with no recipe on the control's instance ended
+in the same violation for each of the 48 that have a recipe. Each recipe was also run
+against the thirteen other properties of `safety`. The two on the names break
 `HandedOutIsUnnamed` and `OtherOwnersStand` at earlier steps, where the unit is taken
-again and where the new page lands. `later-version-counted-on-the-earlier-one-s-page` and
-`unit-freed-at-the-first-member-s-removal` break `PoolIsFree` at earlier steps, where the
-unit comes back. At its last step, each early publication breaks
-`OtherOwnersStand` as well, `lost-page-s-first-pages-handed-out` breaks
+again and where the new page lands. `later-version-counted-on-the-earlier-one-s-page`
+and `unit-freed-at-the-first-member-s-removal` break `PoolIsFree` at earlier steps,
+where the unit comes back. At their last steps, the two early publications,
+`answer-ahead-of-the-first-page`, `INSERT-ahead-of-the-tail-page-s-end` and
+`slot-used-again-ahead-of-the-tail-page-s-end` break `OtherOwnersStand` as well,
+`lost-page-s-first-pages-handed-out` and `checkpoint-lists-a-pending-fill` break
 `HandedOutIsUnnamed`, `failed-tail-page-given-back` and `row-added-behind-the-seal`
-break `UnitWaitsForItsWrites`, and `tail-page-written-again-for-an-owner-that-left`
-breaks both. A control's name stands behind `tail-control-`.
+break `UnitWaitsForItsWrites`, `tail-page-written-again-for-an-owner-that-left` breaks
+both, `failed-page-s-answered-fills-stay-visible` breaks `ListedIsWritten`, and
+`dropped-INSERT-that-still-comes` breaks `ListedIsWritten` and `PoolIsFree`. A control's
+name stands behind `tail-control-`.
 
 | Control | What a writer changed | Property that fails |
 |---|---|---|
@@ -15009,34 +15295,52 @@ breaks both. A control's name stands behind `tail-control-`.
 | `lost-page-s-owners-stay-listed` | The start leaves the owners of a lost page in the index. | `LostPageLosesItsOwnersAlone` |
 | `removal-takes-the-page-s-other-owners` | A removal takes every owner of the page out of the index. | `OtherOwnersStand` |
 | `units-back-under-an-open-hit` | The return of an object's units does not wait for its hit. | `OtherOwnersStand` |
-| `page-waits-as-long-as-the-device-is-busy` | A page on a busy device waits for a second turn. | `PageWaitsOneTurnAtMost` |
-| `page-waits-for-a-second-fill` | A page with one owner stays open at the end of every turn. | `progress` |
+| `answer-ahead-of-the-first-page` | A fill is answered ahead of the end of its own page. | `ListedIsWritten` |
+| `INSERT-ahead-of-the-tail-page-s-end` | The INSERT of an answered fill does not wait for the tail page. | `ListedIsWritten` |
+| `REMOVE-behind-the-tail-page-s-end` | The removal of the earlier version joins the journal with the later one's INSERT. | `ReplacedVersionStaysOut` |
+| `dropped-INSERT-that-still-comes` | The page's end queues the INSERT of a fill that left while it was pending. | `EndedFillIsUnlisted` |
+| `checkpoint-lists-a-pending-fill` | A checkpoint names every visible object. | `ListedIsWritten` |
+| `slot-used-again-ahead-of-the-tail-page-s-end` | A new fill takes the slot of one that left while its page is being written. | `ListedIsWritten` |
+| `replaced-version-s-units-back-ahead-of-the-certified-end` | The earlier version's wait ends at the flush of its REMOVE. | `HandedOutIsUnnamed` |
+| `failed-page-s-answered-fills-stay-visible` | A failed page leaves its pending fills in the index. | `FailedPageIsKept` |
+| `planned-stop-with-a-page-open` | A planned stop closes with a page open. | `PlannedStopRecordsEach` |
+| `page-waits-for-a-second-fill` | A page with one fill never leaves by its own time. | `progress` |
+| `moved-row-s-old-page-back-at-the-durable-end` | The old page stops counting a moved object at the flush of its record. | `HandedOutIsUnnamed` |
+| `moved-row-s-old-page-back-behind-an-equal-earlier-record` | The owner searches the journal for its record, and finds the one that this start took for the tail. | `HandedOutIsUnnamed` |
+| `moving-record-installs-its-object` | A load installs an object that a moving record alone names. | `OtherOwnersStand` |
+| `skipped-moving-record-drops-the-rest-of-its-block` | A load that skips a moving record skips its block. | `OtherOwnersStand` |
+| `moving-record-ahead-of-the-new-page-s-end` | The record does not wait for the new page. | `OtherOwnersStand` |
+| `old-page-back-under-a-hit-that-read-it` | The old page does not wait for the hits that read it. | `OtherOwnersStand` |
+| `load-counts-a-moved-object-at-its-old-page` | A load counts a moved object where the checkpoint's row places it. | `PoolIsFree` |
 
 Where the first pages of a failed tail page come back behind their own terminals, the
-twelve other properties hold in the whole graph of that control's instance (1,201,659
+thirteen other properties hold in the whole graph of that control's instance (1,531,670
 distinct states). So the hold of those pages is the rule's own while each write has a
 terminal of its own. Where one command carries a tail page and its owners' first pages,
 its bad end is theirs as well.
 
 ### What the shared tail page model leaves out
 
-- **A tie to the code.** The form has no code yet. The functions that hold the steps
+- **A tie to the code.** No trace ties a step to a function. The functions that hold the steps
   of the metadata today are in the payload-ahead model's
   [table](#the-functions-at-the-models-steps).
 - A page with more than three owners, the limit of its rows, and the largest count that
   seven bits hold.
 - Three owners through a load and a third tenure. One search of that instance, outside
-  the cases, was stopped with 50,724,203 distinct states found and 14,125,427 of them
-  still to expand. No property had broken. That is a bound and no result for the whole
-  graph.
+  the cases and on an earlier text of the model, was stopped with 50,724,203 distinct
+  states found and 14,125,427 of them still to expand. No property had broken. That is a
+  bound and no result for the whole graph.
 - Three tenures with two new objects. One search of that instance, outside the cases and
   on an earlier text of the model, which held the owners of a page as a set and had no
   byte, was stopped with 64,648,889 distinct states found and 11,153,963 of them still to
   expand. No property had broken. That is a bound and no result for the whole graph.
 - The row's length. The form finds a row by its allocation word and its length, and the
   model by its object.
-- The copy of a row's bytes in the owner's memory, by which a hit reads one page. Each
-  hit reads both here.
+- The kept copy of a recorded row, by which a hit reads one page: such a hit reads both
+  here. The row of a pending fill is in memory in every state, and a hit under way keeps
+  it to its answer.
+- The slot of an object that lay on the drive at the start: a new fill takes no slot of
+  such a one.
 - A tail page that leaves in one command with its owners' first pages. Here each write
   has a terminal of its own, which allows more.
 - A second key that is written again.
@@ -15047,8 +15351,16 @@ its bad end is theirs as well.
   install what an earlier one omitted, which allows more.
 - The four causes that take a fill's right, apart from one another, and a tenure that
   goes on without its authority.
-- What makes a device busy. The search chooses the answer at each turn's end and ties it
-  to no count of commands.
+- The blank free units of one kind differ in their numbers alone, so a fill takes the
+  lowest of them. Every graph is whole up to that order.
+- What makes the mover choose a row. The search moves any row to any page, once an object
+  and tenure where the case names no other number.
+- Two owners whose rows move, with a doubled record or in a third tenure, and a moved row
+  beside a fill in a third tenure. Three searches outside the cases were
+  stopped with no property broken. Two owners with a doubled record: 6,976,486 distinct
+  states found and 946,994 of them still to expand. Two owners in three tenures with no
+  fill: 2,878,264 and 605,072. One owner and one fill in three tenures: 6,779,975 and
+  723,123. Those are bounds and no results for the whole graphs.
 - Two hits at a time, and a read whose command outlives its answer.
 
 ## Displaced writer model

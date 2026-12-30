@@ -139,7 +139,9 @@ Beside the section, three rules hold:
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover`, `host` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
-  file between the `mod.rs` of one of those four and such a module, or to
+  file between the `mod.rs` of one of those four and such a module, or to a
+  [`test_module!`](docs/agents/ci.md#test-wraps) call or definition (run
+  `weaken-orderings check` too), or to
   a line of `scripts/rust-lane.sh` or a string of
   `crates/kestrike-tools/src/quint_check/keyops.rs` that names a test of
   `storage` or a path of `host`.

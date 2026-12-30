@@ -88,6 +88,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use spdk_sys as sys;
 
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
+use super::egress::EgressRead;
 use super::ena_reset::{DeviceRegisters, PortRegisters, kernel_reset_behind, reset_behind};
 use super::env::{Environment, Registrations, capture, echo};
 use super::handoff::Handoff;
@@ -1121,7 +1122,7 @@ pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
     }
 }
 
-pub const LEFT: &str = "this process ends with its files left in the hugepage pool and the mark of this boot in place: this owner's next start proves the devices quiet, or asks for a reboot of the host";
+pub const LEFT: &str = "this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none";
 
 pub(crate) fn unstopped(
     mut lines: &Handoff,
@@ -1251,11 +1252,11 @@ unsafe impl Port for EnaPort<'_> {
         u32::from(self.report.rx_ring)
     }
 
-    fn egress_exceeded(&self) -> Option<u64> {
-        if self.is_stopped() {
-            return None;
-        }
-        xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?).map(|[count]| count)
+    fn egress_read(&self) -> Option<EgressRead> {
+        let id = self.id;
+        Some(EgressRead::new(move || {
+            xstats(id, &xstat_ids(id, [ALLOWANCES[1]])?).map(|[count]| count)
+        }))
     }
 
     fn counts(&self) -> PortCounts {

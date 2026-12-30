@@ -206,6 +206,10 @@ impl Exchange for Short {
     fn namespace(&self) -> Namespace {
         Namespace::new([7; 16]).unwrap()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[test]
@@ -288,6 +292,10 @@ impl Exchange for Answers {
 
     fn namespace(&self) -> Namespace {
         unreachable!("the case reads through `get` alone")
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
     }
 }
 

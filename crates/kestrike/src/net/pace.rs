@@ -95,9 +95,7 @@ impl Pacer {
 
 /// Egress shaping for one endpoint: a byte token bucket whose rate follows the share of the host's outbound bandwidth allowance the endpoint can use, learned from the allowance-exceeded count the device reports.
 ///
-/// A new shaper admits everything. Each [`Shaper::CONTROL_US`], or each [`Shaper::HELD_US`] while an unshaped shaper's count has held that long, the endpoint reports the device's exceeded count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers the rate by an eighth, and a count that held raises it by [`Shaper::STEP`], so the rate saws just below the share whose bursts the allowance queues, within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket holds [`Shaper::BURST`] bytes. The egress a shaped interval measures is the shaper's own output, so only the exceeded count moves the rate.
-///
-/// Reading the count puts the calling thread to sleep until the device answers, so an unshaped shaper whose count holds asks once each [`Shaper::HELD_US`]. A rise over so long an interval leaves the shaper unshaped, because the interval's mean egress can lie far below the egress at the rise. The rise brings the steps back to [`Shaper::CONTROL_US`] for the next [`Shaper::HELD_US`], and a further rise inside that time shapes from its own interval.
+/// A new shaper admits everything. Each [`Shaper::CONTROL_US`] the endpoint reports the device's exceeded count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers the rate by an eighth, and a count that held raises it by [`Shaper::STEP`], so the rate saws just below the share whose bursts the allowance queues, within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket holds [`Shaper::BURST`] bytes. The egress a shaped interval measures is the shaper's own output, so only the exceeded count moves the rate.
 ///
 /// Two endpoints converge toward equal shares under five premises: (a) each endpoint's control steps see every shared rise of the count as exactly one cut; (b) both run equal effective control periods; (c) both are already shaped and backlogged; (d) both rates stay inside [`Shaper::FLOOR`] and [`Shaper::CEILING`] through each step, which needs the fair share inside that range, so the allowance lies between twice the floor and twice the ceiling; and (e) only their shaped egress drives the exceedance. Then each shared cut multiplies the difference of their rates by seven eighths, to within a byte per second per cut, about 5.2 cuts per halving, and each held step adds [`Shaper::STEP`] to both, so the difference holds while the sum grows and the shares move toward equal.
 ///
@@ -117,10 +115,8 @@ pub struct Shaper {
     /// Bytes charged since the control interval began, and when it began.
     window_start_us: u64,
     window_bytes: u64,
-    /// The exceeded count at the last control step, once a step recorded one.
-    exceeded: Option<u64>,
-    /// While the shaper is unshaped, intervals starting before `near_until_us` last [`Shaper::CONTROL_US`]; intervals starting at or after `near_until_us` last [`Shaper::HELD_US`].
-    near_until_us: u64,
+    /// The exceeded count of the last control step that recorded one, and that step's time.
+    exceeded: Option<(u64, u64)>,
 }
 
 impl Shaper {
@@ -132,10 +128,10 @@ impl Shaper {
     pub const STEP: u64 = 10_000_000;
     /// Bytes the bucket holds: the most that leaves at line rate above the shaped rate.
     pub const BURST: u64 = 128 << 10;
-    /// Microseconds between the control steps of a shaped shaper, and of an unshaped one until its count has held for [`HELD_US`](Self::HELD_US).
+    /// Microseconds between control steps.
     pub const CONTROL_US: u64 = 20_000;
-    /// Microseconds between the control steps of an unshaped shaper whose count has held for this long.
-    pub const HELD_US: u64 = 1_000_000;
+    /// The age in microseconds from which a recorded count is compared with no later one. Only steps that recorded no count let it grow so old.
+    const STALE_US: u64 = 1_000_000;
     /// The rate until the allowance was first exceeded: everything leaves.
     pub const UNSHAPED: u64 = u64::MAX;
 
@@ -148,7 +144,6 @@ impl Shaper {
             window_start_us: now_us,
             window_bytes: 0,
             exceeded: None,
-            near_until_us: now_us.saturating_add(Self::HELD_US),
         }
     }
 
@@ -158,16 +153,7 @@ impl Shaper {
 
     /// When the next control step is due.
     pub fn control_due_us(&self) -> u64 {
-        self.window_start_us.saturating_add(self.interval_us())
-    }
-
-    /// How long the present control interval lasts.
-    fn interval_us(&self) -> u64 {
-        if self.rate != Self::UNSHAPED || self.window_start_us < self.near_until_us {
-            Self::CONTROL_US
-        } else {
-            Self::HELD_US
-        }
+        self.window_start_us.saturating_add(Self::CONTROL_US)
     }
 
     /// Refills a shaped bucket for the whole microseconds since its last refill. Whole microseconds at a rate of at least the floor refill at least 500 bytes each, so the truncation stays below a byte per refill; a product past `u64` saturates, which fills the bucket, as the exact product would.
@@ -213,30 +199,32 @@ impl Shaper {
         self.window_bytes = self.window_bytes.saturating_sub(bytes);
     }
 
-    /// One control step at `now_us`. It compares the device's cumulative `exceeded` count with the last recorded count: an increase lowers the rate, from the interval's measured egress when the shaper was unshaped, and an unchanged count raises it. An increase over an interval of [`HELD_US`](Self::HELD_US) leaves the rate unshaped and makes the next intervals [`CONTROL_US`](Self::CONTROL_US) long. The first recorded count leaves the rate unshaped. `None`, a device that reported no count, keeps the rate and the comparison baseline. Every step starts the next control interval.
+    /// One control step at `now_us`. It compares the device's cumulative `exceeded` count with the last recorded count: an increase lowers the rate, from the interval's measured egress when the shaper was unshaped, and an unchanged count raises it. The first recorded count keeps the rate, and so does a count that comes a second or more behind the last recorded one, which does not say when in that time the allowance was exceeded. `None`, a device that reported no count, keeps the rate and the comparison baseline. Every step starts the next control interval.
     pub fn control(&mut self, now_us: u64, exceeded: Option<u64>) {
-        if let (Some(last), Some(count)) = (self.exceeded, exceeded) {
+        let compared =
+            (self.exceeded).filter(|(_, at_us)| now_us.saturating_sub(*at_us) < Self::STALE_US);
+        if let (Some((last, _)), Some(count)) = (compared, exceeded) {
             if count > last {
-                let near = self.interval_us() == Self::CONTROL_US;
-                self.near_until_us = now_us.saturating_add(Self::HELD_US);
-                if near {
-                    let from = if self.rate == Self::UNSHAPED {
-                        let elapsed = now_us.saturating_sub(self.window_start_us).max(1);
-                        self.tokens = Self::BURST;
-                        self.last_us = now_us;
-                        (u128::from(self.window_bytes) * u128::from(SCALE) / u128::from(elapsed))
-                            as u64
-                    } else {
-                        self.rate
-                    };
-                    self.rate = (from - from / 8).clamp(Self::FLOOR, Self::CEILING);
-                }
+                let from = if self.rate == Self::UNSHAPED {
+                    let elapsed = now_us.saturating_sub(self.window_start_us).max(1);
+                    self.tokens = Self::BURST;
+                    self.last_us = now_us;
+                    (u128::from(self.window_bytes) * u128::from(SCALE) / u128::from(elapsed)) as u64
+                } else {
+                    self.rate
+                };
+                self.rate = (from - from / 8).clamp(Self::FLOOR, Self::CEILING);
             } else if self.rate != Self::UNSHAPED {
                 self.rate = self.rate.saturating_add(Self::STEP).min(Self::CEILING);
             }
         }
-        self.exceeded = exceeded.or(self.exceeded);
+        self.exceeded = exceeded.map(|count| (count, now_us)).or(self.exceeded);
         self.window_start_us = now_us;
         self.window_bytes = 0;
+    }
+
+    /// Drops the comparison baseline and keeps the rate: a count the device reports behind its restart is compared with none from before it, so the next recorded count is a first one.
+    pub fn forget_exceeded(&mut self) {
+        self.exceeded = None;
     }
 }
