@@ -59,7 +59,7 @@ impl Host {
             number: block_device,
             hold: measure_judge::admitted,
             moved: |_| reaped_sectors(),
-            files: |_| open_files(),
+            files: |_| soft_limit(libc::RLIMIT_NOFILE),
             program: elf,
             read: input::file,
             overwrites: Limits {
@@ -69,7 +69,7 @@ impl Host {
             clock: |begun, _| begun.elapsed(),
             now_us,
             pause: std::thread::sleep,
-            file_size: soft_file_size,
+            file_size: || soft_limit(libc::RLIMIT_FSIZE),
             manifest_owner: 0,
         }
     }
@@ -86,13 +86,13 @@ impl Host {
     }
 }
 
-fn soft_file_size() -> io::Result<u64> {
+fn soft_limit(resource: libc::__rlimit_resource_t) -> io::Result<u64> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
     // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
-    match unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } {
+    match unsafe { libc::getrlimit(resource, &mut limit) } {
         0 => Ok(limit.rlim_cur),
         _ => Err(io::Error::last_os_error()),
     }
@@ -592,16 +592,4 @@ fn reaped_sectors() -> io::Result<[u64; 2]> {
         u64::try_from(count).map_err(|_| io::Error::other("the children's count of blocks is none"))
     };
     Ok([sectors(usage.ru_inblock)?, sectors(usage.ru_oublock)?])
-}
-
-fn open_files() -> io::Result<u64> {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `limit`.
-    match unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } {
-        0 => Ok(limit.rlim_cur),
-        _ => Err(io::Error::last_os_error()),
-    }
 }
