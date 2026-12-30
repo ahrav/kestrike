@@ -214,7 +214,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CSend",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn data(", "digest": "45719b8f3da29d8193dcb1a1db21335f81224e504d3b7c3d39122322a45e1cbf"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "95886c06d983342442207ade7a5fdc5af3f5f855ed31e59d3f1a7a3de1fdf5b8"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "42ea8f828c33e2e7c007baf8edd7a19bdef8fc850d699114569609b1d9db8a12"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn next_data(&mut self, upload: &mut Upload)", "digest": "4f2d7480690fc8b00f34ec3bf5f50982ab15d207d7140d1c59d637f56bc21b7f"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn takes_data(&self) -> bool", "digest": "98dea6e95b88765119ddc463d6388c95b2d85481abfb6fc6bfda5e2a6f511b1f"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_staged<'a, D: Datagrams<'a>>(", "digest": "6eec55d04507b481f9534f31c8858bdbfad51a2a5b58c6484dd1b8cbc662a2c0"},
@@ -274,7 +274,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CExpire",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "9d14d404090b4480f3502f98fbd49f77e611bddc7aad4f8376a775f8128408ff"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "95886c06d983342442207ade7a5fdc5af3f5f855ed31e59d3f1a7a3de1fdf5b8"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "42ea8f828c33e2e7c007baf8edd7a19bdef8fc850d699114569609b1d9db8a12"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn end(&mut self, slot: u16, upload: &mut Upload)", "digest": "63b032345619ea3f1f932445b480b323d5825f205cfbd59f84a0ee6035fbf917"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn uncertain(&self) -> UploadOutcome", "digest": "84c5b25410fcc1717e4294292c0f50af1495fae3cb85b0bf9f5a30a8f96337ab"}
       ],

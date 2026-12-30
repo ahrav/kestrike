@@ -1,21 +1,24 @@
 //! An owner whose `PutConfig::ahead_large` is 2 or more takes the first fragments of a larger body behind its PREPARE, ahead of PUT READY.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
-use crate::storage::{EXTENT_PAYLOAD, RecordConfig};
+use crate::sim::round::Actor;
+use crate::storage::{CacheVersion, Crc32c, EXTENT_PAYLOAD, RecordConfig};
 
 use super::fetch::Outcome;
-use super::frame::{Header, Kind, PUT_AHEAD, Status};
+use super::frame::{Header, Kind, PUT_AHEAD, Status, parse};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{DropReason, OwnerConfig, Step, TURN_STEPS};
-use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use super::put::{OFFERED_PIECES, PutConfig};
 use super::put_ahead_tests::kinds;
 use super::put_tests::{
     Scene, error, fenced_coverage, lending_storage, prepare, request, scene_roomy_over, scene_with,
-    versions,
+    scene_with_client, versions,
 };
 use super::put_turn_tests::{THREE, Upload, piece, ready};
+use super::upload::UploadOutcome;
 
 const PEER: usize = 1;
 const NAME: u8 = 5;
@@ -553,6 +556,116 @@ fn a_window_s_hold_ends_at_run_wait_us_and_its_upload_publishes_from_a_second_co
         scene.turns(12);
         assert_eq!(scene.fetch(NAME), object);
     });
+}
+
+/// A PUT frame's kind, flags, whether it names the fill's serial, and its fragment index.
+type Left = (Kind, u8, bool, u32);
+
+/// The trace records the first client PUT frame for each sequence number. The client supplies fragments after AUTHORITY names the fill serial.
+fn left_behind_authority(shut: bool, lost: bool) -> Vec<Left> {
+    let config = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            ahead_large: 3,
+            run_wait_us: 2_000,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    let mut left: Vec<Left> = Vec::new();
+    scene_with_client(config, client_config(0), 8, &PRINCIPALS, |mut scene| {
+        let (object, crc) = (payload(BODY, 93), Crc32c::detect());
+        let room = scene.owner.volume_write_room() as u32;
+        if shut {
+            scene.owner.bound_open_writes(0);
+        }
+        let start = scene.turn;
+        let client = &mut scene.clients[0];
+        let id = client.put(key(NAME), CacheVersion(0), start * 100, 1_000_000);
+        let id = id.expect("an active session");
+        let (mut prepared, mut supplied, mut seen) = (false, false, HashSet::new());
+        let outcome = loop {
+            assert!(scene.turn < start + 200, "the upload ends: {left:?}");
+            if scene.owner.put_report().ahead_returned == 3 {
+                scene.owner.bound_open_writes(room);
+            }
+            let client = &mut scene.clients[0];
+            let named = client
+                .put_receipt(id)
+                .is_some_and(|(serial, ..)| serial != 0);
+            if !prepared && (lost || named) {
+                prepared = client.prepare(id, 0, BODY as u32, 60_000).is_ok();
+            }
+            let due = !lost || scene.turn >= start + client_config(0).upload.retry_us / 100;
+            if named && prepared && due && !supplied {
+                for (index, piece) in (0..).zip(object.chunks(8_192)) {
+                    let taken = client.supply(id, index, piece);
+                    assert_eq!(taken, Ok(piece.len()), "fragment {index}");
+                }
+                supplied = true;
+            }
+            scene.turn_with(&mut [(Actor::Client(0), &mut |clients, nets, now| {
+                let _ = clients[0].poll(now);
+                nets[0].borrow_mut().retain(1, |bytes| {
+                    let frame = parse(crc, bytes, false).expect("the client's frame");
+                    let header = frame.header();
+                    if !header.kind.is_put() || !seen.insert(header.sequence) {
+                        return true;
+                    }
+                    let named = header.allocation != 0;
+                    left.push((header.kind, header.flags, named, header.index));
+                    let prepares = left.iter().filter(|frame| frame.0 == Kind::PutPrepare);
+                    !(lost && header.kind == Kind::PutPrepare && prepares.count() == 1)
+                });
+            })]);
+            if let Some(outcome) = scene.clients[0].put_outcome(id) {
+                break outcome;
+            }
+        };
+        assert_eq!(outcome, UploadOutcome::Published, "{left:?}");
+        assert!(scene.clients[0].retire(id), "a published upload retires");
+        let (held, dropped, returned) = counts(&scene);
+        assert_eq!(dropped, 0, "{left:?}");
+        assert_eq!(
+            (held, returned),
+            if shut { (3, 3) } else { (0, 0) },
+            "{left:?}"
+        );
+        assert_eq!(scene.fetch(NAME), object);
+    });
+    left
+}
+
+const BEGIN_LEFT: Left = (Kind::PutBegin, 0, false, 0);
+const NAMED_LEFT: Left = (Kind::PutPrepare, 0, true, 0);
+const AHEAD_LEFT: [Left; 3] = [
+    (Kind::PutData, PUT_AHEAD, false, 0),
+    (Kind::PutData, PUT_AHEAD, false, 1),
+    (Kind::PutData, PUT_AHEAD, false, 2),
+];
+
+#[test]
+fn fragments_behind_the_authority_go_ahead_of_ready_with_the_flag_and_no_serial_and_are_taken_once()
+{
+    let left = left_behind_authority(false, false);
+    let expected = [[BEGIN_LEFT, NAMED_LEFT].as_slice(), &AHEAD_LEFT].concat();
+    assert_eq!(left, expected);
+}
+
+#[test]
+fn an_owner_whose_hold_ended_takes_the_body_from_the_second_sending_under_the_serial() {
+    let left = left_behind_authority(true, false);
+    let again = AHEAD_LEFT.map(|(kind, _, _, index)| (kind, 0, true, index));
+    let expected = [[BEGIN_LEFT, NAMED_LEFT].as_slice(), &AHEAD_LEFT, &again].concat();
+    assert_eq!(left, expected);
+}
+
+#[test]
+fn a_prepare_that_names_the_serial_behind_a_lost_one_opens_the_hold_for_flagged_fragments() {
+    let left = left_behind_authority(false, true);
+    let lost = (Kind::PutPrepare, PUT_AHEAD, false, 0);
+    let expected = [[BEGIN_LEFT, lost, NAMED_LEFT].as_slice(), &AHEAD_LEFT].concat();
+    assert_eq!(left, expected);
 }
 
 #[test]

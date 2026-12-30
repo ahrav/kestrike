@@ -213,13 +213,15 @@ fn a_session_that_takes_none_and_an_object_of_two_fragments_wait_for_authority()
 }
 
 #[test]
-fn lengths_given_behind_the_authority_leave_with_the_fragment_under_the_serial() {
+fn lengths_given_behind_the_authority_leave_under_the_serial_and_the_fragment_ahead_of_its_ready() {
     bench(1, |mut bench| {
         assert_eq!(bench.round(0, 8), (vec![BEGIN], vec![]));
         assert!(bench.reply(Kind::PutAuthority, 10, |_| {}));
         assert_eq!(bench.lengths(), Ok(()));
         assert_eq!(bench.fragment(), Ok(LEN as usize));
-        assert_eq!(bench.round(10, 8), (vec![PREPARE_NAMED], vec![DATA_NAMED]));
+        assert_eq!(bench.round(10, 8), (vec![PREPARE_NAMED], vec![DATA_AHEAD]));
+        assert!(bench.reply(Kind::PutReady, 20, |ready| ready.grant = 1));
+        assert_eq!(bench.round(20, 8), (vec![], vec![DATA_NAMED]));
     });
 }
 
