@@ -113,8 +113,9 @@ fn alone(dir: &Path, ordinal: u64) -> Result<File, String> {
 }
 
 impl Asked {
-    /// `of` holds the state directory of `owner` and reads its last start, which was given the command's `form`.
-    fn of(exercise: &Exercise, (owner, form): (u32, Form)) -> Result<Self, Cut> {
+    /// `of` holds the state directory of `owner` and reads its last start, which was given the command's `form`. `names` is
+    /// the count of the names that the command can add to that directory.
+    fn of(exercise: &Exercise, (owner, form): (u32, Form), names: usize) -> Result<Self, Cut> {
         let refused = |why: String| (2, why);
         let held = held(&exercise.base.state, owner).map_err(refused)?;
         let mut exercise = exercise.clone();
@@ -125,7 +126,7 @@ impl Asked {
         let unread = || refused(format!("{} does not read", record_name("start", ordinal)));
         let started = launched(&exercise.base.state, ordinal).ok_or_else(unread)?;
         let alone = alone(&exercise.base.state, ordinal).map_err(refused)?;
-        reserved(&exercise.base.state, "the takeover's command", RESERVE).map_err(refused)?;
+        reserved(&exercise.base.state, "the takeover's command", names).map_err(refused)?;
         let accepted = open.session.filter(|_| open.open != Opened::Refused);
         let session =
             accepted.ok_or_else(|| unmet(format!("the open of start {ordinal} was refused")))?;
@@ -172,7 +173,9 @@ impl Asked {
     ///
     /// A record of this ask answers it only while [`Answer::answers`] holds for it. The command syncs the state directory
     /// ahead of its return, since a record is visible behind its rename also where the owner's own sync of the directory
-    /// failed.
+    /// failed. Limit: a file system can report a failed write of the directory once and answer the next sync with
+    /// success, so behind such a failure a record that a command printed can be gone after a power cut, and the cycle
+    /// then gives no result.
     fn ask<T: Answer>(&self, act: Act, (clock, pause): Timing<'_>) -> Result<T, Cut> {
         let base = &self.exercise.base;
         let (dir, ordinal) = (base.state.as_path(), self.ordinal);
@@ -257,45 +260,43 @@ impl Asked {
         }
         let limit_us = window(clock, base.limit_s).map_err(unmet)?;
         loop {
-            if let Some(record) = self.stands::<Late>(ranges)? {
-                record.judged(own).map_err(unmet)?;
-                return self.synced().map(|()| record);
-            }
+            let record = self.stands::<Late>(ranges)?;
             if !inside(clock(), limit_us) {
                 return Err(unmet(format!(
                     "the disk of start {ordinal} left no late record inside the limit"
                 )));
+            }
+            if let Some(record) = record {
+                record.judged(own).map_err(unmet)?;
+                return self.synced().map(|()| record);
             }
             pause(WATCH);
         }
     }
 
     /// `overtaken` is the pair of the former that this start took the volume over from, as the start's successor record
-    /// states it behind an accepted takeover on a made mark.
+    /// states it behind an accepted takeover on a made mark by `own`, this host's pair.
     ///
     /// # Errors
     ///
     /// 2 with the refusal of the form where no such record stands: this directory is then the former's, whose start took
     /// nothing over. 1 for a record that does not read or hold beside the start's open, that is of another start or states
-    /// a played mark, or that states no pair of the former.
-    fn overtaken(&self, form: Form) -> Result<Issuer, Cut> {
+    /// a played mark, that names another pair as the successor's, or that states no pair of the former.
+    fn overtaken(&self, form: Form, own: Pair) -> Result<Issuer, Cut> {
         let name = overtaking::record_name(self.ordinal);
         let named = |why: String| unmet(format!("{name}: {why}"));
         let text = state::read(&self.exercise.base.state, &name)
             .map_err(|error| named(format!("{:?}", error.kind())))?;
-        let Some(text) = text else {
-            let elsewhere = first_host(Some(form)).err().unwrap_or_default();
-            return Err((2, elsewhere));
-        };
+        let text = text.ok_or_else(|| (2, elsewhere(form)))?;
         let record = overtaking::Record::parse(&text).map_err(named)?;
         record.held_to(&self.open).map_err(named)?;
-        let former = record
-            .hosts
-            .0
-            .filter(|_| record.made && record.ordinal == self.ordinal);
-        let none = || named("it states no takeover of this start on a made mark".to_owned());
-        let (host_id, key) = former.ok_or_else(none)?;
-        Ok(Issuer { host_id, key })
+        let issuer = |(host_id, key)| Issuer { host_id, key };
+        let made = record.made && record.ordinal == self.ordinal;
+        let (former, successor) = record.hosts;
+        let ours = made && successor.map(issuer) == Some(own.into());
+        let none =
+            || named("it states no takeover of this start by this host on a made mark".to_owned());
+        former.filter(|_| ours).map(issuer).ok_or_else(none)
     }
 
     fn read<T: Answer>(&self) -> Result<Option<T>, Cut> {
@@ -397,12 +398,12 @@ pub(super) fn pending(
     (clock, pause): Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, by).and_then(|asked| {
+    let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
         let ranges = named(bound)?;
         asked.stands::<Pending>(&ranges)?;
         asked.quiet((&mut *clock, &mut *pause))?;
         let record = whole(asked.ask::<Pending>(Act::Pending, (clock, pause))?, &ranges)?;
-        record.listed(by.1).map_err(unmet)
+        record.listed(by.1).map_err(unmet).map(|()| record)
     });
     answered(asked, out)
 }
@@ -428,10 +429,10 @@ pub(super) fn former(base: &Base, ordinal: u64) -> Result<u64, String> {
 }
 
 /// `successor` asks for the fence of the start that took the volume over, and is no result unless that fence shows the
-/// takeover. In the form `self` that start is a restart that the cycle made behind an interrupted one ([`former`]), and
-/// it preempted the registration of `own`, its host's pair ([`Fence::preempted`]). In the two other forms it is the
-/// second host's: it issues its commands as that host's fixed pair, and it preempted the pair that the carried records
-/// state for the former ([`Asked::overtaken`], [`Fence::took`]).
+/// takeover by `own`, the pair of the host that the successor of the form runs on ([`issuing`]). In the form `self` that
+/// start is a restart that the cycle made behind an interrupted one ([`former`]), and it preempted its own host's
+/// registration ([`Fence::preempted`]). In the two other forms it is the second host's, and it preempted the pair that the
+/// carried records state for the former ([`Asked::overtaken`], [`Fence::took`]).
 pub(super) fn successor(
     exercise: &Exercise,
     by: (u32, Form),
@@ -439,21 +440,31 @@ pub(super) fn successor(
     timing: Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, by).and_then(|asked| {
-        let former = match by.1.made() {
-            true => Some(asked.overtaken(by.1)?),
-            false => former(&asked.exercise.base, asked.ordinal)
-                .map(|_| None)
-                .map_err(unmet)?,
+    let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
+        let overtaken = match by.1.made() {
+            true => Some(asked.overtaken(by.1, own)?),
+            false => {
+                former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;
+                None
+            }
         };
         let fence = asked.ask::<Fence>(Act::Fence, timing)?;
-        let shown = match &former {
-            Some(former) => fence.took(overtaking::pair(), former),
+        let shown = match &overtaken {
+            Some(issuer) => fence.took(own, issuer),
             None => fence.preempted(own),
         };
         shown.map(|()| fence).map_err(unmet)
     });
     answered(asked, out)
+}
+
+/// The pair that the successor of a takeover of `form` issues its commands as: the second host's fixed one, or in the
+/// form `self` the first host's.
+pub(super) fn issuing(form: Form) -> Pair {
+    match form.made() {
+        true => overtaking::pair(),
+        false => demanded(),
+    }
 }
 
 /// `overwrite` asks for verified blocks over the named extents below `bound` and their first read, and for nothing behind
@@ -465,7 +476,7 @@ pub(super) fn overwrite(
     timing: Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, by).and_then(|asked| {
+    let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
         let ranges = named(bound)?;
         asked.unfailed(&ranges)?;
         whole(asked.ask::<Overwrite>(Act::Overwrite, timing)?, &ranges)
@@ -486,7 +497,7 @@ pub(super) fn readback(
     (clock, pause): Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, by).and_then(|asked| {
+    let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
         let (ranges, ordinal) = (named(bound)?, asked.ordinal);
         let none = || unmet(format!("start {ordinal} overwrote no named extent"));
         let overwrite = asked.unfailed(&ranges)?.ok_or_else(none)?;
@@ -541,7 +552,7 @@ pub(super) fn late(
     timing: Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, by).and_then(|asked| match by.1 {
+    let asked = Asked::of(exercise, by, 0).and_then(|asked| match by.1 {
         Form::Refused => asked.late(own, &named(bound)?, timing).map(Some),
         Form::Own | Form::Foreign => Ok(None),
     });
@@ -594,7 +605,10 @@ pub(crate) fn pending_command(var: Var<'_>) -> i32 {
 
 pub(crate) fn successor_command(var: Var<'_>) -> i32 {
     run(var, |exercise, by, timing, out| {
-        Ok(successor(exercise, by, demanded(), timing, out))
+        if by.1.made() {
+            overtaking::unjoined(var, by.1)?;
+        }
+        Ok(successor(exercise, by, issuing(by.1), timing, out))
     })
 }
 
@@ -604,11 +618,15 @@ pub(crate) fn successor_command(var: Var<'_>) -> i32 {
 ///
 /// The variable with the form.
 pub(crate) fn first_host(form: Option<Form>) -> Result<(), String> {
-    let rule = "its successor runs on the second host, whose cycle this command does not judge";
     match form {
         None | Some(Form::Own) => Ok(()),
-        Some(form) => Err(Reader::refused(TAKEOVER, form.word(), rule)),
+        Some(form) => Err(elsewhere(form)),
     }
+}
+
+fn elsewhere(form: Form) -> String {
+    let rule = "its successor runs on the second host, whose cycle this command does not judge";
+    Reader::refused(TAKEOVER, form.word(), rule)
 }
 
 /// `unarmed` refuses the takeover's word at the gated check, whose verdict the standing rules alone give.

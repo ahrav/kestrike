@@ -5,9 +5,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::exercise::record_name;
-use super::block::{Differs, Ranges};
+use super::super::super::cell::tools::sha256_of;
+use super::block::{Block, Differs, Ranges, Tag};
 use super::form::{EXTENTS, Form, UNIT};
-use super::store::{Listing, stated};
+use super::store::{Listing, stated, whole};
 use crate::storage::{Classification, DeviceStatus};
 
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
@@ -97,9 +98,23 @@ impl Raw {
         DeviceStatus::from(self).classify(UNIT as u32) == Classification::Success
     }
 
-    /// Whether the device took a transfer of one unit with this status, whole or in part: anything but a failure.
+    /// Whether the device took a transfer of one unit with this status, whole or in part.
     pub(super) fn accepted(self) -> bool {
-        DeviceStatus::from(self).classify(UNIT as u32) != Classification::Failed
+        match DeviceStatus::from(self).classify(UNIT as u32) {
+            Classification::Success => true,
+            Classification::Short { transferred } => transferred > 0,
+            Classification::Failed => false,
+        }
+    }
+
+    /// Whether this status is an error of the device or the kernel for a transfer: a count of bytes is none, and neither
+    /// is a command that was not sent.
+    pub(super) fn denied(self) -> bool {
+        match self {
+            Self::Nvme(_) => !self.accepted(),
+            Self::Kernel(result) => result < 0,
+            Self::Unsent => false,
+        }
     }
 }
 
@@ -138,10 +153,11 @@ impl Pending {
     /// # Errors
     ///
     /// The record's name with what it states.
-    pub(super) fn listed(self, form: Form) -> Result<Self, String> {
+    pub(super) fn listed(&self, form: Form) -> Result<(), String> {
         let what = match (&self.store_files, form.made()) {
-            (Some(Some(_)), true) | (None, false) => return Ok(self),
-            (Some(None), true) => "no whole listing of the store",
+            (Some(Some(files)), true) if whole(files) => return Ok(()),
+            (None, false) => return Ok(()),
+            (Some(_), true) => "no whole listing of the store",
             (None, true) => "no store_files beside a word that takes a made mark",
             (Some(_), false) => "store_files beside a word that takes no made mark",
         };
@@ -156,6 +172,10 @@ impl Pending {
     /// end found a write with no terminal, or where a write ended with a status that deposes the owner
     /// ([`DeviceStatus::deposes`]), as a successor's preempt ends one. A stream whose every write landed, or failed
     /// with another status, had none on its way.
+    ///
+    /// Limit: it shows no write that was out at a preempt of another host. A write that the owner submitted behind such
+    /// a preempt ends with a reservation conflict as well, so in the forms of a made mark a stream of conflicts alone
+    /// leaves that open.
     pub(super) fn in_flight(&self) -> bool {
         let deposed = |terminal: &Terminals| DeviceStatus::from(terminal.status).deposes();
         let open = |ended: &Ended| ended.outstanding > 0 || ended.terminals.iter().any(deposed);
@@ -243,8 +263,9 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
 
     fn of(&self) -> &Of;
 
-    /// Whether the record answers the ask it names, which was for `act`: the stream's does so only while its stream runs,
-    /// and a readback's only where it repeats the wait of that ask and names the overwrite that the ask names.
+    /// Whether the record answers the ask it names, which was for `act`: the stream's does so only while its stream runs
+    /// and once four of its writes were out together, and a readback's only where it repeats the wait of that ask and names
+    /// the overwrite that the ask names.
     fn answers(&self, _act: Act) -> bool {
         true
     }
@@ -276,7 +297,7 @@ impl Answer for Pending {
     }
 
     fn answers(&self, _act: Act) -> bool {
-        self.ended.is_none()
+        self.ended.is_none() && self.together
     }
 
     fn states(&self, ranges: &Ranges) -> bool {
@@ -292,12 +313,20 @@ impl Answer for Overwrite {
         &self.of
     }
 
+    /// A row's digest is the one of the verified block that its session, its extent and its sequence number give.
     fn states(&self, ranges: &Ranges) -> bool {
-        let stated = |(row, range): (&Written, &[u64; 2])| {
+        let stated = |(extent, (row, range)): (u64, (&Written, &[u64; 2]))| {
+            let block = Block {
+                tag: Tag::Verified,
+                session: self.of.session,
+                extent,
+                sequence: row.sequence,
+            };
+            let named = row.sequence > 0 && row.sha256 == sha256_of(&block.bytes());
             let written = row.write.is_some_and(Raw::whole);
-            row.read.states(*range) && (written || !row.read.equal)
+            named && row.read.states(*range) && (written || !row.read.equal)
         };
-        self.extents.iter().zip(ranges).all(stated)
+        (0..).zip(self.extents.iter().zip(ranges)).all(stated)
     }
 
     fn reads(&self) -> impl Iterator<Item = &Reread> {

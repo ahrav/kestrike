@@ -212,25 +212,27 @@ impl Command {
         self.kind == Kind::PreemptAndAbort && self.issuer == *own && keyed
     }
 
-    /// Whether the command is a Report of `own` that succeeded and shows `holder` alone holding.
-    fn shows(&self, own: &Issuer, holder: &Issuer) -> bool {
-        let held = |report: &Report| report.held_by(holder);
-        let read = self.kind == Kind::Report && self.issuer == *own && self.granted();
-        read && self.report.as_ref().is_some_and(held)
+    /// Whether the command is a Register of `own` that laid its key.
+    fn registers(&self, own: &Issuer) -> bool {
+        let laid = self.issuer == *own && self.next == Some(own.key);
+        self.kind == Kind::Register && laid && self.granted()
     }
 }
 
 impl Report {
     /// Whether the table is a listing under the owner's limits: no more rows than they take, each under a key that
-    /// [`Key::decode`] takes and a host identifier that is not zero. The cache's parser refuses a table that is none.
+    /// [`Key::decode`] takes and a host identifier that is not zero, in the rendering that the disk gives one. The cache's
+    /// parser refuses a table that is none.
     /// The driver's own check, whose bytes the disk notes ahead of its answer, refuses one of too many rows as well and
     /// reads the rows of the own host alone, so it passes another host's row under a key that does not decode. The two
     /// refuse some listings too: the driver's check one that repeats the own host, and the parser one that repeats a
     /// key under another host. [`Report::held_by`] refuses each of these with the own pair in it.
     fn listing(&self) -> bool {
-        let named = |row: &Row| {
-            Key::decode(row.key).is_ok() && row.host_id.bytes().any(|digit| digit != b'0')
+        let digit = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+        let hosted = |host: &str| {
+            host.len() == 32 && host.bytes().all(digit) && host.bytes().any(|digit| digit != b'0')
         };
+        let named = |row: &Row| Key::decode(row.key).is_ok() && hosted(&row.host_id);
         let bound = limits().map_or(0, |limits| limits.registrants() as usize);
         self.rows.len() <= bound && self.rows.iter().all(named)
     }
@@ -247,18 +249,38 @@ impl Report {
         self.listing() && self.reservation == EXCLUSIVE && alone
     }
 
-    /// Whether the table is a listing with no row of the host of `issuer` and none under its key.
+    /// Whether the table is a listing in which one registrant holds, under a reservation of the type Exclusive Access.
+    pub(super) fn held(&self) -> bool {
+        let holders = self.rows.iter().filter(|row| row.holder).count();
+        self.listing() && self.reservation == EXCLUSIVE && holders == 1
+    }
+
+    /// Whether the table shows `issuer` with no registration: a listing with no row of its host and none under its key. It
+    /// is one that the cache's parser takes: of the type Exclusive Access or of none, with no key under two hosts. The
+    /// parser calls another table no observation, so its missing row is none either.
     pub(super) fn lists_none_of(&self, issuer: &Issuer) -> bool {
         let named = |row: &Row| row.host_id == issuer.host_id || row.key == issuer.key;
-        self.listing() && !self.rows.iter().any(named)
+        let shares = |row: &Row, other: &Row| row.key == other.key && row.host_id != other.host_id;
+        let shared = |row: &Row| self.rows.iter().any(|other| shares(row, other));
+        self.listing()
+            && matches!(self.reservation, 0 | EXCLUSIVE)
+            && !self.rows.iter().any(|row| named(row) || shared(row))
     }
 }
 
-/// What the last Report of `commands` listed, where it is one of `own` that shows `holder` alone holding.
-fn last_shows<'c>(commands: &'c [Command], own: &Issuer, holder: &Issuer) -> Option<&'c Report> {
-    let report = |command: &&Command| command.kind == Kind::Report;
-    let last = commands.iter().rfind(report)?;
-    last.report.as_ref().filter(|_| last.shows(own, holder))
+/// The place of the last Report of `commands` and what it listed, where it is one of `own` that shows `holder` alone
+/// holding.
+fn last_shows<'c>(
+    commands: &'c [Command],
+    own: &Issuer,
+    holder: &Issuer,
+) -> Option<(usize, &'c Report)> {
+    let at = (commands.iter()).rposition(|command| command.kind == Kind::Report)?;
+    let last = &commands[at];
+    let read = last.issuer == *own && last.granted();
+    let report = last.report.as_ref();
+    let report = report.filter(|report| read && report.held_by(holder))?;
+    Some((at, report))
 }
 
 impl Fence {
@@ -284,8 +306,9 @@ impl Fence {
     /// `took` holds the fence to what a takeover from a former that serves needs, on the second host: a
     /// Preempt-and-Abort of `own` that names the key of `former` and succeeded, the last Report ahead of it showing
     /// `former` alone holding, and the last Report behind it showing `own` alone holding with no registration of `former`
-    /// left. So the preempted key was a live registrant's, and that registrant's loss is on record. Both pairs come from
-    /// outside the record.
+    /// left. So the preempted key was a live registrant's, and that registrant's loss is on record. `own` was registered at
+    /// the preempt: the Report ahead of it lists that pair, or a Register between the two laid its key. The device grants
+    /// a preempt to a registrant alone. Both pairs come from outside the record.
     ///
     /// # Errors
     ///
@@ -296,30 +319,41 @@ impl Fence {
             "Preempt-and-Abort that names the former's key and succeeded",
             "Report ahead of its Preempt-and-Abort that shows the former's pair alone holding",
         ];
-        let last = self.between(&own, former, lacks)?;
+        let (ahead, last) = self.between(&own, former, lacks)?;
+        let listed = |row: &Row| row.host_id == own.host_id && row.key == own.key;
+        let registered = match ahead {
+            [first, rest @ ..] => {
+                let rows = first.report.iter().flat_map(|report| &report.rows);
+                rows.into_iter().any(listed) || rest.iter().any(|command| command.registers(&own))
+            }
+            [] => false,
+        };
+        if !registered {
+            return Err(self.lacks("registration of the own pair ahead of its Preempt-and-Abort"));
+        }
         match last.lists_none_of(former) {
             true => Ok(()),
             false => Err(self.lacks("last Report with no registration of the former")),
         }
     }
 
-    /// `between` finds the last Preempt-and-Abort of `own` that names the key of `named` and succeeded, and returns what
-    /// the last Report behind it listed: `own` alone holding. The last Report ahead of it shows `named` alone holding.
-    /// `lacks` words the first two of these three for the reason.
+    /// `between` finds the last Preempt-and-Abort of `own` that names the key of `named` and succeeded. It returns the
+    /// commands ahead of that one from the last Report on, which shows `named` alone holding, and what the last Report
+    /// behind it listed: `own` alone holding. `lacks` words the first two of these three for the reason.
     fn between(
         &self,
         own: &Issuer,
         named: &Issuer,
         [preempt, ahead]: [&str; 2],
-    ) -> Result<&Report, String> {
+    ) -> Result<(&[Command], &Report), String> {
         let preempts = |command: &Command| command.granted() && command.preempts(own, named);
         let at = self.commands.iter().rposition(preempts);
         let at = at.ok_or_else(|| self.lacks(preempt))?;
-        if last_shows(&self.commands[..at], own, named).is_none() {
-            return Err(self.lacks(ahead));
-        }
-        last_shows(&self.commands[at + 1..], own, own)
-            .ok_or_else(|| self.lacks("last Report that shows the own pair alone holding"))
+        let (from, _) =
+            last_shows(&self.commands[..at], own, named).ok_or_else(|| self.lacks(ahead))?;
+        let (_, last) = last_shows(&self.commands[at + 1..], own, own)
+            .ok_or_else(|| self.lacks("last Report that shows the own pair alone holding"))?;
+        Ok((&self.commands[from..at], last))
     }
 
     fn lacks(&self, what: &str) -> String {

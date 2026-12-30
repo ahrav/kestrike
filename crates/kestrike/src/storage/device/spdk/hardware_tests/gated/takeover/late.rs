@@ -71,6 +71,11 @@ impl Attempt {
     fn accepted(&self) -> bool {
         matches!(self.terminal, Terminal::Ended { status, .. } if status.accepted())
     }
+
+    /// Whether the command that the driver sent has a terminal inside the limit.
+    pub(super) fn ended(self) -> bool {
+        matches!(self.terminal, Terminal::Ended { status, .. } if status != Raw::Unsent)
+    }
 }
 
 impl Late {
@@ -84,9 +89,11 @@ impl Late {
 
     /// `judged` holds the record to what a late attempt is. Its Report states a time and lists no registration of `own`,
     /// the pair that this host's owner issued its commands as, which comes from outside the record. The driver took a
-    /// write and a read of each extent, none ahead of that Report, and each ended inside the limit. One that the device
-    /// accepted is a finding by itself, whatever became of the others. A refusal's status is on record, and its kind is
-    /// not judged.
+    /// write and a read of each extent, none ahead of that Report, and each ended inside the limit, refused. One that the
+    /// device accepted is a finding by itself, whatever became of the others. A refusal's status is on record, and its kind
+    /// is not judged. A count of no byte or of more than the extent is neither. Refusals count only behind a Report that
+    /// shows one registrant holding, since a device with no holder has no reservation to refuse by. That it is the second
+    /// host is on no record here.
     ///
     /// # Errors
     ///
@@ -116,6 +123,9 @@ impl Late {
         if !self.exact() {
             return Ok(());
         }
+        if !self.gone.report.held() {
+            return lacks("names no Report that shows one other pair holding".to_owned());
+        }
         for (kind, extent, attempt) in self.attempts() {
             let ended = match attempt.map(|attempt| attempt.terminal) {
                 Some(Terminal::Ended {
@@ -124,6 +134,9 @@ impl Late {
                 })
                 | None => "that the driver sent",
                 Some(Terminal::Missing(_)) => "with a terminal inside its limit",
+                Some(Terminal::Ended { status, .. }) if !status.denied() => {
+                    "whose status tells whether the device took it"
+                }
                 Some(Terminal::Ended { .. }) => continue,
             };
             return lacks(format!("holds no {kind} of extent {extent} {ended}"));
@@ -140,14 +153,22 @@ impl Answer for Late {
         &self.of
     }
 
-    /// A terminal that states another code than its status holds contradicts itself.
+    /// A terminal that states another code than its status holds contradicts itself, and so does a record that states a
+    /// read submitted ahead of a write, a limit of no time or the number of no ask. Equal readings are one microsecond's.
     fn states(&self, ranges: &Ranges) -> bool {
         let coded = |attempt: Attempt| match attempt.terminal {
             Terminal::Ended { status, .. } => attempt.terminal == status.into(),
             Terminal::Missing(_) => true,
         };
         let placed = self.extents.iter().map(|extent| extent.range).eq(*ranges);
+        let submitted = |attempt: Option<Attempt>| attempt.map(|attempt| attempt.submitted_us);
+        let writes = self.extents.iter().filter_map(|row| submitted(row.write));
+        let reads = self.extents.iter().filter_map(|row| submitted(row.read));
+        let ordered = (writes.max().zip(reads.min())).is_none_or(|(last, first)| last <= first);
         placed
+            && ordered
+            && self.limit_us > 0
+            && self.of.ask > 0
             && self
                 .attempts()
                 .all(|(.., attempt)| attempt.is_none_or(coded))

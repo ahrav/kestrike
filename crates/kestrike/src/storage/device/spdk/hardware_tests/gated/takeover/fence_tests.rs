@@ -25,6 +25,7 @@ use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
 use super::super::instants::{Given, LISTED, line};
 use super::super::owner_tests::{Doubled, shape};
 use super::super::successor::{Report, Row};
+use super::checks_tests::restated;
 use super::commands::{overwrite, pending, readback, successor};
 use super::desk::Armed;
 use super::disk::{Kept, Recorder};
@@ -514,8 +515,9 @@ fn two_reports_of_one_pick_each_keep_the_listing_of_their_own_buffer() {
 
 /// The fence of a takeover from a former that serves: a Report of the former's hold, the own Register, the
 /// Preempt-and-Abort that names the former's key, and a Report of the own hold alone. Each row takes one thing from it. A
-/// rule that read a restart's preempt, a preempt of any key, any holder ahead of it or a former that stays registered
-/// behind it would pass one of them. The sequence of a restart is none of this rule's, and this one none of a restart's.
+/// rule that read a restart's preempt, a preempt of any key or of a host with no registration, any holder ahead of it or
+/// a former that stays registered behind it would pass one of them. A first Report that lists the own pair already needs
+/// no Register. The sequence of a restart is none of this rule's, and this one none of a restart's.
 #[test]
 fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
     let whole = || {
@@ -539,12 +541,23 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
     let ahead = "Report ahead of its Preempt-and-Abort that shows the former's pair alone holding";
     let behind = "last Report that shows the own pair alone holding";
     let left = "last Report with no registration of the former";
+    let unregistered = "registration of the own pair ahead of its Preempt-and-Abort";
     assert_eq!(judged(&|all| drop(all.remove(2))), refused(preempt));
     let conflicted = |all: &mut Vec<Command>| all[2].status = Some(Raw::Nvme(262));
     let how = ": its command 3, PreemptAndAbort, ended with Nvme(262)";
     assert_eq!(judged(&conflicted), refused(&format!("{preempt}{how}")));
     type Change<'c> = &'c dyn Fn(&mut Vec<Command>);
-    let changes: [(Change<'_>, &str); 13] = [
+    let failed = |all: &mut Vec<Command>| all[1].status = Some(Raw::Nvme(262));
+    let how = ": its command 2, Register, ended with Nvme(262)";
+    assert_eq!(judged(&failed), refused(&format!("{unregistered}{how}")));
+    let changes: [(Change<'_>, &str); 17] = [
+        (&|all| drop(all.remove(1)), unregistered),
+        (
+            &|all| all[1].next = Some(foreign().key.encode()),
+            unregistered,
+        ),
+        (&|all| all[1].issuer = foreign().into(), unregistered),
+        (&|all| all.swap(0, 1), unregistered),
         (&|all| all[2].next = Some(own().key.encode()), preempt),
         (
             &|all| all[2].current = Some(foreign().key.encode()),
@@ -615,6 +628,38 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
         };
         assert_eq!(judged(&beside), Ok(()), "command {at}");
     }
+    let already = |all: &mut Vec<Command>| {
+        let first = all[0].report.as_mut().unwrap();
+        first.rows.push(row(own(), false));
+        all.remove(1);
+    };
+    assert_eq!(judged(&already), Ok(()), "registered ahead of its Report");
+    // A row that no driver's Report states is no evidence that the former is gone: another spelling of its host, a host
+    // cut short, one that is no hexadecimal, and one key under two hosts.
+    let host = "0a".repeat(16);
+    let hosted = Issuer {
+        host_id: host.clone(),
+        key: foreign().key.encode(),
+    };
+    let named = |host_id: &str| Row {
+        host_id: host_id.to_owned(),
+        key: (3 << 32) | 3,
+        ..row(foreign(), false)
+    };
+    let spelled = |rows: &[Row]| {
+        let mut report = whole()[3].report.clone().unwrap();
+        report.rows = rows.to_vec();
+        report.lists_none_of(&hosted)
+    };
+    assert!(spelled(&[row(own(), true), named(&"0b".repeat(16))]));
+    for other in [host.to_uppercase(), host[..30].to_owned(), "zz".repeat(16)] {
+        assert!(!spelled(&[row(own(), true), named(&other)]), "{other}");
+    }
+    let shared = Row {
+        key: own().key.encode(),
+        ..named(&"0b".repeat(16))
+    };
+    assert!(!spelled(&[row(own(), true), shared]));
     assert!(fence(whole()).preempted(own()).is_err());
     assert!(fence(restart()).took(own(), &former).is_err());
 }
@@ -783,6 +828,7 @@ fn closing(cycle: &Cycle, taken: usize) -> String {
         base: cycle.base().clone(),
         ordinal: 1,
         form: Form::Own,
+        former: true,
         ends: FIRST,
         clock: stepped,
         patience_us: 0,
@@ -847,7 +893,7 @@ fn left(text: &str, terminals: &[(DeviceStatus, u64)], outstanding: u64) -> Opti
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
     // The rows below that the arm `event` withholds. It judges the last five.
-    const WITHHELD: usize = 31;
+    const WITHHELD: usize = 32;
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -959,7 +1005,11 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             let ordinals = [from, to].map(|ordinal| format!("\"ordinal\":{ordinal}"));
             let text = text.replacen(&ordinals[0], &ordinals[1], 1);
             let text = text.replacen(&digests[from - 1], &digests[to - 1], 1);
-            text.replacen(&sessions[from - 1], &sessions[to - 1], 1)
+            let text = text.replacen(&sessions[from - 1], &sessions[to - 1], 1);
+            match serde_json::from_str::<Overwrite>(&text) {
+                Ok(record) => line(&restated(record)),
+                Err(_) => text,
+            }
         };
         let another = |text: &str| {
             let stated = sessions
@@ -1001,6 +1051,11 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             Some(line(&record))
         };
         let unasked = |text: &str| Some(lacking(text, "asked_wait_us"));
+        let stored = |text: &str| {
+            let mut record: Pending = serde_json::from_str(text).unwrap();
+            record.store_files = Some(Some(Vec::new()));
+            Some(line(&record))
+        };
         let renamed = |text: &str| {
             let mut record: Readback = serde_json::from_str(text).unwrap();
             record.overwrite_ask += 1;
@@ -1022,6 +1077,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             Some(start_record(&exercise.base, 1, FIRST_BOOT, clock, true))
         };
         let rows: [((&str, u64), Change<'_>); WITHHELD + 5] = [
+            (("pending", 1), &stored),
             (("fence", 2), &gone),
             (("fence", 2), &conflict),
             (("pending", 1), &gone),
@@ -1246,6 +1302,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let gone = vanished.2["no_result"].as_str().unwrap();
     assert!(gone.starts_with("cell-readback.2 was listed"), "{gone}");
     let named: [&str; WITHHELD] = [
+        "cell-pending.1 states store_files",
         "cell-fence.2 does not stand",
         "PreemptAndAbort",
         "pending record",
