@@ -7838,6 +7838,41 @@ fn an_evicted_slot_has_one_visit_which_drops_its_anchor_and_returns_it() {
     assert_eq!(standing(storage, slot), (SlotState::Free, 0, false));
 }
 
+/// An expired slot keeps its visit ahead of its block: that visit drops the anchor, and the slot then waits with
+/// nothing counted and returns behind the block.
+#[test]
+fn an_expired_slot_drops_its_anchor_ahead_of_its_block_and_returns_behind_it() {
+    use super::super::super::evict::Commit;
+    use super::super::super::evict_tests::generous;
+    use super::super::super::tables::SlotState;
+    const SECOND: u64 = 1_000_000_000;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(expiring(&storage, &mut dev, 1, 5 * SECOND));
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    storage.pool().ask_sweep();
+    let expired = storage.expire_step(&mut generous()).unwrap().commit;
+    let Some(Commit::Evicted { victim, .. }) = expired else {
+        panic!("the sweep takes the expired member: {expired:?}");
+    };
+    let slot = victim.slot_index();
+    assert_eq!(standing(&storage, slot), (SlotState::Retired, 1, true));
+    let mut released = 0;
+    for _ in 0..2 {
+        let _ = storage.certify(&mut generous()).unwrap();
+        released += storage.service(&mut generous()).unwrap().released;
+    }
+    assert_eq!(released, 1, "ahead of the block");
+    assert_eq!(standing(&storage, slot), (SlotState::Retired, 0, false));
+    settle(&storage, &mut dev.volume, &dev.control);
+    let returns = storage.service(&mut generous()).unwrap();
+    assert_eq!((returns.released, returns.serviced), (0, 1), "{returns:?}");
+    assert_eq!(standing(&storage, slot), (SlotState::Free, 0, false));
+}
+
 /// Under a rest of two slots, one slot that waits for its block asks for the certified end. The eviction itself asks
 /// for nothing: the ask stands behind the service call that follows it, and goes with the slot's return.
 #[test]
