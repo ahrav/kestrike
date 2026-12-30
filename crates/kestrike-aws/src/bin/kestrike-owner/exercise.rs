@@ -12,7 +12,8 @@
 //!   `bind status=N line=...` with the command's status and the first line of at most 65,536 bytes of its
 //!   standard output, with bytes that are no text replaced and a carriage return printed as a space, asks
 //!   the unit to start where that status is 0, and ends at 0 once the supervisor's record shows a child
-//!   that serves (SERVES-MEANS-RUNS).
+//!   that serves, or at status 1 over a newest child that keeps its custody while its process runs
+//!   (SERVES-MEANS-RUNS).
 //! - `kill --config FILE`: it sends `SIGKILL` to the record's newest child alone, through a descriptor
 //!   held to the process ID, the start tick and the command line that the record states of it, and prints
 //!   the note of the kill, which stands in the state directory's kill file as well. One `kill` runs at a
@@ -25,7 +26,8 @@
 //!   kill it waits until the record shows the killed child's end by signal 9 and a child started behind it
 //!   that reached the phase `Serving`, and prints the times of the restart on one line. Where no kill file
 //!   names a child of the record, as in a run that sends no kill, it waits until the newest child serves,
-//!   as `start` reads it, and prints that child.
+//!   as `start` reads it, and prints that child, or ends short as `start` does over a newest child that
+//!   keeps its custody while its process runs.
 //! - `stop --config FILE`: it asks the unit to stop and ends at 0 once the unit reads `inactive`, inside a
 //!   stated bound. It releases nothing: the volume's binding stays as `start` left it.
 //!
