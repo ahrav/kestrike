@@ -649,6 +649,38 @@ pub(super) fn canonical_put_data(crc: Crc32c, bytes: &[u8], truncated: bool) -> 
 }
 
 #[inline(always)]
+pub(super) fn following_put_data<'b>(
+    crc: Crc32c,
+    before: &[u8; HEADER_LEN],
+    bytes: &'b [u8],
+) -> Option<Frame<'b>> {
+    let (head, rest) = bytes.split_first_chunk::<HEADER_LEN>()?;
+    if head[FLAGS_AT] != 0 || !same_upload(before, head) {
+        return None;
+    }
+    let fold = header_fold(crc, head);
+    let (index, count) = (be32(head, INDEX_AT), be32(head, COUNT_AT));
+    let (datagram, total) = (be32(head, DATAGRAM_AT), be64(head, TOTAL_AT));
+    let body = rest.get(lead_len(Kind::PutData, head)..)?;
+    let holds = datagram as usize == body.len()
+        && index < count
+        && put_range(index, be64(head, OFFSET_AT), datagram, total)
+        && fold() == be32(head, HEADER_CRC_AT);
+    let kind = Kind::PutData;
+    holds.then_some(Frame { kind, head, rest })
+}
+
+#[inline(always)]
+pub(super) fn same_upload(before: &[u8; HEADER_LEN], head: &[u8; HEADER_LEN]) -> bool {
+    let same = |fields: std::ops::Range<usize>| before[fields.clone()] == head[fields];
+    same(0..SEQUENCE_AT)
+        && same(ALLOCATION_AT..INDEX_AT)
+        && same(COUNT_AT..OFFSET_AT + 2)
+        && same(GRANT_AT..HEADER_CRC_AT)
+        && same(EPOCH_AT..TAG_AT)
+}
+
+#[inline(always)]
 pub(super) fn principal_and_key_epoch(header: &[u8; AUTHENTICATED_LEN]) -> (u32, u32) {
     (be32(header, PRINCIPAL_AT), be32(header, KEY_EPOCH_AT))
 }
@@ -1350,14 +1382,21 @@ pub(crate) fn put_pad(offset: u64, count: u32) -> usize {
 /// Whether a PUT DATA frame's index, count, offset and body length are one fragment of a `total`-byte upload under the first fragment the frame names.
 #[inline(always)]
 fn put_fragment(index: u32, count: u32, offset: u64, datagram: u32, total: u64) -> bool {
-    let Some((first, start)) = put_placed(offset) else {
+    let Some((first, _)) = put_placed(offset) else {
         return false;
     };
     if index >= count || u64::from(count) != FragmentGeometry::cut_fragments(first, total) {
         return false;
     }
-    let range = FragmentGeometry::cut_fragment(first, index, total);
-    start == range.start && u64::from(datagram) == range.end - range.start
+    put_range(index, offset, datagram, total)
+}
+
+#[inline(always)]
+fn put_range(index: u32, offset: u64, datagram: u32, total: u64) -> bool {
+    put_placed(offset).is_some_and(|(first, start)| {
+        let range = FragmentGeometry::cut_fragment(first, index, total);
+        start == range.start && u64::from(datagram) == range.end - range.start
+    })
 }
 
 /// Whether a PUT's cumulative `grant` lies between the receipt `base` and the `count`, at most [`MAX_WINDOW`] fragments above the base.
@@ -1457,6 +1496,11 @@ impl<'b> Frame<'b> {
     #[inline(always)]
     pub(super) fn kind(&self) -> Kind {
         self.kind
+    }
+
+    #[inline(always)]
+    pub(super) fn sequence(&self) -> u64 {
+        be64(self.head, SEQUENCE_AT)
     }
 
     /// The datagram's body; its crc is unchecked until [`check_body`](Self::check_body) passes.

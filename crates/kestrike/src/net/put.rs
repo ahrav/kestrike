@@ -32,7 +32,7 @@ use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM, PeerId, Received
 use super::fetch::FetchConfig;
 use super::frame::{
     DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, PUT_AHEAD, Status, put_body_at, put_placed,
-    raw_body_crc, raw_index,
+    raw_body_crc, raw_count_and_flags, raw_index,
 };
 use super::geometry::{CUT_SHIFT, FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::{Cached, Operation, Refusal, Route};
@@ -3041,6 +3041,87 @@ impl<'m> PutCore<'m> {
         #[cfg(test)]
         OFFERS.with_borrow_mut(|offers| offers.iter_mut().for_each(|offers| offers.claimed += 1));
         Claim::Claimed(place)
+    }
+
+    #[inline]
+    pub(super) fn taking<C, P: Platform>(
+        &self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        opened: Opened,
+        header: &Header,
+    ) -> Option<RequestId> {
+        let id = RequestId::from_wire(header.request);
+        let Route::Same {
+            active: Some(table),
+            ..
+        } = requests.lookup(opened.peer, id, Operation::Put)
+        else {
+            return None;
+        };
+        let put = requests.put_mut(table)?;
+        put.takes(opened.epoch, header).then_some(table)
+    }
+
+    #[inline(never)]
+    pub(super) fn claim_run<'a, C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        receive: &PacketPool<'a>,
+        (table, peer): (RequestId, PeerId),
+        run: &mut [Option<PacketLease<'m>>],
+        keep: &mut [Option<(Place, NicHold<'a>, PeerId)>],
+    ) -> usize {
+        let Some(put) = requests.put_mut(table) else {
+            return 0;
+        };
+        if !matches!(put.stage, Some(Stage::Filling(Filling::Ready, _))) {
+            return 0;
+        }
+        let first = run.first().and_then(Option::as_ref);
+        let flags = first.and_then(|lease| raw_count_and_flags(lease.bytes()));
+        let granted = match flags {
+            Some((_, flags)) if flags & PUT_AHEAD != 0 => {
+                put.granted.min(u32::from(put.ahead_most))
+            }
+            _ => put.granted,
+        };
+        let (window, open) = (self.config.window, put.consumed..granted);
+        let Lane { ring, owed, .. } = &mut self.lanes[usize::from(put.lane)];
+        let mut claimed = 0;
+        for (received, keep) in run.iter_mut().zip(keep) {
+            let Some(lease) = received else {
+                break;
+            };
+            let bytes = lease.bytes();
+            let index = raw_index(bytes);
+            let (body, at) = (put_body_at(bytes)..bytes.len(), (index % window) as usize);
+            let slot = &mut ring[at];
+            if !open.contains(&index) || slot.is_some() || !lease.has_data_room() {
+                break;
+            }
+            let Ok(hold) = receive.hold_inner(lease, body) else {
+                break;
+            };
+            let Some(mut packet) = received.take() else {
+                break;
+            };
+            let retained = packet.retain_as_data();
+            debug_assert!(retained.is_ok());
+            // `keep` and `slot` are empty here. `forget` lets each write skip the drop code of a hold and a lease.
+            debug_assert!(keep.is_none() && slot.is_none());
+            std::mem::forget(keep.replace((Place { table, index }, hold, peer)));
+            std::mem::forget(slot.replace(packet));
+            owed[at / 64] |= 1 << (at % 64);
+            claimed += 1;
+        }
+        put.held += claimed as u32;
+        #[cfg(test)]
+        OFFERS.with_borrow_mut(|offers| {
+            offers
+                .iter_mut()
+                .for_each(|offers| offers.claimed += claimed as u64);
+        });
+        claimed
     }
 
     pub(super) fn placed<C, P: Platform>(

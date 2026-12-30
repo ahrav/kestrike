@@ -497,6 +497,11 @@ impl PacketLease<'_> {
         Ok(())
     }
 
+    #[inline]
+    pub(super) fn has_data_room(&self) -> bool {
+        self.used == PacketUse::Data || self.pool.data.get() < self.pool.data_cap()
+    }
+
     /// Whether this lease came from `pool`.
     #[inline]
     pub fn belongs_to(&self, pool: &PacketPool<'_>) -> bool {

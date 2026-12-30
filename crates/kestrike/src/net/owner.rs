@@ -71,8 +71,8 @@ use super::datagram::{
 use super::frame::{
     AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, InRun,
     KIND_AT, Kind, Leader, MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status,
-    accepted_put_data, canonical_put_data, encode, encode_with_body_crc, parse,
-    principal_and_key_epoch, put_data_header, raw_count_and_flags, raw_sequence, seal,
+    accepted_put_data, canonical_put_data, encode, encode_with_body_crc, following_put_data, parse,
+    principal_and_key_epoch, put_data_header, raw_count_and_flags, raw_sequence, same_upload, seal,
 };
 use super::geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
@@ -842,6 +842,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     offered: [Option<RequestId>; DATA_GROUP],
     unoffered: [Option<RequestId>; HAND_OVER],
     unoffered_len: usize,
+    run: Option<Run>,
     /// `handing` holds placed fragments pending [`hand_over`](Self::hand_over).
     handing: [Option<(Place, NicHold<'a>, PeerId)>; HAND_OVER],
     handed: usize,
@@ -2117,6 +2118,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             offered: [None; DATA_GROUP],
             unoffered: [None; HAND_OVER],
             unoffered_len: 0,
+            run: None,
             handing: [const { None }; HAND_OVER],
             handed: 0,
             window: vec![[0; 32]; window].into_boxed_slice(),
@@ -3761,17 +3763,33 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let mut ahead: Option<[u8; TAG_LEN]> = None;
         let mut group: [Option<(PacketLease<'m>, Received)>; DATA_GROUP] = [None, None, None, None];
         let mut count = 0;
+        let mut from = 0;
         for at in 0..end {
+            if at < from {
+                continue;
+            }
             let here = ordinal;
             let meta = self.meta[at];
-            let data = self.scratch[at].take_if(|lease| is_put_data(lease.bytes()));
-            if let Some(lease) = data {
-                ordinal += 1;
-                if is_long(lease.bytes())
+            let data = self.scratch[at].as_ref().map(PacketLease::bytes);
+            if let Some(bytes) = data.filter(|bytes| is_put_data(bytes)) {
+                let aside = is_long(bytes)
                     && *hit_waits.get_or_insert_with(|| {
                         self.report.get_frames != served || self.gets_wait(end)
-                    })
-                {
+                    });
+                // A run is taken only where no fragment of the turn stands aside, so `take_aged` sees each later one.
+                if !aside && self.set_aside == 0 && count == 0 && at + DATA_GROUP <= end {
+                    let taken = self.take_run(at, now_us);
+                    if taken > 0 {
+                        from = at + taken;
+                        ordinal += taken;
+                        continue;
+                    }
+                }
+                let Some(lease) = self.scratch[at].take() else {
+                    continue;
+                };
+                ordinal += 1;
+                if aside {
                     self.scratch[self.deferred] = Some(lease);
                     self.meta[self.deferred] = meta;
                     self.deferred += 1;
@@ -4125,22 +4143,106 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if self.offered[at..].contains(&Some(table)) {
                 continue;
             }
-            let kept =
-                (self.unoffered[..self.unoffered_len].iter()).position(|kept| *kept == Some(table));
-            if self.put.holds_granted(&mut self.requests, table) {
-                if let Some(kept) = kept {
-                    self.unoffered_len -= 1;
-                    self.unoffered.swap(kept, self.unoffered_len);
-                }
-            } else if kept.is_some() {
-                continue;
-            } else if self.unoffered_len < HAND_OVER {
-                self.unoffered[self.unoffered_len] = Some(table);
-                self.unoffered_len += 1;
-                continue;
-            }
-            self.offer(table, now_us);
+            self.offer_granted(table, now_us);
         }
+    }
+
+    fn offer_granted(&mut self, table: RequestId, now_us: u64) {
+        let kept =
+            (self.unoffered[..self.unoffered_len].iter()).position(|kept| *kept == Some(table));
+        if self.put.holds_granted(&mut self.requests, table) {
+            if let Some(kept) = kept {
+                self.unoffered_len -= 1;
+                self.unoffered.swap(kept, self.unoffered_len);
+            }
+        } else if kept.is_some() {
+            return;
+        } else if self.unoffered_len < HAND_OVER {
+            self.unoffered[self.unoffered_len] = Some(table);
+            self.unoffered_len += 1;
+            return;
+        }
+        self.offer(table, now_us);
+    }
+
+    #[inline(never)]
+    fn take_run(&mut self, at: usize, now_us: u64) -> usize {
+        #[cfg(test)]
+        if HELD_PLACES.with_borrow(Option::is_some) {
+            return 0;
+        }
+        let Some(run) = self.open_run(at) else {
+            return 0;
+        };
+        let keep = self.next_handed(now_us);
+        let taken = self.put.claim_run(
+            &mut self.requests,
+            self.receive,
+            (run.table, run.opened.peer),
+            &mut self.scratch[at..at + DATA_GROUP],
+            &mut self.handing[keep..hand_over_at()],
+        );
+        if taken > 0 {
+            self.handed += taken;
+            self.report.handled += taken as u64;
+            self.offer_granted(run.table, now_us);
+        }
+        taken
+    }
+
+    #[inline(always)]
+    fn open_run(&mut self, at: usize) -> Option<Opening> {
+        let leases = &self.scratch[at..at + DATA_GROUP];
+        let metas = &self.meta[at..at + DATA_GROUP];
+        let peer = metas[0].peer?;
+        if metas
+            .iter()
+            .any(|meta| meta.truncated || meta.peer != Some(peer))
+        {
+            return None;
+        }
+        let first = leases[0].as_ref()?.bytes();
+        let known = (self.run.as_ref()).filter(|run| run.opening.opened.peer == peer);
+        let known = known.and_then(|run| {
+            let frame = following_put_data(self.crc, &run.header, first)?;
+            Some((frame, run.opening))
+        });
+        let (first, opening) = match known {
+            Some((frame, opening)) => (frame, Some(opening)),
+            None => {
+                let second = leases[1].as_ref()?.bytes();
+                if !same_upload(first.first_chunk()?, second.first_chunk()?) {
+                    return None;
+                }
+                (canonical_put_data(self.crc, first, false)?, None)
+            }
+        };
+        let mut frames = [first; DATA_GROUP];
+        for (lease, frame) in leases.iter().zip(&mut frames).skip(1) {
+            let bytes = lease.as_ref()?.bytes();
+            *frame = following_put_data(self.crc, first.encoded(), bytes)?;
+        }
+        let pass = HeaderPass(&self.ring, self.config.endpoint);
+        let verified = pass.verify(frames.each_ref().map(|frame| (frame, peer)));
+        if verified.iter().any(Result::is_err) {
+            return None;
+        }
+        let opening = match opening {
+            Some(opening) => opening,
+            None => {
+                let header = first.header();
+                let opened = self.sessions.opens(peer, &header)?;
+                let table = self.put.taking(&mut self.requests, opened, &header)?;
+                let opening = Opening { opened, table };
+                let header = *first.encoded();
+                self.run = Some(Run { opening, header });
+                opening
+            }
+        };
+        let asked = frames
+            .iter()
+            .all(|frame| self.sessions.asks(opening.opened, frame.sequence()));
+        asked.then_some(opening)
     }
 
     fn offer(&mut self, table: RequestId, now_us: u64) {
@@ -4450,11 +4552,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// When `handing` reaches the handover threshold, `next_handed` hands it over before returning the next free index.
     #[inline(always)]
     fn next_handed(&mut self, now_us: u64) -> usize {
-        #[cfg(not(test))]
-        let full = HAND_OVER;
-        #[cfg(test)]
-        let full = HAND_OVER_AT.get().min(HAND_OVER);
-        if self.handed == full {
+        if self.handed == hand_over_at() {
             self.hand_over(now_us);
         }
         self.handed
@@ -4497,6 +4595,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 self.drop_as(reason, 1);
             }
         }
+        self.run = None;
         self.checks.publish();
     }
 
@@ -7965,6 +8064,26 @@ fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>>(
         verdicts[pending[next]] = Some(verdict);
     }
     verdicts
+}
+
+#[derive(Clone, Copy)]
+struct Opening {
+    opened: Opened,
+    table: RequestId,
+}
+
+struct Run {
+    opening: Opening,
+    header: [u8; HEADER_LEN],
+}
+
+#[inline(always)]
+fn hand_over_at() -> usize {
+    #[cfg(not(test))]
+    let full = HAND_OVER;
+    #[cfg(test)]
+    let full = HAND_OVER_AT.get().min(HAND_OVER);
+    full
 }
 
 #[inline]

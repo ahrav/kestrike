@@ -752,6 +752,20 @@ impl Sessions {
         }
     }
 
+    #[inline]
+    pub(super) fn opens(&self, peer: PeerId, header: &Header) -> Option<Opened> {
+        let Admitted { peer, epoch, .. } = self.judged(peer, header).ok()?;
+        Some(Opened { peer, epoch })
+    }
+
+    #[inline]
+    pub(super) fn asks(&self, opened: Opened, sequence: u64) -> bool {
+        let at = usize::from(opened.peer.0);
+        let newest = self.peers[at].active.as_ref().map(|active| active.newest);
+        let bits = &self.bits[at * self.words..][..self.words];
+        newest.is_some_and(|newest| asks(bits, &newest, sequence).is_ok())
+    }
+
     /// `admit_checked` applies [`admit`](Self::admit)'s session checks to a whole-authenticated PUT DATA frame and records its sequence in the replay window. It returns `Ok` without an entry for a nonzero sequence at or below the window's floor.
     ///
     /// # Errors
@@ -782,6 +796,14 @@ impl Sessions {
     /// `named` returns `Kind`, `Retired`, or `Mismatch` as in [`admit`](Self::admit).
     #[inline(always)]
     fn named(&mut self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject> {
+        let judged = self.judged(peer, header);
+        let known = usize::from(peer.0) < self.peers.len();
+        self.report.mismatched += u64::from(known && judged == Err(SessionReject::Mismatch));
+        judged
+    }
+
+    #[inline(always)]
+    fn judged(&self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject> {
         if !self.admitted[usize::from(header.kind as u8)] {
             return Err(SessionReject::Kind);
         }
@@ -790,10 +812,8 @@ impl Sessions {
             return Err(SessionReject::Retired);
         }
         let active = state.active.as_ref();
-        let Some(active) = active.filter(|active| active.handshake.names(header)) else {
-            self.report.mismatched += 1;
-            return Err(SessionReject::Mismatch);
-        };
+        let active = active.filter(|active| active.handshake.names(header));
+        let active = active.ok_or(SessionReject::Mismatch)?;
         Ok(active.handshake.admitted(peer))
     }
 

@@ -1873,14 +1873,15 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
         ("self.hand_over(", 4 + count(next, "self.hand_over(")),
         (
             "self.handing[",
-            ["accept_data", "settle_ahead", "hand_over"]
+            ["accept_data", "take_run", "settle_ahead", "hand_over"]
                 .map(|name| count(method(name), "self.handing["))
                 .iter()
                 .sum(),
         ),
+        ("self.take_run(", count(receive, "self.take_run(")),
         (
             "self.next_handed(",
-            ["accept_data", "settle_ahead"]
+            ["accept_data", "take_run", "settle_ahead"]
                 .map(|name| count(method(name), "self.next_handed("))
                 .iter()
                 .sum(),
@@ -2153,6 +2154,7 @@ fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_
             let uploads: Vec<_> = (bodies.iter().zip(0..))
                 .map(|((body, name), slot)| ready(&mut scene, OTHER, request(slot, 1), *name, body))
                 .collect();
+            let handled = scene.owner.report().handled;
             OFFERED_PIECES.set(0);
             for (of, index, other) in &row.sent {
                 let (upload, object) = (uploads[*of].0, &bodies[*of].0);
@@ -2162,6 +2164,9 @@ fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_
             }
             scene.turns(1);
             assert_eq!(OFFERED_PIECES.get(), row.lent, "{what}");
+            let handled = scene.owner.report().handled - handled;
+            let taken = row.sent.len() as u64 - row.declined;
+            assert_eq!(handled, taken, "{what}: each datagram counts once");
             scene.turns(3);
             for (of, (upload, count)) in uploads.iter().enumerate() {
                 for index in (0..*count).filter(|index| !row.sent.contains(&(of, *index, false))) {
@@ -2189,6 +2194,176 @@ fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_
             }
         });
     }
+}
+
+#[derive(Clone, Copy)]
+enum Fault {
+    HeaderTag,
+    Replayed,
+    OtherPeer,
+    /// The edit takes the sequence of a datagram the owner accepted before.
+    Edit(fn(&mut Header, u64)),
+}
+
+#[test]
+fn a_run_judges_each_of_its_fragments_by_its_own_header() {
+    let faults: [(&str, DropReason, Fault); 13] = [
+        (
+            "a forged tag",
+            DropReason::Unauthenticated,
+            Fault::HeaderTag,
+        ),
+        (
+            "another peer",
+            DropReason::Unauthenticated,
+            Fault::OtherPeer,
+        ),
+        ("a replay", DropReason::Session, Fault::Replayed),
+        (
+            "a taken sequence",
+            DropReason::Session,
+            Fault::Edit(|header, taken| header.sequence = taken),
+        ),
+        (
+            "another epoch",
+            DropReason::Session,
+            Fault::Edit(|header, _| header.epoch += 1),
+        ),
+        (
+            "another owner nonce",
+            DropReason::Session,
+            Fault::Edit(|header, _| header.owner_nonce[3] ^= 1),
+        ),
+        (
+            "another client nonce",
+            DropReason::Session,
+            Fault::Edit(|header, _| header.client_nonce[3] ^= 1),
+        ),
+        (
+            "another principal",
+            DropReason::Unauthenticated,
+            Fault::Edit(|header, _| header.principal ^= 1),
+        ),
+        (
+            "another key epoch",
+            DropReason::Unauthenticated,
+            Fault::Edit(|header, _| header.key_epoch += 1),
+        ),
+        (
+            "another request",
+            DropReason::Declined,
+            Fault::Edit(|header, _| header.request += 1 << 40),
+        ),
+        (
+            "another attempt",
+            DropReason::Declined,
+            Fault::Edit(|header, _| header.allocation += 1),
+        ),
+        (
+            "another key",
+            DropReason::Declined,
+            Fault::Edit(|header, _| header.key[31] ^= 1),
+        ),
+        (
+            "other lengths of the same sum",
+            DropReason::Declined,
+            Fault::Edit(|header, _| {
+                header.metadata_len += 1;
+                header.body_len -= 1;
+            }),
+        ),
+    ];
+    for (what, reason, fault) in faults {
+        for at in [4..5, 5..6, 6..7, 7..8, 4..8] {
+            scene_of_sixteen(|mut scene| {
+                let object = payload(82_000, 4_340);
+                let packets = free(&scene);
+                let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+                assert_eq!(count, 11, "premise");
+                inject(&mut scene, upload, &object, 0..3);
+                let (accepted, body) = piece(&mut scene, upload, &object, 3);
+                let sent = scene.sealed(OTHER, &accepted, &body, |_| {});
+                scene.nets[OTHER].borrow_mut().inject(1, &sent);
+                scene.turns(6);
+                let before = scene.owner.report();
+                for index in 4..8 {
+                    let (mut header, body) = piece(&mut scene, upload, &object, index);
+                    let (faulty, mut link) = (at.contains(&index), OTHER);
+                    if let (true, Fault::Edit(edit)) = (faulty, fault) {
+                        edit(&mut header, accepted.sequence);
+                    }
+                    let mut datagram = scene.sealed(OTHER, &header, &body, |_| {});
+                    match fault {
+                        Fault::HeaderTag if faulty => datagram[HEADER_LEN] ^= 1,
+                        Fault::Replayed if faulty => datagram.clone_from(&sent),
+                        Fault::OtherPeer if faulty => link = PEER,
+                        _ => {}
+                    }
+                    scene.nets[link].borrow_mut().inject(1, &datagram);
+                }
+                scene.turns(1);
+                let mut dropped = before.dropped_by;
+                dropped[reason as usize] += u64::from(at.end - at.start);
+                let after = scene.owner.report();
+                assert_eq!(after.dropped_by, dropped, "{what} at {at:?}");
+                let handled = after.handled - before.handled + after.dropped - before.dropped;
+                assert_eq!(handled, 4, "{what} at {at:?}: each datagram counts once");
+                inject(&mut scene, upload, &object, at.clone());
+                inject(&mut scene, upload, &object, 8..11);
+                scene.turns(10);
+                assert_eq!(scene.owner.put_report().published, 1, "{what} at {at:?}");
+                assert_eq!(scene.owner.report().dropped_by, dropped, "{what} at {at:?}");
+                assert_eq!(
+                    free(&scene),
+                    packets,
+                    "{what} at {at:?}: every packet is back"
+                );
+                scene.reopen(OTHER);
+                assert!(
+                    scene.fetch(5) == object,
+                    "{what} at {at:?}: the stored bytes"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn a_run_claims_no_fragment_past_the_grant_the_owner_stated() {
+    scene_of_sixteen(|mut scene| {
+        let (object, at) = (payload(253_888, 4_341), request(1, 1));
+        let serial = scene.begin(OTHER, at, 5);
+        let asked = prepare(serial, object.len() as u32, 60_000);
+        let asked = scene.frame(OTHER, Kind::PutPrepare, at, 5, asked);
+        let ready = scene.one(OTHER, &asked);
+        let stated = (ready.kind, ready.count, ready.grant);
+        assert_eq!(stated, (Kind::PutReady, 32, 16), "premise");
+        let upload = Upload {
+            peer: OTHER,
+            at,
+            serial,
+            name: 5,
+            first: 8192 - ready.offset as usize,
+        };
+        let held = Held::hold();
+        inject(&mut scene, upload, &object, 0..16);
+        scene.turns(1);
+        let before = scene.owner.report();
+        inject(&mut scene, upload, &object, 16..20);
+        scene.turns(1);
+        let after = scene.owner.report();
+        let declined = after.dropped_by[DropReason::Declined as usize];
+        let past = declined - before.dropped_by[DropReason::Declined as usize];
+        let handled = after.handled - before.handled;
+        assert_eq!((handled, past), (0, 4), "the grant waits for the verdicts");
+        drop(held);
+        scene.turns(6);
+        inject(&mut scene, upload, &object, 16..32);
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert!(scene.fetch(5) == object);
+    });
 }
 
 #[test]
