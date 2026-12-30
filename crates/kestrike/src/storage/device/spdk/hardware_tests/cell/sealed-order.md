@@ -51,9 +51,18 @@ Beside this word the run refuses `YOUNG_KEYS`, `ANSWERS`, `CHANGED_BYTE`, `OWNER
 `cell-samples` in the state directory has the form of the measure's own samples file. `measure-judge samples` computes every
 measure from it.
 
-Read `failed` of the last record first. It opens with the name of the phase that fell short, and every measure is then absent.
+Read `exit` and `cut` of the last record first, then `failed`. Take no measure from a record whose `exit` is 1. What ends behind
+the last life sets `exit` and leaves `measures` and `failed` as they stood: the teardown, the release of the device, the time
+limit and a samples file that was not published, each named in `cut`, and a `cell-record` that did not sync, named in
+`unsynced`.
+
+`failed` opens with the name of the phase that fell short, and every measure is then absent.
 The run also fails where an owner starts otherwise than the table says, where the cold owner holds or loads an object, where a
 stop is unclean, and where the restart outlives the first key laid. A key lives one hour, or the seconds of `KESTRIKE_CELL_TTL_S`.
+
+Exit 0 does not mean ten values. A measure for which the judge prints no line is `absent`, and the run passes. With the sealed
+files that is the run whose refill begins its last fill inside `durations.refill_cap_s` and ends it at that cap or behind it: it
+states no `refill-time`.
 
 ## How its load stands
 
