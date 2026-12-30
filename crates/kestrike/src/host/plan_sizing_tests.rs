@@ -5017,6 +5017,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
          5,818 on `hdd`. So 262,147 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and \
          65,539 blocks up to 3,676,157.",
     );
+    // By hand: a pass there takes 20,480 ns for each 41 keys and once more, and 4,250 ns a key beside them.
+    let on_drive = |keys: u64| {
+        let config = configured(64 * GIB, keys, 1_024, 8 * GIB).unwrap();
+        let entry = crate::host::recover_reach_tests::mapped(nvme);
+        let form = super::super::Form {
+            most: 262_144,
+            top: true,
+        };
+        let plan = Plan::regioned(&config, CpuSet::empty(), Some(&entry), form);
+        plan.expect("the sizing plans").region_blocks_a_second()
+    };
+    assert_eq!([5_749_423, 5_749_424].map(on_drive), [4_800, 4_799]);
+    page.states("On `nvme` 262,147 blocks carry its 4,800 up to 5,749,423 keys.");
     page.states(
         "On an `io2` volume of 256,000 operations a second one owner took 170,952 PUTs of 1,000 bytes a second over \
          4,000,000 objects, 7,300 blocks. Over 12,000,000 objects it took 74,803, and a PUT waited for up to 5.5 s.",

@@ -275,7 +275,8 @@ sealed 11,180 blocks a second into a region of 262,147, and no run read the room
 that was left. The start of such an owner prints 1,828 blocks a second, the rate
 at which two passes fill that region by the plan's rule, and says that a PUT past
 it can wait until a pass ends. Below the printed rate the rule keeps that room.
-Past it, count on such a wait, or give the drive to more owners of fewer objects.
+Past it, count on such a wait, or give the drive to more owners of fewer
+objects ([What a region carries](#what-a-region-carries) has the count).
 
 An owner on `hdd` that starts on an empty disk can stay in a worse state than
 one whose volume was filled in the order its keys were first written. The
@@ -2703,8 +2704,9 @@ One owner's thread seals up to 7,300 blocks a second. The plan holds a region
 to that rate, or to the journal's rate of the volume where that is less: 3,300
 on `ebs` with no rate stated, 4,800 on `nvme` and 5,818 on `hdd`. So 262,147
 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and
-65,539 blocks up to 3,676,157. Past the count the start's line names both rates
-and says that a PUT can wait until a pass ends.
+65,539 blocks up to 3,676,157. On `nvme` 262,147 blocks carry its 4,800 up to
+5,749,423 keys. Past the count the start's line names both rates and says that
+a PUT can wait until a pass ends.
 
 With those rates a new volume of 64 GiB or more takes 262,147 blocks at each
 count of this table. A volume keeps the region of its first start, so one that
