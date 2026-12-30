@@ -1237,6 +1237,28 @@ fn streamed_guard_equals_batch_guard() {
     );
 }
 
+#[test]
+fn a_pass_s_hold_and_its_proof_each_publish_that_the_log_awaits_its_open() {
+    use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
+    for proved in [false, true] {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        let bound = crate::storage::volume_fixture::prefix_layout(&s);
+        s.set_attached_layout(bound).unwrap();
+        (s.set_block_write(crate::storage::device::BlockWrite::Atomic)).unwrap();
+        let (bound, _) = observed_completed(&s, key(1));
+        bound.publish(TRIES, &mut budget()).unwrap();
+        let counter = s.start_capture(4, true, 4).unwrap();
+        assert!(!s.awaits_open(), "premise: the tenure requires no log yet");
+        if proved {
+            drain(&s);
+            s.cut_intact((shard(), SESSION), counter).unwrap();
+        } else {
+            s.hold_capture(counter).unwrap();
+        }
+        assert!(s.awaits_open(), "proved {proved}");
+    }
+}
+
 /// A member of an in-progress capture is removed after `t0` and its unit is reused by another key while the cut
 /// still names the member on that unit. The capture's publication proof refuses `Released`, so no Publish names the
 /// reused unit; a pass in which no member left before the proof publishes the same snapshot and loads it warm. The

@@ -1229,6 +1229,12 @@ impl<P: Platform> Storage<P> {
         self.suffix_room() & 4 != 0
     }
 
+    pub(crate) fn awaits_open(&self) -> bool {
+        let stamp = self.suffix_room();
+        let short = (stamp & 1 != 0).then(|| SuffixShort::of_stamp(stamp));
+        short == Some(SuffixShort::Unopened) && !self.is_closed()
+    }
+
     /// `None` denotes `CaptureError::Unavailable`. `Some(None)` covers both other capture errors and a log that
     /// returns `false` from `awaits_room()`. `Some(Some(stamp))` gives the room stamp when the log awaits room.
     pub(crate) fn suffix_short(&self) -> Option<Option<u64>> {
