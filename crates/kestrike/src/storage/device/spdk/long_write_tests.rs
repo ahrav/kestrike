@@ -585,6 +585,22 @@ fn each_of_the_four_sizes_of_a_read_leaves_in_its_count_of_commands_and_a_write_
 }
 
 #[test]
+fn a_read_that_a_start_names_leaves_in_the_parts_of_a_write_and_a_hit_beside_it_in_eight() {
+    let mut bytes = backing();
+    let mut disk = hdd("start", 48, &mut bytes);
+    let command = range(0, TRANSFER, &mut bytes);
+    for (lane, cut) in [(Some((2, 0)), vec![128; 4]), (None, vec![64; 8])] {
+        let before = sent(0).len();
+        disk.write_lane(lane);
+        assert_eq!(read(&mut disk, command), Ok(()), "{lane:?}");
+        disk.write_lane(None);
+        let sectors: Vec<u32> = sent(before).iter().map(|part| part.2).collect();
+        assert_eq!(sectors, cut, "{lane:?}");
+        assert_eq!(pick(&mut disk, cut.len()).len(), 1, "{lane:?}");
+    }
+}
+
+#[test]
 fn a_read_in_eight_parts_fails_once_behind_its_last_end_whichever_part_failed_or_ended_first() {
     let failed = ended(DeviceStatus::Nvme(READ_ERROR));
     for place in [1, 4, 8] {

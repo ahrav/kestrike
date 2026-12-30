@@ -708,6 +708,7 @@ struct Core {
     loss_queries: usize,
     lane: Option<(u32, u64)>,
     named_writes: usize,
+    named_reads: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
     accepted: [usize; 2],
     delivered: [usize; 2],
@@ -1162,6 +1163,7 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         loss_queries: 0,
         lane: None,
         named_writes: 0,
+        named_reads: 0,
         accepted: [0; 2],
         delivered: [0; 2],
         rung: ([0; RUNG], 0),
@@ -1673,6 +1675,7 @@ impl Core {
     ) -> Result<(), SubmitRefusal> {
         let (whole, transfer) = (device.byte_len(), self.config.max_transfer);
         let word = match op {
+            Operation::Read if self.lane.is_some() => self.part,
             Operation::Read => self.read_part,
             Operation::Write => self.write_part,
         };
@@ -2428,6 +2431,7 @@ unsafe impl Disk for SimDisk {
     ) -> Result<(), SubmitRefusal> {
         let mut core = self.0.borrow_mut();
         let len = device.byte_len();
+        core.named_reads += usize::from(core.lane.is_some());
         if len > core.read_part && len <= core.long_read.max(core.config.max_transfer) {
             return core.submit_long(Operation::Read, token, device, memory);
         }
@@ -2979,6 +2983,10 @@ impl SimControl {
     /// Submits, picks, services, medium admissions and quiesces the disk half has received.
     pub(crate) fn driver_calls(&self) -> usize {
         self.0.borrow().calls
+    }
+
+    pub(crate) fn named_reads(&self) -> usize {
+        self.0.borrow().named_reads
     }
 
     pub(crate) fn named_writes(&self) -> (usize, Option<(u32, u64)>) {
