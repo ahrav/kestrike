@@ -266,6 +266,7 @@ impl Ahead {
 enum Filling {
     /// The fill waits for its first receive, which takes a buffer and a write set.
     Priming,
+    /// The fill takes its fragments. That of an upload of one fragment sent ahead of READY makes the first receive.
     Ready,
 }
 
@@ -2905,9 +2906,10 @@ impl<'m> PutCore<'m> {
         let Some(put) = requests.put_mut(table) else {
             return;
         };
-        let Some(Stage::Filling(Filling::Priming, _)) = &put.stage else {
+        let Some(Stage::Filling(Filling::Priming, fill)) = &put.stage else {
             return;
         };
+        let units = fill.progress(volume).len_units;
         let peer = put.peer;
         let commands = self.commands(peer, volume);
         if commands == 0 {
@@ -2917,12 +2919,22 @@ impl<'m> PutCore<'m> {
             }
             return;
         }
-        match self.receive(
-            put,
-            volume,
-            (table.slot(), commands),
-            Piece::Copied(&[], None),
-        ) {
+        // No READY asks for the one fragment that comes ahead of it: the receive that takes the fragment begins the
+        // write set, and a page that joins a run takes no buffer of its own. With fewer free buffers than live PUTs the
+        // fill takes its own here, so that a fragment held ahead waits for one no longer than its hold.
+        let ahead = put.count() == 1
+            && matches!(put.ahead, Ahead::Open { until_us, .. } if now_us < until_us)
+            && volume.free_fill_buffers(units) >= self.live;
+        let primed = match ahead {
+            true => Ok((0, None)),
+            false => self.receive(
+                put,
+                volume,
+                (table.slot(), commands),
+                Piece::Copied(&[], None),
+            ),
+        };
+        match primed {
             Ok((_, wait)) => {
                 if let Some(Stage::Filling(filling @ Filling::Priming, fill)) = &mut put.stage {
                     let total = put.fingerprint.manifest().total();

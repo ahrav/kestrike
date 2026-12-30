@@ -416,14 +416,14 @@ impl<'a> Staging<'a> {
     fn new(
         set: WriteSet,
         locator: ExtentLocator,
-        first: Buffer<'a>,
+        first: First<'a>,
         layout: &RecordLayout,
         crc: Crc32c,
     ) -> Self {
         Self {
             set,
             locator,
-            first: First::Filling(first),
+            first,
             current: None,
             index: 0,
             chunk: 0,
@@ -1555,16 +1555,26 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if self.received + input.len() as u64 > self.object.payload_len() {
             return Err(ReceiveError::LengthExceeded);
         }
-        if self.staging.is_none() {
+        // The whole object, one page of its own, in one fragment that this call brings from its first byte to its last.
+        let page = self.object.geometry.extents() == 1
+            && self.extent.layout.record_len() <= IO_UNIT as u64
+            && !input.is_empty()
+            && input.len() as u64 == self.object.payload_len()
+            && part.is_none_or(|part| part.taken == 0 && part.behind == 0)
+            && !owed
+            && !stated;
+        let fresh = self.staging.is_none();
+        if fresh {
             // Each fill gets one write set. Publication ends that set even when a busy gate returns the fill bound.
             if self.bound != 0 || self.spent {
                 return Err(ReceiveError::Closed);
             }
             let locator = self.locate(0).ok_or(ReceiveError::TableFull)?;
             let whole = self.extent.layout.record_units() as u32;
-            let first = volume
-                .acquire_fill_buffer(whole)
-                .map_err(|_| ReceiveError::PoolExhausted)?;
+            let first = match page {
+                true => First::Submitted,
+                false => First::Filling(first_buffer(volume, whole)?),
+            };
             let id = self.reservation.id();
             let units = self.object.units();
             let Some(set) =
@@ -1582,6 +1592,22 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 &self.extent.layout,
                 volume.crc(),
             ));
+        }
+        if page && self.lay(volume, input, part.map(|part| part.checksum), budget)? {
+            return Ok(input.len());
+        }
+        if page
+            && fresh
+            && let Some(staging) = self.staging.as_mut()
+        {
+            match first_buffer(volume, 1) {
+                Ok(first) => staging.first = First::Filling(first),
+                Err(refusal) => {
+                    volume.unbegin_fill(staging.set);
+                    self.staging = None;
+                    return Err(refusal);
+                }
+            }
         }
         // A later segment submits once full, so a staged buffer is retried only when its segment ended at `at`; the first segment submits once the extent's payload is complete.
         self.retry_staged(volume, (owed, ahead), budget)?;
@@ -1607,33 +1633,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             let cut = Cut::of(volume, layout);
             let received = self.received - extent.offset;
             let at = layout.header_bytes() as u64 + received;
-            let whole = self.object.geometry.extents() == 1
-                && received == 0
-                && input.len() as u64 == layout.payload_len();
-            let one = part.is_none_or(|part| part.taken == 0 && part.behind == 0);
-            if whole && one && !owed && !stated && layout.record_len() <= IO_UNIT as u64 {
-                let laid = lay_in_run(
-                    staging,
-                    &mut self.reservation,
-                    &self.record,
-                    volume,
-                    &extent,
-                    (input, part.map(|part| part.checksum)),
-                    budget,
-                );
-                match laid {
-                    Ok(false) => {}
-                    Ok(true) => {
-                        self.kept.take(at, input);
-                        self.received += input.len() as u64;
-                        return Ok(input.len());
-                    }
-                    Err(refuted) => {
-                        self.refuted = true;
-                        return Err(refuted);
-                    }
-                }
-            }
             let mut index = staging.index;
             let mut end = cut.end(layout, index);
             if at == end {
@@ -1707,6 +1706,74 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Ok(taken)
     }
 
+    /// Lays the one-page record of this object, whose whole `payload` arrived at once, checked, in the open run that its
+    /// place follows, and joins it there: the payload is copied once, from the packet to the bytes the command sends.
+    /// Returns `false` with the fill as it was where the place follows no open run or the volume refuses it, and the
+    /// caller then stages the record in a buffer of its own.
+    ///
+    /// The payload's check ended ahead of this call and the join is its last step, so no record is given up between the
+    /// two, and a page behind the run's end that no join counted is no part of the run.
+    ///
+    /// # Errors
+    ///
+    /// `Refuted` where the copied bytes have another crc32c than the `checksum` that the caller verified; nothing joined.
+    #[inline(always)]
+    fn lay<D: Disk>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        payload: &[u8],
+        checksum: Option<u32>,
+        budget: &mut WorkBudget,
+    ) -> Result<bool, ReceiveError> {
+        let Some(staging) = self.staging.as_mut() else {
+            return Ok(false);
+        };
+        let (layout, crc) = (&self.extent.layout, volume.crc());
+        let mut paid = *budget;
+        if layout.chunk_count() != 1 || paid.debit_command(WorkKind::Update, 0, IO_UNIT).is_err() {
+            return Ok(false);
+        }
+        let identity = RecordIdentity {
+            key: self.record.key,
+            allocation: self.reservation.id().record_tag(),
+            session: volume.session(),
+            version: self.record.version.0,
+        };
+        let position = ExtentPosition {
+            index: self.extent.index,
+            offset: self.extent.offset,
+        };
+        let laid = volume.lay_behind_run(staging.set, |page| {
+            let (header, end) = (layout.header_bytes(), layout.record_len() as usize);
+            let mut running = crc.start();
+            running.update_and_copy(payload, &mut page[header..end]);
+            let copied = running.finish();
+            if checksum.is_some_and(|checksum| checksum != copied) {
+                return Err(ReceiveError::Refuted);
+            }
+            put_chunk_crc(page, layout, 0, copied);
+            seal_header(crc, layout, &identity, position, page);
+            page[end..].fill(0);
+            Ok(())
+        });
+        self.refuted |= laid.is_err();
+        if !laid? {
+            return Ok(false);
+        }
+        // A buffer that an earlier call staged returns to its pool.
+        staging.first = First::Submitted;
+        *budget = paid;
+        self.kept.take(layout.header_bytes() as u64, payload);
+        self.received += payload.len() as u64;
+        self.reservation.mark_written();
+        if let Some(pool) = volume.storage().live_pool() {
+            let slot = self.reservation.id().slot().0;
+            pool.prefetch_retirement(slot);
+            pool.prefetch_slot(slot);
+        }
+        Ok(true)
+    }
+
     /// The locator of extent `index`: the reservation's own for an object of
     /// one extent, else the one its sequence's block names, read under a
     /// quiet pool gate try; `None` while the gate is busy or poisoned or the
@@ -1746,6 +1813,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             unreachable!("a receive stages before it takes a byte")
         };
         volume.next_extent(staging.set, locator);
+        let first = First::Filling(first);
         *staging = Staging::new(staging.set, locator, first, &next.layout, volume.crc());
         self.extent = next;
         Ok(())
@@ -2054,73 +2122,15 @@ fn carried_back(crc: Crc32c, value: u32, len: u64) -> u32 {
     carried(crc, value, (X_ORDER - len % X_ORDER) % X_ORDER)
 }
 
-/// Lays a record of one unit whose whole `payload` arrived at once, checked, in the open run that its segment follows,
-/// and joins it there: the payload is copied once, from the packet to the bytes the command sends. Returns `false`
-/// with `staging` as it was where the segment follows no open run or the volume refuses it, and the caller then stages
-/// the record in its own buffer.
-///
-/// The payload's check ended ahead of this call and the join is its last step, so no record is given up between the
-/// two, and a page behind the run's end that no join counted is no part of the run.
-///
-/// # Errors
-///
-/// `Refuted` where the copied bytes have another crc32c than the `checksum` that the caller verified; nothing joined.
+/// A buffer for the first segment of an extent whose record has `units`.
 #[inline(always)]
-fn lay_in_run<'s, 'a, P: Platform, D: Disk>(
-    staging: &mut Staging<'a>,
-    reservation: &mut ExtentReservation<'s, P>,
-    record: &AttemptRecord<'s>,
-    volume: &mut Volume<'s, 'a, P, D>,
-    extent: &Extent,
-    (payload, checksum): (&[u8], Option<u32>),
-    budget: &mut WorkBudget,
-) -> Result<bool, ReceiveError> {
-    let (layout, crc) = (&extent.layout, volume.crc());
-    let identity = RecordIdentity {
-        key: record.key,
-        allocation: reservation.id().record_tag(),
-        session: volume.session(),
-        version: record.version.0,
-    };
-    let position = ExtentPosition {
-        index: extent.index,
-        offset: extent.offset,
-    };
-    let mut paid = *budget;
-    if !matches!(staging.first, First::Filling(_))
-        || layout.chunk_count() != 1
-        || paid.debit_command(WorkKind::Update, 0, IO_UNIT).is_err()
-    {
-        return Ok(false);
-    }
-    let Some((behind, page)) = volume.page_behind_run(staging.set) else {
-        return Ok(false);
-    };
-    let (header, end) = (layout.header_bytes(), layout.record_len() as usize);
-    let mut running = crc.start();
-    running.update_and_copy(payload, &mut page[header..end]);
-    let copied = running.finish();
-    if checksum.is_some_and(|checksum| checksum != copied) {
-        return Err(ReceiveError::Refuted);
-    }
-    put_chunk_crc(page, layout, 0, copied);
-    seal_header(crc, layout, &identity, position, page);
-    page[end..].fill(0);
-    let First::Filling(first) = std::mem::replace(&mut staging.first, First::Submitted) else {
-        unreachable!("checked above")
-    };
-    if let Err((first, _)) = volume.write_laid(staging.set, first, behind) {
-        staging.first = First::Filling(first);
-        return Ok(false);
-    }
-    *budget = paid;
-    reservation.mark_written();
-    if let Some(pool) = volume.storage().live_pool() {
-        let slot = reservation.id().slot().0;
-        pool.prefetch_retirement(slot);
-        pool.prefetch_slot(slot);
-    }
-    Ok(true)
+fn first_buffer<'a, P: Platform, D: Disk>(
+    volume: &Volume<'_, 'a, P, D>,
+    units: u32,
+) -> Result<Buffer<'a>, ReceiveError> {
+    volume
+        .acquire_fill_buffer(units)
+        .map_err(|_| ReceiveError::PoolExhausted)
 }
 
 /// `staging` submits a full later segment first. After all payload bytes arrive and all later segments have been submitted, it submits the first segment with its header encoded and its tail zeroed. While pieces are `owed`, submission requires `ahead`; submitting the first segment also requires room in `sums` to retain its chunk checksums.

@@ -9876,6 +9876,46 @@ fn a_record_that_may_not_join_leaves_no_page_in_the_run_and_goes_whole_on_its_re
     retire_all(&storage, &records.map(|(k, _)| k));
 }
 
+/// No write buffer of six is free, and each receive of the first page is refused for want of one and leaves no write
+/// set behind. The first receive with a buffer free takes that one for the run, and the two pages behind it join with
+/// none free.
+#[test]
+fn a_page_that_joins_asks_for_no_write_buffer_and_one_refused_for_want_of_a_buffer_leaves_no_write_set()
+ {
+    let (storage, buffers) = joining(JOIN, 4096);
+    let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+    let write = super::device::PoolKind::ReceiveWrite;
+    let mut kept: Vec<_> = (0..6).map(|_| buffers.acquire(write).unwrap()).collect();
+    let payload = bytes(1_000, 80);
+    let mut fills = [1, 2, 3].map(|n| reserve(&storage, &key(n), 0, 1_000).unwrap());
+    dev.control.clear_capture();
+    for _ in 0..1_000 {
+        let taken = fills[0].receive(&mut dev.volume, &payload, &mut ample_io());
+        assert_eq!(taken, Err(ReceiveError::PoolExhausted));
+    }
+    drop(kept.pop());
+    for fill in &mut fills {
+        let taken = fill.receive(&mut dev.volume, &payload, &mut ample_io());
+        assert_eq!(taken, Ok(1_000));
+    }
+    assert!(
+        buffers.acquire(write).is_err(),
+        "premise: the run holds the one buffer"
+    );
+    dev.volume.flush_writes();
+    let first = super::volume_fixture::device_byte(&storage, locator_of(&storage, &fills[0]));
+    assert_eq!(
+        write_ranges(&dev.control),
+        [(first as u64, 3 * IO_UNIT as u32)]
+    );
+    settle(&mut dev.volume, &dev.control);
+    for fill in fills {
+        let lease = (fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).unwrap();
+        assert!(dev.read(&lease) == payload);
+    }
+    retire_all(&storage, &[1, 2, 3].map(key));
+}
+
 /// The bytes of the second of three records changed behind their check. Its receive is refused and no command of the
 /// run holds its page: the records beside it leave in a command each, and its place on the drive keeps its old bytes.
 #[test]
@@ -9916,6 +9956,15 @@ fn a_record_whose_bytes_changed_behind_their_check_joins_no_run() {
         drop((fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).unwrap());
     }
     retire_all(&storage, &[records[0].0, records[2].0]);
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let ledger = access.tables().state.ledger;
+    access.release();
+    assert_eq!(
+        ledger.free,
+        live.records().len(),
+        "every slot returned: {ledger:?}"
+    );
 }
 
 #[path = "writable_parts_tests.rs"]
