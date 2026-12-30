@@ -1,7 +1,7 @@
 //! Loom explores schedules as one owner submits hit chunks and collects sums from one taker: with up to two preemptions in the control of an early result, and with up to four in every other kernel.
 //!
 //! Run with
-//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release hit_checks_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false cargo test -p kestrike --lib --release hit_checks_model`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -95,7 +95,7 @@ fn fold(places: &[Arc<Place>]) -> impl FnOnce(RawChunk, &mut HitResult) -> u32 +
         let (base, len) = (raw.base, raw.len);
         assert_eq!(len, 1, "a chunk of the model holds one byte");
         if let Some(noted) = raw.noted.filter(|_| raw.part + 1 == raw.parts) {
-            result[0] = made(&noted.note);
+            (result[0], result[4]) = (1, made(&noted.note));
         }
         let (place, at) = places
             .iter()
@@ -138,7 +138,7 @@ fn sums(row: &[loom::sync::atomic::AtomicU32]) -> Vec<u32> {
     row.iter().map(|sum| sum.load(Ordering::Relaxed)).collect()
 }
 
-/// Waits for the job, which comes back with the sums `expected` and with the note and the first result word of `noted`.
+/// Waits for the job, which comes back with the sums `expected` and with the note and the last result word of `noted`.
 fn until_back<R: Rules>(
     lent: &Lent<Buffer, R>,
     hits: &mut HitChecks,
@@ -161,7 +161,7 @@ fn until_back<R: Rules>(
                 );
                 if let Some((_, result)) = noted {
                     assert_eq!(
-                        back.result()[0],
+                        back.result()[4],
                         result,
                         "a result was read ahead of its write"
                     );

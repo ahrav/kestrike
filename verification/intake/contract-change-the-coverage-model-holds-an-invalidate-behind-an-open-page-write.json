@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-the-coverage-model-holds-an-invalidate-behind-an-open-page-write",
+  "kind": "contract-change",
+  "changed": "Two records of verification/obligations.json change their invariant, and no record is new: coverage-fence-and-acknowledgment-model and coverage-trace-correspondence. The code changed ahead of this row: an owner that takes an INVALIDATE while a write of its page is open holds it, and its next write of the page carries every entry held there. quint/coverage.qnt had no such step, since its action invalidate takes an entry only where no write of the page awaits its reply, so its results said nothing of a held entry. The model gains three actions. hold takes an INVALIDATE while the page's write is open, ends the key's resident object and extends the tenure's coverage in memory. cover writes the page once with every entry held on it. answer acknowledges one held entry where the tenure learned the success of a write whose page value blocks that entry. NoAckBeforeAuthoritative keeps its words. The seven safety searches hold in 11,093,232 distinct states each, where they counted 2,475,477. Four directed runs and three controls are new: heldEntriesShareOneWrite and heldBesideAWriteLeavesWithTheNext, which the trace correspondence replays on the store's writer as two of its seventeen traces of 249 steps, answerWaitsForTheWriteThatCarriedIt and answersBehindTheWithdrawal; and the mutants answer-on-a-write-that-did-not-carry-it and answer-on-an-unlearned-commit, which break NoAckBeforeAuthoritative, and hold-leaves-the-resident, which breaks NoCoveredResidency. LIMITS: the bound is nine steps with two tenures; the replay leaves out the two runs that hold an answer, since the writer issues no acknowledgment; the count of entries that one turn answers is a number of the code.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "coverage-fence-and-acknowledgment-model"
+  }
+}

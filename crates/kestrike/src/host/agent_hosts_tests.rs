@@ -48,6 +48,7 @@ pub(crate) fn watch_bounds() -> WatchBounds {
         shards: 16,
         per_tick: 4,
         self_suspect: crate::host::agent::SELF_SUSPECT,
+        sync: None,
     }
 }
 
@@ -442,6 +443,8 @@ impl Hosts {
             },
             wall_us: now,
             host: HostSample::UNAVAILABLE,
+            unread: None,
+            attempts: None,
         };
         let out = node.agent.turn(now, inputs);
         let view = node.agent.watch().placement();

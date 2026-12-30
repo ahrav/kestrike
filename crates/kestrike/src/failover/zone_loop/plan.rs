@@ -250,17 +250,26 @@
 //!   the volume, in any role. A host seals an attached volume's entry in the report that carries its gauges, and
 //!   takes the gauge of each seal after the boot's previous seal (`report::headroom`), so the second report's
 //!   gauge counts the attachment the first one listed. A report of another boot starts the pair again. A debt
-//!   ends when the listings of two surveys `detach_settle_us` or more apart both omit the host's instance on the
-//!   volume: rows of the volume that `ZoneView::listing` reads, without the instance, or a whole listing with no
-//!   row of the volume. The surveys stand apart by the loop time each is given (`now_us`), which its caller
-//!   samples ahead of the survey's reads: the two listing reads stand closer than that where the first survey
-//!   ran long ahead of its volume read. A listing that shows the
-//!   instance starts that pair again, and so does a sighting of a refused listing that holds
-//!   the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in `zone_loop::reclaim`). The replacement
-//!   step starts the pair again by the volume alone (`Debts::sighted`), with no read of the debt's host: where
-//!   its read of the volume's attachments shows the instance of the host in the attach event of the volume
-//!   record it read, and where its attach request is answered
-//!   `Accepted`, `AlreadyListed` or `Unknown`. A refused listing
+//!   ends when two listings that surveys read both omit the host's instance on the volume and stand
+//!   `detach_settle_us` or more apart: rows of the volume that `ZoneView::listing` reads, without the instance,
+//!   or a whole listing with no row of the volume. The first of them leaves an absence with no time. The next
+//!   survey gives that absence its own loop time (`now_us`) at its start, whatever its listing then shows
+//!   (`Debts::date`), as a release's kept listing takes its time (RELEASE-SETTLED in `zone_loop::reclaim`). The
+//!   debt ends at a survey whose listing omits the instance and whose loop time is `detach_settle_us` or more
+//!   behind that time. The caller reads a survey's loop time at the survey's entry, ahead of its reads
+//!   (REQUEST-RETURNED in `zone_loop::actuate`), so the first absence's time follows the first listing's read
+//!   and the last survey's time precedes its own: the two reads stand the settle time apart, and the debt ends
+//!   no earlier than the settle time behind the survey that followed its first omitting listing. A listing that
+//!   shows the instance starts that pair again, with or without its time, and so does a sighting of a refused
+//!   listing that holds the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in
+//!   `zone_loop::reclaim`). The replacement
+//!   step's read of the volume's attachments starts the pair again where it holds the instance of the host the
+//!   debt charges, as the survey's view lists that host (`Debts::shown`). A read that holds another host's
+//!   instance alone changes nothing, the instance of the attacher in the volume record the step read among
+//!   them, and neither does a view with no entry of the debt's host. The step's attach request starts the pair
+//!   again by the volume alone (`Debts::sighted`), with no read of the debt's host, where it is answered
+//!   `Accepted`, `AlreadyListed` or `Unknown`: it can only hold a slot longer, up to the debt's bound, and never
+//!   ends a debt early. A refused listing
 //!   counts for neither of the two. By a listing the text means one that a survey read: no reply that a survey
 //!   read between the two may show the volume on the instance, and the listing and the sightings of a view that
 //!   `ZoneLoop::observe` returns to another caller reach no debt. A report that such a call accepted stays in the
@@ -4393,8 +4402,25 @@ fn lists_attached(view: &ZoneView, volume: VolumeId, instance: InstanceId) -> Op
     view.listing(volume).map(|_| false)
 }
 
-/// One replacement volume's attachment debt (ATTACH-DEBT): the shard its receipt serves, the host its attach
-/// event names and the time it started, with the evidence the loop holds of the attachment.
+/// The first of a debt's two omitting listings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Absence {
+    /// A survey's listing omitted the host's instance, and no survey has started since.
+    Undated,
+    /// The loop time of the first survey that started behind that listing. The caller reads it behind that
+    /// listing's read, so a settle time counted from it stands between the two listings' reads.
+    Dated(u64),
+}
+
+/// One replacement volume's attachment debt (ATTACH-DEBT): the shard the loop attributes the debt to, the host
+/// it charges and the time it started, with the evidence the loop holds of the attachment. The shard has two
+/// sources. Where the loop's own attach record write or a read of a shard's records starts the debt
+/// (`Debts::wrote`, `recorded`), it is the shard whose pending receipt names the volume as created. Where the
+/// restart pass names the volume (`Debts::name`), it is the shard the volume's record names: the pass names a
+/// volume that the shard's pending receipt names as created, and one whose shard's records or receipt it
+/// failed to read, so such a debt can stand with no receipt read for it. The host is that of the loop's own
+/// attach record write (`Debts::wrote`), or of the attach event of a record that `debtor` admits, as a survey
+/// (`recorded`) or the restart read took it. The volume's record can name another host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Debt {
     shard: Shard,
@@ -4405,8 +4431,9 @@ pub(crate) struct Debt {
     /// The boot and sequence of the first report of the host's latest boot that listed the volume under a known
     /// attachment gauge.
     listed: Option<([u8; 16], u64)>,
-    /// The loop time of the survey whose listing first omitted the host's instance.
-    absent_us: Option<u64>,
+    /// The first of the debt's two omitting listings (`Absence`), `None` while no listing behind the last
+    /// sighting omitted the host's instance.
+    absent: Option<Absence>,
     /// The evidence ended the debt. The entry stays in the memory while the attach record that started it can
     /// start it again, so one attach record starts one debt.
     ended: bool,
@@ -4424,7 +4451,7 @@ impl Debt {
             host,
             started_us,
             listed: None,
-            absent_us: None,
+            absent: None,
             ended: false,
             named: false,
             retried: false,
@@ -4459,17 +4486,28 @@ impl Debt {
         }
     }
 
-    /// True at the second of two surveys whose listings omit the host's instance on `volume`, where `now_us`,
-    /// the survey's loop time, is `settle_us` or more after the first survey's. A listing that shows the
-    /// instance, or a refused listing's sighting of it, starts the pair again.
-    fn absent(&mut self, view: &ZoneView, volume: VolumeId, now_us: u64, settle_us: u64) -> bool {
+    /// The instance `view` lists for the debt's host, `None` where the view holds no entry of that host.
+    fn instance(&self, view: &ZoneView) -> Option<InstanceId> {
         let seen = view.hosts.iter().find(|seen| seen.entry.host == self.host);
-        let attached = seen.and_then(|seen| lists_attached(view, volume, seen.entry.instance));
-        match (attached, self.absent_us) {
-            (Some(true), _) => self.absent_us = None,
-            (Some(false), None) => self.absent_us = Some(now_us),
-            (Some(false), Some(first_us)) => return now_us.saturating_sub(first_us) >= settle_us,
-            (None, _) => {}
+        seen.map(|seen| seen.entry.instance)
+    }
+
+    /// True at a survey whose listing omits the host's instance on `volume` and whose loop time, `now_us`, is
+    /// `settle_us` or more behind the time of the debt's first absence. The first omitting listing leaves an
+    /// absence with no time, which the next survey's start dates (`Debts::date`); an absence with no time ends
+    /// nothing. A listing that shows the instance, or a refused listing's sighting of it, starts the pair again.
+    fn absent(&mut self, view: &ZoneView, volume: VolumeId, now_us: u64, settle_us: u64) -> bool {
+        let instance = self.instance(view);
+        let attached = instance.and_then(|instance| lists_attached(view, volume, instance));
+        match (attached, self.absent) {
+            (Some(true), _) => self.absent = None,
+            (Some(false), None) => self.absent = Some(Absence::Undated),
+            (Some(false), Some(Absence::Dated(first_us))) => {
+                return now_us.saturating_sub(first_us) >= settle_us;
+            }
+            // A survey's start dates the absence ahead of this reading, so no survey reaches this arm with an
+            // absence that has no time; an absence with no time ends nothing.
+            (Some(false), Some(Absence::Undated)) | (None, _) => {}
         }
         false
     }
@@ -4524,9 +4562,36 @@ impl Debts {
         }
     }
 
+    /// An attach request for `volume` that can land starts the debt's pair of omitting listings again by the
+    /// volume alone, with no read of the debt's host: it can only hold a slot longer, up to the debt's bound.
     pub(super) fn sighted(&mut self, volume: VolumeId) {
         if let Some(debt) = self.held.get_mut(&volume) {
-            debt.absent_us = None;
+            debt.absent = None;
+        }
+    }
+
+    /// The replacement step's read of `volume`'s attachments, `listed`: where it holds the instance of the host
+    /// that the volume's debt charges, as `view` lists that host, the debt's pair of omitting listings starts
+    /// again. A read without that instance changes nothing, whatever else it holds, and neither does a view with
+    /// no entry of the host, as a survey's listing changes nothing there (`Debt::absent`).
+    pub(super) fn shown(&mut self, view: &ZoneView, volume: VolumeId, listed: &[String]) {
+        let Some(debt) = self.held.get_mut(&volume) else {
+            return;
+        };
+        let instance = debt.instance(view);
+        if instance.is_some_and(|instance| listed.iter().any(|id| id == instance.as_str())) {
+            debt.absent = None;
+        }
+    }
+
+    /// A survey's start at `now_us` gives each first absence that stands with no time that survey's loop time,
+    /// whatever the survey's own listing then shows. The caller reads `now_us` behind the listing that omitted
+    /// the instance, so the settle time `Debt::absent` counts from it stands between the two listings' reads.
+    pub(super) fn date(&mut self, now_us: u64) {
+        for debt in self.held.values_mut() {
+            if debt.absent == Some(Absence::Undated) {
+                debt.absent = Some(Absence::Dated(now_us));
+            }
         }
     }
 
@@ -5504,6 +5569,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Survey {
         self.returned(now_us);
+        self.survey.debts.date(now_us);
         let mut observation = self.observe(directory, sources, now_us);
         let listed = observation.complete.instances;
         if let Ok(view) = &mut observation.zone {
@@ -5728,6 +5794,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             verdicts,
             complete: observation.complete,
             unnamed: (observation.zone.as_ref().ok()).and_then(|zone| zone.unnamed),
+            unjudged: (observation.zone.as_ref().ok()).map_or(0, |zone| zone.unjudged),
             gate: super::deploy::status(self.deploy.as_mut(), &observation, now_us),
             owed: self.owed.len(),
             tick: memory.tick,

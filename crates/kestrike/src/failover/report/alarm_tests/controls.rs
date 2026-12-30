@@ -507,7 +507,6 @@ pub(crate) fn volume_unnamed() -> Twin<Option<u64>> {
     }
 }
 
-/// The fault and clean controls set `zones.volumes.unknown` to 1 and 0, respectively.
 pub(crate) fn volume_unjudged() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
@@ -912,6 +911,14 @@ pub(crate) fn record_uncompletable() -> Twin<Recovery> {
     }
 }
 
+/// The two causes for which a coverage page withdraws the owner's authority: a store regression and a newer fence.
+pub(crate) fn withdrawn_regression() -> Twin<Option<Withdrawal>> {
+    Twin {
+        fault: Some(Withdrawal::Regression),
+        clean: Some(Withdrawal::NewerFence),
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -1042,7 +1049,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 107] = [
+    let rows: [(&'static str, Build); 108] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1717,6 +1724,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                         ..VolumeEntry::unobserved(e.volume, e.shard)
                     };
                 }
+            })
+        }),
+        ("withdrawn_regression", |row, f| {
+            entries(span(row), |_, e| {
+                e.serving = Some(State::Withdrawn);
+                e.withdrawal = withdrawn_regression().pick(f);
             })
         }),
     ];

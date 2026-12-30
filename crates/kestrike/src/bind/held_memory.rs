@@ -55,6 +55,8 @@ fn of_a_range(name: &[u8]) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static KILLED_AT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// A case sets the page size that the directories read which the calling thread opens in a pool of ordinary files.
+    pub(crate) static PAGED_RANGES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -280,6 +282,17 @@ impl HeldStart {
     #[must_use]
     pub fn made(&self) -> Option<&HeldMemory> {
         self.made.get()
+    }
+
+    /// Writes the made directory's name beside the entry that the calling thread holds in the host's table of
+    /// budgets, so the entry counts while a file stands in the directory. A thread that holds no entry writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// `beside_entry` returns the table's error and `InvalidInput` for an entry that names a directory already.
+    pub fn beside_entry(&self) -> io::Result<()> {
+        let made = self.made();
+        made.map_or(Ok(()), |made| super::owner_budgets::names_held(made.path()))
     }
 
     /// `free` gives the reported pool total in pages; each `nodes` entry pairs a memory node ID with its free
@@ -604,6 +617,21 @@ impl OwnerLock {
     }
 
     #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn earlier_ranges(&self, pool: &Path) -> io::Result<Vec<u32>> {
+        let mut found = std::collections::BTreeSet::new();
+        self.each_earlier(pool, |start| {
+            for name in start.0.held.names_where(of_a_range)? {
+                let number = name.to_str().and_then(|name| name.strip_prefix(RANGE));
+                let number = number.and_then(|number| number.parse::<u32>().ok());
+                let unnumbered = || refused(start.path(), "a range's directory names no owner");
+                found.insert(number.ok_or_else(unnumbered)?);
+            }
+            Ok(())
+        })?;
+        Ok(found.into_iter().collect())
+    }
+
+    #[cfg(any(test, kestrike_lab))]
     fn each_earlier(
         &self,
         pool: &Path,
@@ -669,6 +697,8 @@ impl HeldMemory {
         let (held, path) = own(&above, at, &name)?;
         let (kind, block) = local_fs::kind_and_block(held.as_fd())?;
         let page = (kind == libc::HUGETLBFS_MAGIC).then_some(block);
+        #[cfg(test)]
+        let page = PAGED_RANGES.get().or(page);
         Ok(Self(Arc::new(Directory {
             above,
             name,

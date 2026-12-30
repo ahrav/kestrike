@@ -911,6 +911,10 @@ impl Store for FreshStore {
         }
         outcome
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 struct SimLocal {
@@ -2544,4 +2548,25 @@ fn mid_tenure_controller_event_reruns_restart() {
         assert!(world.write(5));
         assert_eq!(world.read(5), Some(true), "{event:?}");
     }
+}
+
+/// `each` of every index below `count`, in the order of the indexes, over one thread for each processor of the host, 16
+/// at the most. It serves a case whose runs each build all they touch. A panic of a run ends the case with that panic.
+pub(crate) fn on_threads<R: Send>(count: usize, each: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |at_once| at_once.get().min(16));
+    let share = count.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let each = &each;
+        let begins = (0..count).step_by(share);
+        let shares: Vec<_> = begins
+            .map(|from| {
+                let over = from..(from + share).min(count);
+                scope.spawn(move || over.map(each).collect::<Vec<R>>())
+            })
+            .collect();
+        let ended = shares
+            .into_iter()
+            .map(|share| (share.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        ended.flatten().collect()
+    })
 }
