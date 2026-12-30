@@ -1262,6 +1262,45 @@ fn a_refusal_the_send_leaves_leaves_the_turn_as_an_answer_behind_it_left_it() {
     );
 }
 
+/// A refusal that the send leaves does not end the turn of a request
+/// frame that stands ready and owed. An answer takes the peer's one token
+/// and the first fragment finds none behind it, so it is owed the next. A
+/// GET frame of the live request under another key then draws a refusal,
+/// which takes the next token while the fragment stays owed, and the send
+/// takes nothing. An answer is queued behind the refused poll. The refusal
+/// goes out at the next poll, the first fragment takes the token behind
+/// it while the answer stands aside, and the answer the one behind that.
+/// A core whose returned refusal cleared the turn would owe the fragment
+/// nothing and send the answer ahead of it.
+#[test]
+fn a_refusal_the_send_leaves_leaves_a_ready_request_frame_owed_its_token() {
+    let (mut core, request) = paced();
+    let _ = parked_answer(&mut core);
+    let first = sent(&mut core, 0);
+    let conflicting = Header {
+        key: [8; 32],
+        ..request
+    };
+    let refused = core.get(session(4), &conflicting, 0);
+    let left = offered_taking(&mut core, 1_000, 0);
+    let queued = parked_answer(&mut core);
+    let behind = [1_000, 2_000, 3_000].map(|now| sent(&mut core, now));
+    assert!(
+        matches!(refused, GetOutcome::Refused(Status::ConflictingRequest))
+            && queued == Answer::Queued,
+        "premise: the ring queues a refusal and, behind the refused poll, an answer: {refused:?}, {queued:?}"
+    );
+    assert_eq!(
+        (first, left, behind),
+        (
+            vec![PARKED],
+            vec![(Kind::Error, 0)],
+            [vec![(Kind::Error, 0)], vec![data(0)], vec![PARKED]]
+        ),
+        "behind the refusal that the send left and then took, the owed first fragment takes the next token ahead of the answer queued behind the refused poll"
+    );
+}
+
 /// A GET of four fragments of `peer` under the session's epoch, admitted
 /// with its read started.
 fn admitted_for(core: &mut Core<Chunk>, peer: u16) -> RequestId {
@@ -1378,6 +1417,42 @@ fn an_answer_that_the_send_leaves_earns_no_request_frame_a_turn() {
             [vec![data(0)], vec![PARKED]]
         ),
         "the answer that the send left goes out at the next poll ahead of the first fragment, which is owed the token behind it and takes it ahead of the answer queued next"
+    );
+}
+
+/// An answer of a waiting read that the send leaves gives no request frame
+/// a turn, as a PARKED answer of a parked GET does not. The peer's other
+/// GET waits on its read with no fragment delivered, and one span behind
+/// its admission its answer takes
+/// the peer's one token; the first fragment of the GET that stands ready
+/// finds none behind it, and the send takes nothing. The token comes back
+/// and the turn with it, so the next poll offers the same answer first,
+/// and the first fragment is owed the token behind the answer that left.
+/// A core that put the turn back for an answer of a parked GET alone
+/// would give the refunded token to the first fragment.
+#[test]
+fn an_answer_of_a_waiting_read_that_the_send_leaves_earns_no_request_frame_a_turn() {
+    let (mut core, _) = paced();
+    let other = Header {
+        remaining_ms: 10_000,
+        ..get(7, 0, 4)
+    };
+    let waiting = admitted(&mut core, &other);
+    let answered = answer(&mut core, waiting, SPAN_US);
+    let left = offered_taking(&mut core, SPAN_US, 0);
+    let again = sent(&mut core, SPAN_US);
+    let queued = parked_answer(&mut core);
+    let behind = [SPAN_US + 1_000, SPAN_US + 2_000].map(|now| sent(&mut core, now));
+    assert_eq!(
+        (answered, left, again, queued, behind),
+        (
+            Some(Answer::Queued),
+            vec![PARKED],
+            vec![PARKED],
+            Answer::Queued,
+            [vec![data(0)], vec![PARKED]]
+        ),
+        "the waiting read's answer that the send left goes out at the next poll ahead of the first fragment, which is owed the token behind it and takes it ahead of the answer queued next"
     );
 }
 
