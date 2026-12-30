@@ -1782,6 +1782,7 @@ fn committed_tenure_traces_replay_and_reach_every_mapped_action() {
     assert_eq!(reached, set(&EVENTS));
 }
 
+/// Quint makes each recipe's trace again, and the committed fixture must equal it byte for byte.
 #[test]
 #[ignore = "generated tenure traces; the quint lane runs it with Quint on PATH"]
 fn generated_tenure_traces_replay() {
@@ -1789,9 +1790,8 @@ fn generated_tenure_traces_replay() {
     let mut actions = 0;
     for (name, committed) in FIXTURES {
         let generated = traces.trace(name);
-        assert_eq!(
-            serde_json::from_str::<Value>(&generated).unwrap(),
-            serde_json::from_str::<Value>(committed).unwrap(),
+        assert!(
+            generated == committed,
             "{name}: the committed trace differs from the model's"
         );
         let replayed =
