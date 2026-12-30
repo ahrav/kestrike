@@ -31,9 +31,11 @@
 
 use super::super::checkpoint::READ_DEPTH;
 use super::super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT};
+use super::super::kept::KEPT_MAX;
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::record::first_window_end;
+use super::super::tail_page::MEMBER_UNITS;
 use super::super::volume::MAX_READ_AHEAD;
 use super::acceptance::serving_selected;
 use super::arena::BufferArena;
@@ -79,8 +81,6 @@ pub enum ShapeMember {
     TableDepth,
     MetadataCommands,
     WriteJoin,
-    /// `VolumeConfig::write_cut`, where 0 counts as the receive-write buffer length.
-    WriteCut,
     /// [`Shaped::write_commands`]: the table slots the shares leave the writes.
     WriteCommands,
     /// [`Shaped::read_buffers`]: the count of the arena's read-response pool.
@@ -207,7 +207,6 @@ pub(crate) struct ShapeHeld {
     pub(crate) receive_buffer: u32,
     pub(crate) metadata_commands: u32,
     pub(crate) write_join: u32,
-    pub(crate) write_cut: u32,
     pub(crate) chunk: u32,
 }
 
@@ -257,7 +256,6 @@ const TODAY: (u32, u32, u32) = (64, 8, 4);
 pub(crate) struct KindFacts {
     /// The largest transfer the kind's driver is expected to grant, in bytes.
     pub(crate) transfer: u32,
-    /// `queue` bounds the number of commands the kind's table can hold at once.
     pub(crate) queue: u32,
     pub(crate) follows: Follows,
     /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
@@ -275,6 +273,10 @@ pub(crate) struct KindFacts {
     pub(crate) reads: Option<u32>,
     /// `read_parts` caps the number of commands per buffer read for this device kind.
     pub(crate) read_parts: u32,
+    /// Whether one object's commands leave side by side. An `io2` volume at its limit was read to charge adjoining
+    /// commands that stand one behind another on one queue pair as one operation of up to 262,144 bytes, and to end
+    /// that joining at another command of 16,384 bytes or more between two of them.
+    pub(crate) side_by_side: bool,
     pub(crate) best_fit: bool,
     pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
@@ -299,7 +301,8 @@ pub(crate) struct KindFacts {
 pub(crate) enum Follows {
     /// Where a rate is stated of the volume.
     Stated,
-    /// Where a rate is stated of the volume, and at every grant of a device with no Reports.
+    /// `Always` satisfies the `follows` check when the host states a command rate, or when `driver.report` is `None`
+    /// and the host grants at least one read or write byte.
     Always,
 }
 
@@ -413,15 +416,15 @@ impl HostGrant {
         }
     }
 
-    /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
-    /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
-    /// count, since a volume ends a command no sooner than either rate admits.
     /// Whether both rates of the owner's volume are stated.
     pub(crate) const fn states_rates(&self) -> bool {
         self.operations.is_some() && self.bytes.is_some()
     }
 
-    fn commands_a_second(&self, buffer: u32) -> Option<u64> {
+    /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
+    /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
+    /// count, since a volume ends a command no sooner than either rate admits.
+    pub(crate) fn commands_a_second(&self, buffer: u32) -> Option<u64> {
         let by_bytes = self.bytes.map(|bytes| bytes / u64::from(buffer.max(1)));
         match (self.operations, by_bytes) {
             (Some(operations), Some(by_bytes)) => Some(operations.min(by_bytes)),
@@ -582,7 +585,6 @@ impl ShapeHeld {
             receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
             metadata_commands: storage.metadata_commands,
             write_join: storage.write_join,
-            write_cut: storage.write_cut,
             chunk: storage.record.chunk_len(),
         }
     }
@@ -597,9 +599,11 @@ const _: () = {
         let form = AttachShape::run_form(kinds[at]);
         assert!(written.0 <= form && form <= written.1);
         assert!(AttachShape::suffix_run(kinds[at]) <= 256);
-        let row = AttachShape::facts(kinds[at]);
+        let facts = AttachShape::facts(kinds[at]);
         let group = super::super::extent::GROUP_UNITS * super::super::IO_UNIT as u64;
-        assert!(row.pages_out.is_none() || row.write_join as u64 == group);
+        assert!(facts.pages_out.is_none() || facts.write_join as u64 == group);
+        let member = MEMBER_UNITS * super::super::IO_UNIT as u32 + KEPT_MAX as u32;
+        assert!(member <= facts.transfer / facts.read_parts);
         at += 1;
     }
 };
@@ -655,10 +659,6 @@ impl AttachShape {
     /// [`ShapeRefusal::Departs`] for the first member of `held` and `depth` that differs from the shape, in the
     /// order of [`ShapeMember`]'s variants.
     fn departs(&self, held: &ShapeHeld, depth: u16, read_buffer: u32) -> Result<(), ShapeRefusal> {
-        let write_cut = match held.write_cut {
-            0 => held.receive_buffer,
-            cut => cut,
-        };
         let members = [
             (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
@@ -688,7 +688,6 @@ impl AttachShape {
                 self.metadata_commands,
             ),
             (ShapeMember::WriteJoin, held.write_join, self.write_join),
-            (ShapeMember::WriteCut, write_cut, read_buffer),
         ];
         if let Some(&(member, held, shape)) = members.iter().find(|(_, held, shape)| held != shape)
         {
@@ -787,6 +786,7 @@ impl AttachShape {
                 puts: PUTS_MAX,
                 reads: None,
                 read_parts: 4,
+                side_by_side: true,
                 best_fit: true,
                 hold_full: true,
                 write_join: 262_144,
@@ -811,6 +811,7 @@ impl AttachShape {
                 puts: 32,
                 reads: None,
                 read_parts: 1,
+                side_by_side: false,
                 best_fit: true,
                 hold_full: false,
                 write_join: 131_072,
@@ -835,6 +836,7 @@ impl AttachShape {
                 puts: 32,
                 reads: Some(8),
                 read_parts: 1,
+                side_by_side: false,
                 best_fit: false,
                 hold_full: false,
                 write_join: 262_144,
@@ -877,7 +879,19 @@ impl AttachShape {
         }
     }
 
-    /// `bytes` gives the configured volume throughput in bytes per second.
+    pub(crate) const fn pages_out_of(kind: DeviceKind, owners: u8) -> u32 {
+        const AT_THE_DRIVE: u32 = 4;
+        let Some(most) = Self::facts(kind).pages_out else {
+            return 0;
+        };
+        let owners = if owners == 0 { 1 } else { owners as u32 };
+        match AT_THE_DRIVE / owners {
+            0 => 1,
+            share if share > most => most,
+            share => share,
+        }
+    }
+
     pub(crate) const fn body_checkers(kind: DeviceKind, bytes: Option<u64>) -> usize {
         const CARRIED_ALONE: u64 = 2_980_000_000;
         match (kind, bytes) {
@@ -929,6 +943,7 @@ impl AttachShape {
         }
     }
 
+    /// The most datagrams an owner on `kind` receives in one poll, and the most it sends.
     pub(crate) const fn batch(kind: DeviceKind) -> u32 {
         match kind {
             DeviceKind::Nvme => 32,
@@ -1063,6 +1078,27 @@ impl AttachShape {
         }
     }
 
+    /// The result bounds the delta-block count during layout selection for a new volume.
+    ///
+    /// `commands` gives the volume's stated command rate (commands per second), and `pass_ns` the duration in
+    /// nanoseconds of one capture pass. The estimate counts two passes at one block per command, at nine tenths
+    /// of the stated rate and at most [`AttachShape::SUFFIX_BLOCKS_A_SECOND`].
+    pub(crate) const fn new_delta_region(short: u64, commands: Option<u64>, pass_ns: u64) -> u64 {
+        const A_SECOND: u64 = 1_000_000_000;
+        const LONG: u64 = 65_536;
+        let most = Self::SUFFIX_BLOCKS_A_SECOND as u128;
+        let blocks = match commands {
+            Some(commands) if (commands as u128 * 9 / 10) < most => commands as u128 * 9 / 10,
+            _ => most,
+        };
+        let lets = 2 * pass_ns as u128 * blocks / A_SECOND as u128;
+        if short < LONG && lets > short as u128 {
+            LONG
+        } else {
+            short
+        }
+    }
+
     /// Maintenance keeps one object slot free for each `free_slot_share` slots on a device of `kind`.
     pub(crate) const fn free_slot_share(kind: DeviceKind) -> usize {
         match kind {
@@ -1116,6 +1152,14 @@ impl AttachShape {
             Self::RUN_FORM_WRITTEN
         }
     }
+
+    /// [`AttachShape::new_delta_region`] uses this rate as the ceiling when `commands` is `Some` and as the
+    /// estimate when `commands` is `None`.
+    pub(crate) const SUFFIX_BLOCKS_A_SECOND: u64 = 3_300;
+
+    /// The `ebs` capture-pass estimate adds this per-slot cost to the time spent processing units, in
+    /// nanoseconds.
+    pub(crate) const PASS_SLOT_NS: u64 = 840;
 
     pub(crate) const SHARED_PASS: (u64, u64) = Self::pass_share(DeviceKind::Ebs);
 
@@ -1590,6 +1634,34 @@ mod tests {
 
     const CHUNK: u32 = 8192;
 
+    /// At the cap of 3,300 blocks per second, two passes of 2,482,575,758 ns account for 16,385 whole blocks and
+    /// two passes of 2,482,575,757 ns for 16,384. At 3,000 stated commands per second, two passes of
+    /// 3,034,259,260 ns account for 16,385 whole blocks.
+    #[test]
+    fn a_new_ebs_volume_holds_65_536_delta_blocks_where_two_passes_let_in_more_than_16_384() {
+        let ebs = |commands, pass_ns| AttachShape::new_delta_region(16_384, commands, pass_ns);
+        let capped = [None, Some(3_667), Some(256_000), Some(u64::MAX)];
+        for commands in capped {
+            assert_eq!(ebs(commands, 2_482_575_757), 16_384, "{commands:?}");
+            assert_eq!(ebs(commands, 2_482_575_758), 65_536, "{commands:?}");
+        }
+        assert_eq!(ebs(Some(3_000), 2_482_575_758), 16_384);
+        assert_eq!(ebs(Some(3_000), 3_034_259_259), 16_384);
+        assert_eq!(ebs(Some(3_000), 3_034_259_260), 65_536);
+        assert_eq!(ebs(Some(0), u64::MAX), 16_384);
+        assert_eq!(ebs(None, 0), 16_384);
+        assert_eq!(ebs(None, u64::MAX), 65_536);
+        for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+            for (commands, pass_ns) in [(None, 0), (Some(0), 0), (None, u64::MAX)] {
+                let short = AttachShape::delta_region(kind);
+                let region = AttachShape::new_delta_region(short, commands, pass_ns);
+                assert_eq!(region, 65_536, "{kind} {commands:?} {pass_ns}");
+                assert_eq!(AttachShape::delta_region(kind), 65_536, "{kind}");
+            }
+        }
+        assert_eq!(AttachShape::delta_region(DeviceKind::Ebs), 16_384);
+    }
+
     #[test]
     fn a_pass_takes_200_and_400_mb_a_second_on_nvme_and_64_mib_on_ebs_and_hdd() {
         let rows = [
@@ -1657,6 +1729,15 @@ mod tests {
             );
             assert_eq!(row, (pairs, entries), "{kind}");
         }
+    }
+
+    #[test]
+    fn the_owners_of_one_drive_keep_four_joined_commands_out_and_each_one_to_three() {
+        let owners = [1, 2, 3, 4, 8];
+        let pages = |kind| owners.map(|owners| AttachShape::pages_out_of(kind, owners));
+        assert_eq!(pages(DeviceKind::Nvme), [3, 2, 1, 1, 1]);
+        assert_eq!(pages(DeviceKind::Ebs), [0; 5]);
+        assert_eq!(pages(DeviceKind::Hdd), [0; 5]);
     }
 
     #[test]

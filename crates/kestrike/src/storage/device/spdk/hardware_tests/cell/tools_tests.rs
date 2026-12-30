@@ -2918,8 +2918,6 @@ fn a_line_outside_the_judges_form_is_refused() {
 }
 
 /// Both tools inherit the calling thread's seccomp filter, under which `socket` and `socketpair` return `EPERM`: each tool reports the calling thread's `Seccomp_filters` count. Each tool sees descriptors 0, 1 and 2 alone. The sealed image's descriptor carries `FD_CLOEXEC` ahead of both starts. After both starts the parent holds the planted descriptor with `FD_CLOEXEC` set.
-///
-/// The census takes the shell's status through a pipe from `/bin/cat`: the kernel renders the status again at each seek, and a shell's line reads can seek in a file and never in a pipe.
 #[test]
 fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
     let id = "storage::device::spdk::hardware_tests::cell::tools_tests::a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors";
@@ -2940,12 +2938,14 @@ fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
             0,
             "premise: the planted descriptor"
         );
+        // `sed` takes the status in one rendering. A shell's `read` of one line seeks back to that
+        // line's end and the kernel renders the text again. `SigQ`, ahead of `Seccomp_filters`, counts
+        // the signals queued for every process of the user, and where that count has changed its length
+        // the next line is cut or missed.
         let census = r#"for fd in /proc/$$/fd/*; do
             if [ -L "$fd" ]; then printf '%s\n' "${fd##*/}"; fi
         done
-        /bin/cat /proc/$$/status | while read -r field count; do
-            if [ "$field" = Seccomp_filters: ]; then printf 'filters %s\n' "$count"; fi
-        done"#;
+        sed -n 's/^Seccomp_filters:[[:space:]]*/filters /p' /proc/$$/status"#;
         let shell = sh();
         let image = flags(shell.image().as_raw_fd());
         assert_eq!(image, libc::FD_CLOEXEC, "the sealed image's descriptor");

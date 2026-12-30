@@ -27,16 +27,16 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// SIGUSR1 is signal 10, and bit N - 1 of a `SigBlk` mask holds signal N.
 const SIGUSR1_MASK: u64 = 1 << 9;
 
-/// The program takes its status by one read, bash's `mapfile`: the kernel renders the status again
-/// at each seek and a shell's line reads seek, so a line read after an earlier line changed its
-/// length can start inside a line.
-const MASK_PRINTER: &str = "#!/bin/bash
-mapfile -t status < /proc/self/status
-for line in \"${status[@]}\"; do
-  case $line in SigBlk:*) printf '%s\\n' \"${line#SigBlk:[[:space:]]}\";; esac
+/// Prints the shell's own `SigBlk` mask. One `read` takes the whole text. A `read` of one line seeks
+/// back to that line's end and the kernel renders the text again. The line `SigQ` ahead of the masks
+/// counts the signals queued for every process of the user, and where that count has changed its
+/// length the next line is cut or missed. Under `-p` Bash runs no file that `BASH_ENV` names.
+const MASK_PRINTER: &str = r#"#!/bin/bash -p
+IFS=$'\n' read -r -d '' -a lines < /proc/self/status
+for line in "${lines[@]}"; do
+  case $line in SigBlk:*) printf '%s\n' "${line#SigBlk:?}";; esac
 done
-exit 0
-";
+"#;
 
 #[test]
 fn launch_starts_its_program_with_sigusr1_blocked_and_refuses_a_path_env_reads_otherwise() {
