@@ -131,7 +131,9 @@
 //! expired lookup, a recorded expiry, a visibility end, recorded or implied
 //! by a slot's release that names the key, the label and a cause, or a
 //! logical
-//! eviction invoked behind the tenure's first restore from the cut. A
+//! eviction whose interval starts behind the tenure's first restore from
+//! the cut: at its invocation, or at its response where the history
+//! records no invocation. A
 //! visibility end is a notice and no removal by itself. It selects a
 //! resident label or reports what took the label out before it, so it shows
 //! the member unless one legal order lands a witnessed publication of the cut
@@ -142,7 +144,7 @@
 //! that takes hold in the activated tenure, with the witness or without it,
 //! lands alone in the same search and so explains it. A publication that
 //! takes hold above the activated tenure explains no use of that tenure. An
-//! eviction invoked ahead of that first restore's response, or in a tenure
+//! eviction whose interval starts ahead of that first restore's response, or in a tenure
 //! that restores nothing from the cut, is a refusal at recovery, and records
 //! the omission the class asks for, unless a fill that stays current past the
 //! restore holds the eviction behind it ([`refuses_at_recovery`]). So is a
@@ -205,10 +207,19 @@
 //! by a later capture row of the same cut. So a later capture row reads it
 //! as its own, an effect behind the capture still removes the entry, and an
 //! acknowledged publication behind the capture still explains a use. A
-//! cancelled or timed-out one in the capture's tenure explains none: the
+//! recorded end of the label below the activated tenure, behind the
+//! capture and ahead of the activation, stays recorded beside such a
+//! publication: an eviction, an expiry, the visibility end of either, or
+//! a visibility end by collision collateral or by the end of a grace that
+//! reports no earlier end ([`ends_residence`]) ended the label, whichever
+//! publication it selected ([`ended_below`]). A
+//! cancelled or timed-out one in the capture's tenure explains no hit, no
+//! expired lookup, no expiry and no restore: the
 //! capture shows that the label had landed, so the attempt can only be
 //! refused, and a hit behind both is the captured entry's
-//! (`Retained::PublishedAgainAfterInvalidation`). The rules above read each
+//! (`Retained::PublishedAgainAfterInvalidation`). It explains an eviction
+//! in one of the two readings of an eviction that can be a recovery's
+//! refusal ([`owed`]). The rules above read each
 //! removing effect below the activated tenure, so
 //! one cut can read differently at two activations.
 //!
@@ -241,12 +252,27 @@
 //!   tenure can explain a use of a label that the cut already holds, a
 //!   publication that is open across a capture is not held to land ahead of
 //!   it, and an attempt at the key's other label behind that label's own
-//!   capture is read as one that may have superseded the entry. A use
-//!   behind a timed-out cover of the captured version shows that the cover
-//!   took no hold, also where the tenure's own attempt,
-//!   or a later tenure's restore from a cut taken behind such an attempt,
-//!   could be that row's in an order in which the cover landed: the
-//!   omission then fails as a loss where a pass may be due.
+//!   capture is read as one that may have superseded the entry.
+//! - A use of the captured label shows here that a cover took no hold,
+//!   and the omission fails, as a loss or with an
+//!   eviction as the stale refusal, where a pass may be due:
+//!   - an attempt behind the cover, by the capture's tenure or by the
+//!     activated one, could be that use's in an order in which the cover
+//!     landed;
+//!   - a later tenure's restore from a cut taken behind such an attempt
+//!     could be that attempt's;
+//!   - a hit by the capture's tenure that the invalidation overlaps may
+//!     have read ahead of the landing: one that is open across the cover,
+//!     or one inside the window of an invalidation with no version that
+//!     opened ahead of the captured version, timed out or acknowledged;
+//!   - the cover is an acknowledged invalidation with no version that
+//!     overlaps the captured version's attempt, and a timed-out attempt
+//!     behind its landing is what the activated tenure hits;
+//!   - the capture's own tenure covers the entry's version for certain by
+//!     an acknowledged invalidation and then hits the label itself: an
+//!     attempt of its own behind the cover is what it serves, and the hit
+//!     is read as the entry's. Where the hit is the activated tenure's, a
+//!     failure is due (`Retained::PublishedAgainAfterInvalidation`).
 //! - A key can be undecided: no one legal order says which publication a
 //!   row of its captured label names. Beside a witnessed publication that
 //!   the cut can hold, of a captured label of the key:
@@ -304,7 +330,27 @@
 //!     certain, and no acknowledged one without the witness: it could
 //!     supply the row by the certified suffix, no row shows that a load
 //!     brought it, and an effect or damage excuses the missing restore,
-//!     with a witnessed publication behind the capture or with none.
+//!     with a witnessed publication behind the capture or with none;
+//!   - an eviction of the label can be a recovery's refusal, and the
+//!     entry's class with the eviction recorded is another
+//!     than its class with the eviction set aside beside a publication
+//!     that the cut cannot hold ([`owed`]). The eviction refuses the cut's
+//!     entry or evicts that publication, and no row says which. Beside an
+//!     acknowledged publication that the cut cannot hold the eviction is
+//!     recorded in neither reading: that publication explains it, and the
+//!     class is one. In either reading a cancelled or timed-out
+//!     invalidation, or an acknowledged one whose window overlaps the
+//!     publication, excuses the omission only where some legal order of
+//!     the rows as they stand lands it where it removes the entry
+//!     ([`Capture::stands`]). So the key
+//!     is undecided where a pass is due, as behind a cover that took the
+//!     cut's version out and left a publication for the tenure to evict.
+//!     The stale refusal may be due where the key is undecided: a
+//!     plain attempt that ended ahead of that cover met the cut's version
+//!     standing, and whether it could land is left open.
+//!     The place of an
+//!     eviction is read by the start of its interval, so one that a fill
+//!     holds behind the tenure's first restore is read both ways as well.
 //!
 //!   In each of these:
 //!   - the verdict is Inconclusive and never a pass;
@@ -345,22 +391,17 @@
 //!   That failure names the capture as lost in the first activation,
 //!   though an acknowledged cover excuses that omission: the row that is
 //!   due a verdict is the later tenure's.
-//! - An eviction that can be a recovery's refusal is set aside beside a
-//!   publication that the cut cannot hold ([`Capture::readings`]).
-//!   Where the activated tenure acknowledges, ahead of its eviction, a
-//!   cover of the witnessed publication, and no publication but the cut's
-//!   own is left to explain the eviction, the history passes where the
-//!   stale refusal is due. A cancelled or timed-out invalidation with no
-//!   version, invoked behind the fill of the witnessed attempt and open
-//!   across that attempt, either follows it or ends its fill; the check
-//!   counts neither, and the history passes where the stale refusal is
-//!   due. The
-//!   place of the eviction is read by its invocation: one invoked ahead of
-//!   the tenure's first restore that a fill holds behind it is set aside
-//!   as well, and the history passes where the key is undecided.
 //! - A use of a label that the cut did not capture is asked nothing. A hit
 //!   of a label whose one publication carries the witness, which no load
 //!   holds, passes.
+//! - A recorded end of the label below the activated tenure counts also
+//!   where that tenure restored the entry again behind it: the omission by
+//!   the next tenure from the same cut passes where a loss is due.
+//! - The refused copy of a cancelled or timed-out attempt whose tenure was
+//!   open leaves its clock sample off ([`refused`]). Where that sample
+//!   alone places a hit behind a timed-out cover, the reading lands the
+//!   cover, the rows as they stand are not asked, and the omission passes
+//!   where a loss is due.
 //! - A search that stops at its bound leaves the entry neither required nor
 //!   live-only. Where the class turns on its answer, its reason is the
 //!   verdict unless a judgment fails: it is Inconclusive and never a pass.
@@ -563,62 +604,52 @@ fn omission_forced(
     log: &ActivationLog,
     covered: Option<&Row>,
 ) -> bool {
-    (rows.iter()).any(|used| forces_omission(rows, row, segment, log, covered, used))
-}
-
-/// Whether `used` is such a use: it rules out invalidation `row` taking
-/// effect in `segment` ([`omission_forced`]).
-fn forces_omission(
-    rows: &[&Row],
-    row: &Row,
-    segment: Tenure,
-    log: &ActivationLog,
-    covered: Option<&Row>,
-    used: &Row,
-) -> bool {
-    if !selects_published(used, row.key()) {
-        return false;
-    }
-    let used_in = log.tag(used);
-    let later = used_in > segment || (used_in == segment && row.interval().1 < used.interval().0);
-    if !later {
-        return false;
-    }
     let covered_in = covered
         .map(|covered| segments(rows, covered, log).map_or(log.domain(covered), |(low, _)| low));
-    let captured = covered
-        .filter(|covered| covered.kind == ActionKind::Captured && covered.label == used.label);
-    let captured = captured.map(|entry| (entry, (log.tag(entry), log.tag(entry))));
-    let mut explaining = rows
-        .iter()
-        .copied()
-        .filter(|publication| {
-            matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
-                && publication.key() == row.key()
-                && publication.label == used.label
-        })
-        .filter_map(|publication| Some((publication, segments(rows, publication, log)?)))
-        .filter(|&(publication, (low, _))| {
-            sampled_in(rows, log, publication, low)
-                && (low < used_in
-                    || (low == used_in && publication.interval().0 < used.interval().1))
-        })
-        .chain(captured)
-        .peekable();
-    explaining.peek().is_some()
-        && explaining.all(|(publication, (_, high))| match row.covers {
-            Some(cover) => cover.contains(publication.version),
-            None => {
-                covered.is_some_and(|covered| {
-                    std::ptr::eq(covered, publication)
-                        || (high == segment
-                            && covered_in == Some(segment)
-                            && precedes(rows, publication, covered, segment, log))
-                }) || high < segment
-                    || (high == segment && precedes(rows, publication, row, segment, log))
-                    || would_revoke(rows, row, publication, segment, log)
-            }
-        })
+    rows.iter().any(|used| {
+        if !selects_published(used, row.key()) {
+            return false;
+        }
+        let used_in = log.tag(used);
+        let later =
+            used_in > segment || (used_in == segment && row.interval().1 < used.interval().0);
+        if !later {
+            return false;
+        }
+        let captured = covered
+            .filter(|covered| covered.kind == ActionKind::Captured && covered.label == used.label);
+        let captured = captured.map(|entry| (entry, (log.tag(entry), log.tag(entry))));
+        let mut explaining = rows
+            .iter()
+            .copied()
+            .filter(|publication| {
+                matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
+                    && publication.key() == row.key()
+                    && publication.label == used.label
+            })
+            .filter_map(|publication| Some((publication, segments(rows, publication, log)?)))
+            .filter(|&(publication, (low, _))| {
+                sampled_in(rows, log, publication, low)
+                    && (low < used_in
+                        || (low == used_in && publication.interval().0 < used.interval().1))
+            })
+            .chain(captured)
+            .peekable();
+        explaining.peek().is_some()
+            && explaining.all(|(publication, (_, high))| match row.covers {
+                Some(cover) => cover.contains(publication.version),
+                None => {
+                    covered.is_some_and(|covered| {
+                        std::ptr::eq(covered, publication)
+                            || (high == segment
+                                && covered_in == Some(segment)
+                                && precedes(rows, publication, covered, segment, log))
+                    }) || high < segment
+                        || (high == segment && precedes(rows, publication, row, segment, log))
+                        || would_revoke(rows, row, publication, segment, log)
+                }
+            })
+    })
 }
 
 /// Whether `row` may take effect after `published` in some legal order
@@ -690,7 +721,7 @@ enum Owed {
     /// that a load can hold supplies the tenure's read of its label
     /// ([`unsupplied_use`]).
     Omission,
-    /// No class, for one of the six reasons of the module's list
+    /// No class, for one of the seven reasons of the module's list
     /// ([`owed`]); where damage excuses a required entry, the sixth leaves
     /// the class and is `judge_cut`'s. Beside a witnessed
     /// publication of a captured label that the cut can hold, a captured
@@ -708,7 +739,9 @@ enum Owed {
     /// behind no acknowledged invalidation with no version, ends alone
     /// name the label, or a cancelled or timed-out publication without the
     /// witness alone could supply the row behind what excuses the missing
-    /// restore ([`unsupplied_use`]). The entry is neither
+    /// restore ([`unsupplied_use`]); or an eviction that can be a
+    /// recovery's refusal leaves the entry one class where it is recorded
+    /// and another where it is set aside ([`owed`]). The entry is neither
     /// required nor live-only, no row of its key shows a live-only entry,
     /// and the verdict is [`Inconclusive::Republished`] unless a judgment
     /// fails.
@@ -828,17 +861,31 @@ fn removals(
                 removals.extend(landings.into_iter().map(|segment| (at, Some(segment))));
             }
             _ => {
-                let removes = row.label == label
-                    && row.records_event()
-                    && log.tag(row) < tenure
-                    && entry.responded < row.responded
-                    && row.responded < Some(activation.at)
-                    && ends_residence(rows, log, entry, row);
+                let removes = ended_below(rows, log, activation, entry, row);
                 removals.extend(removes.then_some((at, None)));
             }
         }
     }
     removals
+}
+
+/// Whether `row`, a recorded row of captured `entry`'s key and label, ended
+/// the entry's residence below `activation`'s tenure: behind the capture
+/// and ahead of the activation ([`ends_residence`]).
+fn ended_below(
+    rows: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+    row: &Row,
+) -> bool {
+    row.key() == entry.key()
+        && row.label == entry.label
+        && row.records_event()
+        && log.tag(row) < activation.tenure
+        && entry.responded < row.responded
+        && row.responded < Some(activation.at)
+        && ends_residence(rows, log, entry, row)
 }
 
 /// How the member that a cut captured reads its key's history ([`reading`]).
@@ -866,6 +913,19 @@ impl Reading<'_> {
     fn witnessed_alone(&self, tenure: Tenure) -> bool {
         let below = self.again.iter().filter(|&&(_, segment)| segment < tenure);
         (self.candidates.iter().chain(below)).all(|(row, _)| row.provider.is_some())
+    }
+
+    /// Whether the reading holds a row as another copy that the rows as
+    /// they stand hold to more: a use that records nothing, or an
+    /// acknowledged publication refused. A cancelled or timed-out
+    /// publication that it refuses can be refused in the rows as they stand
+    /// as well, so each order of such a reading is an order of those rows,
+    /// but for the clock sample that the refused copy of an attempt whose
+    /// tenure was open leaves off ([`refused`]).
+    fn rereads(&self) -> bool {
+        self.copies.iter().any(|(row, _)| {
+            !(matches!(row.kind, ActionKind::Publish | ActionKind::Replace) && row.pending_effect())
+        })
     }
 }
 
@@ -930,6 +990,10 @@ struct Effect {
     /// Whether it removes the entry wherever it lands in that segment. One
     /// that does not removes the entry only behind the candidate.
     anywhere: bool,
+    /// Whether the reading lands it with no search: a cancelled or
+    /// timed-out invalidation behind the candidate that nothing opposes
+    /// there. The rows as they stand are still asked ([`Capture::stands`]).
+    unopposed: bool,
 }
 
 /// One captured entry at an activation, with the rows its class is read on
@@ -952,6 +1016,11 @@ struct Capture<'r> {
     /// ([`first_restores`]).
     firsts: &'r [(Tenure, Option<Ordinal>)],
     entry: &'r Row,
+    /// Whether an eviction that can be a recovery's refusal
+    /// ([`Capture::refusal`]) is read as one, and set aside beside a
+    /// publication that explains it ([`Capture::readings`]). [`owed`]
+    /// reads the entry both ways.
+    aside: bool,
 }
 
 /// Every capture that `rows` record, by any cut.
@@ -1048,7 +1117,7 @@ enum Unsupplied {
 /// hold. [`Unsupplied::Read`] where the tenure reads the label, by a hit
 /// or an expired lookup, or records its expiry. [`Unsupplied::Ended`]
 /// where visibility ends alone name it there, or evictions
-/// invoked behind `first`, the tenure's first restore from the cut: an end
+/// whose interval starts behind `first`, the tenure's first restore from the cut: an end
 /// can report an earlier removal, and an eviction ahead of that restore is
 /// the recovery's refusal and shows nothing held. So what excuses the
 /// missing restore, damage or an effect that removed the entry, supplies
@@ -1124,23 +1193,79 @@ fn unsupplied_use(
 }
 
 impl<'r> Capture<'r> {
-    /// The entry's [`reading`] of `live` and of `whole`, with two kinds of
-    /// row set aside.
+    /// Whether `row` is an eviction of the label that can be a recovery's
+    /// refusal: by the activated tenure or a later one that activated from
+    /// a cut, with its interval starting ahead of its tenure's first
+    /// restore from its cut, or where that tenure restores nothing.
+    fn refusal(&self, row: &Row) -> bool {
+        let (log, entry) = (self.log, self.entry);
+        row.kind == ActionKind::Evict
+            && names_label(row, entry.key(), entry.label)
+            && self.firsts.iter().any(|&(by, first)| {
+                by >= self.activation.tenure
+                    && by == log.tag(row)
+                    && first.is_none_or(|first| row.interval().0 < first.0)
+            })
+    }
+
+    /// Whether `row` ended the label below the activated tenure, behind the
+    /// capture and ahead of the activation ([`ended_below`]), as `rows`
+    /// record it. It ended the label whichever publication it selected.
+    fn ended_below(&self, rows: &[&Row], row: &Row) -> bool {
+        ended_below(rows, self.log, self.activation, self.entry, row)
+    }
+
+    /// Whether some legal order of the whole history as it stands lands
+    /// invalidation `effect` as `placed`, the copy with which a reading
+    /// landed it where it removes the entry: no row is
+    /// set aside, no publication refused, and every use recorded, but for
+    /// a use of the entry's label that ended ahead of the invalidation's
+    /// invocation. Such a use says nothing against a landing behind it;
+    /// recorded, it would tie the label to one publication and refuse
+    /// every other attempt at the label, which lands once. An
+    /// invalidation that a reading lands excuses an omission only where
+    /// this holds: the reading has taken out uses that can rule the landing
+    /// out, and the key search knows each of them.
     ///
-    /// An eviction of the label that can be a recovery's refusal, by the
-    /// activated tenure or a later one that activated from a cut, invoked
-    /// ahead of its tenure's first restore from its cut or where that
-    /// tenure restores nothing, records nothing beside a publication of the
+    /// It is asked where the reading rereads a row
+    /// ([`Reading::rereads`]). A cancelled or timed-out publication may be
+    /// refused in any order, so a reading that only refuses such
+    /// publications orders the rows as they stand, and its answer holds,
+    /// but for a clock sample that a refused copy leaves off.
+    fn stands(
+        &self,
+        effect: &Row,
+        placed: Row,
+        search: KeySearch<'_>,
+    ) -> Result<bool, Inconclusive> {
+        let (log, entry) = (self.log, self.entry);
+        let earlier = |used: &&Row| {
+            names_label(used, entry.key(), entry.label) && used.interval().1 < effect.interval().0
+        };
+        let earlier: Vec<(&Row, Row)> = (self.whole.iter().copied())
+            .filter(earlier)
+            .map(|used| (used, unrecorded(used)))
+            .collect();
+        copied(self.whole, &earlier, |rows| {
+            lands_together(rows, log, &[(effect, placed)], search)
+        })
+    }
+
+    /// The entry's [`reading`] of `live` and of `whole`, with two kinds
+    /// of row set aside and one kept.
+    ///
+    /// Where the capture reads an eviction as a refusal (`aside`), an
+    /// eviction of the label that can be one ([`Capture::refusal`])
+    /// records nothing beside a publication of the
     /// label that the cut cannot hold and that can
     /// explain it: one that stands ahead of the eviction, with the witness
     /// or without it, and that no acknowledged invalidation covers for
     /// certain ([`covered_below`]). That publication explains the eviction,
-    /// so the entry's candidates are asked without it. The eviction then
-    /// rules out each landing of a cancelled or timed-out invalidation as
-    /// any use does ([`forces_omission`]): one that covers every
-    /// publication which may explain the eviction and can land behind it no
-    /// longer took no hold. That invalidation records nothing
-    /// either: it is no effect that may have removed a candidate.
+    /// so the entry's candidates are asked without it.
+    ///
+    /// A recorded end of the label below the activated tenure, behind the
+    /// capture and ahead of the activation, stays recorded whoever explains
+    /// it ([`ended_below`]): it ended the label.
     ///
     /// A restore of the label by a later tenure records nothing either
     /// where a publication of `later` stands below that tenure, or ahead of
@@ -1148,18 +1273,11 @@ impl<'r> Capture<'r> {
     /// it names.
     fn readings(&self, later: &[&Row]) -> (Reading<'r>, Reading<'r>) {
         let (log, entry, tenure) = (self.log, self.entry, self.activation.tenure);
-        let firsts: Vec<(Tenure, Option<Ordinal>)> = (self.firsts.iter().copied())
-            .filter(|&(by, _)| by >= tenure)
-            .collect();
-        let refusal = |row: &&&Row| {
-            row.kind == ActionKind::Evict
-                && names_label(row, entry.key(), entry.label)
-                && firsts.iter().any(|&(by, first)| {
-                    by == log.tag(row) && first.is_none_or(|first| row.interval().0 < first.0)
-                })
-        };
         let read = |rows: &'r [&'r Row]| {
             let mut reading = reading(rows, log, entry, later);
+            reading
+                .copies
+                .retain(|&(row, _)| !self.ended_below(rows, row));
             let explained = |evict: &&&Row| {
                 let at = log.tag(evict);
                 reading.again.iter().any(|&(published, segment)| {
@@ -1167,22 +1285,12 @@ impl<'r> Capture<'r> {
                         && !covered_below(rows, log, tenure, published)
                 })
             };
-            let refusals: Vec<&Row> = (rows.iter().filter(refusal))
+            let refusals: Vec<&Row> = (rows.iter())
+                .filter(|row| self.aside && self.refusal(row))
                 .filter(explained)
                 .copied()
                 .collect();
-            let idle = |row: &&&Row| {
-                row.kind == ActionKind::Invalidate
-                    && row.key() == entry.key()
-                    && row.pending_effect()
-                    && (refusals.iter()).any(|evict| {
-                        (landings(rows, row, log).iter())
-                            .all(|&segment| forces_omission(rows, row, segment, log, None, evict))
-                    })
-            };
-            let idle: Vec<&Row> = rows.iter().filter(idle).copied().collect();
-            let aside = refusals.into_iter().chain(idle);
-            (reading.copies).extend(aside.map(|row| (row, unrecorded(row))));
+            (reading.copies).extend(refusals.into_iter().map(|row| (row, unrecorded(row))));
             // A restore by a later tenure behind a publication of `later`.
             let supplies: Vec<(&Row, Tenure)> = (reading.again.iter().copied())
                 .filter(|&(row, _)| later.iter().any(|&known| std::ptr::eq(known, row)))
@@ -1486,7 +1594,10 @@ impl<'r> Capture<'r> {
     /// cover of a version is permanent, or where every order places it
     /// behind the candidate. An acknowledged one of these landed. A
     /// cancelled or timed-out invalidation behind the candidate may have
-    /// landed where nothing opposes it ([`unopposed`]). The search decides
+    /// landed where nothing opposes it ([`unopposed`]); where `seen` reads a
+    /// row as another copy ([`Reading::rereads`]), it is handed on, so that
+    /// the rows as they stand
+    /// are asked ([`Capture::removes`]). The search decides
     /// every other one, a cancelled or timed-out publication of another
     /// label among them: a use of that label can show that another attempt
     /// at it landed.
@@ -1498,8 +1609,11 @@ impl<'r> Capture<'r> {
             let origin = self.log.tag(landed);
             let behind = segment > origin || precedes(rows, landed, effect, segment, self.log);
             let anywhere = behind || (invalidation && effect.covers.is_some());
-            let certain = if effect.pending_effect() {
-                invalidation && behind && unopposed(rows, self.log, effect, segment)
+            let pending = effect.pending_effect();
+            let unopposed =
+                pending && invalidation && behind && unopposed(rows, self.log, effect, segment);
+            let certain = if pending {
+                unopposed && !seen.rereads()
             } else {
                 anywhere
             };
@@ -1507,6 +1621,7 @@ impl<'r> Capture<'r> {
                 at,
                 segment,
                 anywhere,
+                unopposed,
             })
         };
         copied(self.live, &seen.copies, |rows| {
@@ -1522,7 +1637,12 @@ impl<'r> Capture<'r> {
     }
 
     /// Whether some legal order lands candidate `published` and lands
-    /// `effect` where it removes the entry, as `ordered` reads `whole`.
+    /// `effect` where it removes the entry, as `ordered` reads `whole`. An
+    /// invalidation that `ordered` lands beside rows
+    /// that it rereads ([`Reading::rereads`]), cancelled, timed out or
+    /// acknowledged, removes the entry only where
+    /// the rows as they
+    /// stand land it there too ([`Capture::stands`]).
     fn removes(
         &self,
         ordered: &Reading<'_>,
@@ -1531,6 +1651,7 @@ impl<'r> Capture<'r> {
         search: KeySearch<'_>,
     ) -> Result<bool, Inconclusive> {
         let row = self.live[effect.at];
+        let asked = row.kind == ActionKind::Invalidate && ordered.rereads();
         copied(self.whole, &ordered.copies, |rows| {
             let origin = landed(rows, self.log, published);
             let removal = taken_hold(rows, self.log, row, effect.segment);
@@ -1543,8 +1664,15 @@ impl<'r> Capture<'r> {
                 ahead_of(rows, self.log, &origin, &removal)
             };
             any_held(orders.into_iter().map(|(origin, removal)| {
+                let placed = removal.clone();
                 let copies = [(published, origin), (row, removal)];
-                lands_together(rows, self.log, &copies, &mut *search)
+                let lands =
+                    effect.unopposed || lands_together(rows, self.log, &copies, &mut *search)?;
+                if lands && asked {
+                    self.stands(row, placed, &mut *search)
+                } else {
+                    Ok(lands)
+                }
             }))
         })
     }
@@ -1563,8 +1691,30 @@ impl<'r> Capture<'r> {
     /// ([`Cover::contains`]). An acknowledged
     /// publication did land and explains a use. A timed-out effect counts
     /// where some legal order of the key lands it.
-    fn removed(&self, search: KeySearch<'_>) -> Result<bool, Inconclusive> {
+    ///
+    /// The rows are read as `read` reads them, the capture's readings of
+    /// `live` and of `whole`: a use or a restore that a
+    /// reading sets aside records nothing here either. An invalidation
+    /// with no version counts where it lands behind the capture alone, an
+    /// acknowledged one whose window opens ahead of the capture among
+    /// them, and beside a row set aside only where the rows as
+    /// they stand land it there too ([`Capture::stands`]). Behind a named
+    /// publication a landing ahead of the capture counts as well
+    /// ([`removals`]).
+    fn removed(
+        &self,
+        read: &(Reading<'r>, Reading<'r>),
+        search: KeySearch<'_>,
+    ) -> Result<bool, Inconclusive> {
         let (live, log, entry) = (self.live, self.log, self.entry);
+        let aside = |reading: &Reading<'r>| -> Vec<(&'r Row, Row)> {
+            let publication =
+                |row: &Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+            (reading.copies.iter())
+                .filter(|(row, _)| !publication(row))
+                .cloned()
+                .collect()
+        };
         let behind_a_cover = |used: &Row| {
             let used_in = log.tag(used);
             live.iter().any(|&row| {
@@ -1582,7 +1732,10 @@ impl<'r> Capture<'r> {
                 && names_label(used, entry.key(), entry.label)
                 && behind_a_cover(used)
         });
-        let others: Vec<(&Row, Row)> = others.map(|used| (used, unrecorded(used))).collect();
+        let others: Vec<(&Row, Row)> = others
+            .map(|used| (used, unrecorded(used)))
+            .chain(aside(&read.0))
+            .collect();
         let removing = |certain: bool| {
             let refuse = |published: &Row, segment: Tenure| {
                 !sampled_in(live, log, published, segment)
@@ -1596,20 +1749,99 @@ impl<'r> Capture<'r> {
             removals.retain(|&(at, _)| certain != live[at].pending_effect());
             removals
         };
-        if !removing(true).is_empty() {
+        let whole = aside(&read.1);
+        // An invalidation with no version removes what the cut captured
+        // only where it lands behind the capture.
+        let from = entry.interval().1 + 1;
+        let bound = |effect: &Row, segment: Tenure| {
+            effect.kind == ActionKind::Invalidate
+                && effect.covers.is_none()
+                && segment == log.tag(entry)
+                && effect.interval().0 < from
+        };
+        let placed = |effect: &Row, segment: Tenure, mut copy: Row| {
+            let bound = bound(effect, segment);
+            if bound {
+                copy.invoked = Some(Ordinal(from));
+            }
+            (!bound || from <= copy.interval().1).then_some(copy)
+        };
+        // An acknowledged one whose window opens ahead of the capture did
+        // land, and where it landed is asked as of a timed-out one.
+        let open = |&(at, segment): &(usize, Option<Tenure>)| {
+            segment.is_some_and(|segment| bound(live[at], segment))
+        };
+        let (asked, certain): (Vec<_>, Vec<_>) = removing(true).into_iter().partition(open);
+        if !certain.is_empty() {
             return Ok(true);
         }
-        any_held(removing(false).into_iter().map(|(at, segment)| {
-            let effect = live[at];
-            let taken = segment.and_then(|segment| taken_hold(self.whole, log, effect, segment));
-            taken.map_or(Ok(false), |copy| {
-                lands_together(self.whole, log, &[(effect, copy)], &mut *search)
-            })
-        }))
+        any_held(
+            asked
+                .into_iter()
+                .chain(removing(false))
+                .map(|(at, segment)| {
+                    let effect = live[at];
+                    let copy = copied(self.whole, &whole, |rows| {
+                        let segment = segment?;
+                        placed(effect, segment, taken_hold(rows, log, effect, segment)?)
+                    });
+                    let Some(copy) = copy else {
+                        return Ok(false);
+                    };
+                    let lands = copied(self.whole, &whole, |rows| {
+                        lands_together(rows, log, &[(effect, copy.clone())], &mut *search)
+                    })?;
+                    // Beside rows read as other copies, the rows as they stand are
+                    // asked as well.
+                    if lands && effect.kind == ActionKind::Invalidate && !whole.is_empty() {
+                        self.stands(effect, copy, &mut *search)
+                    } else {
+                        Ok(lands)
+                    }
+                }),
+        )
     }
 }
 
-/// What the activated tenure owes the captured entry of `capture`.
+/// What the activated tenure owes the captured entry of `capture`: its
+/// class as one reading gives it ([`owed_as_read`]), read twice where an
+/// eviction of its label can be a recovery's refusal
+/// ([`Capture::refusal`]). Such an eviction refuses the cut's entry, or it
+/// evicts a publication that the cut cannot hold, and no row says which.
+/// So the entry is classed once with the eviction read as any use is
+/// ([`reading`]), and once with it set aside beside a publication that
+/// explains it ([`Capture::readings`]). An acknowledged publication that
+/// the cut cannot hold explains the eviction in both, which then record
+/// it in neither. One class in both readings is the class, and
+/// two leave the key undecided ([`Owed::Undecided`]). A search that stops
+/// in either reading leaves its reason in `bound`.
+fn owed(
+    capture: &Capture<'_>,
+    search: KeySearch<'_>,
+    bound: &std::cell::Cell<Option<Inconclusive>>,
+) -> Owed {
+    if !capture.whole.iter().any(|row| capture.refusal(row)) {
+        return owed_as_read(capture, search, bound);
+    }
+    let stopped = std::cell::Cell::new(None);
+    let aside = Capture {
+        aside: true,
+        ..*capture
+    };
+    let recorded = owed_as_read(capture, &mut *search, &stopped);
+    let set_aside = owed_as_read(&aside, search, &stopped);
+    match stopped.get() {
+        Some(reason) => {
+            bound.set(Some(reason));
+            Owed::Nothing
+        }
+        None if recorded == set_aside => recorded,
+        None => Owed::Undecided,
+    }
+}
+
+/// What the activated tenure owes the captured entry of `capture` in one
+/// reading of its rows.
 ///
 /// The publications of the entry's label that its cut can hold ([`held`])
 /// are the candidates for the one it captured. The key search says which of
@@ -1667,7 +1899,7 @@ impl<'r> Capture<'r> {
 /// nor live-only and its reason in `bound`, unless another publication
 /// settles the class or the class is the same whatever it would have
 /// answered.
-fn owed(
+fn owed_as_read(
     capture: &Capture<'_>,
     search: KeySearch<'_>,
     bound: &std::cell::Cell<Option<Inconclusive>>,
@@ -1824,7 +2056,7 @@ fn owed(
         (Some(class), _) => class,
         (None, Some(Unsupplied::Read)) if named_or_taken => Owed::Omission,
         (None, Some(Unsupplied::Read | Unsupplied::Ended)) => Owed::Undecided,
-        (None, disputed) => match capture.removed(&mut *search) {
+        (None, disputed) => match capture.removed(&own, &mut *search) {
             Ok(true) if disputed.is_some() => Owed::Undecided,
             Ok(true) => Owed::Nothing,
             Ok(false) => Owed::Restore,
@@ -3661,6 +3893,7 @@ fn classes<'r>(
                     every: &every,
                     firsts: &firsts,
                     entry,
+                    aside: false,
                 };
                 owed(&capture, &mut *search, bound)
             } else {
@@ -3763,8 +3996,9 @@ pub(super) fn excluded_by_unknown(
     match read(&known) {
         Owed::Restore => true,
         Owed::Omission => read(&live) != Owed::Omission,
-        // A key is undecided on the whole history alone, and the account
-        // reads this view behind a pass of `check`.
+        // The view can leave the entry undecided behind a pass of `check`,
+        // where it holds fewer rows than gave the two readings of an
+        // eviction one class. It names no unknown exclusion then.
         Owed::Nothing | Owed::Undecided | Owed::NoRestore => false,
     }
 }
@@ -3791,6 +4025,7 @@ fn owed_in(
         every: &captures(rows),
         firsts: &first_restores(rows, log),
         entry,
+        aside: false,
     };
     owed(&capture, &mut per_key_search, bound)
 }

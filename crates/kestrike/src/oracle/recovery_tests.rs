@@ -1034,7 +1034,7 @@ enum Due {
     /// only the live-only member explains.
     LiveOnly(ActionKind),
     /// The check and the account answer `Inconclusive::Republished` at a
-    /// capture of K, for one of the six reasons that leave a key undecided
+    /// capture of K, for one of the seven reasons that leave a key undecided
     /// ([`super::retention`]). Beside a witnessed publication of a captured
     /// label that the cut can hold, a captured label of K has an
     /// acknowledged publication that the cut cannot hold; or a cancelled or
@@ -1050,7 +1050,9 @@ enum Due {
     /// with no version, or ends or an eviction behind the
     /// tenure's first restore alone name the label; or behind such an
     /// excuse a cancelled or timed-out publication without the witness
-    /// alone could supply the use.
+    /// alone could supply the use; or an eviction that can be a recovery's
+    /// refusal leaves an entry one class where it is recorded and another
+    /// where it is set aside.
     Undecided,
 }
 
@@ -3482,9 +3484,14 @@ fn a_key_whose_label_is_read_twice_beside_a_witness_is_undecided() {
 ///
 /// Other rows of T1 behind T0's cover of version three, B's acknowledged
 /// publication and the witnessed attempt. A recorded expiry fails as the
-/// hit does. An eviction is the recovery's refusal where T1 restores
-/// nothing: it records nothing beside the witnessed attempt, and the
-/// history passes, with B's publication and without it. Behind T1's
+/// hit does. An eviction where T1 restores nothing has two readings: it
+/// refuses the cut's entry, or it evicts a publication that the cut cannot
+/// hold, and the entry is classed in both. Behind B's publication it is
+/// owed nothing in both, and the history passes. Without B the reading
+/// that records the eviction fails it and the other passes, so the key is
+/// undecided, where a pass is due: the acknowledged cover took version
+/// three out, and the eviction is the refusal of the witnessed attempt.
+/// Behind T1's
 /// restore of another key's entry the eviction shows the entry held, and
 /// the key is undecided. With no attempt behind the capture the key's own
 /// rule fails the eviction. Where the capture names no publication, the hit
@@ -3501,28 +3508,48 @@ fn a_key_whose_label_is_read_twice_beside_a_witness_is_undecided() {
 /// witnessed attempt an eviction behind a timed-out cover of version three
 /// stays the stale refusal of a required entry.
 ///
-/// A timed-out cover behind the witnessed attempt, with T1's eviction. A
-/// cover of version three leaves the attempt to explain the eviction, and
-/// the history passes. A cover that reaches every publication which may
-/// explain the eviction, by
-/// versions three to five or with no version behind it, and that can land
-/// behind the eviction no longer, took no hold,
-/// and the eviction is the stale refusal of a required entry: T0's cover,
-/// or T1's own ahead of the eviction. So is one with no version that
-/// stands between the fill of the witnessed attempt and that attempt,
-/// whose fill it ended where it landed. One that is still open across the
-/// eviction may land behind it and take the cut's version out, and the
-/// history passes. It passes as well where an attempt at version seven
-/// without the witness may be what T1 evicts, T0's behind the cover or
-/// T1's own ahead of the eviction, with the witnessed attempt and with
-/// none, behind a cover that timed out or was acknowledged; with no cover
-/// the entry is required, and the eviction is the stale refusal. Beside a cover that took no hold, a timed-out
-/// cover of version three may have taken the cut's version out, and so
-/// may a timed-out invalidation with no version inside which the attempt
-/// was filled and invoked: the history passes. A cover that was refused
-/// shows nothing: beside a timed-out cover of version three the
-/// history passes. Beside an acknowledged cover of version three a second
-/// cover leaves nothing that stands, and the history passes. Where an
+/// An eviction beside a publication that the cut cannot hold, where T1
+/// restores nothing. In both readings a cancelled or timed-out
+/// invalidation excuses the omission only where some legal order of the
+/// rows as they stand lands it. The two readings agree where the entry is
+/// required in both, and the eviction is the stale refusal: behind a
+/// timed-out cover of versions three to five, or one with no version
+/// behind the witnessed attempt, T0's or T1's own ahead of the eviction;
+/// behind one with no version between the fill of the attempt and the
+/// attempt, whose fill it ended where it landed, or open across an attempt
+/// from an earlier fill, which it followed or whose fill it ended, also
+/// where it opens ahead of version three or was acknowledged; where
+/// an acknowledged cover took out what the timed-out cover left, T1's
+/// cover of the one attempt, or T0's cover of one of two attempts beside a
+/// timed-out cover that reaches the other; where a hit of the other label
+/// stands behind the fill inside an invalidation with no version; behind
+/// a timed-out cover that reaches an acknowledged attempt at version seven
+/// as well, where a hit is a loss, also where only the clock places the
+/// hit behind the cover; and with no cover at all. They agree where the
+/// omission is excused in both, and the history passes: where an
+/// acknowledged publication at version seven explains the eviction and no
+/// timed-out cover reaches it, T0's behind a timed-out cover of three to
+/// five or T1's own, or one filled and made inside an invalidation with no
+/// version, behind a hit of the other label too; and where a cover of
+/// three to five stands behind T1's eviction, or is open across it, T1's
+/// own or T0's. Elsewhere they part, and the key is undecided. A pass is
+/// due where one legal order takes the cut's version out and leaves a
+/// publication for T1 to evict: beside a cover of version three, timed out
+/// or acknowledged, beside two timed-out covers, beside an invalidation
+/// with no version that the attempt was filled and made inside, beside two
+/// witnessed attempts, beside a timed-out attempt at version seven without
+/// the witness behind T0's cover or by T1, with a witnessed attempt or
+/// with none, and where the capture names no publication behind a
+/// timed-out invalidation with no version and an attempt. A use of A
+/// that ended ahead of the invalidation's invocation, a hit or an expired
+/// lookup by T0 or a restore by a tenure between, changes none of these:
+/// it says nothing against a landing behind it. A
+/// plain attempt
+/// that ended ahead of T0's cover met
+/// the cut's
+/// version standing, and whether it could land is the question that the
+/// module leaves open. A fill that holds the eviction behind the restore
+/// of another key's entry leaves the key undecided as well. Where an
 /// acknowledged cover takes the witnessed attempt out, version three
 /// stands under the eviction: a timed-out cover of it took no hold, and
 /// the eviction is the stale refusal, and with that cover acknowledged the
@@ -3541,7 +3568,9 @@ fn a_key_whose_label_is_read_twice_beside_a_witness_is_undecided() {
 ///
 /// Rows of a later tenure. T2 activates from the same cut and evicts A,
 /// where T1 names A nowhere or evicts it too: each eviction can be its
-/// recovery's refusal, and the history passes. Or T1 attempts A at version
+/// recovery's refusal of the witnessed attempt, so a pass is due, and each
+/// fails where it is read as an eviction of the cut's entry, so the key is
+/// undecided. Or T1 attempts A at version
 /// seven, a second cut captures A behind that, and T2 activates from it
 /// and restores A: the restore is that attempt's, T1 owed nothing, and the
 /// history passes, with T0's witnessed attempt and without it. With the
@@ -4169,7 +4198,7 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
             "the same with no publication of B",
             (true, third, false, true, false),
             |s| s.evict(K, A),
-            Due::Passes,
+            Due::Undecided,
         ),
         (
             "an eviction by T1 behind its restore of another key's entry",
@@ -4223,14 +4252,15 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         hit_at(&mut s, 1);
         judges(case, &s.finish(), due);
     }
-    // An eviction selects an uncovered label. T0's covers of `t0` stand
+    // An eviction where T1 restores nothing has two readings: it refuses
+    // the cut's entry, or it evicts a publication that the cut cannot
+    // hold. T0's covers of `t0` stand
     // behind the witnessed attempt at version five, each closed as given,
     // and T1 restores nothing and evicts A, behind a cover of its own
-    // where `ahead`. A cover ahead of the eviction that
-    // can take hold and reaches version three and the attempt alike took
-    // no hold, so the attempt explains nothing that version three does
-    // not. A version that an acknowledged cover took out stands under
-    // nothing, and explains nothing.
+    // where `ahead`. Read as a refusal, the eviction rules out each cover
+    // that reaches every publication which may explain it and can land
+    // behind it no longer. A version that an acknowledged cover took out
+    // stands under nothing, and explains nothing.
     type Covered = (Option<(u64, u64)>, Outcome);
     let evicted = |t0: &[Covered], ahead: Option<Covered>| {
         let mut s = Script::new();
@@ -4249,7 +4279,10 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
     };
     let wide = Some((3, 5));
     // T0's cover of version three, closed as `first`, beside a cover of
-    // T1's own ahead of its eviction.
+    // T1's own ahead of its eviction. A pass is due in each: the cover may
+    // have taken, or took, version three out, and the eviction is the
+    // refusal of the witnessed attempt. The check abstains: read as the
+    // eviction of the cut's entry, the same row fails.
     for (case, first, ahead) in [
         (
             "a timed-out cover of version three behind the witnessed attempt, an eviction",
@@ -4268,18 +4301,19 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         ),
     ] {
         let history = evicted(&[(third, first)], ahead);
-        judges(case, &history, Due::Passes);
+        judges(case, &history, Due::Undecided);
     }
-    // The eviction shows that an invalidation took no hold only where that
-    // one covers the witnessed attempt for certain. Beside a timed-out
+    // Read as a refusal, the eviction shows that an invalidation took no
+    // hold only where that one covers the witnessed attempt for certain.
+    // Beside a timed-out
     // cover of three to five, a timed-out cover of version three may have
     // taken the cut's version out; and so may a timed-out invalidation
     // with no version inside which the witnessed attempt was filled and
-    // invoked.
+    // invoked. A pass is due in both, and the two readings part.
     judges(
         "timed-out covers of version three and of three to five, an eviction",
         &evicted(&[(third, TIMED_OUT), (wide, TIMED_OUT)], None),
-        Due::Passes,
+        Due::Undecided,
     );
     let inside = {
         let mut s = Script::new();
@@ -4295,24 +4329,28 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
     judges(
         "the witnessed attempt inside a timed-out invalidation with no version, an eviction",
         &inside,
-        Due::Passes,
+        Due::Undecided,
     );
     // Of two witnessed attempts, a timed-out cover of three to five leaves
     // the one at version six to explain the eviction, and may have taken
-    // the cut's version out. A cover of T1's own behind its eviction shows
+    // the cut's version out: a pass is due, and the readings part. A cover
+    // of T1's own behind its eviction shows
     // nothing of the eviction, and may have taken that version out too. So
     // may a cover that is open across the eviction, T1's own or one of T0
-    // that may land in T1: it can land behind the eviction.
-    for (case, second, behind) in [
+    // that may land in T1: it can land behind the eviction. Those two
+    // excuse the omission in both readings, and the history passes.
+    for (case, second, behind, due) in [
         (
             "two witnessed attempts, a timed-out cover of three to five, an eviction",
             true,
             false,
+            Due::Undecided,
         ),
         (
             "T1's timed-out cover of three to five behind its eviction",
             false,
             true,
+            Due::Passes,
         ),
     ] {
         let mut s = Script::new();
@@ -4328,7 +4366,7 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         if behind {
             covers(&mut s, wide, TIMED_OUT);
         }
-        judges(case, &s.finish(), Due::Passes);
+        judges(case, &s.finish(), due);
     }
     for by_t0 in [false, true] {
         let mut s = Script::new();
@@ -4354,13 +4392,16 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         let case = format!("a cover of three to five open across the eviction, of T0 {by_t0}");
         judges(&case, &s.finish(), Due::Passes);
     }
-    // An eviction rules a cover out as any use does: where the cover
-    // reaches every publication that may explain it. Behind a timed-out
+    // A use rules a cover out in both readings where the cover reaches
+    // every publication that may explain it. Behind a timed-out
     // cover of three to five, an attempt at version seven without the
     // witness may be what T1 evicts: T0's, or T1's own ahead of the
     // eviction, timed out or acknowledged, also where T1 acknowledges a
     // cover of version seven behind the eviction. So that cover may have
-    // taken the cut's version out.
+    // taken the cut's version out. An acknowledged version seven explains
+    // the eviction in both readings, and the history passes. A timed-out
+    // one explains it in one of them: a pass is due, and the readings
+    // part.
     for (by_t1, acknowledged, covered) in [
         (false, false, false),
         (false, true, false),
@@ -4369,6 +4410,11 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         (true, true, false),
     ] {
         let outcome = if acknowledged { ACK } else { TIMED_OUT };
+        let due = if acknowledged {
+            Due::Passes
+        } else {
+            Due::Undecided
+        };
         let mut s = Script::new();
         attempt(&mut s, 3, None);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
@@ -4389,20 +4435,23 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
             "a timed-out cover of three to five, version seven of T1 {by_t1}, \
              acknowledged {acknowledged}, covered behind {covered}, an eviction"
         );
-        judges(&case, &s.finish(), Due::Passes);
+        judges(&case, &s.finish(), due);
     }
-    // A second attempt with the witness from a fill that stands ahead of
-    // T0's timed-out cover. A cover of version three leaves that attempt
-    // to explain the eviction. An invalidation with no version ended the
+    // A second attempt from a fill that stands ahead of T0's timed-out
+    // cover, with the witness where `witnessed`. A cover of version three
+    // leaves that attempt to explain the eviction: a pass is due, and the
+    // readings part. An invalidation with no version ended the
     // fill where it landed, so nothing explains the eviction there: that
-    // one is the stale refusal, among the failures below.
-    let refilled = |cover: Option<(u64, u64)>| {
+    // one is the stale refusal in both readings, among the failures below.
+    let refilled = |cover: Option<(u64, u64)>, witnessed: bool| {
         let mut s = Script::new();
         attempt(&mut s, 3, None);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
         let filled = s.fill(K, A, BODY);
         covers(&mut s, cover, TIMED_OUT);
-        s.untrusted_next(K);
+        if witnessed {
+            s.untrusted_next(K);
+        }
         let mut publication = s.open(filled, ActionKind::Publish, K, Some(A));
         publication.set_version(5);
         s.close_custody(publication, TIMED_OUT);
@@ -4412,15 +4461,479 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
     };
     judges(
         "a timed-out cover of version three behind the fill of the witnessed attempt",
-        &refilled(third),
+        &refilled(third, true),
+        Due::Undecided,
+    );
+    // An attempt at version seven around a timed-out invalidation with no
+    // version, with the witness where `witnessed` and closed as `outcome`:
+    // made inside it from a fill ahead of it, by T1 where `by_t1`, or
+    // filled inside it as well where `inside`. T1 then evicts A, or hits
+    // it where `read`. From the fill ahead, the invalidation followed the
+    // attempt or ended its fill where it landed. Neither order leaves the
+    // attempt for T1's row, so no order of the rows as they stand lands
+    // the invalidation, and the cut's
+    // version stands: the eviction is the stale refusal and the hit a
+    // loss, in both readings, also where the attempt was acknowledged;
+    // those are among the failures below. Filled inside it, the attempt
+    // may stand behind it: an acknowledged one explains the eviction and
+    // the history passes, and beside a timed-out one a pass is due and the
+    // readings part.
+    let across = |witnessed: bool, by_t1: bool, inside: bool, outcome: Outcome, read: bool| {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if by_t1 {
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+        }
+        let ahead = (!inside).then(|| s.fill(K, A, BODY));
+        let invalidation = s.begin_invalidate(K);
+        let filled = match ahead {
+            Some(filled) => filled,
+            None => s.fill(K, A, BODY),
+        };
+        if witnessed {
+            s.untrusted_next(K);
+        }
+        let mut publication = s.open(filled, ActionKind::Publish, K, Some(A));
+        publication.set_version(7);
+        if outcome == ACK {
+            s.close(publication, Some(ACK));
+        } else {
+            s.close_custody(publication, outcome);
+        }
+        s.close_custody(invalidation, TIMED_OUT);
+        if !by_t1 {
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+        }
+        if read {
+            hit(&mut s, K, A);
+        } else {
+            s.evict(K, A);
+        }
+        s.finish()
+    };
+    judges(
+        "an attempt filled inside an invalidation with no version, an eviction",
+        &across(false, false, true, TIMED_OUT, false),
+        Due::Undecided,
+    );
+    judges(
+        "an acknowledged attempt filled inside an invalidation with no version, an eviction",
+        &across(false, false, true, ACK, false),
         Due::Passes,
     );
-    // The eviction records nothing beside any publication that the cut
+    // An acknowledged attempt at version seven and a timed-out
+    // invalidation behind it that reaches it, a cover of `cover` or one
+    // with no version. T1's row of A is the attempt's and shows that the
+    // invalidation took no hold, so the cut's version stands: a hit is a
+    // loss, an eviction the stale refusal, and an eviction behind T1's
+    // restore of C a loss; those are among the failures below. Where `own`,
+    // the attempt is T1's behind T0's invalidation. A cover of three to
+    // seven reaches it all the same. One with no version can land ahead of
+    // the attempt's fill and take the cut's version out: that hit passes.
+    let reached = |cover: Option<(u64, u64)>, own: bool, ending: u8| {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        if ending == 2 {
+            s.publish(J, C, BODY);
+        }
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if ending == 2 {
+            s.captured(RECOVERED, (J, C), CUT, (0, 2));
+        }
+        if !own {
+            publishes(&mut s, A, 7, false, ACK);
+        }
+        covers(&mut s, cover, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if own {
+            publishes(&mut s, A, 7, false, ACK);
+        }
+        match ending {
+            0 => {
+                hit(&mut s, K, A);
+            }
+            1 => {
+                s.evict(K, A);
+            }
+            _ => {
+                s.restore(J, C, CUT);
+                s.evict(K, A);
+            }
+        }
+        s.finish()
+    };
+    judges(
+        "T0's timed-out invalidation with no version, T1's acknowledged attempt, a hit",
+        &reached(None, true, 0),
+        Due::Passes,
+    );
+    // The capture names no publication. T0 times out an invalidation with
+    // no version and an attempt at version five behind it, with the
+    // witness where `witnessed`. The invalidation may have taken out what
+    // the cut captured and the attempt be what T1 evicts, so a pass is
+    // due. The reading that records the eviction fails it.
+    for witnessed in [true, false] {
+        let mut s = Script::new();
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        covers(&mut s, None, TIMED_OUT);
+        publishes(&mut s, A, 5, witnessed, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.evict(K, A);
+        let case = format!(
+            "the capture names no publication, an invalidation with no version, \
+             an attempt, witnessed {witnessed}, an eviction"
+        );
+        judges(&case, &s.finish(), Due::Undecided);
+    }
+    // A plain attempt at version seven that ends ahead of T0's cover of
+    // version three met that version standing. By one reading it could
+    // only be refused, and the stale refusal is due behind a timed-out
+    // cover; by the other the certified suffix holds it. The readings of
+    // the eviction part as well.
+    for outcome in [ACK, TIMED_OUT] {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        attempt(&mut s, 7, None);
+        covers(&mut s, third, outcome);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.evict(K, A);
+        let case = format!(
+            "a plain attempt ahead of a cover of version three, acknowledged {}, an eviction",
+            outcome == ACK
+        );
+        judges(&case, &s.finish(), Due::Undecided);
+    }
+    // The one attempt that could explain the eviction is out for certain
+    // ahead of it: T1 acknowledges a cover of it. With the timed-out cover
+    // of version three landed, the eviction would select a covered label,
+    // so no order of the rows as they stand lands that cover. The cut's
+    // version stands, and the eviction is the stale refusal in both
+    // readings; these are among the failures below. The attempt is T0's
+    // ahead of its timed-out cover of version three or behind it, or T1's
+    // own, as `place` says.
+    let covered_ahead = |version: u64, witnessed: bool, place: u8| {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if place == 0 {
+            publishes(&mut s, A, version, witnessed, TIMED_OUT);
+        }
+        covers(&mut s, third, TIMED_OUT);
+        if place == 1 {
+            publishes(&mut s, A, version, witnessed, TIMED_OUT);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if place == 2 {
+            publishes(&mut s, A, version, witnessed, TIMED_OUT);
+        }
+        covers(&mut s, Some((version, version)), ACK);
+        s.evict(K, A);
+        s.finish()
+    };
+    // Of two attempts neither is left: T0 acknowledges a cover of the one
+    // at version seven, and its timed-out cover of three to five reaches
+    // the witnessed one at version five. No order lands that cover either.
+    let both_out = |witnessed: bool| {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        publishes(&mut s, A, 5, true, TIMED_OUT);
+        publishes(&mut s, A, 7, witnessed, TIMED_OUT);
+        covers(&mut s, Some((7, 7)), ACK);
+        covers(&mut s, wide, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.evict(K, A);
+        s.finish()
+    };
+    // A hit of the other label pins an invalidation with no version. T0
+    // acknowledges B at version two. Inside the invalidation the tenure,
+    // T1 where `by_t1`, fills A and makes its attempt at version seven,
+    // closed as `outcome`, and hits B: between the fill and the attempt, or
+    // ahead of the fill where `early`. T1 then evicts A, or hits it where
+    // `read`. Ahead of the hit of B the invalidation covers B, between the
+    // fill and an acknowledged attempt it ends the fill, and behind the
+    // attempt it covers the attempt. So with the hit behind the fill no
+    // order of the rows as they stand lands it, and the cut's version
+    // stands, also where the capture names no publication (`named` off):
+    // those are among the failures below. With the hit ahead of the fill
+    // the invalidation lands between the two, and the attempt explains
+    // T1's row.
+    let pinned = |named: bool, by_t1: bool, outcome: Outcome, read: bool, early: bool| {
+        let mut s = Script::new();
+        publishes(&mut s, B, 2, false, ACK);
+        if named {
+            attempt(&mut s, 3, None);
+        }
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if by_t1 {
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+        }
+        let invalidation = s.begin_invalidate(K);
+        if early {
+            hit(&mut s, K, B);
+        }
+        let filled = s.fill(K, A, BODY);
+        if !early {
+            hit(&mut s, K, B);
+        }
+        let mut publication = s.open(filled, ActionKind::Publish, K, Some(A));
+        publication.set_version(7);
+        if outcome == ACK {
+            s.close(publication, Some(ACK));
+        } else {
+            s.close_custody(publication, outcome);
+        }
+        s.close_custody(invalidation, TIMED_OUT);
+        if !by_t1 {
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+        }
+        if read {
+            hit(&mut s, K, A);
+        } else {
+            s.evict(K, A);
+        }
+        s.finish()
+    };
+    judges(
+        "a hit of B ahead of the fill inside the invalidation, an acknowledged attempt",
+        &pinned(true, false, ACK, false, true),
+        Due::Passes,
+    );
+    judges(
+        "a hit of B ahead of the fill inside the invalidation, a timed-out attempt",
+        &pinned(true, false, TIMED_OUT, false, true),
+        Due::Undecided,
+    );
+    // The clock places a hit behind an invalidation. T0 acknowledges A at
+    // version seven. T1 opens a lookup at second nine, times out an
+    // invalidation inside it that reaches version seven, misses at second
+    // five behind it, and the lookup hits A. The miss stands behind the
+    // invalidation and reads an earlier second than the hit, so the hit is
+    // behind the invalidation, which took no hold: a loss, among the
+    // failures below, also where the capture names no publication (`named`
+    // off).
+    let clocked = |named: bool, cover: Option<(u64, u64)>| {
+        let mut s = Script::new();
+        if named {
+            attempt(&mut s, 3, None);
+        }
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        publishes(&mut s, A, 7, false, ACK);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        let lookup = s.begin_lookup(K, ClockSample::Seconds(9));
+        covers(&mut s, cover, TIMED_OUT);
+        let miss = s.begin_lookup(K, ClockSample::Seconds(5));
+        s.end_lookup(miss, MISSING, None);
+        let read = s.end_lookup(lookup, HIT, Some(A));
+        s.deliver(read, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+        s.finish()
+    };
+    // An invalidation with no version that opens ahead of version three.
+    // It opens, the tenure fills A, and version three, where `named`, and
+    // the capture follow; the attempt at version seven from that fill is
+    // closed as `outcome` and the invalidation as `landed`. Where the fill
+    // stands ahead of version three, the invalidation lands ahead of the
+    // fill, where it removes nothing, or it ends the fill or covers the
+    // attempt. The reading lands it behind version three, and the rows as
+    // they stand are asked for that landing, of an acknowledged
+    // invalidation too: none has it, and the cut's version stands. Those
+    // are among the failures below. Where the fill stands behind version
+    // three (`late`), the invalidation lands between the two and the
+    // attempt explains T1's row.
+    let opened_ahead = |named: bool, late: bool, outcome: Outcome, landed: Outcome, read: bool| {
+        let mut s = Script::new();
+        let invalidation = s.begin_invalidate(K);
+        let ahead = (!late).then(|| s.fill(K, A, BODY));
+        if named {
+            attempt(&mut s, 3, None);
+        }
+        let filled = match ahead {
+            Some(filled) => filled,
+            None => s.fill(K, A, BODY),
+        };
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        let mut publication = s.open(filled, ActionKind::Publish, K, Some(A));
+        publication.set_version(7);
+        if outcome == ACK {
+            s.close(publication, Some(ACK));
+        } else {
+            s.close_custody(publication, outcome);
+        }
+        if landed == ACK {
+            s.close(invalidation, Some(ACK));
+        } else {
+            s.close_custody(invalidation, landed);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if read {
+            hit(&mut s, K, A);
+        } else {
+            s.evict(K, A);
+        }
+        s.finish()
+    };
+    judges(
+        "an invalidation that opens ahead of version three, the fill behind it, an eviction",
+        &opened_ahead(true, true, ACK, TIMED_OUT, false),
+        Due::Passes,
+    );
+    judges(
+        "the same with a timed-out attempt",
+        &opened_ahead(true, true, TIMED_OUT, TIMED_OUT, false),
+        Due::Undecided,
+    );
+    // The other label is filled and acknowledged inside the window, ahead
+    // of version three, and hit behind the fill of A. To remove version
+    // three the invalidation lands behind B's publication, and so behind
+    // the hit of B, where it ends the fill of A or covers the attempt. It
+    // can land at its start alone, where it removes nothing: among the
+    // failures below.
+    let walled = |read: bool| {
+        let mut s = Script::new();
+        let invalidation = s.begin_invalidate(K);
+        publishes(&mut s, B, 2, false, ACK);
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        let filled = s.fill(K, A, BODY);
+        hit(&mut s, K, B);
+        let mut publication = s.open(filled, ActionKind::Publish, K, Some(A));
+        publication.set_version(7);
+        s.close(publication, Some(ACK));
+        s.close_custody(invalidation, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if read {
+            hit(&mut s, K, A);
+        } else {
+            s.evict(K, A);
+        }
+        s.finish()
+    };
+    // A use of A that ended ahead of the cover says only that the cut's
+    // version landed, which the capture says already: T0's hit or expired
+    // lookup ahead of the capture, or a restore by T1 where a second cut
+    // captures A behind it and T2 evicts. The rows as they stand are asked
+    // without that use, so the attempt can still be what the eviction
+    // selects. A pass is due, and the readings part as they do without it.
+    for used in 0..3 {
+        let mut s = Script::new();
+        attempt(&mut s, 3, (used == 1).then_some(4));
+        if used == 0 {
+            hit(&mut s, K, A);
+        }
+        if used == 1 {
+            let lookup = s.begin_lookup(K, ClockSample::Seconds(6));
+            s.end_lookup(lookup, Outcome::Expired, Some(A));
+        }
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        let last = if used == 2 {
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            s.restore(K, A, CUT);
+            s.captured(RECOVERED, (K, A), second, (0, 1));
+            (T2, second)
+        } else {
+            (T1, CUT)
+        };
+        publishes(&mut s, A, 5, true, TIMED_OUT);
+        covers(&mut s, third, TIMED_OUT);
+        s.activate(RECOVERED, Some(last.0), Some(last.1));
+        s.evict(K, A);
+        let case = format!("an earlier use of A, kind {used}, a timed-out cover, an eviction");
+        judges(&case, &s.finish(), Due::Undecided);
+    }
+    // An end of the label by T0 behind the capture and ahead of the
+    // activation ended the label, whichever publication it selected: an
+    // eviction, an expiry, a visibility end by eviction or a slot's
+    // release by eviction, a visibility end by the end of a grace or by
+    // collision collateral, and a visibility end by expiry behind a sample
+    // of the other key past the deadline. Beside T0's acknowledged attempt
+    // at version seven T1 owes nothing.
+    for how in 0..7 {
+        let due = matches!(how, 1 | 6).then_some(4);
+        let mut s = Script::new();
+        if how == 6 {
+            s.publish(J, C, BODY);
+        }
+        attempt(&mut s, 3, due);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        let mut publication = s.begin_publish(K, A, BODY, due);
+        publication.set_version(7);
+        s.close(publication, Some(ACK));
+        match how {
+            0 => {
+                s.evict(K, A);
+            }
+            1 => s.expire(K, A, 5),
+            2 => s.ended(K, A, super::outcome::VisibilityCause::Eviction),
+            3 => {
+                s.hold_slot(0, (K, A));
+                s.end_slot_visibility(0, (K, A), super::outcome::VisibilityCause::Eviction);
+            }
+            4 => s.ended(K, A, GraceEnd),
+            5 => s.ended(K, A, super::outcome::VisibilityCause::CollisionCollateral),
+            _ => {
+                let lookup = s.begin_lookup(J, ClockSample::Seconds(10));
+                s.end_lookup(lookup, HIT, Some(C));
+                s.ended(K, A, Expiry);
+            }
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        let case = format!("T0's acknowledged attempt and its own end of A, kind {how}");
+        judges(&case, &s.finish(), Due::Passes);
+    }
+    // An eviction by T0 that ends behind T1's activation removes nothing
+    // for that activation and records nothing beside the acknowledged
+    // attempt, behind a cover of version three closed as `outcome`.
+    for outcome in [ACK, TIMED_OUT] {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        covers(&mut s, third, outcome);
+        publishes(&mut s, A, 7, false, ACK);
+        let removal = s.begin_evict(K, A);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.close(removal, None);
+        let case = format!(
+            "T0's eviction that ends behind the activation, the cover acknowledged {}",
+            outcome == ACK
+        );
+        judges(&case, &s.finish(), Due::Passes);
+    }
+    // An eviction that a fill holds behind the first restore. T0
+    // acknowledges C of the other key and a cover of version three, and
+    // attempts A at version five, with the witness where `witnessed`. T1
+    // fills B, opens the eviction of A, restores C, has B's publication
+    // refused and closes the eviction. The fill holds the eviction behind
+    // the restore of C, where it selects what only the attempt explains.
+    // The place of the eviction is read by the start of its interval, so
+    // the one reading sets it aside and the other fails it.
+    for witnessed in [true, false] {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.publish(J, C, BODY);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (J, C), CUT, (0, 2));
+        covers(&mut s, third, ACK);
+        publishes(&mut s, A, 5, witnessed, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        let filled = s.fill(K, B, BODY);
+        let eviction = s.begin_evict(K, A);
+        s.restore(J, C, CUT);
+        let mut publication = s.open(filled, ActionKind::Publish, K, Some(B));
+        publication.set_version(4);
+        s.close(publication, Some(REFUSED));
+        s.close(eviction, None);
+        let case = format!("an eviction that a fill holds, witnessed {witnessed}");
+        judges(&case, &s.finish(), Due::Undecided);
+    }
+    // The eviction is set aside beside any publication that the cut
     // cannot hold and no acknowledged cover reaches, with the witness or
     // without it. An attempt at version seven without the witness, T0's
     // behind `cover` or T1's own, may have landed behind that cover and be
     // what T1 evicts, beside T0's witnessed attempt at version five where
-    // `witnessed` and with none.
+    // `witnessed` and with none. A pass is due in each, and the reading
+    // that records the eviction fails each.
     for (cover, outcome, witnessed, by_t1) in [
         (third, ACK, false, false),
         (third, TIMED_OUT, false, false),
@@ -4450,7 +4963,7 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
              a plain attempt of T1 {by_t1}, an eviction",
             outcome == ACK
         );
-        judges(&case, &s.finish(), Due::Passes);
+        judges(&case, &s.finish(), Due::Undecided);
     }
     // An acknowledged invalidation with no version covers for certain only
     // what every order places ahead of it. T0 attempts A at version five
@@ -4620,7 +5133,10 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
     );
     // A refusal by a later tenure. T1 names A nowhere, or evicts it where
     // `first`, and T2 activates from the same cut and evicts A. Neither
-    // restores anything, so each eviction can be its recovery's refusal.
+    // restores anything, so each eviction can be its recovery's refusal of
+    // the witnessed attempt, and a pass is due: the acknowledged cover
+    // took version three out. Read as an eviction of the cut's entry, each
+    // fails, so the readings part.
     for first in [false, true] {
         let mut s = Script::new();
         attempt(&mut s, 3, None);
@@ -4634,7 +5150,7 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         s.activate(RECOVERED, Some(T2), Some(CUT));
         s.evict(K, A);
         let case = format!("an eviction by T2 from the same cut, one by T1 {first}");
-        judges(&case, &s.finish(), Due::Passes);
+        judges(&case, &s.finish(), Due::Undecided);
     }
     // A later tenure's restore from another cut. T1 names A nowhere and
     // attempts A at version seven; a second cut captures A behind that,
@@ -4897,7 +5413,197 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         ),
         (
             "a timed-out invalidation with no version behind the fill of the witnessed attempt",
-            refilled(None),
+            refilled(None, true),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same with no witness on the attempt",
+            refilled(None, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "an attempt across an invalidation with no version, from a fill ahead of it",
+            across(false, false, false, TIMED_OUT, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same by T1",
+            across(false, true, false, TIMED_OUT, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same with the witness",
+            across(true, false, false, TIMED_OUT, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same acknowledged",
+            across(false, false, false, ACK, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same acknowledged, by T1",
+            across(false, true, false, ACK, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same acknowledged, a hit",
+            across(false, false, false, ACK, true),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "the same acknowledged, by T1, a hit",
+            across(false, true, false, ACK, true),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "an acknowledged attempt, a timed-out cover of three to seven, a hit",
+            reached(Some((3, 7)), false, 0),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "the same with an eviction",
+            reached(Some((3, 7)), false, 1),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same with an eviction behind the restore of C",
+            reached(Some((3, 7)), false, 2),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "an acknowledged attempt, a timed-out invalidation with no version, a hit",
+            reached(None, false, 0),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "the same with an eviction",
+            reached(None, false, 1),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same with an eviction behind the restore of C",
+            reached(None, false, 2),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "T0's timed-out cover of three to seven, T1's acknowledged attempt, a hit",
+            reached(Some((3, 7)), true, 0),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "T1's cover of the one attempt at version five, with the witness, an eviction",
+            covered_ahead(5, true, 0),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same without the witness",
+            covered_ahead(5, false, 0),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "T1's cover of T0's attempt at version seven behind the timed-out cover",
+            covered_ahead(7, false, 1),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "T1's cover of its own attempt at version seven",
+            covered_ahead(7, false, 2),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "T0's cover of one of two attempts, a timed-out cover of the other",
+            both_out(true),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same with no witness on the covered attempt",
+            both_out(false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "a hit of B behind the fill inside the invalidation, an eviction",
+            pinned(true, false, ACK, false, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same with a hit",
+            pinned(true, false, ACK, true, false),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "the same by T1, an eviction",
+            pinned(true, true, ACK, false, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same with a timed-out attempt, an eviction",
+            pinned(true, false, TIMED_OUT, false, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same where the capture names no publication, an eviction",
+            pinned(false, false, ACK, false, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same where the capture names no publication, a hit",
+            pinned(false, false, ACK, true, false),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "a hit that the clock places behind a timed-out cover of three to seven",
+            clocked(true, Some((3, 7))),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "a hit that the clock places behind a timed-out invalidation with no version",
+            clocked(true, None),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "the same where the capture names no publication",
+            clocked(false, None),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "an invalidation that opens ahead of the fill and of version three, an eviction",
+            opened_ahead(true, false, ACK, TIMED_OUT, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same with a hit",
+            opened_ahead(true, false, ACK, TIMED_OUT, true),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "the same with the invalidation acknowledged, an eviction",
+            opened_ahead(true, false, ACK, ACK, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same with a timed-out attempt, an eviction",
+            opened_ahead(true, false, TIMED_OUT, TIMED_OUT, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same where the capture names no publication, an eviction",
+            opened_ahead(false, false, ACK, TIMED_OUT, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "the same where the capture names no publication, the invalidation acknowledged",
+            opened_ahead(false, false, ACK, ACK, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "B acknowledged inside the window and hit behind the fill of A, a hit",
+            walled(true),
+            (lost, ActionKind::Captured, A),
+        ),
+        (
+            "the same with an eviction",
+            walled(false),
             (stale, ActionKind::Captured, A),
         ),
         (
@@ -5050,7 +5756,7 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
 }
 
 /// Histories that pass where a failure is due, each beside the nearest
-/// history that takes its due verdict, and two that fail where a pass may
+/// history that takes its due verdict, and twelve that fail where a pass may
 /// be due. They register what the check leaves
 /// ([`super::retention`]): a check that joins an omission with another
 /// label's use, and that holds a publication open across a capture to land
@@ -5151,32 +5857,32 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
 /// it; or a second cut captures A behind T1's attempt, and T2 restores A
 /// from it. In one legal order the cover landed and the row is the
 /// attempt's, so a pass may be due. The check reports a loss: a use shows
-/// that a timed-out cover took no hold.
+/// that a timed-out cover took no hold. So it does where the attempt
+/// behind the cover is T0's own, without the witness, beside a timed-out
+/// cover of that attempt's version, and T1 hits A. And it reports the
+/// stale refusal where T0's hit of A is open across the timed-out cover,
+/// beside a later attempt with the witness, and T1 evicts A: the hit may
+/// have read ahead of the cover. So may a hit of A by T0 inside the window
+/// of an invalidation with no version that opened ahead of version three:
+/// the eviction behind a later attempt, plain or with the witness, is the
+/// stale refusal. And where such an invalidation is acknowledged and an
+/// attempt from a fill ahead of the capture times out behind its landing,
+/// T1's hit of that attempt is a loss.
 ///
-/// The tenure's own cover of the witnessed attempt: T0 attempts A, the cut
-/// captures it, and T0 attempts A with the witness and times out a cover
-/// of the cut's version. T1 acknowledges a cover of the witnessed version,
-/// evicts A and restores nothing. Nothing that the eviction could select
-/// stands, so the stale refusal is due. The history passes: only a cover
-/// below the tenure takes the eviction's explanation away.
+/// A hit of the capture's own tenure behind an acknowledged cover of the
+/// captured version: T0 attempts A, the cut captures it, and T0
+/// acknowledges a cover of that version, attempts A with the witness and
+/// hits A. T1 names A nowhere, or evicts it. The attempt landed and T0
+/// served it, no load holds it, and the cut's version is out, so a pass is
+/// due. The check reads the hit as the entry's and keeps the entry
+/// required: the omission is a loss, and the eviction the stale refusal.
 ///
-/// An invalidation open across the witnessed attempt: T0 attempts A, the
-/// cut captures it, and T0 fills A, opens an invalidation with no version,
-/// attempts A with the witness from that fill and times the invalidation
-/// out. T1 evicts A and restores nothing. Where the invalidation landed it
-/// followed the attempt or ended its fill, so nothing explains the
-/// eviction, and where it did not the entry is owed: the stale refusal is
-/// due. The history passes: the check counts an invalidation that every
-/// order places on one side of the attempt, and this one on neither.
-///
-/// An eviction that a fill holds behind the first restore: T0 attempts A
-/// and acknowledges C of the other key, the cut captures both, and T0
-/// acknowledges a cover of A's version and attempts A with the witness. T1
-/// fills B, opens the eviction of A, restores C, has B's publication
-/// refused and closes the eviction. The fill holds the eviction behind the
-/// restore of C, where it selects what only the live-only entry explains,
-/// so the key is undecided. The history passes: the place of an eviction
-/// is read by its invocation.
+/// Two more pass where a loss is due. T1 restores A, evicts it and
+/// restores it again, and T2 from the same cut names A nowhere: the
+/// eviction counts as the label's end though the restore behind it undid
+/// it. And an attempt whose tenure was open read its clock behind a
+/// timed-out cover and ahead of a hit: its refused copy leaves that
+/// sample off, and the cover lands behind the hit.
 #[test]
 fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     use super::preservation::preserved;
@@ -5604,65 +6310,166 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
         );
         assert_eq!(shown(&history), lost_at_the_capture(&history), "{case}");
     }
-    // The tenure's own cover of the witnessed attempt. T0 attempts A at
-    // version three, the cut captures A, and T0 attempts A at version five
-    // with the witness and times out a cover of version three. T1
-    // acknowledges a cover of version five, evicts A and restores nothing.
-    // The check passes, and no fact row settles the entry's exclusion.
+    // The attempt behind the timed-out cover is T0's own, at version seven
+    // without the witness, beside a timed-out cover of version seven, and
+    // T1 hits A. In one legal order the first cover landed, the attempt
+    // landed behind it and the second cover was refused.
     let mut s = Script::new();
     attempt(&mut s, 3, None);
     s.captured(RECOVERED, (K, A), CUT, (0, 1));
-    s.untrusted_next(K);
-    attempt(&mut s, 5, None);
     invalidate_version(&mut s, 3, TIMED_OUT);
+    attempt(&mut s, 7, None);
+    invalidate_version(&mut s, 7, TIMED_OUT);
     s.activate(RECOVERED, Some(T1), Some(CUT));
-    invalidate_version(&mut s, 5, ACK);
-    s.evict(K, A);
-    let passed = check(&s.finish());
-    assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
-    // An eviction that a fill holds behind the first restore. T0 attempts
-    // A at version three and acknowledges C of the other key, the cut
-    // captures both, and T0 acknowledges a cover of version three and
-    // attempts A at version five with the witness. T1 fills B, opens the
-    // eviction of A, restores C, has B's publication refused and closes
-    // the eviction.
+    hit(&mut s, K, A);
+    let history = s.finish();
+    assert_eq!(
+        shown(&history),
+        lost_at_the_capture(&history),
+        "T0's attempt behind a timed-out cover of the captured version"
+    );
+    // A hit of the capture's own tenure behind an acknowledged cover of
+    // the captured version, which only T0's witnessed attempt behind that
+    // cover explains. T1 names A nowhere, or evicts it where `evicted`.
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
+    for evicted in [false, true] {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        invalidate_version(&mut s, 3, ACK);
+        s.untrusted_next(K);
+        attempt(&mut s, 5, None);
+        hit(&mut s, K, A);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if evicted {
+            s.evict(K, A);
+        }
+        let history = s.finish();
+        let failed = lost_at_the_capture(&history).map(|(_, op)| {
+            let rule = if evicted { stale } else { lost };
+            (rule, op)
+        });
+        let case = format!("T0's hit behind its acknowledged cover, evicted {evicted}");
+        assert_eq!(shown(&history), failed, "{case}");
+    }
+    // T0's hit of A that is open across the timed-out cover of version
+    // three, beside a later attempt with the witness, and T1's eviction.
+    // In one legal order the hit read version three ahead of the cover,
+    // and the cover and the attempt landed behind it. The rows as they
+    // stand keep the hit, the label lands once, and the eviction is the
+    // stale refusal.
     let mut s = Script::new();
     attempt(&mut s, 3, None);
-    s.publish(J, C, BODY);
     s.captured(RECOVERED, (K, A), CUT, (0, 1));
-    s.captured(RECOVERED, (J, C), CUT, (0, 2));
-    invalidate_version(&mut s, 3, ACK);
+    let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
+    invalidate_version(&mut s, 3, TIMED_OUT);
+    let read = s.end_lookup(lookup, HIT, Some(A));
+    s.deliver(read, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
     s.untrusted_next(K);
     attempt(&mut s, 5, None);
     s.activate(RECOVERED, Some(T1), Some(CUT));
-    let filled = s.fill(K, B, BODY);
-    let eviction = s.begin_evict(K, A);
-    restore_c(&mut s);
-    let mut publication = s.open(filled, ActionKind::Publish, K, Some(B));
-    publication.set_version(4);
-    s.close(publication, Some(REFUSED));
-    s.close(eviction, None);
+    s.evict(K, A);
+    let history = s.finish();
+    let failed = lost_at_the_capture(&history).map(|(_, op)| (stale, op));
+    assert_eq!(
+        shown(&history),
+        failed,
+        "T0's hit across the timed-out cover"
+    );
+    // A hit of A by T0 inside the window of an invalidation with no
+    // version that opened ahead of version three, and an attempt behind
+    // the window, with the witness where `witnessed`; T1 evicts A. In one
+    // legal order the hit read version three, the invalidation took it out
+    // behind the capture, the attempt landed and is what T1 evicts. The
+    // rows as they stand keep the hit, which the invalidation overlaps,
+    // and land the label once.
+    for witnessed in [false, true] {
+        let mut s = Script::new();
+        let invalidation = s.begin_invalidate(K);
+        attempt(&mut s, 3, None);
+        hit(&mut s, K, A);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.close_custody(invalidation, TIMED_OUT);
+        if witnessed {
+            s.untrusted_next(K);
+        }
+        attempt(&mut s, 7, None);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.evict(K, A);
+        let history = s.finish();
+        let failed = lost_at_the_capture(&history).map(|(_, op)| (stale, op));
+        let case = format!("T0's hit inside the window, witnessed {witnessed}");
+        assert_eq!(shown(&history), failed, "{case}");
+    }
+    // An acknowledged invalidation with no version that overlaps version
+    // three, and an attempt from a fill ahead of the capture that times
+    // out behind it, with the witness where `witnessed`; T1 hits A. In one
+    // legal order the invalidation landed between version three and the
+    // fill, and the attempt landed. The check lands the invalidation ahead
+    // of version three and gives that version the hit: a loss.
+    for witnessed in [false, true] {
+        let mut s = Script::new();
+        let invalidation = s.begin_invalidate(K);
+        attempt(&mut s, 3, None);
+        let filled = s.fill(K, A, BODY);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if witnessed {
+            s.untrusted_next(K);
+        }
+        let mut publication = s.open(filled, ActionKind::Publish, K, Some(A));
+        publication.set_version(7);
+        s.close_custody(publication, TIMED_OUT);
+        s.close(invalidation, Some(ACK));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        hit(&mut s, K, A);
+        let history = s.finish();
+        let case = format!("a timed-out attempt behind an acknowledged invalidation, {witnessed}");
+        assert_eq!(shown(&history), lost_at_the_capture(&history), "{case}");
+    }
+    // An end that a later restore undid: T1 restores A, evicts it and
+    // restores it again, and T2 from the same cut names A nowhere. The
+    // eviction counts as the label's end for T2, and the omission passes
+    // where a loss is due.
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.restore(K, A, CUT);
+    s.evict(K, A);
+    s.restore(K, A, CUT);
+    s.activate(RECOVERED, Some(T2), Some(CUT));
     let passed = check(&s.finish());
-    assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
-    // An invalidation open across the witnessed attempt. T0 attempts A at
-    // version three, the cut captures A, and T0 fills A, opens an
-    // invalidation with no version, attempts A at version five with the
-    // witness from that fill and times the invalidation out. T1 evicts A
-    // and restores nothing.
+    assert!(
+        matches!(passed, Verdict::Pass(_)),
+        "an end that a later restore undid: {passed:?}"
+    );
+    // A refused copy that lost its clock sample. T0 opens a lookup at
+    // second nine, times out a cover of versions three to five, and opens
+    // an attempt at version five that reads its clock at second five, with
+    // its tenure open; the lookup hits A. T1 activates, the attempt times
+    // out, and T1 misses at second three, which keeps the attempt's sample
+    // out of T1. So the attempt read its clock in T0, behind the cover and
+    // ahead of the hit, the cover took no hold, and the omission is a
+    // loss. The refused copy of the attempt leaves that sample off, the
+    // reading lands the cover behind the hit, and the history passes.
     let mut s = Script::new();
     attempt(&mut s, 3, None);
     s.captured(RECOVERED, (K, A), CUT, (0, 1));
-    let filled = s.fill(K, A, BODY);
-    let invalidation = s.begin_invalidate(K);
-    s.untrusted_next(K);
-    let mut publication = s.open(filled, ActionKind::Publish, K, Some(A));
-    publication.set_version(5);
-    s.close_custody(publication, TIMED_OUT);
-    s.close_custody(invalidation, TIMED_OUT);
+    let lookup = s.begin_lookup(K, ClockSample::Seconds(9));
+    let mut cover = s.begin_invalidate(K);
+    cover.set_covers(Cover::Range { lo: 3, hi: 5 });
+    s.close_custody(cover, TIMED_OUT);
+    let mut retry = s.begin_publish(K, A, BODY, None);
+    retry.set_version(5);
+    retry.set_clock(ClockSample::Seconds(5));
+    retry.set_target(Place::AtLeast(Tenure::INITIAL));
+    let read = s.end_lookup(lookup, HIT, Some(A));
+    s.deliver(read, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
     s.activate(RECOVERED, Some(T1), Some(CUT));
-    s.evict(K, A);
-    let passed = check(&s.finish());
-    assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+    s.close_custody(retry, TIMED_OUT);
+    let miss = s.begin_lookup(K, ClockSample::Seconds(3));
+    s.end_lookup(miss, MISSING, None);
+    assert!(unknown(&s.finish()), "a refused copy without its sample");
 }
 
 /// A removal of a live-only entry's label in T1, which restores nothing of
@@ -6107,17 +6914,22 @@ fn a_marked_first_restore_times_an_eviction_and_restores_nothing() {
     let plain = |s: &mut Script| attempt(s, 1, None);
     let owed = around_the_capture(plain, OMITS, |s| mark(s, Some(T1), CUT));
     judges("owed beside a mark", &owed, Due::Lost);
-    // Behind an acknowledged cover of the cut's version and T0's witnessed
+    // Behind an acknowledged cover of the cut's version, B's acknowledged
+    // publication and T0's witnessed
     // attempt, the mark times T1's eviction as the restore of another
     // key's entry does in the whole history: the eviction is no refusal,
     // it alone names the label, and the key is undecided. With no mark the
-    // eviction is the recovery's refusal and the history passes.
+    // eviction can be the recovery's refusal: B superseded the entry in
+    // both readings of it, and the history passes.
     for (case, marked, due) in [
         ("a mark", true, Due::Undecided),
         ("no mark", false, Due::Passes),
     ] {
         let covered = |s: &mut Script| {
             invalidate_version(s, 3, ACK);
+            let mut other = s.begin_publish(K, B, BODY, None);
+            other.set_version(4);
+            s.close(other, Some(ACK));
             s.untrusted_next(K);
             attempt(s, 5, None);
         };
