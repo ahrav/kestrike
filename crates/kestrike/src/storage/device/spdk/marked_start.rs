@@ -408,26 +408,27 @@ pub(crate) fn under_mark(
     let proven = Proven::for_record(&mappings, &cards.functions, proof, ports)
         .ok_or_else(|| refused(&UNCOVERED))?;
     let (gone, cleared) = lock.clear_earlier(pool, &proven);
-    let gone = match (gone.is_empty(), &cleared) {
-        (false, _) => format!("; {gone} of this owner's earlier starts went back to the pool"),
-        (true, Ok(())) => format!(
+    let mut said: String = (lock.given_back(pool, gone, &cleared))
+        .map(|words| format!("; {words}"))
+        .collect();
+    if said.is_empty() {
+        said = format!(
             "; no file of an earlier start stood under {}, and what one left under another mount stays \
-             until the host boots",
+             until a start whose pool is that mount or the host's boot",
             pool.display()
-        ),
-        (true, Err(_)) => String::new(),
+        );
+    }
+    let room = match cleared {
+        Ok(()) => "",
+        Err(_) => " where the pool holds its pages beside them",
     };
-    let stayed = cleared.err().map_or(String::new(), |error| {
-        let pool = pool.display();
-        format!("; files of this owner's earlier starts under {pool} stay: {error}")
-    });
     #[cfg(test)]
     crate::bind::removal_step();
     lock.lift_proven_boot_mark(standing, boot, proven)
         .map_err(|error| refused(&format_args!("the mark's removal: {error}")))?;
     Err(format!(
-        "{BOOT_MARK_NAME} held this boot's id, and {lifted} lifted it: {took} and ends here{gone}{stayed}; the \
-         next start goes on"
+        "{BOOT_MARK_NAME} held this boot's id, and {lifted} lifted it: {took} and ends here{said}; the next \
+         start goes on{room}"
     ))
 }
 

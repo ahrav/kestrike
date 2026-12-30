@@ -1345,6 +1345,61 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     removed([files, state]);
 }
 
+/// Behind a mark that a lift took away the files of an ended start can stand yet, as where that start's own lock was
+/// held. The next start that finds no mark gives them back ahead of its arena, by the bit that the lift set on their
+/// directory. One that finds the mark leaves them, and so does one that finds neither, as behind a mark that a person
+/// removed.
+#[test]
+fn a_run_with_no_mark_gives_back_the_files_that_a_lift_left_and_no_file_that_no_lift_proved() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-files");
+    drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+    let pool = files.join("pool");
+    let numbers = std::fs::metadata(&state).expect("the state directory's numbers");
+    let own = pool.join(format!(
+        "kestrike-held-{:x}-{:x}",
+        numbers.dev(),
+        numbers.ino()
+    ));
+    let start = own.join("0");
+    for (made, of) in [(&pool, 0o700), (&own, 0o700), (&start, 0o1700)] {
+        std::fs::create_dir(made).expect("a directory of the pool");
+        let private = std::fs::Permissions::from_mode(of);
+        std::fs::set_permissions(made, private).expect("the directory's mode");
+    }
+    std::fs::write(start.join("arena"), [0; 4096]).expect("the ended start's file");
+    let pooled = format!("hugepages={}\n", pool.display());
+    let config = changed(&config, "pool.conf", "hugepages=/dev/hugepages\n", &pooled);
+    let run = || {
+        let ran = ran_in(&line(&config, "3", "stopped"), Some(BOOT));
+        (ran.status, ran.err)
+    };
+    let mark = state.join(MARK);
+    std::fs::write(&mark, BOOT).expect("a mark of the running boot");
+    let (status, lines) = run();
+    assert!(
+        status == 10 && start.join("arena").exists(),
+        "{status}: {lines}"
+    );
+    std::fs::remove_file(&mark).expect("the mark, by a person's hand");
+    let (status, lines) = run();
+    let kept = "no lift and no clean end proved its devices stopped";
+    assert!(status == 1 && lines.contains(kept), "{status}: {lines}");
+    assert!(start.join("arena").exists(), "{lines}");
+    let lifted = std::fs::Permissions::from_mode(0o5700);
+    std::fs::set_permissions(&start, lifted).expect("the bit of a lift");
+    let (status, lines) = run();
+    let back =
+        "1 file of 4096 bytes in length of this owner's earlier starts went back to the pool\n";
+    let (said, rest) = lines.split_once(back).expect("the line of what went back");
+    assert_eq!((status, said), (1, "kestrike-owner: run: "));
+    assert!(rest.starts_with(UNSTARTED), "{rest}");
+    assert!(!start.exists(), "the ended start's directory is gone");
+    removed([files, state]);
+}
+
 /// The process's own run reads its host's boot by the reader the binder stamps its record by. The case's
 /// host holds a well-formed boot id in a file that is no kernel's text, which the plain reader reads and the
 /// binder's does not, and its state directory holds a mark of another boot than that id. The run ends with

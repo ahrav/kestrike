@@ -600,6 +600,9 @@ impl Start<'_> {
             Err(Unreadied::Marked(line)) => return self.ended(End::Marked, line),
             Err(Unreadied::Failed(line)) => return self.ended(End::Failed, line),
         };
+        if let Some(earlier) = ready.earlier() {
+            let _ = writeln!(self.err, "kestrike-owner: run: {earlier}");
+        }
         let mut line = "the start of the owners took each step ahead of its first device; this build composes \
                         no owner of a range"
             .to_owned();
@@ -783,6 +786,10 @@ impl Start<'_> {
         let pool = dataplane.hugepage_dir;
         if let Err(ended) = quiet_boot(host, &lock, shown, ahead, pool) {
             return (End::Marked, ended);
+        }
+        match lock.admit_over(boot, pool) {
+            Err(refused) => return (End::Marked, refused.to_string()),
+            Ok(earlier) => earlier.into_iter().for_each(|line| lines.say(line)),
         }
         if let Some(stands) = lock.held_note(pool) {
             lines.say(stands);

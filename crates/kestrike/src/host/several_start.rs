@@ -7,7 +7,8 @@
 //!   admission. The admission counts the memory and the pages that an ended process's files hold, so an admission
 //!   ahead of the lift would refuse each next start on a host sized for one process until the host boots. A mark
 //!   that the lift passed over, as where the host's boot does not read, refuses the start ahead of the admission too:
-//!   its line names the act, and a line of the host's room would name none.
+//!   its line names the act, and a line of the host's room would name none. Behind that judgment and ahead of the
+//!   admission the start tries again to give back the files that a lift left ([`OwnerLock::admit_over`]).
 //! - MARK-THEN-RECORDS: where the plan admits a host without an IOMMU, the mark of the boot is laid ahead of the
 //!   first owner's lock, and each owner's record is read behind that owner's lock. A binder meets the lock or
 //!   reads the mark, so the record that the process reads names the function that it takes. [`Cards`] keeps each
@@ -59,6 +60,7 @@ pub struct Readied {
     /// The mark that the process laid, on a host that may run without an IOMMU. The bring-up takes it.
     laid: Cell<Option<BootMark>>,
     held: Option<HeldRanges>,
+    earlier: Option<String>,
 }
 
 /// The parts of a [`Readied`] that the bring-up's stages take.
@@ -87,6 +89,11 @@ impl Readied {
 
     pub fn held(&self) -> Option<&HeldRanges> {
         self.held.as_ref()
+    }
+
+    /// The line on what the start gave back of the earlier starts' files and on what stays of them.
+    pub fn earlier(&self) -> Option<&str> {
+        self.earlier.as_deref()
     }
 
     pub(crate) fn given(&self) -> Given<'_> {
@@ -290,10 +297,16 @@ pub fn readied(
     })?;
     lift(&lock).map_err(Unreadied::Marked)?;
     let boot = site.shown.map(|(_, boot)| boot);
-    lock.admit_boot(boot)
+    let earlier = lock
+        .admit_over(boot, site.pool)
         .map_err(|refused| Unreadied::Marked(refused.to_string()))?;
     let admitted = several.admitted(site.host, site.locks, &site.seating, site.rings);
-    let admitted = admitted.map_err(|unfit| failed(unfit.to_string()))?;
+    let admitted = admitted.map_err(|unfit| {
+        let short = failed(unfit.to_string());
+        earlier
+            .iter()
+            .fold(short, |short, earlier| short.and(earlier))
+    })?;
     let laid = match (several.ground(), boot) {
         (Ground::Iommu, _) => None,
         (Ground::Files, Some(boot)) => {
@@ -322,6 +335,7 @@ pub fn readied(
             cards,
             laid: Cell::new(laid),
             held,
+            earlier,
         }),
         Err::<_, Unreadied>(ended) => Err(match laid.map(|laid| lock.lift_boot_mark(laid)) {
             Some(Err(unlifted)) => ended.and(&unlifted),

@@ -775,8 +775,8 @@ fn a_refused_start_under_the_mark_names_the_directory_the_files_and_their_bytes_
 fn lifted_bare(line: &str, place: &Place) -> String {
     let pool = place.pool();
     let words = format!(
-        "; no file of an earlier start stood under {}, and what one left under another mount stays until the \
-         host boots; the next start",
+        "; no file of an earlier start stood under {}, and what one left under another mount stays until a \
+         start whose pool is that mount or the host's boot; the next start",
         pool.display()
     );
     line.replace("; the next start", &words)
@@ -898,6 +898,13 @@ fn a_range_with_no_free_lock_keeps_every_file_of_its_start() {
             "{range}: a lock is held"
         );
     }
+    living.killed_but(u32::MAX);
+    let lock = &place.rig.setup.lock;
+    let later = lock.admit_over(Some(&place.boot), &place.pool()).unwrap();
+    let back =
+        "2 files of 8192 bytes in length of this owner's earlier starts went back to the pool";
+    assert_eq!(later.as_deref(), Some(back), "the lift's proof outlasts it");
+    assert!(!start.exists());
 
     let place = Place::new("0000:c8:16.0");
     place.killed();
@@ -1100,10 +1107,14 @@ fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_a
     let double = Double::over(Scene::killed());
     let left = read(&place, &double, place.shown(), Place::bound());
     let line = left.marked.expect("the start ends with the lift's line");
-    let gone = "; 3 files of 12288 bytes in length of this owner's earlier starts went back to the pool; files \
-                of this owner's earlier starts under ";
-    assert!(line.contains(gone) && line.contains(" stay: "), "{line}");
-    assert!(line.ends_with("; the next start goes on"), "{line}");
+    let gone = format!(
+        "; 3 files of 12288 bytes in length of this owner's earlier starts went back to the pool; files of this \
+         owner's earlier starts under {} stay: ",
+        starts.display()
+    );
+    let act = "; each later start tries them again, and a reboot of the host gives their pages back; the next \
+               start goes on where the pool holds its pages beside them";
+    assert!(line.contains(&gone) && line.ends_with(act), "{line}");
     assert_eq!(place.standing(), None, "the mark is removed");
     let stand: Vec<&PathBuf> = dead.iter().filter(|start| start.exists()).collect();
     assert_eq!(stand, [&stuck], "the others go");

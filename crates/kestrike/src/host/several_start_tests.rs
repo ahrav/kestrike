@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -407,4 +408,51 @@ fn an_owner_s_own_mark_refuses_the_process_ahead_of_its_record_and_each_later_st
     fs::write(&own, &world.record.boot).unwrap();
     let refused = lock().expect_err("a process served there between two starts of the owner");
     assert!(refused.contains("holds this boot's id"), "{refused}");
+}
+
+/// A lift takes the mark away and leaves the files of a range whose lock is held. The table counts the ended owner
+/// while they stand, so a host sized for one process has room for this one only behind their removal. A mark that a
+/// person removed is no lift, and the files behind it stay.
+#[test]
+fn a_start_tries_the_files_that_a_lift_left_again_ahead_of_the_host_s_table() {
+    let world = World::new(false);
+    ready(world.started(|_| Ok(())));
+    let locks = world.setup.host().under_root(Path::new(DEVICE_LOCKS));
+    let left = {
+        let lock = OwnerLock::acquire(&world.root).unwrap();
+        let two = std::num::NonZeroU32::new(2).unwrap();
+        lock.held_ranges(&world.pool, two).unwrap()
+    };
+    let range = left.range(0).unwrap().made().unwrap();
+    range.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let (state, dir) = (world.owner(0), range.path().to_owned());
+    let line = format!("4096 \"0\" {}\n", state.display());
+    fs::write(locks.join("budgets.0"), line).unwrap();
+    let held = locks.join("budgets.0.held");
+    fs::write(&held, format!("{}\n", dir.display())).unwrap();
+
+    let counted = format!("(ended, its files stand under {})", dir.display());
+    let kept = |named: &str| {
+        let short = world.started(|_| Ok(())).map(drop);
+        let Err(Unreadied::Failed(short)) = short else {
+            panic!("the file stays, and the host has no room beside it: {short:?}");
+        };
+        assert!(short.contains(&counted) && short.contains(named), "{short}");
+        assert!(dir.join("arena").exists(), "{short}");
+    };
+    left.start().made().unwrap().proven().unwrap();
+    kept("no lock shows that its start ended");
+    left.killed_but(u32::MAX);
+    let start = left.start().made().unwrap().path().to_owned();
+    fs::set_permissions(&start, fs::Permissions::from_mode(0o1700)).unwrap();
+    kept("no lift and no clean end proved its devices stopped");
+
+    left.start().made().unwrap().proven().unwrap();
+    ready(world.started(|_| Ok(())));
+    assert_eq!(
+        world.starts(),
+        0,
+        "the ended process's directories are gone"
+    );
+    assert!(!held.exists(), "and its entry counts no more");
 }
