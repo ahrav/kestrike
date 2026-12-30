@@ -2139,7 +2139,8 @@ at half of its rate and at nine tenths. The pieces of a read adjoin. That
 volume carried its rate in 8 pieces of some 30 KB. In 16 of 15 KB it did
 not, since it counts each such piece as an operation of its own. A volume
 that joins no pieces counts up to 8 operations for a large get. No volume
-was read with an owner's gets in 8 parts.
+was read with an owner's gets in 8 parts. A warm start reads its checkpoint
+and its journal in up to 4 parts a command.
 
 A shorter queue pair takes a write of at most 262,144 bytes as one command,
 and cuts the reads as far as their share of the queue holds them. A queue
