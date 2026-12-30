@@ -1365,6 +1365,36 @@ struct Served {
     carried: Vec<(usize, Option<usize>)>,
 }
 
+/// Lays the state directories of two owners below `dir`, each with its record of an interface alone.
+fn owned(dir: &std::path::Path) {
+    for owner in 0..2 {
+        let mut made = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+        made.create(dir.join(format!("owner.{owner}")))
+            .expect("the owner's state directory");
+        let sample = crate::bind::mappings_tests::sample(None);
+        let alone = crate::bind::Mappings {
+            nvme: None,
+            eni: Some(crate::bind::mappings_tests::eni(0)),
+            ..sample
+        };
+        let record = dir.join(format!("owner.{owner}")).join("mappings");
+        alone
+            .write(&record)
+            .expect("the owner's record of an interface alone");
+    }
+}
+
+fn carded(
+    several: &crate::host::several::Several,
+    dir: &std::path::Path,
+) -> crate::host::several_start::Cards {
+    let root = crate::bind::OwnerLock::acquire(dir).unwrap();
+    let record = crate::bind::mappings_tests::sample(None);
+    let shown = Some((&*record.instance, &*record.boot));
+    crate::host::several_start::Cards::read(several, &root, shown).unwrap()
+}
+
 fn served(case: &str, ground: Ground<'_>) -> Served {
     use crate::host::several::{Parts, Places, Ranged, Road, road};
 
@@ -1383,22 +1413,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
         None => drive,
     };
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive-ranged", 0o700);
-    for owner in 0..2 {
-        let mut made = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
-        made.create(dir.join(format!("owner.{owner}")))
-            .expect("the owner's state directory");
-        let sample = crate::bind::mappings_tests::sample(None);
-        let alone = crate::bind::Mappings {
-            nvme: None,
-            eni: Some(crate::bind::mappings_tests::eni(0)),
-            ..sample
-        };
-        let record = dir.join(format!("owner.{owner}")).join("mappings");
-        alone
-            .write(&record)
-            .expect("the owner's record of an interface alone");
-    }
+    owned(&dir);
     let config = crate::host::config::Config {
         state: dir.clone(),
         no_iommu: ground.no_iommu,
@@ -1424,7 +1439,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     };
     let admitted = several.admitted(host, &locks, &seating, Ok(()));
     let admitted = admitted.unwrap_or_else(|unfit| panic!("the host holds two owners: {unfit}"));
-    let root = crate::bind::HeldDirectory::open(&dir).unwrap();
+    let cards = carded(&several, &dir);
     let places = Places::new(host, &locks, 2);
     let ports = Leased {
         lost: ground.lost,
@@ -1443,7 +1458,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     let said = |line: String| lines.lock().unwrap().push(line);
     let ranged: Ranged<'_, Heap, Scripted, Leased, Waits> = Ranged::new(Parts {
         several: &several,
-        root: &root,
+        cards: &cards,
         places: &places,
         permitted: &permitted,
         standing: 64,
@@ -2077,15 +2092,12 @@ fn a_lent_driver_s_stop_gives_its_proof_once_the_device_answered_and_none_past_f
 
 /// An owner that served through a link would leave its record where the root's mark bars no bind and no release.
 #[test]
-fn an_owner_s_directory_that_is_a_link_refuses_the_owner_s_start_by_name() {
+fn an_owner_s_directory_that_became_a_link_refuses_the_owner_s_next_start_by_name() {
     use crate::host::several::{Parts, Places, Ranged, Road, road};
 
     let setup = crate::bind::authority_tests::Setup::new();
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive-linked", 0o700);
-    for name in ["owner.0", "one"] {
-        std::fs::create_dir(dir.join(name)).unwrap();
-    }
-    std::os::unix::fs::symlink("one", dir.join("owner.1")).unwrap();
+    owned(&dir);
     let config = crate::host::config::Config {
         state: dir.clone(),
         ..crate::host::plan::shared_by(2)
@@ -2102,12 +2114,12 @@ fn an_owner_s_directory_that_is_a_link_refuses_the_owner_s_start_by_name() {
     let locks = setup
         .host()
         .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS));
-    let root = crate::bind::HeldDirectory::open(&dir).unwrap();
+    let cards = carded(&several, &dir);
     let places = Places::new(setup.host(), &locks, 2);
     let (ports, serves, frames) = (Leased::default(), Waits::default(), Heap::default());
     let ranged: Ranged<'_, Heap, Scripted, Leased, Waits> = Ranged::new(Parts {
         several: &several,
-        root: &root,
+        cards: &cards,
         places: &places,
         permitted: &[],
         standing: 64,
@@ -2120,14 +2132,18 @@ fn an_owner_s_directory_that_is_a_link_refuses_the_owner_s_start_by_name() {
         said: &|_| {},
     });
     let locked = |owner| owner_body::Owner::lock(&ranged, owner).map(drop);
-    assert_eq!(
-        locked(0),
-        Ok(()),
-        "control: a directory of its own is locked"
-    );
+    for owner in [0, 1, 0, 1] {
+        assert_eq!(
+            locked(owner),
+            Ok(()),
+            "control: a directory of its own is locked"
+        );
+    }
+    let own = dir.join("owner.1");
+    std::fs::rename(&own, dir.join("one")).unwrap();
+    std::os::unix::fs::symlink("one", &own).unwrap();
     let refused = locked(1).expect_err("a link is no owner's directory");
     let named = format!("the lock of {}: a link ", dir.join("owner.1").display());
     assert!(refused.starts_with(&named), "{refused}");
-    assert!(!dir.join("one").join("bind.lock").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }

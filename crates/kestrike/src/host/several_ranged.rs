@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{Places, Ported, Ports, Serial, Serialized, Several, ported};
-use crate::bind::{HeldDirectory, HeldRanges, HeldStart, OwnerLock, Seating};
+use crate::bind::{HeldRanges, HeldStart, OwnerLock, Seating};
 use crate::failover::report::Ended;
 use crate::host::config::Config;
 use crate::host::link::Incarnation;
@@ -16,6 +16,7 @@ use crate::host::owner_body::{End, Held, Kept, Owner, Report, Step, Tenure};
 use crate::host::owners::Holding;
 use crate::host::panic_note::Mark;
 use crate::host::plan::Plan;
+use crate::host::several_start::Cards;
 use crate::native::{
     ArenaRegistration, Asked, DeviceStopped, DmaPolicy, Registrations, Supervisor, Watchdog,
 };
@@ -104,8 +105,8 @@ struct Told {
 
 pub struct Parts<'a, F, Q, S> {
     pub several: &'a Several,
-    /// The directory that the process's lock of the drive holds. Each owner's own is opened through it.
-    pub root: &'a HeldDirectory,
+    /// The owners' records and the locks that they were read behind.
+    pub cards: &'a Cards,
     pub places: &'a Places<'a>,
     pub permitted: &'a [u32],
     pub standing: u32,
@@ -356,8 +357,7 @@ where
     fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
         let planned = self.parts.several.owners().get(owner);
         let planned = planned.ok_or_else(|| format!("the process plans no owner {owner}"))?;
-        OwnerLock::acquire_below(self.parts.root, &planned.config.state, true)
-            .map_err(|error| format!("the lock of {}: {error}", planned.config.state.display()))
+        self.parts.cards.lock(owner, &planned.config.state)
     }
 
     fn storage(&self, owner: usize) -> Result<Storage<F::Platform>, String> {
