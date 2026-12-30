@@ -6429,7 +6429,9 @@ mod tests {
                  the interface of --eni eni-0123456789abcdef0, a word of one of its altnames or \
                  one of its addresses, as a table's or a protocol's name can be, or the iif or \
                  oif of an IPv6 rule is, whole, that name or one of its altnames, or its src or \
-                 dst the interface's link-local address, or a rule of the IPv6 listing stands \
+                 dst the interface's link-local address, or the iif or oif of an IPv6 rule \
+                 stands without the kernel's mark of a detached name and no link of the \
+                 capture's link listing holds that name, or a rule of the IPv6 listing stands \
                  outside the form the tool takes; of that interface",
             ),
         ];
@@ -6651,8 +6653,8 @@ mod tests {
             ("text", "opens with no index"),
             (
                 "tables",
-                "or that holds none while the kernel's own listing of its IPv6 routes holds a route or \
-                 could not be read, no route outside the main table",
+                "or that holds none while the kernel's own listing of its IPv6 routes holds a route, \
+                 no route outside the main table",
             ),
             (
                 "network",

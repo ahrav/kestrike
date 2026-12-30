@@ -1259,7 +1259,9 @@ fn the_capture_takes_an_altname_that_ends_in_a_backslash_of_its_own_whole() {
 /// mark counts where it holds `null` or `true`: a rule whose mark holds
 /// `false`, a number or a string is outside its row and refuses with
 /// `rules`, where a reader of the mark's presence alone would take the
-/// rule for a detached one and return the record.
+/// rule for a detached one and return the record. It refuses so also
+/// where a link holds its name, where a reader that took such a value
+/// for no mark would find the name held and return the record.
 #[test]
 fn an_ipv6_rule_that_is_attached_to_a_name_no_link_holds_refuses_the_capture() {
     let fixture = Fixture::new(512);
@@ -1287,6 +1289,12 @@ fn an_ipv6_rule_that_is_attached_to_a_name_no_link_holds_refuses_the_capture() {
             refused.clone()
         ],
         "a rule whose mark of a detached device holds `true`, `false`, a number and a string"
+    );
+    // Such a rule is outside its row whoever holds its name: here the fixture's other device does.
+    assert_eq!(
+        captured(rule().oif("ens5").marked("false")),
+        refused.clone(),
+        "a rule whose name a link holds and whose mark of a detached device holds `false`"
     );
     assert_eq!(
         [
@@ -6654,7 +6662,12 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// `ip`, refuses with `routes`, and so does the multicast entry beside a
 /// listing of `ip` that lacks it; an entry that the listing of `ip` holds
 /// and the kernel's listing lacks returns the record. A capture that
-/// admitted a line by its shape alone would return it in all three. A line on the
+/// admitted a line by its shape alone would return it in all three. The
+/// entries are counted apart: two lines of the prefix's tuple beside one
+/// such route refuse also where the kernel's listing lacks the multicast
+/// entry's line, so that it holds as many lines on the ENI as the listing
+/// of `ip` holds routes of it. A capture that kept one count for the
+/// three entries would return the record there. A line on the
 /// ENI in the shape of one of its kernel entries but for one field is no
 /// such entry and refuses: the link-local prefix at another metric, the
 /// local entry of another address, the multicast entry through a next
@@ -6782,6 +6795,16 @@ fn a_capture_holds_the_eni_s_ipv6_routes_against_the_kernel_s_own_listing() {
         captured(Some(&entries(1).replace(&own_multicast, "")), listed()),
         record,
         "the control: an entry that the listing of `ip` holds and the kernel's listing lacks"
+    );
+    // Each entry has a count of its own. The kernel's listing here holds three lines on the ENI, as
+    // the listing of `ip` holds three routes of it: two lines of the link-local prefix's tuple and the
+    // local entry, beside one route of the prefix, the local entry and the multicast entry.
+    let uneven = format!("{second}{}", entries(1).replace(&own_multicast, ""));
+    assert_eq!(
+        captured(Some(&uneven), listed()),
+        routes(),
+        "a second line of one entry beside a route of another entry whose line the kernel's listing \
+         lacks, at equal totals"
     );
     let other = "fe80000000000000081122fffe334466";
     let shaped = [
@@ -6913,6 +6936,8 @@ fn a_route_table_outside_its_form_or_past_its_bound_is_no_listing_to_judge() {
 #[test]
 fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture() {
     const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    // How long the writer of the first listing waits for the capture's open of it.
+    const MEETING: Duration = Duration::from_secs(30);
     let roots = ROOT6.repeat(2);
     let captured = |over: &str| {
         let fixture = Fixture::new(512);
@@ -6934,30 +6959,39 @@ fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 use std::io::Write as _;
-                // The open returns once the capture has judged the mounts and opened its first listing.
-                let mut listing = fs::OpenOptions::new().write(true).open(&table).unwrap();
+                use std::os::unix::fs::OpenOptionsExt as _;
+                // A writer's open of a FIFO that does not block succeeds once a reader's open stands,
+                // and the capture's stands once it has judged the mounts and opens its first listing.
+                // Where no reader comes inside the bound, as behind a capture that returned or unwound
+                // ahead of that open, the writer gives up and says so.
+                let by = std::time::Instant::now() + MEETING;
+                let mut listing = loop {
+                    let opened = (fs::OpenOptions::new().write(true))
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(&table);
+                    match opened {
+                        Ok(listing) => break listing,
+                        Err(_) if std::time::Instant::now() < by => {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Err(_) => return ended.send(false).unwrap(),
+                    }
+                };
                 // The second listing stands ready as a file of the same text, under the mount.
                 fs::write(&staged, &roots).unwrap();
                 fs::rename(&staged, &table).unwrap();
                 fs::write(&mounts, &covered).unwrap();
+                // The two lines fit the empty pipe whole, so the write does not wait on the reader.
                 listing.write_all(roots.as_bytes()).unwrap();
-                ended.send(()).unwrap();
+                ended.send(true).unwrap();
             });
             let answer = fixture.host.net_state(&kernel, "ens6").map(drop);
-            // A capture that returned with no listing opened has left the writer at its open. This
-            // reader's open lets the writer through, so that the case ends and fails by its assertion
-            // on the capture's answer; where the capture took its listings the path is a file by now.
-            let reader = {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                (fs::OpenOptions::new().read(true))
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&table)
-            };
-            assert!(
-                writer.recv_timeout(Duration::from_secs(30)).is_ok(),
-                "premise: the writer of the first listing ends once a reader has opened it"
+            // The writer ends on each path: behind the capture's open, or at its own bound.
+            assert_eq!(
+                writer.recv_timeout(MEETING * 2),
+                Ok(true),
+                "premise: the capture opened its first listing inside the writer's bound"
             );
-            drop(reader);
             answer
         })
     };
