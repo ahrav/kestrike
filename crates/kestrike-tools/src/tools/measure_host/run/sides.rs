@@ -138,7 +138,8 @@ impl Run<'_> {
                 }
                 self.unsignalled()?;
                 if self.host.now_us()? >= end {
-                    let why = "is no one block device 60 s behind the last end of the owners";
+                    let why =
+                        "is no one block device, and the 60 s that it has to come back are over";
                     return Err(format!("the drive {serial} {why}"));
                 }
                 self.host.pause(LOOK);
@@ -186,7 +187,10 @@ impl Run<'_> {
         let status = self.raw("condition", &record, &rest);
         self.unsignalled()?;
         let made = self.recorded(&record, status).filter(|_| status == 0);
-        let made = made.ok_or(format!("the condition {record} ended with status {status}"));
+        let made = made.ok_or_else(|| match status {
+            0 => format!("the condition {record} ended well and its record does not read so"),
+            _ => format!("the condition {record} ended with status {status}"),
+        });
         let (named, made) = made?;
         for at in 0..self.drives.len() {
             let (bytes, swept) = (
@@ -437,7 +441,7 @@ impl Run<'_> {
         self.written = kept(&self.dir, "workload", text.as_bytes())?;
         self.saved()?;
         self.paired()?;
-        let whole = "the series is whole, and measure-host share judges it";
+        let whole = "each pair has ended, and measure-host share has not judged the series yet";
         self.back().map_err(|why| format!("{why}; {whole}"))
     }
 

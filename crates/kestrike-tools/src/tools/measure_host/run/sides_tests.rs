@@ -259,7 +259,9 @@ impl Host for StandIn {
                 format!("\"bytes\": {}", span + 4096),
             ),
             (_, "unstated") => ("fio_start_us".to_owned(), "fio_starts".to_owned()),
-            (_, "refused") => ("\"exit\": 0".to_owned(), "\"exit\": 1".to_owned()),
+            (_, "refused" | "unlike its end") => {
+                ("\"exit\": 0".to_owned(), "\"exit\": 1".to_owned())
+            }
             (_, "idle") => {
                 let rates = |rate: u64| {
                     format!("\"bytes_per_s\": {rate}, \"payload_bytes_per_s\": {rate}, \"read\"")
@@ -883,6 +885,12 @@ fn a_condition_that_no_side_can_rest_on_ends_the_run_ahead_of_that_side() {
         (Metric::Hit, again, "behind", "outside its run"),
         (Metric::Hit, again, "refused", "ended with status 1"),
         (
+            Metric::Hit,
+            again,
+            "unlike its end",
+            "the condition raw-1-condition ended well and its record does not read so",
+        ),
+        (
             Metric::Fill,
             again,
             "write back",
@@ -953,15 +961,11 @@ fn a_drive_has_60_seconds_from_the_end_of_its_owners_also_behind_the_last_side()
         let host = StandIn::faulty(record, "away");
         let run = ran_of(&host, &scratch.0, (Metric::Hit, Load::Half), 1, (count, 20));
         let ended = run.expect_err("no drive");
-        assert!(
-            ended.starts_with("the drive DRIVE0 is no one block device"),
-            "{ended}"
-        );
-        assert_eq!(
-            ended.contains("measure-host share judges it"),
-            kept == count,
-            "{ended}"
-        );
+        let away = "the drive DRIVE0 is no one block device, and the 60 s that it has to come back are \
+                    over";
+        let whole = "; each pair has ended, and measure-host share has not judged the series yet";
+        let behind = if kept == count { whole } else { "" };
+        assert_eq!(ended, format!("{away}{behind}"));
         assert_eq!(pairs(&scratch.0), kept as usize);
         let start = host.now_us.get() - 60_000_000;
         let first = fs::read_to_string(scratch.0.join("series")).expect("the series");
@@ -976,6 +980,18 @@ fn a_drive_has_60_seconds_from_the_end_of_its_owners_also_behind_the_last_side()
             "{start} for {ends}"
         );
     }
+}
+
+#[test]
+fn a_drive_that_no_owner_has_had_and_that_is_away_ends_the_run_with_no_word_of_an_owner() {
+    let scratch = Scratch::new("measure-host-run-early");
+    let host = StandIn::new();
+    host.away.set(true);
+    let ended = ran(&host, &scratch.0, Metric::Hit, Load::Half, 1).expect_err("no drive");
+    let away =
+        "the drive DRIVE0 is no one block device, and the 60 s that it has to come back are over";
+    assert_eq!(ended, away);
+    assert_eq!(*host.log.borrow(), ["condition"]);
 }
 
 #[test]

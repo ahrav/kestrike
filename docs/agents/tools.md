@@ -4965,7 +4965,10 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   stands on both parities and on a queue more than the second of them: there it goes on until such a
   count is tried or the processors run out. A list whose queues all have one parity can leave a
   further queue untried. A doubling of the queues is flat where it reads under 2 percent above the
-  doubling ahead of it, and the first under 2 percent above the rung that it doubles.
+  doubling ahead of it, and the first under 2 percent above the rung that it doubles. A doubled count adds a
+  device queue where its processors stand on more distinct queues than those of the count that it is held
+  against, and it is whole where they stand on both parities as well; a count through SPDK whose queues no
+  rung has named yet is taken as both.
 - With `--workload FILE` a sweep adds one climb for each load, of `size` `"workload"`, which draws
   the sizes of that workload; `split` of the record lists them with their percents.
   `payload_bytes_per_s` is then an estimate by the mix asked. On the kernel's road a point at `--rate`
@@ -4976,7 +4979,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   rest on one time, the milliseconds of its longest queue.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
-  span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
+  span. `--road both` makes `preconditioned` again ahead of each road's climbs of each of the two loads
+  that write, so it takes ten writes of the whole drive, which `--limit-s` has to hold. Set `--limit-s`
+  with room: a sweep that reaches it keeps its finished climbs and exits 1.
 - `--start-at-us`, `--seconds` and `--bytes`, with `--burst-s` and `--burst-bytes`, are of the kernel's road. The
   road through SPDK refuses each by name, and its record has null for `fio_start_us`.
 - `--seconds` or `--bytes` gives a point the length of another run that it is compared with, with no warm-up, and
@@ -4985,7 +4990,7 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   part ahead as a job of its own, and the counted job starts at that one's end, so the queues empty once between.
   Ahead of its condition the command refuses a point of bytes whose part ahead or counted part gives a queue
   under the least region that the workload's requests take, and one whose whole requests in either part differ
-  from the bytes asked by over 1 percent.
+  by over 1 percent from the bytes that the part's objects move on the drive, each rounded up to a request size.
 - `--start-at-us` holds fio's load of a point until an instant of the host's `CLOCK_MONOTONIC`: the three words
   refuse to run in another time namespace, whose clock can read other instants. A condition that the point
   makes itself begins at once, ahead of that instant. `condition --again` refreshes a standing
@@ -5482,7 +5487,8 @@ data of each drive it names.
 - The owner's rules on `--shape` and `--dir` are held ahead of the first write: a shape record whose members the
   owner's input check refuses, and a DIR under `/run` or `/var/run` or on a file system on which no owner keeps its
   state, `tmpfs` among them, end the command at exit 2. A shape whose pools or whose attach pass the owner's memory
-  bounds is refused by the owner alone, behind the first condition, and its pair is void.
+  bounds is refused by the owner alone, behind the first condition. Its pair is void where the owner's own record
+  shows the drive free. An owner refused ahead of that record ends the command, which asks for a reboot.
 - Give `--raw-cpus` the processors that the ceilings' sweeps ran on. Each drive takes an equal slice of the list, and
   a rung of N queues runs on the first N processors of its slice. Where the drive's sweep names a device queue for
   each of those, `run` holds them to the ceiling's rung ahead of the first write, by the count of distinct device
@@ -5492,7 +5498,9 @@ data of each drive it names.
 - A fill at saturation takes several drives as well. Both sides leave out each drive's own part of the burst's
   bytes, and each counts once the last drive has ended its part.
 - Where the command ends with no proof that an owner gave its drive back, reboot the host before you name the drive
-  again: [`start`](#owners-in-step) states the rule. A drive that is not back within 60 seconds has no such proof.
+  again: [`start`](#owners-in-step) states the rule. The command waits for a drive up to 60 seconds
+  from the end of its owners. It looks once behind that minute too, so a drive that came back late is taken where the
+  command finds it then, and a run that finds none ends and names it.
 
 ### Owners in step
 

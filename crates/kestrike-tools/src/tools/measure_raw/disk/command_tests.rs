@@ -2487,20 +2487,20 @@ fn a_burst_or_a_count_under_its_requests_or_off_its_length_reaches_no_drive() {
         (
             one(4 * MIB),
             (1, 16 * MIB, 7 * MIB),
-            "a drive 4194304 bytes of the burst in whole requests on its queues, where 7340032 \
-             are asked",
+            "a drive 4194304 bytes of the burst in whole requests on its queues, where its \
+             objects move 7340032",
         ),
         (
             one(4 * MIB),
             (1, 17 * MIB, 8 * MIB),
-            "a drive 8388608 bytes of the count in whole requests on its queues, where 9437184 \
-             are asked",
+            "a drive 8388608 bytes of the count in whole requests on its queues, where its \
+             objects move 9437184",
         ),
         (
             one(4096),
             (1, 100 * MIB + 4096, 100 * MIB),
-            "a drive 1048576 bytes of the count in whole requests on its queues, where 4096 are \
-             asked",
+            "a drive 1048576 bytes of the count in whole requests on its queues, where its \
+             objects move 4096",
         ),
     ];
     let mut reached = Vec::new();

@@ -390,7 +390,7 @@ fn strides(
         if runs.abs_diff(asked) as f64 > asked as f64 * ROUNDED_WITHIN {
             return Err(format!(
                 "{of} a drive {runs} bytes of the {name} in whole requests on its queues, \
-                 where {asked} are asked: they differ by over 1 percent"
+                 where its objects move {asked}: they differ by over 1 percent"
             ));
         }
     }

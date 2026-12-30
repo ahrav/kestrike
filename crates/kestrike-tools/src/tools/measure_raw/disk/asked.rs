@@ -682,8 +682,9 @@ that no figure counts. --bytes gives sequential writes of --workload the objects
 takes, and --burst-bytes the first of all drives' bytes that no figure counts. Those run ahead as a job
 of their own, and the rest starts at its end. Each queue takes whole MiB of the burst and of the rest and
 runs the whole requests that they hold. Ahead of its condition the command refuses a burst or a rest that
-gives a queue under the least region of the workload's requests, and one whose whole requests differ from
-the bytes asked by over 1 percent. settled in the record sums the counted rates over the drives and is null where a drive
+gives a queue under the least region of the workload's requests, and one whose whole requests differ by
+over 1 percent from the bytes that its objects move on the drive, each rounded up to a request size.
+settled in the record sums the counted rates over the drives and is null where a drive
 counted for under five seconds; length repeats what was asked, and the burst stands inside settled, so a record
 whose settled is null holds no burst. A point whose drives counted for
 unlike times, the shortest under nine tenths of the longest, is refused on each road; a drive's time
