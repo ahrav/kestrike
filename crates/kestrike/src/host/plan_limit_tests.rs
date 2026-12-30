@@ -122,7 +122,7 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
     };
     let new = new.expect("the configuration plans").layout();
     let shorter = Layout {
-        units: new.units - (delta_blocks(&new) - STANDING_REGION) as u32,
+        units: new.units - (delta_blocks(&new) - STANDING_REGION),
         ..new
     };
     let plan = recorded_on(&config, kind, &shorter).expect("the standing volume plans");

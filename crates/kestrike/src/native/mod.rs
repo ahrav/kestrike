@@ -188,10 +188,10 @@
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
+mod arrivals;
 mod bringup;
 #[cfg(test)]
 mod bringup_tests;
-mod arrivals;
 mod burst;
 #[cfg(test)]
 mod burst_poison_tests;
