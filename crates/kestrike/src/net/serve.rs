@@ -2812,8 +2812,6 @@ impl ServeCore {
                 }
             }
         }
-        // The frames of the short-request pass that the send left, and whether a frame of the data round came back with them.
-        let (mut passed, mut round) = (0u8, false);
         for frame in staged[taken..].iter().rev() {
             self.pacers[usize::from(frame.peer.0)].refund();
             self.shaper.refund(frame.bytes);
@@ -2838,13 +2836,11 @@ impl ServeCore {
                     let slot = u32::from(id.slot());
                     if frame.ahead {
                         self.ahead.0 = slot;
-                        passed = passed.saturating_add(1);
                     } else {
                         self.cursor = slot;
                         self.open_burst = Some((slot, frame.burst));
                         // An unsent frame of the data round stages first in the next poll, ahead of the short-request pass.
                         self.ahead.1 = 0;
-                        round = true;
                     }
                     // The round may have cleared the request's ready bit once it had staged every frame it had; the frame it gets back sets it again.
                     self.mark(id);
@@ -2895,10 +2891,6 @@ impl ServeCore {
         };
         if staged[taken..].iter().any(owed) {
             self.replies_first = false;
-        }
-        // A frame of the short-request pass that the send left gets its place in the pass back, so the pass leads the next poll with it ahead of a longer read's next frame. Where a frame of the data round came back with it, that frame stages first and the pass runs behind it, as before.
-        if !round {
-            self.ahead.1 = self.ahead.1.saturating_add(passed).min(SHORT_AHEAD);
         }
         self.staged = staged;
     }
