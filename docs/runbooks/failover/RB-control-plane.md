@@ -119,7 +119,15 @@
   ([the reconciler guide](../../agents/reconciler.md#commands)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory
   succession chain start again, and tick numbers count from 1. A directory file that the run before it refused by
-  succession stays refused while its bytes are the same, with `directory_held`, `part.volumes.lost` and `part.stale_serving` as that run left them. Each shard's count of owner changes, its marks and
+  succession stays refused while its bytes are the same, with `directory_held`, `part.volumes.lost` and `part.stale_serving` as that run left them. That holds where the new run's build has the rule and reads
+  the format of the last `status.json`. A build from before the rule, which no line of `--version` tells apart,
+  admits the refused file at its first tick and prints
+  `admitted version N as this run's first directory, compared with no earlier directory`: the refused edit is in
+  force from then on. A build whose `family=status.json reads=` leaves out the `writes=` of the build before it does
+  the same. So ahead of a planned restart that changes the executable, forward or back, read `directory_read` of the
+  last `status.json`. Where it reads `refused` with a `succession`, make
+  [the repair of the refused edit](README.md#the-repair-of-a-refused-edit) with the unit running, and restart
+  behind a document that reads `admitted`. Each shard's count of owner changes, its marks and
   the latch of `moved-unserved` start again too
   ([RB-route-standby-capacity](RB-route-standby-capacity.md)): where step 1's Action allows a read of the last
   `status.json`, record its shard rows whose `moved` is an object ahead of a start. A volume's run of `error` observations starts

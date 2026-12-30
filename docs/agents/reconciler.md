@@ -6059,10 +6059,11 @@ new file with
 which replaces the name; `cp` over the name of a file that runs fails
 with `Text file busy`. Bring the new build's unit file where it differs,
 with the site's own settings carried over, and reload the service manager
-(`systemctl daemon-reload`). Ahead of the restart make the read that
+(`systemctl daemon-reload`). Ahead of the restart make the two
+reads of the last `status.json` that
 `docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
 under "What the code does": `part.owners_ended` beside
-`part.flags.store` of the last `status.json`. Restart the unit
+`part.flags.store`, and `directory_read`. Restart the unit
 (`systemctl restart kestrike-reconciler`), since without a restart the
 former file runs until its next exit. Read the new run as step 3 of
 `docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
