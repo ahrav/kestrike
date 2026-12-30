@@ -9,7 +9,7 @@
 //! prefix word.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::capture::CaptureEntry;
 use super::delta::{
@@ -894,10 +894,13 @@ fn a_retirement_leaves_its_position_in_the_slots_word_and_service_judges_it_agai
     for start in [0, 7] {
         let mut log = open_at(start, start + 20);
         let waiting = removal(&mut log, 0);
-        let positions = [0x55, 0x55].map(AtomicU64::new);
+        // Both slots stand retired, and their words hold what their portable deadlines left.
+        let (mut held, marks) = ([0x55, 0x55], [0, 0].map(AtomicU8::new));
         let words = JournalWords::default();
         let mut hold = JournalHold {
-            positions: &positions,
+            retired: &[0b11],
+            held: &mut held,
+            marks: &marks,
             words: &words,
         };
         hold.retire(0, Some(waiting), None);

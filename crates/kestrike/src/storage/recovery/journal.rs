@@ -2,7 +2,7 @@
 //!
 //! The words also carry what an attach publishes for the volume and for the storage's suffix opening on the lane's thread: the attached shard and session and the layout the attach bound, which is the layout of the volume record its restart, takeover or fresh activation validated, the layout a warm source reads under. The attach claims the words for their one publication, stores those relaxed and then stores the block-write verdict with release, and each reader acquires the verdict before it reads them; a second claim is refused, so no later store changes a word a reader read behind that verdict. [`JournalWords::admits`] is the one rule for the layout a checkpoint unit or a suffix block takes its address from: the bound layout, equal in every field, over the storage's metadata units, after a warm attach and a cold attach alike. Words whose attach bound no layout admit none.
 //!
-//! A position word holds [`NO_RECORD`] for a retired slot that waits on no block, the position of the suffix block a retired resident waits for, or a parked retirement's epoch marker ([`PARKED_EPOCH`]) until the service hold that retires the slot or converts the park ends that registration; a retirement that loses the capture mutex leaves the marker for a later pass. Every marker lies above every position [`reusable`](super::reusable) admits while admission is open, so a slot whose word holds one stays held.
+//! A slot has a position only while it is retired or parked, and no table of its own holds it. A retired slot's position is [`NO_RECORD`] where it waits on no block, or the position of the suffix block a retired resident waits for, and stands in the slot's word of the portable-deadline table: the deadline of a retired slot has no reader left, since the capture copies a member's pair in the hold that retires it, ahead of the position's store, and the extent's return clears the word. A parked retirement's epoch stands in the slot's mark byte, zero or one more than the epoch, which the parking thread stores without the gate; [`JournalHold::position`] reads a marked slot as [`PARKED_EPOCH`] until the service hold that retires the slot or converts the park ends that registration, and a retirement that loses the capture mutex leaves the mark for a later pass. Every other slot reads [`NO_RECORD`]. Every marker lies above every position [`reusable`](super::reusable) admits while admission is open, so a slot that reads one stays held.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
@@ -227,38 +227,59 @@ impl JournalWords {
     }
 }
 
-/// A pool-gate holder's view of every slot's position word and the shared words.
+/// A pool-gate holder's view of every slot's position and the shared words.
 pub(crate) struct JournalHold<'a> {
-    pub(crate) positions: &'a [AtomicU64],
+    /// One bit per slot, set exactly while the slot's state is `Retired`: the bit says that the slot's word of `held` is a position.
+    pub(crate) retired: &'a [u64],
+    /// One word per slot, the table of portable deadlines: a retired slot's word holds the position of its retirement, from the hold that retires it to the return of its extents.
+    pub(crate) held: &'a mut [u64],
+    /// One byte per slot: zero, or one more than the epoch of a parked retirement, which the parking thread stores without the gate.
+    pub(crate) marks: &'a [AtomicU8],
     pub(crate) words: &'a JournalWords,
 }
 
 impl JournalHold<'_> {
-    /// Records the retirement of `slot` in the hold that retires it: its position word becomes `held`, the position of a suffix block the slot waits for, or [`NO_RECORD`], and a retirement `counted` under an epoch ends that registration in this hold. It ends a registration only through `counted` and overwrites the word unread, so a caller retiring a slot whose word holds a [`PARKED_EPOCH`] marker passes that marker's epoch.
+    fn is_retired(&self, slot: usize) -> bool {
+        self.retired[slot / 64] & (1 << (slot % 64)) != 0
+    }
+
+    /// Records the retirement of `slot` in the hold that retires it, behind the retired bit's set and behind every read of the slot's portable pair: its position becomes `held`, the position of a suffix block the slot waits for, or [`NO_RECORD`], and a retirement `counted` under an epoch ends that registration in this hold. It ends a registration only through `counted` and clears the slot's mark unread, so a caller retiring a slot whose mark holds a parked epoch passes that epoch.
     #[inline]
     pub(crate) fn retire(&mut self, slot: usize, held: Option<u64>, counted: Option<u64>) {
+        debug_assert!(
+            self.is_retired(slot),
+            "a position stored in the word of a slot whose portable deadline still has a reader"
+        );
         if let Some(epoch) = counted {
             release(&self.words.epochs, epoch);
         }
-        self.positions[slot].store(held.unwrap_or(NO_RECORD), Ordering::Relaxed);
+        self.held[slot] = held.unwrap_or(NO_RECORD);
+        self.marks[slot].store(0, Ordering::Relaxed);
     }
 
-    /// Ends the coverage registration a parked retirement's position word carries, once, leaving [`NO_RECORD`].
+    /// Ends the coverage registration a parked retirement's mark carries, once, leaving no mark.
     pub(crate) fn end_parked(&mut self, slot: usize) {
-        let marked = self.position(slot);
-        if let Some(epoch) = epoch_of(marked) {
-            release(&self.words.epochs, epoch);
-            self.positions[slot].store(NO_RECORD, Ordering::Relaxed);
+        let marked = self.marks[slot].load(Ordering::Relaxed);
+        if let Some(epoch) = marked.checked_sub(1) {
+            release(&self.words.epochs, u64::from(epoch));
+            self.marks[slot].store(0, Ordering::Relaxed);
         }
     }
 
-    /// The position word of `slot`.
+    /// The position of `slot`: a parked retirement's [`PARKED_EPOCH`] marker, a retired slot's word, and [`NO_RECORD`] for every other slot.
     pub(crate) fn position(&self, slot: usize) -> u64 {
-        self.positions[slot].load(Ordering::Relaxed)
+        match self.marks[slot].load(Ordering::Relaxed).checked_sub(1) {
+            Some(epoch) => PARKED_EPOCH[usize::from(epoch)],
+            None if self.is_retired(slot) => self.held[slot],
+            None => NO_RECORD,
+        }
     }
 
-    /// `release` clears `slot`'s position word to [`NO_RECORD`] as its extents return. Service ends a parked coverage registration through `end_parked` or `retire` before calling `release`.
+    /// `release` clears a retired `slot`'s position to [`NO_RECORD`] as its extents return, and leaves the word of a slot that returns from another state to the return's own clearing of the pair. Service ends a parked coverage registration through `end_parked` or `retire` before calling `release`.
     pub(crate) fn release(&mut self, slot: usize) {
-        self.positions[slot].store(NO_RECORD, Ordering::Relaxed);
+        if self.is_retired(slot) {
+            self.held[slot] = NO_RECORD;
+        }
+        self.marks[slot].store(0, Ordering::Relaxed);
     }
 }

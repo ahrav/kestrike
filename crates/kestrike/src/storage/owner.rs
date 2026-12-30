@@ -52,7 +52,7 @@ use super::prefetch::hint_read;
 use super::shards::IndexImage;
 use super::volume::VolumeWatermarks;
 use crate::index::{Identity, Key, KeyHasher, KeyPair, KeyRoute, Prefetch, ValidatedIndex};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::ValidatedConfig;
 use super::allocation::AllocationId;
@@ -993,11 +993,11 @@ impl Pool {
         (word::state(current), word::incarnation(current))
     }
 
-    /// Every slot's position word, in slot order: gate holders read and write it, and a parking thread stores its retirement's epoch marker into it without the gate.
+    /// Every slot's mark of a parked retirement's epoch, in slot order: a parking thread stores one more than its retirement's epoch into it without the gate, and gate holders read and clear it.
     #[inline(always)]
-    pub(super) fn positions(&self) -> &[AtomicU64] {
+    pub(super) fn parked_epochs(&self) -> &[AtomicU8] {
         // SAFETY: as for `try_lock`; the table holds only atomics.
-        unsafe { self.image.tables.positions(&self.control) }
+        unsafe { self.image.tables.parked_epochs(&self.control) }
     }
 
     /// Generations appear in slot order; each identifies the session that wrote the slot's record. Gate holders store generations; reads load them regardless of gate ownership.

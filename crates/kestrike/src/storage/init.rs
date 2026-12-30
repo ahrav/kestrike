@@ -889,8 +889,8 @@ mod tests {
             place(4, 4, slots);
             place(size_of::<Domain>(), align_of::<Domain>(), 1);
             place(16, 8, 1);
-            // One position word per slot and their shared words.
-            place(8, 8, slots);
+            // One mark byte per slot for a parked retirement's epoch, and the positions' shared words.
+            place(1, 1, slots);
             place(size_of::<JournalWords>(), align_of::<JournalWords>(), 1);
             // Every slot's full key, portable pair, record generation, cache version and insert step.
             place(32, 1, slots);

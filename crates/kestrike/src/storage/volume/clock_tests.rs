@@ -192,7 +192,7 @@ fn an_untrusted_publication_lives_as_before_and_counts_its_absent_pair() {
     );
 }
 
-/// A publication refused after `bind` holds a present pair on its retired slot and counts no absent pair.
+/// A publication refused after `bind` holds a present pair on its retired slot and counts no absent pair. The retired slot's deadline word holds its position, so the case reads the pair's lifetime.
 #[test]
 fn a_publication_refused_after_bind_keeps_its_present_pair() {
     let storage = storage(TEST_CLOCK);
@@ -214,7 +214,7 @@ fn a_publication_refused_after_bind_keeps_its_present_pair() {
         let pool = storage.live_pool().unwrap();
         let mut access = pool.try_lock().unwrap();
         let present = (0..8)
-            .filter(|&slot| access.tables().expiry(slot).deadline_ns != 0)
+            .filter(|&slot| access.tables().pair_present(slot))
             .count();
         access.release();
         present

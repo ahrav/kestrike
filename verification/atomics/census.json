@@ -377,7 +377,7 @@
     {
       "surface": "storage/journal parked marker",
       "path": "crates/kestrike/src/storage/allocation.rs",
-      "operations": ["marker.store(PARKED_EPOCH[epoch as usize], Ordering::Relaxed);"],
+      "operations": ["marker.store(epoch as u8 + 1, Ordering::Relaxed);"],
       "writers": [
         {"fn": "abandon", "actor": "a thread whose counted retirement finds the pool gate busy, without the gate", "evidence": "pub(crate) fn abandon("}
       ],
@@ -385,7 +385,7 @@
       "disposition": "covered",
       "checks": ["retirement-registrations-end-at-their-position"],
       "witness": {"check": "retirement-registrations-end-at-their-position", "test": "storage::volume::coverage_tests::a_parked_retirement_keeps_its_registration_until_service_converts_its_park", "kind": "state", "observes": "assert_eq!(counts(&storage), (0, 0), \"every registration ended once\");"},
-      "argument": "The parker stores its slot's marker with Relaxed before the park's AcqRel exchange on the slot word, and service reads the marker in a gate hold only after an Acquire load of a word carrying ANCHORED and ABANDONED, which reads that exchange or a later read-modify-write in its release sequence, so it sees the marker. Each anchored resident retires once, so no other park or gate holder writes the word between the store and the conversion; gate holders read and write every other slot's word with Relaxed under the gate."
+      "argument": "The parker stores its slot's marker with Relaxed before the park's AcqRel exchange on the slot word, and service reads the marker in a gate hold only after an Acquire load of a word carrying ANCHORED and ABANDONED, which reads that exchange or a later read-modify-write in its release sequence, so it sees the marker. Each anchored resident retires once, so no other park or gate holder writes the slot's mark between the store and the conversion; gate holders read and clear every other slot's mark with Relaxed under the gate. The marker is the slot's mark byte, one more than the epoch, and a retired slot's position stands in a word that gate holders alone read and write."
     },
     {
       "surface": "storage/record generation column",

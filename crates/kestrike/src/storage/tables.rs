@@ -50,7 +50,7 @@
 //! stale copied identity, a zero count and a malformed word before reading
 //! the slot's other record fields.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::AllocationId;
 use super::blocks::Block;
@@ -71,7 +71,7 @@ use super::mapping::Mapping;
 use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, PolicySlot, Queue};
 use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
-use super::recovery::{JournalHold, JournalWords, NO_RECORD};
+use super::recovery::{JournalHold, JournalWords};
 use super::slot::Record;
 use super::volume::VolumeWatermarks;
 use super::word;
@@ -354,13 +354,13 @@ pub(crate) struct TableImage {
     domain: Field<Domain>,
     /// The volume's one pending removal mark, written by eviction or expiry.
     pending_mark: Field<PendingMark>,
-    /// One position word per slot, gate-held.
-    positions: Field<AtomicU64>,
-    /// The position words' shared words, read without the gate.
+    /// One mark byte per slot: zero, or one more than the epoch of a parked retirement, stored by the parking thread without the gate and cleared under it. A retired slot's position stands in its word of `deadlines`, as the `journal` module states.
+    parked_epochs: Field<AtomicU8>,
+    /// The shared words of the slots' positions, read without the gate.
     journal_words: Field<JournalWords>,
     /// One 32-byte full key per slot, written by `bind` or the restored install and cleared by the extent's return, gate-held.
     keys: Field<[u8; 32]>,
-    /// One portable deadline per slot in nanoseconds, zero for an absent pair, written beside the key and cleared with it, gate-held.
+    /// One portable deadline per slot in nanoseconds, zero for an absent pair, written beside the key and cleared with it, gate-held. While a slot is retired the word holds the position of its retirement instead.
     deadlines: Field<u64>,
     /// One portable lifetime per slot in milliseconds, written and cleared with the deadline, gate-held.
     lifetimes: Field<u32>,
@@ -420,9 +420,9 @@ pub struct TableInventory {
     pub domain: (usize, usize),
     /// Offset and count of the volume's pending removal mark.
     pub pending_mark: (usize, usize),
-    /// Offset and count of the `O` 8-byte position words.
-    pub positions: (usize, usize),
-    /// Offset and count of the position words' shared words.
+    /// Offset and count of the `O` 1-byte marks of parked retirements' epochs.
+    pub parked_epochs: (usize, usize),
+    /// Offset and count of the positions' shared words.
     pub journal_words: (usize, usize),
     /// Offset and count of the `O` 32-byte full keys.
     pub keys: (usize, usize),
@@ -476,8 +476,8 @@ pub(crate) struct Tables<'a> {
     pub policy_next: &'a mut [u32],
     /// The volume's one policy domain.
     pub domain: &'a mut Domain,
-    /// One position word per slot, shared: a parking thread stores its retirement's epoch there without the gate.
-    positions: &'a [AtomicU64],
+    /// One mark byte per slot, shared: a parking thread stores its retirement's epoch there without the gate.
+    parked_epochs: &'a [AtomicU8],
     journal_words: &'a JournalWords,
     /// Every slot's full key.
     keys: &'a mut [[u8; 32]],
@@ -537,10 +537,21 @@ impl Tables<'_> {
     /// `slot`'s portable pair, [`PortableExpiry::ABSENT`] for a slot bound without one.
     #[inline(always)]
     pub(crate) fn expiry(&self, slot: usize) -> PortableExpiry {
+        debug_assert_eq!(
+            self.retired[slot / 64] & (1 << (slot % 64)),
+            0,
+            "the portable pair of a retired slot, whose deadline word holds its position"
+        );
         PortableExpiry {
             deadline_ns: self.deadlines[slot],
             lifetime_ms: self.lifetimes[slot],
         }
+    }
+
+    /// Whether `slot` holds a present pair, read from its lifetime, which a retirement leaves in place while the deadline's word holds the slot's position: every present pair has a nonzero lifetime.
+    #[cfg(test)]
+    pub(crate) fn pair_present(&self, slot: usize) -> bool {
+        self.lifetimes[slot] != 0
     }
 
     /// `slot`'s record generation: the session that wrote its record.
@@ -564,11 +575,13 @@ impl Tables<'_> {
         &self.keys[slot]
     }
 
-    /// The position words' view in this hold.
+    /// The slots' positions in this hold: a retired slot's stands in its word of the portable deadlines.
     #[inline(always)]
     pub(crate) fn journal(&mut self) -> JournalHold<'_> {
         JournalHold {
-            positions: self.positions,
+            retired: &*self.retired,
+            held: &mut *self.deadlines,
+            marks: self.parked_epochs,
             words: self.journal_words,
         }
     }
@@ -1045,7 +1058,7 @@ impl TableImage {
         let policy_next = layout.field::<u32>(slot_count)?;
         let domain = layout.field::<Domain>(1)?;
         let pending_mark = layout.field::<PendingMark>(1)?;
-        let positions = layout.field::<AtomicU64>(slot_count)?;
+        let parked_epochs = layout.field::<AtomicU8>(slot_count)?;
         let journal_words = layout.field::<JournalWords>(1)?;
         let keys = layout.field::<[u8; 32]>(slot_count)?;
         let deadlines = layout.field::<u64>(slot_count)?;
@@ -1087,7 +1100,7 @@ impl TableImage {
             policy_next,
             domain,
             pending_mark,
-            positions,
+            parked_epochs,
             journal_words,
             keys,
             deadlines,
@@ -1130,7 +1143,7 @@ impl TableImage {
             policy_next: entry(self.policy_next),
             domain: entry(self.domain),
             pending_mark: entry(self.pending_mark),
-            positions: entry(self.positions),
+            parked_epochs: entry(self.parked_epochs),
             journal_words: entry(self.journal_words),
             keys: entry(self.keys),
             deadlines: entry(self.deadlines),
@@ -1245,7 +1258,7 @@ impl TableImage {
             self.policy_next.init(control, |_| POLICY_NONE);
             self.domain.init(control, |_| Domain::EMPTY);
             self.pending_mark.init(control, |_| PendingMark::empty());
-            self.positions.init(control, |_| AtomicU64::new(NO_RECORD));
+            self.parked_epochs.init(control, |_| AtomicU8::new(0));
             self.journal_words
                 .init(control, |_| JournalWords::default());
             self.keys.init(control, |_| [0; 32]);
@@ -1339,15 +1352,15 @@ impl TableImage {
         unsafe { self.records.as_slice(control) }
     }
 
-    /// Every slot's position word, readable and writable without the gate.
+    /// Every slot's mark of a parked retirement's epoch, readable and writable without the gate.
     ///
     /// # Safety
     ///
     /// As for [`try_lock`](Self::try_lock).
     #[inline(always)]
-    pub(crate) unsafe fn positions<'a>(&self, control: &'a Mapping) -> &'a [AtomicU64] {
+    pub(crate) unsafe fn parked_epochs<'a>(&self, control: &'a Mapping) -> &'a [AtomicU8] {
         // SAFETY: as for `try_lock`; the table holds only atomics.
-        unsafe { self.positions.as_slice(control) }
+        unsafe { self.parked_epochs.as_slice(control) }
     }
 
     /// Every slot's record generation, readable without the gate.
@@ -1503,7 +1516,7 @@ impl TableImage {
         }
     }
 
-    /// `prefetch_retirement` hints retirement and return metadata beyond the record and policy link hinted by [`prefetch_slot`](Self::prefetch_slot). Retirement reads `slot`'s step and tail and stores its position word. For capture members, `capture_unpublish` stores zero in the step. A recorded removal reads the key, generation, and version through `Pool::capture_identity`. `return_extent` calls [`Tables::clear_naming`] to zero the key, deadline, lifetime, generation, and version. The tail takes a read hint, since retirement and return load it; the other seven entries take write hints.
+    /// `prefetch_retirement` hints retirement and return metadata beyond the record and policy link hinted by [`prefetch_slot`](Self::prefetch_slot). Retirement reads `slot`'s step and tail, stores its position in the word of its deadline and clears its mark of a parked epoch. For capture members, `capture_unpublish` stores zero in the step. A recorded removal reads the key, generation, and version through `Pool::capture_identity`. `return_extent` calls [`Tables::clear_naming`] to zero the key, deadline, lifetime, generation, and version. The tail takes a read hint, since retirement and return load it; the other seven entries take write hints.
     ///
     /// # Safety
     ///
@@ -1512,7 +1525,7 @@ impl TableImage {
     pub(crate) unsafe fn prefetch_retirement(&self, control: &Mapping, slot: usize) {
         // SAFETY: as for `prefetch_slot`.
         unsafe {
-            hint(self.positions.element_address(control, slot));
+            hint(self.parked_epochs.element_address(control, slot));
             hint(self.steps.element_address(control, slot));
             hint_read(self.tails.element_address(control, slot));
             hint(self.keys.element_address(control, slot));
@@ -1589,7 +1602,7 @@ impl PoolAccess<'_> {
         // proves no earlier `Tables` from this holder is live, and the fields
         // are disjoint arrays of a mapping that was fully initialized before
         // the owner existed, so each pointer may become the one `&mut`. The
-        // records, the parked bitmaps, the position words, their shared
+        // records, the parked bitmaps, the marks of parked epochs, the positions' shared
         // words, the record generations, the cache versions and the membership steps hold only atomics that `Pool`
         // also hands out without the gate, so they are borrowed shared and
         // no view forms `&mut` over them.
@@ -1609,7 +1622,7 @@ impl PoolAccess<'_> {
                 parked_summary: image.parked_summary.as_slice(control),
                 policy_next: &mut *image.policy_next.slice_ptr(control).as_ptr(),
                 domain: &mut (*image.domain.slice_ptr(control).as_ptr())[0],
-                positions: image.positions.as_slice(control),
+                parked_epochs: image.parked_epochs.as_slice(control),
                 journal_words: &image.journal_words.as_slice(control)[0],
                 keys: &mut *image.keys.slice_ptr(control).as_ptr(),
                 deadlines: &mut *image.deadlines.slice_ptr(control).as_ptr(),

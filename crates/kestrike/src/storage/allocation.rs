@@ -65,7 +65,7 @@ use super::owner::{Pool, Storage};
 use super::pending::unmark_parked_slot;
 use super::portable::PortableExpiry;
 use super::probe::{self, Event};
-use super::recovery::{NO_RECORD, PARKED_EPOCH};
+use super::recovery::PARKED_EPOCH;
 use super::release::{ReturnTransfer, park_marked};
 use super::reserve::return_extent;
 use super::slot::deadline_seconds;
@@ -557,14 +557,15 @@ pub(crate) fn abandon(
         }
     }
     if let Some(epoch) = counted {
-        // Stored before the park's release exchange, which service's acquire load of the word reads, so a servicer that sees the park sees the epoch; a retirement counted here is resident and anchored, so no gate holder writes this word until the park converts.
-        let marker = &pool.positions()[id.slot.0];
+        // Stored before the park's release exchange, which service's acquire load of the word reads, so a servicer that sees the park sees the epoch; a retirement counted here is resident and anchored, so no gate holder writes this mark until the park converts.
+        let marker = &pool.parked_epochs()[id.slot.0];
         debug_assert_eq!(
             marker.load(Ordering::Relaxed),
-            NO_RECORD,
+            0,
             "an anchored resident retires once, so no other record names its slot"
         );
-        marker.store(PARKED_EPOCH[epoch as usize], Ordering::Relaxed);
+        debug_assert!(epoch < PARKED_EPOCH.len() as u64);
+        marker.store(epoch as u8 + 1, Ordering::Relaxed);
     }
     let parked = park_marked(pool, id.slot.0, id.incarnation, marks);
     (RetireOutcome::Parked, parked)
