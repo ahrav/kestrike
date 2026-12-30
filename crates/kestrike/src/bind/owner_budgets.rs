@@ -722,8 +722,14 @@ impl OwnerBudgets {
     }
 
     /// The running owners of the table in `locks` and the ended ones whose files stand, read under [`TABLE_LOCK`]
-    /// as [`enter`](Self::enter) reads them. `Ok(None)` where no directory stands at `locks`: no table was read,
-    /// and none is made. A caller that prints a count tells that answer from a table that names no owner.
+    /// as [`enter`](Self::enter) reads them: the reading makes the table's lock where none stands and removes
+    /// each entry whose owner ended with no file standing. `Ok(None)` where no directory stands at `locks`: no
+    /// table was read, and none is made. A caller that prints a count tells that answer from a table that names
+    /// no owner.
+    ///
+    /// # Errors
+    ///
+    /// [`BudgetsRefusal::Table`] where the directory, the table's lock or an entry does not read.
     pub fn counted(locks: &Path) -> Result<Option<Vec<Counted>>, BudgetsRefusal> {
         match open_directory(locks) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
