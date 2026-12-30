@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 78 |
+| Revision | 79 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -67,7 +67,7 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
 | Span `retained-readiness` | The moment a restored entry could first be read; `rows` counts the restored entries. It reads `-..-` where the start restored none. | As `initialization`. |
 | Span `fill-readiness` | The first payload write at `live`. It reads `-..-` where the first hit came ahead of it. | None for `-..-`: the line is not written again when a fill follows. |
 | Count `installed` | The entries that the warm load restored, those among them that read expired included. | Where it reads 0 and the shard record named a checkpoint at the start, read `omitted` and `expired`, and take the shard as started cold. |
-| Count `omitted` | The entries that the load left out because they carry no expiry pair or the shard's coverage of its INVALIDATEs names them. | None for a few. Where it reads most of the load, go by the row `absent-pair` of [RB-route-recovery](RB-route-recovery.md). |
+| Count `omitted` | The entries that the load left out because they carry no expiry pair, because the shard's coverage of its INVALIDATEs names them, or because the load has no usable tail unit for a member of a shared tail page. | None for a few. Where it reads most of the load, go by the row `absent-pair` of [RB-route-recovery](RB-route-recovery.md). |
 | Count `expired` | The entries that the load left out because their deadline had passed. | None. |
 | Count `failed-units` | The units of the checkpoint slot that failed their check. The entries with a row on a failed data unit are lost, and fills wait for the tenure's first Publish. | Go by the row `retention-damage` of [RB-route-recovery](RB-route-recovery.md), which fires once for the tenure. |
 | Count `unread-units` | The data units of the slot that the device could not read and that the load gave up, with the entries on them. | As `failed-units`. Where two tenures in a row read above 0, that row names the escalation to `{escalation_provider}`. |

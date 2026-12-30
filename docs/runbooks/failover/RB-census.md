@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 61 |
+| Revision | 62 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -145,14 +145,15 @@
   owner entry of the owner the record names ([reading a host report](README.md#reading-a-host-report)). A report
   holds one entry for each volume, so take the entry whose `entries.shard` is the shard, whose `entries.volume` is
   the record's active volume and whose `entries.tenure` reads the record's `(g, 2E)`, its generation and twice its
-  attempt count. The owner serves where that entry passes the serving check, which reads four of its fields:
+  attempt count. The owner serves where that entry passes [the serving check](README.md#the-serving-check), which reads four of its fields:
   `entries.serving` reads `serving`, `entries.withheld` reads false, `entries.refusal` reads null and `entries.phase`
   neither `held` nor `parked`: an entry of either phase can keep the serving state of the tenure that ended.
   The four fields are a sample taken when the entry was built, and each of them can change inside one tenure.
   So take the entry from a report observed to advance when the step decides: read the host's report twice then, two
   sealing periods apart (`report_period_us` in the reconciler's configuration), and take the entry from the
   later read where it shows the same `writer.boot` as the earlier one and a `sequence` higher than any already
-  read for that host and boot in this pass. This orders the seals; it does not date them to the read interval.
+  read for that host and boot in this pass. The earlier read's entry passes the four fields at the same tenure as
+  well, since one fresh report can carry the last status of a tenure that ended. This orders the seals; it does not date them to the read interval.
   For the first round and the pending round, qualify the spaced pair once per owner host and use the later read
   for that host's shards in that round. Keep the high-water per host and boot; do not reuse an earlier round's pair.
   Share the extra first-round read where due.

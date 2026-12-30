@@ -941,6 +941,53 @@ child's statuses are accepted. The supervisor says one line on its error
 stream for each child's first status that it refuses for its link version,
 and a stream that refuses the line drops it.
 
+### An entry that a report leaves out
+
+A report can lack the entry of a hold that stands or of a process that runs, for one of two reasons.
+It holds 128 entries at most and leaves the rest out. And a last or final status that the agent kept of a
+process that ended takes its volume's one entry for one report, also in a report below 128 entries; where
+the agent kept both, they take two reports. A later report can leave the entry out again. So a missing
+entry does not show that a hold ended, that a process stopped or that nobody serves. Look the entry up
+once where the step says no other count, record it as not read, and go on as the step's Deviation says for
+such an entry; where the step has none, escalate to `{escalation_owner}` with the report and the shard
+record.
+
+The alarm rows over a held entry, `hold-store`, `hold-device` and `unknown-recovery-write` among them,
+read one accepted report. A row fires once for each unbroken run of accepted reports of the host that
+carry the entry. A report that leaves the entry out ends the run though the hold stands, and the next one
+that carries it fires the row again; a hold that no accepted report carries fires nothing. So a second
+page by itself shows neither a rerun nor a new refusal, and no page shows no recovery.
+
+### The serving check
+
+A step that asks whether the owner of a shard serves asks it by this check:
+
+1. Read the shard record, strongly consistent ([reading a store record](#reading-a-store-record)): its
+   owner, its active volume, its `generation:` `g` and its `attempts:` `E`.
+2. Read the report of that owner's host ([reading a host report](#reading-a-host-report)) twice, two
+   sealing periods apart (`report_period_us` in the reconciler's configuration). The later read shows the
+   `writer.boot` of the earlier one at a higher `sequence`.
+3. In each of the two reports take the owner entry of the shard and its active volume at the tenure
+   `(g, 2E)`: `entries.tenure.a` is twice the attempt counter. It passes where `entries.serving` reads
+   `serving`, `entries.phase` neither `held` nor `parked`, `entries.withheld` false and `entries.refusal`
+   null. An entry of phase `held` or `parked` can keep the serving state of the tenure that ended, so read
+   the phase first.
+4. Read the shard record again. It names the same owner, active volume, `g` and `E`.
+
+One fresh report is not enough. Where a process ended and a later one of the volume published ahead of
+the next seal, the agent can keep the ended tenure's last status for one more report, with its serving
+state, and the record names that tenure until the later process commits its own.
+
+A pass shows that the owner reported service in both reports, at the one tenure that the record named
+behind them. It does not show that the owner serves at the act: where the owner ended between the two
+seals, the later report can carry such a kept status. A missing or mismatched entry, a second report that
+does not come and a pair that does not advance show neither service nor an outage. The check is then
+unproven: leave each hold and each block as it is, and take the step's Deviation.
+
+A step that only holds an act back because an entry reads serving needs one report: there a kept status
+costs a wait. Any other step that can have one report alone says so. Its reader then knows what the entry
+held when that report was sealed, and does not know whether the process that gave it still runs.
+
 ### Reading a store record
 
 The store is one DynamoDB table. An item's key `pk` is the text of its store key
