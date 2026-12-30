@@ -4092,8 +4092,10 @@ Otherwise keep `watermark` in place and use
 [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
 for the checked removal of other names and the conditions for a start.
 `find <mount point> -xdev -samefile <state>/watermark` lists the names on
-the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
-file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
+the file's mount. Take a backup of `watermark` as a copy at a name that nothing
+holds, by the command and the reads of that step: a plain `cp` writes over a
+file that stands at the name, or through a link there. `ln`, `cp -l` and
+`rsync --link-dest` give the same file a
 second name.
 
 A `watermark` whose header states a format version that the build does not

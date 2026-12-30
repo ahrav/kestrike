@@ -1701,11 +1701,16 @@
     part of the name is `watermark`, the name is the live entry by a second path, as a bind mount gives one:
     remove nothing, keep the unit stopped and escalate to `{escalation_owner}` with the listing. For every other
     name, establish what made it and what reads it. A name that nothing reads,
-    such as a backup: with `{approver}`, who checks the name against the listing, remove it (`sudo rm -- <name>`).
-    At count 1, start only with the file shown unchanged and, after an exit 3, the three conditions above met too.
-    After exit 3, keep the unit stopped if any of the three fails. Escalate that reading to `{escalation_owner}`.
-    A backup that is still wanted is taken again as a copy
-    (`sudo cp -p {state_dir}/watermark <name>`), which is a file of its own. A name inside another service's state
+    such as a backup: with `{approver}`, who checks the name against the listing, remove it
+    (`sudo rm -- <name>`). For a wanted backup at count 1, choose a vacant name in a directory reserved for this
+    copy through verification. Require `sudo cp -npT -- {state_dir}/watermark <name>` to exit 0. A skipped
+    destination can also give 0. Require `sudo stat -c '%F %h %d:%i' -- {state_dir}/watermark <name>` to show
+    two singly linked regular files with distinct device:inode pairs. Then require
+    `sudo cmp -- {state_dir}/watermark <name>` to exit 0. Leave a failed destination untouched. For a collision
+    choose a fresh name. At count 1, start only with the file shown unchanged and, after an exit 3, the three
+    conditions above met too.
+    After exit 3, keep the unit stopped if any of the three fails. Escalate that reading to
+    `{escalation_owner}`. A name inside another service's state
     directory, a name whose use you cannot establish, a listing that shows fewer or more names than the count, or
     a count that stays above 1: keep the unit stopped and escalate to `{escalation_owner}` with the count and the listing.
   - 4 with `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`: a
@@ -1996,8 +2001,8 @@
 - **Rollback or roll-forward:** `sudo systemctl stop kestrike-reconciler`; after a repair, also the file as
   found put back (`{config}`), the previous content at a higher version (the directory file) or the owner as
   found (the status key file and the state directory). A mode that granted the group or others a permission of a key file is never put
-  back. A removed name of the watermark file is taken again as a copy
-  (`sudo cp -p {state_dir}/watermark <name>`), never as a link.
+  back. A removed name of the watermark file is taken again as a copy, by the command and the reads of the
+  branch of a second hard link, never as a link.
 - **Evidence:** the start time, the start's `status_schema=` line and the first status line; for a repair, both persons and the error,
   or for a `configuration file: ...` line of the parser the exit status, the opening words and the label
   `diagnostic withheld` in the error's place, with where the line went. For
