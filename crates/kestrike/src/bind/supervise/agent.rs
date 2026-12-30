@@ -53,8 +53,8 @@
 //!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
 //!   fresh and unreplaced, held it latched, kept it as the final status of an incarnation that ended held
 //!   ahead of a tenure (`Agent::held_short` of `host::agent`), or
-//!   kept it as a tenure's last status one of whose counts of refused capture starts, failed reads and
-//!   failed writes stands above what a sealed report carried for that tenure. The agent keeps such a final
+//!   kept it as a tenure's last status when any count from `Agent::kept_counts` exceeds the corresponding count
+//!   of that tenure's sealed report. The agent keeps such a final
 //!   status apart from its volume's row, through a successor's `Starting` status that names no tenure,
 //!   until a sealed report carried its entry, whether or not that report was installed, until a later
 //!   final status of that kind or a tenure's kept last status of the volume replaces it, until a later
