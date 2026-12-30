@@ -3254,7 +3254,10 @@ no success between a capture's placement and its Publish's submission. The
 model has no state between those two events, so it checks no schedule that
 interleaves a success or a second placement there. The Rust reservation, which
 holds a capture's slot from placement to its Publish, is checked by the tests
-of `storage::checkpoint`.
+of `storage::checkpoint`. The code's pass does interleave: a suffix step's
+success lands between two unit writes of one pass. The saturation model holds
+the slot half of that (`StepKeepsReservation`, `WriteMissesNamed`,
+`SecondUseIsSettled`), and no model joins it to what the slot holds.
 
 | Property | Guarantee |
 |---|---|
@@ -3995,6 +3998,22 @@ nothing of that second use, since an attempt of this model can land behind
 its completion. [The suffix model](#the-ring-of-a-tenure-of-single-reach),
 [the saturation model](#second-uses-inside-a-tenure) and
 [the displaced writer model](#displaced-writer-model) carry it.
+
+The model's load excludes an entry by each tombstone that stands on the
+journal at or above the cut (`tombVisible`), whatever block is missing ahead
+of it. The code's load cuts the tombstones behind a tail hole
+(`storage/recovery/delta_replay.rs`), as the suffix model does (`counted`,
+`cutBehind`): where a command of two blocks tears and its second block alone
+landed with the removal of a checkpoint's row, this model leaves the entry out
+and the code installs it. So `NoResurrection` here says more than the code
+does of an eviction's tombstone behind a hole. The rule is not taken into
+this model, whose tombstones complete each by itself: a completed tombstone
+can stand behind one that never landed, which no journal of the code holds,
+and the rule over that history names a loss that no fault made. An
+acknowledged INVALIDATE does not rest on a tombstone: its coverage page
+excludes the entry in the model's load and in the code's (`excludedAt` reads
+`acked` ahead of any tombstone), and `InvalidationNotReinstated` and
+`ExclusionCovered` of the `coveragePreserve` projection hold it.
 
 ### Properties
 
@@ -5541,7 +5560,13 @@ version, a failed terminal, a refused or unwound submission, commands joined int
 one, reader leases and objects of several extents are absent. One tenure fills and
 one recovery runs, and only reads run behind it. Replacements, split records,
 capture passes, certification and block damage stay with the suffix model's own
-cases. No trace ties the module to the code.
+cases. No trace ties the module to the code. The code sends segments of
+several live fills in one write command and ends every member by one terminal
+(`end_run` of `storage/volume/write.rs`). With one open fill and one fill a
+command, the module says of each fill by itself that its right stands until a
+terminal and that it publishes behind its own success. It does not say that
+one bad or short terminal ends every member, or that a member that was revoked
+and freed keeps its place until the shared terminal.
 
 ### Replay of the suffix manifest
 
@@ -8960,7 +8985,15 @@ forgets its remainder (`NoDropsMeansWholeFreeSet`), a full offer that keeps its
 smallest entry beside a larger offered run (`IndexWithinCapacity`), an
 indexed fit chosen by start (`PlacementFollowsFit`) and a reservation that leaves its units free
 (`HeldDisjoint`). These are finite checks at the stated bounds; no
-refinement mapping to the implementation is claimed.
+refinement mapping to the implementation is claimed. The allocator of the code
+no longer takes the best fit alone: it holds an index for each part of the
+payload, walks in address order from a cursor, groups units by 32 and
+reserves a run of several extents with a tail (`search`, `part_fit`,
+`next_fit`, `reserve_run` of `storage/extent/allocator.rs`). An index of a
+part names the segment of a free run on one side of the part's edge, so
+`IndexNamesMaximalRuns`, `NoDropsMeansWholeFreeSet` and `PlacementFollowsFit`
+state the earlier rule and say nothing of those modes. `HeldDisjoint`, that
+no unit goes to two holders, is checked for the earlier rule alone.
 
 ### Replay of the extent allocator model
 
@@ -15572,7 +15605,15 @@ the place ended in a success that the device posted.
   or it read back unequal, and the pass then goes on and can publish. The
   model ends the pass at a slot unit's first bad end (`fails`), so it says
   nothing of a published slot on which an attempt of a failed unit command can
-  still land.
+  still land. The journal here sends one block, waits for its posted success
+  and sends the next (`sendNext`), where the code has up to 16 or 256 blocks
+  of one command out under one terminal. So the model says nothing of a failed
+  command whose blocks landed in part, of a resend of several blocks, or of
+  several blocks of a displaced owner that land behind a start, and its load
+  (`holed`) calls each good block behind a hole damage, where the code takes
+  the hole of a torn command for the tail.
+  [The suffix model](#the-ring-of-a-tenure-of-single-reach) holds a command
+  of two blocks, its one terminal and its load.
 - **A payload unit** is taken again within a tenure on every kind of volume,
   shared volumes too, once its object's REMOVE is durable and no command on it
   is open, and it needs no settled cut. The code's wait behind that REMOVE for the
