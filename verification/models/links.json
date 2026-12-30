@@ -273,12 +273,12 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CExpire",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "9d14d404090b4480f3502f98fbd49f77e611bddc7aad4f8376a775f8128408ff"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "1e5a6b9e535987bed13eb8131f5d377f9542bf26fab3c1ab31714608745ae76f"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "42ea8f828c33e2e7c007baf8edd7a19bdef8fc850d699114569609b1d9db8a12"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn end(&mut self, slot: u16, upload: &mut Upload)", "digest": "63b032345619ea3f1f932445b480b323d5825f205cfbd59f84a0ee6035fbf917"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn uncertain(&self) -> UploadOutcome", "digest": "84c5b25410fcc1717e4294292c0f50af1495fae3cb85b0bf9f5a30a8f96337ab"}
       ],
-      "note": "`scan` decides an upload whose deadline passed or whose resends ran out; `end` decides one whose control frame the staging callback refused in `send_marked`, because its session ended or its send sequence ran out, or whose session ended (`end_session`) or whose client closed (`close_all`), and `stage` decides inline when the staging callback refuses a DATA frame for the same causes. `uncertain` names `Unknown` once a send reached the transport and `NotStarted` before, the model's outcome. An upload whose resends ran out behind a send also leaves its wire identity in the client namespace (`ClientNamespace::leave`), and a PUT CANCEL of that identity leaves once the client accepts a datagram or takes a PUT AUTHORITY, PUT READY or PUT ACK that names it, and for each later PUT the owner refuses `RequestPressure`; that frame is the model's `CLeave`. `scan` also makes frames due again, which the model's repeats of a sent message cover: behind a retry in `Ready` each held fragment above the receipt, and behind one in `Ahead` each held fragment of a window of two or more, since no answer came and an owner that took no BEGIN dropped them."
+      "note": "`scan` decides an upload whose deadline passed or whose resends ran out; `end` decides one whose control frame the staging callback refused in `send_marked`, because its session ended or its send sequence ran out, or whose session ended (`end_session`) or whose client closed (`close_all`), and `stage` decides inline when the staging callback refuses a DATA frame for the same causes. `uncertain` names `Unknown` once a send reached the transport and `NotStarted` before, the model's outcome. An upload whose resends ran out behind a send also leaves its wire identity in the client namespace (`ClientNamespace::leave`), and a PUT CANCEL of that identity leaves once the client accepts a datagram or takes a PUT AUTHORITY, PUT READY or PUT ACK that names it, and for each later PUT the owner refuses `RequestPressure`; that frame is the model's `CLeave`. `scan` also makes frames due again, which the model's repeats of a sent message cover: behind a retry in `Ready` each held fragment above the receipt, and behind one in `Ahead` each held fragment, since no answer came and an owner that took no BEGIN dropped them."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CLeave",
@@ -741,7 +741,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "URetry",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "9d14d404090b4480f3502f98fbd49f77e611bddc7aad4f8376a775f8128408ff"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "1e5a6b9e535987bed13eb8131f5d377f9542bf26fab3c1ab31714608745ae76f"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn send_marked(", "digest": "d01076d95f61005acde1b224e5a84477e5894b34a883fa5e33ceda48d1d40ea5"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn frame(&self, now_us: u64) -> Header", "digest": "498e749d8d3660a2dd468232b4927974f2a13128d2918245dc17f7ae63ef6f24"}
       ],
@@ -763,7 +763,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "UExpire",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "9d14d404090b4480f3502f98fbd49f77e611bddc7aad4f8376a775f8128408ff"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "1e5a6b9e535987bed13eb8131f5d377f9542bf26fab3c1ab31714608745ae76f"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn uncertain(&self) -> UploadOutcome", "digest": "84c5b25410fcc1717e4294292c0f50af1495fae3cb85b0bf9f5a30a8f96337ab"}
       ],
       "note": "`scan` decides an upload whose deadline passed or whose resends ran out, `Unknown` once a send reached the transport (`uncertain`). The model's upload is always handed, so it expires only to `Unknown`."

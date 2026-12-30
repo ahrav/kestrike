@@ -2,21 +2,24 @@
 //!
 //! Peer 1 uses allocation 0 on both `PUT_AHEAD` frames because it sends PREPARE and fragment 0 before learning the owner's allocation.
 
+use std::collections::HashSet;
+
+use crate::sim::round::Actor;
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{CacheVersion, CommandToken, ExtentReservation, PoolKind, WorkBudget};
+use crate::storage::{CacheVersion, CommandToken, Crc32c, ExtentReservation, PoolKind, WorkBudget};
 
 use super::adapters::drive;
 use super::datagram::HEADER_LEN;
-use super::frame::{Header, Kind, PUT_AHEAD, Status};
+use super::frame::{Header, Kind, PUT_AHEAD, Status, parse};
 use super::frame_tests::reseal;
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{DropReason, OwnerConfig};
-use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
     Feeding, LENDING_FRAGMENTS, Scene, error, fenced_coverage, fragmentable_storage,
     lending_storage, pin_holes, prepare, ready_upload_from, request, scene_over, scene_roomy_over,
-    scene_with, three_extents, versions, written_by,
+    scene_with, scene_with_client, three_extents, versions, written_by,
 };
 use super::put_turn_tests::{THREE, piece, ready};
 use super::serve::ServeConfig;
@@ -706,6 +709,48 @@ fn fill_of(put: PutConfig, len: usize) -> Fill {
         assert_eq!(scene.fetch(NAME), object);
     });
     shown.expect("the scene ran")
+}
+
+#[test]
+fn a_fill_of_1000_bytes_whose_begin_was_lost_publishes_from_its_first_repeat() {
+    let config = acting(OWNER.put.run_wait_us);
+    scene_with_client(config, client_config(0), 8, &PRINCIPALS, |mut scene| {
+        let (object, crc) = (payload(1000, 67), Crc32c::detect());
+        let start = scene.turn;
+        let client = &mut scene.clients[0];
+        let id = client.put(key(NAME), CacheVersion(0), start * 100, 1_000_000);
+        let id = id.expect("an active session");
+        assert_eq!(client.prepare(id, 0, 1000, 60_000), Ok(()));
+        assert_eq!(client.supply(id, 0, &object), Ok(1000));
+        let (mut left, mut seen) = (Vec::new(), HashSet::new());
+        let outcome = loop {
+            assert!(scene.turn < start + 200, "the upload ends: {left:?}");
+            scene.turn_with(&mut [(Actor::Client(0), &mut |clients, nets, now| {
+                let _ = clients[0].poll(now);
+                nets[0].borrow_mut().retain(1, |bytes| {
+                    let frame = parse(crc, bytes, false).expect("the client's frame");
+                    let header = frame.header();
+                    if !header.kind.is_put() || !seen.insert(header.sequence) {
+                        return true;
+                    }
+                    left.push((header.kind, header.flags));
+                    left.len() > 1
+                });
+            })]);
+            if let Some(outcome) = scene.clients[0].put_outcome(id) {
+                break outcome;
+            }
+        };
+        assert_eq!(outcome, UploadOutcome::Published, "{left:?}");
+        let flight = [
+            (Kind::PutBegin, 0),
+            (Kind::PutPrepare, PUT_AHEAD),
+            (Kind::PutData, PUT_AHEAD),
+        ];
+        assert_eq!(left, [flight, flight].concat());
+        assert!(scene.clients[0].retire(id));
+        assert_eq!(scene.fetch(NAME), object);
+    });
 }
 
 #[test]
