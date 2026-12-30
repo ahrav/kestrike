@@ -86,9 +86,10 @@ entries or more rests `keys_max` less 2,598 objects there.
 Size `keys_max` for the smallest objects that the volume may come to hold.
 A count sized for larger objects leaves the units past the last slot empty
 once smaller objects arrive: the owner evicts a resident for each new key's
-slot and refuses no PUT for it, and no alarm row reads an owner's free slots
-or its free units, so the hits that the empty units would have served are
-lost with no sign. The key is set at the volume's first format: another
+slot and refuses no PUT for it, so the hits that the empty units would have
+served are lost. The alarm `volume-slot-bound` tells such a volume once a
+tenth of its units is free
+([RB-route-device](runbooks/failover/RB-route-device.md)). The key is set at the volume's first format: another
 `keys_max` plans another layout, which a start refuses against the volume
 record.
 
@@ -283,12 +284,16 @@ of 100 gets missed in the fifth filling of the volume:
 | 95 | 0.00 | 5.66 |
 | 100 | 7.10 | 8.98 |
 
-A list of 97 in 100 is past what the volume keeps. In a simulation of a volume
-filled in order it held until the twelfth minute and then went over by itself:
-from there on 3.3 to 6.0 of 100 gets missed, 4.3 in the mean, where a volume
-that goes by the marks alone missed 7.1 to 8.0. A list of 90 in 100 missed none.
-The state ends where missed objects are not put again for one filling. Two runs,
-each of its own seed.
+How long a list the volume keeps hangs on its size, since the count of the
+objects at rest moves with their sizes: the list and a 64th of it have to stay
+under the least count. In simulations of a full volume with objects of four
+sizes a list of 96 in 100 of the mean count held for 39 minutes at 4 GiB, and
+one of 97 at 16 GiB; by that rule 98 holds from 64 GiB on. Sizes that spread as
+wide as those of one recorded day ask for 91 to 95. A longer list goes over by
+itself: at 4 GiB one of 97 did so behind 15 to 24 minutes, and from there on 4.2
+to 4.4 of 100 gets missed, where a volume that goes by the marks alone missed
+7.1 to 8.0. The state ends where missed objects are not put again for one
+filling. Three draws of the sizes at 4 GiB and two at 16 GiB; no device ran.
 
 With fewer gets the volume goes by the marks alone. In a simulation of 54,075
 objects a list of 90 in 100 missed none at 5 gets a put, for 17.2 without the
@@ -1719,10 +1724,11 @@ device ran for them.
 
 Bodies that step up in size meet that wait. In another session's runs on a
 simulated device, an `nvme` volume near full whose bodies stepped from one
-unit to four, alone or by turns with bodies of one unit, published 45 to 69
-in 100 of the offered load for 160 to 270 s behind the step. No PUT was
-refused: each waited at its place for a free run. While bodies of one unit
-still come, the low-unit mark does not mend it.
+unit to four by turns with bodies of one unit published 60 in 100 of the
+offered load in the 400 s behind the step. No PUT was refused: each waited at
+its place for a free run. While bodies of one unit still come, the low-unit
+mark does not mend it. Where the bodies of four units came alone the mark made
+their room, and 99 in 100 were published.
 
 Where the driver keeps 48 commands, the same owner attaches once and serves
 over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
@@ -1938,16 +1944,17 @@ blocks a stretch since their laying.
 An owner starts with the rewrites off, and then its stretches come to the
 count by what is read. Four things to plan by. They rest on the readings of
 the two drive types above and on counts over recorded requests: 21 days of a
-media cache at 1,464 requests a second and nine days of a photo store. No
+media cache at 1,464 requests a second and eight days of a photo store. No
 drive ran for them.
 
 - **A load under some eight tenths of the drive's read rate loses no rate.**
   On the media cache's requests a volume reads at 0.94 of the drive's rate on
   the third day, 0.81 on the seventh and 0.78 on the twenty-first. Whether
   the stops of 0.4 to 4.5 s come at a low load has not been read.
-- **No rate of fills keeps a read stretch under its count.** The eviction of
-  `nvme` leaves an object that is read where its fill wrote it
-  (`crates/kestrike/src/storage/evict.rs`), so the fills write anew what
+- **No rate of fills keeps a read stretch under its count.** By its code the
+  eviction of `nvme` leaves an object that is read where its fill wrote it
+  (`crates/kestrike/src/storage/evict.rs`), and its rule of age takes only
+  objects older than those that the gets ask, so the fills write anew what
   nobody reads. At six sizes of the volume from 64 GiB to 1.7 TB three hits
   in four fell in a stretch past the count behind the second week.
 - **The hour of the first stretch** follows from two figures: the blocks that
@@ -1956,16 +1963,17 @@ drive ran for them.
   written side by side, so that share is high: a half on the media cache,
   whose first stretch came to the count at hour 37, and at hours 7 and 2 with
   4 and 16 times the requests. On the photo store, whose objects fade, it was
-  an eighth on the first day and a hundredth on the eighth, and no stretch
-  came to the count. An owner whose rewrites are off states neither figure.
+  an eighth on the first day and a hundredth on the eighth, and the first
+  stretch stood at 104 million, short of the count, when the record ended.
+  An owner whose rewrites are off states neither figure.
 - **What a service can do.** A lifetime at each fill keeps every stretch under
   the count where it is shorter than that hour: 30 hours on the media cache,
   for seven times the bytes filled and 0.93 of the requests hit in place of
-  0.99. A put of its million most read keys each day did the same; a put of its
-  hundred most read keys moved the hour by under four. A volume laid
-  anew holds about as long as its first filling did, 45 hours there, for
-  12 million reads of the origin, since the popular objects are asked first
-  again.
+  0.99. A put of its million most read keys each day kept every stretch under
+  118 million; a put of its hundred most read keys moved the hour by under
+  four. A volume laid anew holds about as long as its first filling did, 45
+  hours there, for 12 million reads of the origin, since the popular objects
+  are asked first again.
 
 The rewrites cost writes: 3.8 in 100 of the bytes read for objects of two
 pages, 2.1 at 16 KiB and under 1 from 64 KiB on. The volume counts the bytes
@@ -2111,6 +2119,10 @@ Where the driver of an `hdd` device keeps 24 commands at a transfer of
 reads and 15 writes, 8 gets and 15 puts. Where it keeps 16, the table is 16:
 8 reads and 7 writes, 8 gets and 7 puts. A driver that keeps fewer than 16 is
 refused at the start.
+
+An owner on `hdd` that starts on an empty disk can miss gets of the newest keys
+for as long as they are read
+([What one owner holds](#what-one-owner-holds) gives the case and what ends it).
 
 A large get of an owner on `hdd` is as fast as the queue that the host type's
 EBS controller gives. A queue pair of 256 entries or more takes each read and
