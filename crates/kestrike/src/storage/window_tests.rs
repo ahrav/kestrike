@@ -1154,7 +1154,7 @@ fn a_full_volume_of_four_sizes_gives_each_of_four_open_fills_its_run_inside_the_
     );
 }
 
-/// A payload of 48 GiB, the least that takes parts, holds eight: the first ends at unit 1,638,384, a share of
+/// A payload of 48 GiB holds eight: the first ends at unit 1,638,384, a share of
 /// 6 GiB and a step of 256 MiB less the prefix's 16 units. With eight times the keys for 7.6 times the units, the
 /// fills refuse none, as on the volume of one part.
 #[test]
