@@ -84,9 +84,16 @@ impl Barrier {
     }
 }
 
-pub(super) fn waits(met: impl Fn() -> bool) {
+/// Runs until `met` holds or [`LIMIT`] has passed, and returns which.
+pub(super) fn waits(met: impl Fn() -> bool) -> bool {
     let begun = Instant::now();
-    while !met() && begun.elapsed() < LIMIT {
+    loop {
+        if met() {
+            return true;
+        }
+        if begun.elapsed() >= LIMIT {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -182,6 +189,7 @@ fn beside(
             dir: dir.to_path_buf(),
             base: base.clone(),
             form: Form::Own,
+            former: true,
             ordinal: 1,
             ends: shape.bytes,
             clock: clock_us,

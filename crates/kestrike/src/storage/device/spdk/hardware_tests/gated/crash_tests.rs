@@ -201,11 +201,13 @@ pub(super) fn tenure_over<T: Send>(
 /// Whose tenure [`tenure_as`] runs. `taking` is the second host's takeover with that host's own record, and `None` for
 /// the cycle's first host. `turn` runs on the owner's thread ahead of each reading of its turn clock, where the owner
 /// holds none of the thread's hooks. `clock` is the clock of an armed tenure's disk, with the microseconds that the disk
-/// waits for its terminals at the hand-back.
+/// waits for its terminals at the hand-back. `ended` is raised once the tenure returned, while the case's commands still
+/// run.
 pub(super) struct Hosting<'h> {
     pub(super) taking: Option<(&'h Taking, &'h LocalRecord)>,
     pub(super) turn: &'h dyn Fn(),
     pub(super) clock: (fn() -> Option<u64>, u64),
+    pub(super) ended: Option<&'h AtomicBool>,
 }
 
 impl Hosting<'_> {
@@ -213,6 +215,7 @@ impl Hosting<'_> {
         taking: None,
         turn: &|| {},
         clock: (clock_us, 0),
+        ended: None,
     };
 }
 
@@ -285,6 +288,7 @@ pub(super) fn tenure_as<T: Send>(
         };
         let inside = doubled.again();
         let armed = given.takeover.map(|form| takeover::Armed {
+            former: hosting.taking.is_none(),
             form,
             dir: cycle.dir().to_path_buf(),
             base: cycle.base().clone(),
@@ -295,6 +299,9 @@ pub(super) fn tenure_as<T: Send>(
         });
         let by = By(&cycle.setup, run);
         let (tenured, _) = takeover::tenured(rig, inside, Arming::Plain, by, armed);
+        if let Some(ended) = hosting.ended {
+            ended.store(true, Ordering::Release);
+        }
         (tenured, client.join().unwrap())
     });
     drop(watching);

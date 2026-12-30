@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::super::super::cell::commands::own_euid;
-use super::super::super::cell::exercise::record_name;
+use super::super::super::cell::exercise::{SCAN_ENTRIES, record_name};
 use super::super::super::cell::owner::FORM;
 use super::super::super::cell::sim::{CYCLE, RUN};
 use super::super::super::cell::state;
@@ -23,17 +23,20 @@ use super::commands::late;
 use super::desk::Armed;
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, arms, asks, digest, passed, roomy,
-    served, stepped, turned,
+    Bare, CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, arms, asks, digest, passed,
+    roomy, served, stepped, turned,
 };
 use super::fence_tests::{Run, listed, listing};
 use super::form::{EXTENTS, Form};
 use super::late::Late;
 use super::records::Act;
+use super::worker::{AHEAD, Piece};
 use crate::bind::authority_tests::owner_setup;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
+use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::fresh::tests::own as issued;
-use crate::storage::gate_fixture::{foreign, own};
+use crate::failover::identity::Exhid;
+use crate::storage::gate_fixture::{encode_report, foreign, own};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{DeviceStatus, Disk, QuiesceStatus};
 
@@ -55,13 +58,22 @@ struct Left {
     unwound: bool,
 }
 
-/// `handed_back` runs a disk of the form `form` whose stream ends by `stream`, a status for each of its four writes or
-/// none for one that stays out, has it answer a second ask, for its fence, hands it the Reports `reports` behind that,
-/// each a period of the clock behind what came ahead of it, has `ends` lay the end over the disk, its driver and the
+/// `handed_back` runs a former's disk of the form `form` whose stream ends by `stream`, a status for each of its four
+/// writes or none for one that stays out, has it answer a second ask, for its fence, hands it the Reports `reports` behind
+/// that, each a period of the clock behind what came ahead of it, has `ends` lay the end over the disk, its driver and the
 /// state directory, and takes the driver back. The driver answers each command from there on by `answers`, in their
 /// order.
 fn handed_back(
     form: Form,
+    given: (Answers, &[Vec<u8>], Answers),
+    ends: impl FnOnce(&mut Recorder<'_, Handle>, &Handle, &Path),
+) -> Left {
+    handed_back_by((form, true), given, ends)
+}
+
+/// [`handed_back`] for the disk of a former, or of the second host where `former` is false.
+fn handed_back_by(
+    (form, former): (Form, bool),
     (stream, reports, answers): (Answers, &[Vec<u8>], Answers),
     ends: impl FnOnce(&mut Recorder<'_, Handle>, &Handle, &Path),
 ) -> Left {
@@ -69,6 +81,7 @@ fn handed_back(
     let arena = shape().arena(TestPlatform::heap(4096));
     let desk = served(Armed {
         form,
+        former,
         ..arms(&setup, LIMIT_US)
     });
     let mut disk = Recorder::new(inner.clone(), own(), desk, &arena, kept.clone());
@@ -176,29 +189,47 @@ fn a_displaced_disk_of_the_form_refused_tries_each_extent_once_behind_the_report
     assert!(order.is_sorted() && order[0] < order[1], "{order:?}");
 }
 
-/// No other disk tries anything: one of another form, one whose Reports still list its registration, held or not, and one
-/// that read no Report. A Report that shows the own hold lost and the own registration standing is not the one that the
-/// record states: a later one with no such registration is.
+/// No other disk tries anything: one of another form, one of the second host, whose extents hold its verified blocks, one
+/// whose Reports still list its registration, held or not, and one that read no Report. A Report of a type that the
+/// cache's parser does not take, or with one key under two hosts, is no observation and shows no registration gone. One
+/// that shows the own hold lost and the own registration standing is not the one that the record states: a later one with
+/// no such registration is.
 #[test]
 fn a_disk_tries_nothing_in_another_form_or_ahead_of_a_report_with_no_registration_of_its_own() {
     let held = [listing(5, 2, (own(), true))];
     let behind = [listing(6, 2, (own(), false)), gone()];
-    let rows: [(Form, &[Vec<u8>], bool); 7] = [
-        (Form::Foreign, &[gone()], false),
-        (Form::Own, &[gone()], false),
-        (Form::Refused, &[], false),
-        (Form::Refused, &held, false),
-        (Form::Refused, &behind[..1], false),
-        (Form::Refused, &behind, true),
+    let reserved = encode_report(255, &[]);
+    let other = Pair {
+        exhid: Exhid::new([7; 16]).unwrap(),
+        ..foreign()
+    };
+    let shared = [(foreign(), true), (other, false)].map(|(pair, holder)| Registrant {
+        cntlid: 0,
+        holder,
+        pair,
+    });
+    let shared = encode_report(2, &shared);
+    let rows: [(Form, bool, &[Vec<u8>], bool); 11] = [
+        (Form::Foreign, true, &[gone()], false),
+        (Form::Own, true, &[gone()], false),
+        (Form::Refused, false, &[gone()], false),
+        (Form::Refused, true, &[], false),
+        (Form::Refused, true, &held, false),
+        (Form::Refused, true, &behind[..1], false),
+        (Form::Refused, true, std::slice::from_ref(&reserved), false),
+        (Form::Refused, true, &[shared], false),
+        (Form::Refused, true, &behind, true),
+        (Form::Refused, true, &[reserved.clone(), gone()], true),
         (
             Form::Refused,
+            true,
             &[gone(), listing(8, 2, (foreign(), true))],
             true,
         ),
     ];
-    for (row, (form, reports, tries)) in rows.into_iter().enumerate() {
+    for (row, (form, former, reports, tries)) in rows.into_iter().enumerate() {
         let stream = vec![Some(CONFLICT); EXTENTS];
-        let left = handed_back(form, (stream, reports, refused()), |_, _, _| {});
+        let left = handed_back_by((form, former), (stream, reports, refused()), |_, _, _| {});
         let commands = if tries { 2 * EXTENTS } else { 0 };
         let generation = left
             .record
@@ -294,6 +325,22 @@ fn the_late_record_states_each_command_that_the_driver_did_not_take_or_end() {
     );
     assert_eq!((left.kept, left.unwound), (1, true));
 
+    let unwinds: Ends = |_, inner, _| inner.0.borrow_mut().loss_unwinds = true;
+    let left = handed_back(Form::Refused, (ended(), &[gone()], refused()), unwinds);
+    assert_eq!(
+        (left.taken.len(), terminals(&left), left.unwound),
+        (0, nothing(), true),
+        "an unwound loss query"
+    );
+
+    let worker = |piece: &Piece| {
+        let fence = matches!(piece, Piece::Record { kind: "fence", .. });
+        assert!(!fence, "the worker unwinds on a record");
+    };
+    AHEAD.set(Some(Box::new(worker)));
+    let left = handed_back(Form::Refused, (ended(), &[gone()], refused()), |_, _, _| {});
+    assert_eq!((left.taken.len(), left.record), (0, None), "no worker");
+
     let untold: Ends = |disk, _, _| disk.desk.borrow_mut().unconfirmed = true;
     let left = handed_back(Form::Refused, (ended(), &[gone()], refused()), untold);
     let sent = (left.taken.len(), terminals(&left));
@@ -309,6 +356,51 @@ fn the_late_record_states_each_command_that_the_driver_did_not_take_or_end() {
         (0, None),
         "a closing record that was not confirmed"
     );
+}
+
+/// A terminal counts for a late command only where the clock's reading behind the pick that brought it is inside the wait
+/// of that command's kind, 200 ms here with a reading 10 ms behind the one ahead: a pick that takes 180 ms more is inside
+/// it and one that takes 190 ms ends at its limit. A write whose terminal comes in the reads' wait stays at `none`, and
+/// its buffer goes back. A read goes to each extent whose write ended and to no other: not to one whose write the driver
+/// refused at its submit, and to none once the driver is lost.
+#[test]
+fn a_late_terminal_counts_inside_the_wait_of_its_own_command_alone() {
+    let conflict = json!({"status": {"nvme": 0x83 << 1}, "code": 0x83});
+    let ran = |answers: Answers, ends: &dyn Fn(&mut Bare)| {
+        let stream = vec![Some(CONFLICT); EXTENTS];
+        let left = handed_back(
+            Form::Refused,
+            (stream, &[gone()], answers),
+            |_, inner, _| ends(&mut inner.0.borrow_mut()),
+        );
+        (left.taken.len(), terminals(&left), left.kept)
+    };
+    let all = |write: &Value, read: &Value| [0; EXTENTS].map(|_| [write.clone(), read.clone()]);
+    let (none, null) = (json!("none"), Value::Null);
+    for (kind, us, taken, expected) in [
+        ("write", 180_000, 8, all(&conflict, &conflict)),
+        ("write", 190_000, 4, all(&none, &null)),
+        ("read", 180_000, 8, all(&conflict, &conflict)),
+        ("read", 190_000, 8, all(&conflict, &none)),
+    ] {
+        let slow = |bare: &mut Bare| bare.slow = Some((kind, us));
+        assert_eq!(ran(refused(), &slow), (taken, expected, 0), "{kind} {us}");
+    }
+
+    let mut answers = refused();
+    answers[1] = None;
+    let mut expected = all(&conflict, &conflict);
+    expected[1] = [none, null.clone()];
+    let stale = ran(answers, &|bare| bare.stale = true);
+    assert_eq!(stale, (7, expected, 0), "a write in the reads' wait");
+
+    let mut expected = all(&conflict, &conflict);
+    expected[1] = [null.clone(), null.clone()];
+    let refuses = ran(refused(), &|bare| bare.refuses = Some(1));
+    assert_eq!(refuses, (6, expected, 0), "a write refused at its submit");
+
+    let loses = ran(refused(), &|bare| bare.loses = true);
+    assert_eq!(loses, (4, all(&conflict, &null), 0), "a loss in the wait");
 }
 
 /// A cycle whose start 1 was given the form `form`, filled and stopped.
@@ -349,11 +441,13 @@ fn printed_beside(cycle: &Cycle, form: Form, beside: &mut dyn FnMut()) -> Run {
 }
 
 /// `late` prints the record of the former's start where each extent was written and read behind the Report that showed the
-/// registration gone and each command was refused inside the limit. It is exit 1 with no line for a record that lacks one
-/// of these, and exit 1 with the line where the device accepted one, whole or in part, whatever became of the others. A
-/// refusal's kind is not judged. The command waits inside its limit for a record that comes later, and prints none that
-/// its own sync of the state directory does not stand behind. Under the two other forms it prints `LATE none`, and where
-/// the start took the volume over it exits 2.
+/// registration gone and another pair holding, and each command was refused inside the limit. It is exit 1 with no line
+/// for a record that lacks one
+/// of these or that contradicts itself, and exit 1 with the line where the device accepted one, whole or in part, whatever
+/// became of the others. A refusal's kind is not judged, and a count of no byte or of more than the extent is neither a
+/// refusal nor taken. The command waits inside its limit for a record that comes later, takes none that it first reads at
+/// the limit, and prints none that its own sync of the state directory does not stand behind. Under the two other forms
+/// it prints `LATE none`, and where the start took the volume over it exits 2.
 #[test]
 fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accepted_one_with_exit_1()
 {
@@ -385,8 +479,100 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
     let both = json!([own_row, whole["gone"]["report"]["rows"][0]]);
     let mut unkeyed = whole["gone"]["report"]["rows"].clone();
     unkeyed[0]["key"] = json!(0);
+    let one = &whole["gone"]["report"]["rows"][0];
+    let mut shared = json!([one, one]);
+    shared[1]["host_id"] = json!("07".repeat(16));
     let aborted = ended(json!({"nvme": 0x1b << 1}), json!(0x1b));
-    let rows: [(&str, i32, bool, Value); 22] = [
+    let kernel = |count: i32| ended(json!({"kernel": count}), Value::Null);
+    let read = "/extents/3/read/terminal";
+    let rows: [(&str, i32, bool, Value); 41] = [
+        (
+            "a Report that lists nobody",
+            1,
+            false,
+            row(&[("/gone/report/rows", json!([]))]),
+        ),
+        (
+            "a Report with no holder",
+            1,
+            false,
+            row(&[("/gone/report/rows/0/holder", json!(false))]),
+        ),
+        (
+            "a Report of no reservation",
+            1,
+            false,
+            row(&[("/gone/report/type", json!(0))]),
+        ),
+        (
+            "an accepted write behind a Report that lists nobody",
+            1,
+            true,
+            row(&[
+                ("/gone/report/rows", json!([])),
+                (&write(2), landed.clone()),
+            ]),
+        ),
+        (
+            "no byte of a write",
+            1,
+            false,
+            row(&[(&write(3), kernel(0))]),
+        ),
+        ("no byte of a read", 1, false, row(&[(read, kernel(0))])),
+        ("a byte of a write", 1, true, row(&[(&write(3), kernel(1))])),
+        ("a byte of a read", 1, true, row(&[(read, kernel(1))])),
+        (
+            "a counted write",
+            1,
+            true,
+            row(&[(&write(3), kernel(4096))]),
+        ),
+        ("a counted read", 1, true, row(&[(read, kernel(4096))])),
+        (
+            "more than a write",
+            1,
+            false,
+            row(&[(&write(3), kernel(4097))]),
+        ),
+        ("more than a read", 1, false, row(&[(read, kernel(4097))])),
+        (
+            "a read with the last write",
+            0,
+            true,
+            row(&[("/extents/0/read/submitted_us", json!(5_003))]),
+        ),
+        (
+            "a read ahead of a write",
+            1,
+            false,
+            row(&[("/extents/0/read/submitted_us", json!(5_002))]),
+        ),
+        (
+            "a limit of no time",
+            1,
+            false,
+            row(&[("/limit_us", json!(0))]),
+        ),
+        ("no ask", 1, false, row(&[("/ask", json!(0))])),
+        (
+            "a Report of a reserved type",
+            1,
+            false,
+            row(&[("/gone/report/type", json!(255))]),
+        ),
+        (
+            "a key under two hosts",
+            1,
+            false,
+            row(&[("/gone/report/rows", shared)]),
+        ),
+        (
+            "a host that is no hexadecimal",
+            1,
+            false,
+            row(&[("/gone/report/rows/0/host_id", json!("zz".repeat(16)))]),
+        ),
         ("whole", 0, true, whole.clone()),
         ("another refusal", 0, true, row(&[(&write(3), aborted)])),
         (
@@ -526,6 +712,7 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
         let text = line(&serde_json::from_value::<Late>(record.clone()).expect(what));
         state::publish(cycle.dir(), &record_name("late", 1), text.as_bytes()).unwrap();
         let (ended, out) = printed(&cycle, Form::Refused);
+        assert_eq!(out.is_empty(), !prints, "{what}: {out}");
         let stated = out
             .strip_prefix("\nLATE ")
             .map(|out| serde_json::from_str(out).unwrap());
@@ -533,18 +720,32 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
     }
     let text = line(&serde_json::from_value::<Late>(whole).unwrap());
     let name = record_name("late", 1);
-    std::fs::remove_file(cycle.dir().join(&name)).unwrap();
-    let mut pauses = 0;
-    let (waited, _) = printed_beside(&cycle, Form::Refused, &mut || {
-        pauses += 1;
-        if pauses == 3 {
-            state::publish(cycle.dir(), &name, text.as_bytes()).unwrap();
-        }
-    });
-    assert_eq!((waited, pauses), (0, 3), "a record inside the limit");
+    // A pause is 10 ms, so the reading behind the hundredth is the limit of one second.
+    for (at, exit) in [(3, 0), (99, 0), (100, 1)] {
+        std::fs::remove_file(cycle.dir().join(&name)).unwrap();
+        let mut pauses = 0;
+        let (waited, out) = printed_beside(&cycle, Form::Refused, &mut || {
+            pauses += 1;
+            if pauses == at {
+                state::publish(cycle.dir(), &name, text.as_bytes()).unwrap();
+            }
+        });
+        let given = (waited, pauses, out.is_empty());
+        assert_eq!(given, (exit, at, exit == 1), "a record at the pause {at}");
+    }
     let fails = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
     let (unsynced, _) = scripted_run(&fails, |_| {}, || printed(&cycle, Form::Refused));
     assert_eq!(unsynced, (1, String::new()), "no sync behind the record");
+    // The command adds no name, so it needs no room for one.
+    let names = std::fs::read_dir(cycle.dir()).unwrap().count();
+    for filler in names..SCAN_ENTRIES - 2 {
+        std::fs::File::create_new(cycle.dir().join(format!("other.{filler}"))).unwrap();
+    }
+    let (exit, _) = printed(&cycle, Form::Refused);
+    assert_eq!(exit, 0, "a directory with room for a few names");
+    for filler in names..SCAN_ENTRIES - 2 {
+        std::fs::remove_file(cycle.dir().join(format!("other.{filler}"))).unwrap();
+    }
     let record = record_name("successor", 1);
     state::publish(cycle.dir(), &record, b"{}\n").unwrap();
     assert_eq!(

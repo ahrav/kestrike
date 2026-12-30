@@ -1362,6 +1362,7 @@ fn tenure(
         told(format_args!("CONNECT {line}"));
     }
     let taking = crash.takeover.map(|form| takeover::Armed {
+        former: records.successor.is_none(),
         form,
         dir: lock.0.directory().anchored(),
         base: base.clone(),

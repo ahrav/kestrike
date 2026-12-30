@@ -500,7 +500,7 @@ fn the_second_host_s_commands_refuse_a_word_with_no_mark_ahead_of_their_other_va
             let behind = &read[at_word.unwrap() + 1..];
             let goes_on = takes && matches!(word, "foreign" | "refused");
             assert_eq!((exit, behind.is_empty()), (2, !goes_on), "{at}, {word}");
-            let words = successor::Words::names();
+            let words = [successor::Words::names(), Given::names()].concat();
             let own = behind.iter().all(|name| words.contains(name));
             assert!(own, "command {at}, {word}: {behind:?}");
         }
@@ -880,7 +880,7 @@ fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
                  arming.map(|arming|(Direct::sparing(limits,spare),limits,arming))";
     let bounds = [
         spare,
-        "takeover::Armed{form,",
+        "takeover::Armed{former:records.successor.is_none(),form,",
         "ends:shape.bytes,",
         ",bytes:base.bytes,",
         ",bytes:shape.bytes",

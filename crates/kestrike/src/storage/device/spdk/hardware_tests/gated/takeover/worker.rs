@@ -39,11 +39,13 @@ pub(super) enum Done {
     Record(Result<Option<String>, String>),
 }
 
-/// The owner's side. `pieces` is `None` once the exchange is closed, and `out` is set while an answer is owed.
+/// The owner's side. `pieces` is `None` once the exchange is closed, and `out` is set while an answer is owed. `gone` is
+/// set once a piece found the worker ended, or an answer that was owed did.
 pub(super) struct Exchange {
     pieces: Option<SyncSender<Piece>>,
     done: Receiver<Done>,
     out: bool,
+    pub(super) gone: bool,
 }
 
 impl Exchange {
@@ -57,6 +59,7 @@ impl Exchange {
     pub(super) fn hand(&mut self, piece: Piece) {
         debug_assert!(self.free(), "a piece is out");
         self.out = (self.pieces.as_ref()).is_some_and(|pieces| pieces.try_send(piece).is_ok());
+        self.gone |= self.pieces.is_some() && !self.out;
     }
 
     /// `taken` is the answer that the worker has ready, if any.
@@ -66,13 +69,16 @@ impl Exchange {
         }
         let taken = self.done.try_recv();
         self.out = matches!(taken, Err(TryRecvError::Empty));
+        self.gone |= matches!(taken, Err(TryRecvError::Disconnected));
         taken.ok()
     }
 
     /// `awaited` waits for the answer that is owed. It is `None` where none is, and where the worker ended ahead of it.
     pub(super) fn awaited(&mut self) -> Option<Done> {
         let owed = std::mem::take(&mut self.out);
-        owed.then(|| self.done.recv().ok()).flatten()
+        let done = owed.then(|| self.done.recv().ok()).flatten();
+        self.gone |= owed && done.is_none();
+        done
     }
 
     /// `close` lets the worker end behind the piece it has.
@@ -115,6 +121,7 @@ impl Worker {
             pieces: Some(pieces),
             done,
             out: false,
+            gone: false,
         };
         let worker = Self {
             started: launched(&dir, ordinal),

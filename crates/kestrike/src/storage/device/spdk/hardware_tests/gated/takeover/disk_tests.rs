@@ -72,6 +72,17 @@ pub(super) struct Bare {
     pub(super) takes: Option<usize>,
     pub(super) unwinds: bool,
     pub(super) loss: LossLatch,
+    /// The next loss query unwinds.
+    pub(super) loss_unwinds: bool,
+    /// The next pick latches the loss behind its pushes.
+    pub(super) loses: bool,
+    /// The count of the commands that the driver takes ahead of one that it refuses.
+    pub(super) refuses: Option<usize>,
+    /// The next pick behind a command of this kind moves the cases' clock on by so much.
+    pub(super) slow: Option<(&'static str, u64)>,
+    /// The last command that stayed out by `answers` ends with the next read's take.
+    pub(super) stale: bool,
+    held: Option<CommandToken>,
     /// The next pick unwinds behind its pushes, where it finds no completion in `late`.
     pub(super) pick_unwinds: bool,
     /// The completions that come to the driver behind its next pick.
@@ -106,9 +117,25 @@ impl Handle {
             return Err(SubmitRefusal { reason, code });
         }
         bare.takes = bare.takes.map(|left| left - 1);
+        if std::mem::take(&mut bare.refuses).is_some_and(|ahead| {
+            bare.refuses = ahead.checked_sub(1);
+            ahead == 0
+        }) {
+            let (reason, code) = (RefusalReason::QueueFull, None);
+            return Err(SubmitRefusal { reason, code });
+        }
         let command = (token, kind, start, memory.byte_len(), memory.offset());
         bare.taken.push(command);
-        if let Some(Some(status)) = bare.answers.pop_front() {
+        match bare.answers.pop_front() {
+            Some(Some(status)) => bare.ready.push_back(Completion { token, status }),
+            Some(None) => bare.held = Some(token),
+            None => {}
+        }
+        if kind == "read"
+            && std::mem::take(&mut bare.stale)
+            && let Some(token) = bare.held
+        {
+            let status = CONFLICT;
             bare.ready.push_back(Completion { token, status });
         }
         let unwinds = std::mem::take(&mut bare.unwinds);
@@ -206,6 +233,13 @@ unsafe impl Disk for Handle {
             }
             bare.ready.pop_front();
         }
+        if std::mem::take(&mut bare.loses) {
+            bare.loss.latch();
+        }
+        let last = bare.taken.last().map(|(_, kind, ..)| *kind);
+        if let Some((_, us)) = bare.slow.take_if(|(kind, _)| last == Some(*kind)) {
+            STEPPED_US.set(STEPPED_US.get() + us);
+        }
         bare.drained = !bare.unrung;
         let late = std::mem::take(&mut bare.late);
         if !late.is_empty() {
@@ -222,6 +256,8 @@ unsafe impl Disk for Handle {
     }
 
     fn lost(&self) -> bool {
+        let unwinds = std::mem::take(&mut self.0.borrow_mut().loss_unwinds);
+        assert!(!unwinds, "the loss query unwinds");
         self.0.borrow().loss.word().is_lost()
     }
 
@@ -267,6 +303,7 @@ pub(super) fn arms(setup: &Setup, patience_us: u64) -> Armed {
         dir: setup.state.clone(),
         base,
         form: Form::Own,
+        former: true,
         ordinal: 1,
         ends: FIRST,
         clock: stepped,
