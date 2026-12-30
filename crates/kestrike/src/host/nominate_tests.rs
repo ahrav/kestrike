@@ -462,6 +462,24 @@ fn the_second_listing_of_the_mark_is_asked_a_settle_time_behind_the_first_s_retu
     assert!(volume_now(&store).deposed(owner_host()).is_some());
 }
 
+/// The witness expires four seconds behind the clock's reading ahead of its write (ORDER), and a write
+/// that takes longer leaves no time in which it is live: here the write takes five seconds, so it
+/// returns at 6,001,000, behind the expiry of 5,001,000. The fence waits for nothing more: the end's
+/// listing is asked at that return, and the nomination ends at its mark behind the 600 waits of the two
+/// settle times alone. A nomination that counted the four seconds from the write's return would name
+/// another expiry and wait four times ahead of the end's listing.
+#[test]
+fn a_witness_whose_write_outlasts_its_four_seconds_is_followed_by_the_fence_at_once() {
+    let store = served();
+    let took = (0, WITNESS_US + 1_000_000);
+    let (ended, beheld) = nominated_taking(&store, store.clone(), None, |_| {}, took);
+    assert_eq!(ended.ok(), Some(Some(witness(ATTEMPTS))));
+    assert_eq!(beheld.witnesses, [witness(ATTEMPTS)]);
+    assert_eq!(beheld.listed_us[0], 6_001_000, "the end's listing");
+    assert_eq!(beheld.waits, 1 + 600 + 1);
+    assert!(volume_now(&store).deposed(owner_host()).is_some());
+}
+
 /// FENCE-ENDS-THE-WITNESSES in mid-run. At the 450th wait behind the end of the owner's entry the
 /// shard's record comes to name the standby's host owner, as the takeover's write leaves it. The mark's
 /// step finds another target, the nomination reads the record again and looks for the service alone: it

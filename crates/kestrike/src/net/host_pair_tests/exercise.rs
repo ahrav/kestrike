@@ -282,7 +282,8 @@
 //!
 //! Behind the witness `nominate` writes the takeover fence of the owner the shard's record names, through
 //! the reconciler's own functions: the end of that owner's attach entry, once the witness expired, four
-//! seconds behind its write and whether or not the standby's owner took the witness file, and then the
+//! seconds behind the reading of the standby host's boot clock taken ahead of its write, and whether or
+//! not the standby's owner took the witness file in what that write left of them, and then the
 //! fence's mark, behind two listings stated from
 //! the standby's configuration, the first 300 s behind the end's return and the second 300 s behind the
 //! first's return. In the standby's wait that mark starts the takeover: a witness with no mark starts a takeover

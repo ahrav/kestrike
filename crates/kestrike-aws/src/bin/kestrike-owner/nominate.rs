@@ -143,8 +143,9 @@ or where this host's attach entry enrolls under another incarnation than its ass
 which it reads once more behind its attach record. It then nominates its own host for the assignment's \
 volume through the reconciler's own functions: \
 the standby's attach record, the census slot, the designation, and the witness, which it writes as the \
-file `witness` of the state directory. Once that witness expired, four seconds behind its write on \
-this host's boot clock, and whether or not this host's owner took the file, it \
+file `witness` of the state directory. Once that witness expired, four seconds behind the reading of \
+this host's boot clock taken ahead of its write, and whether or not this host's owner took the file \
+in what that write left of them, it \
 writes the takeover fence of the owner the shard's record names: the end of that owner's attach entry, \
 over a listing that names both instances of the pair, and then the fence's mark, behind two listings of \
 this host's configured instance, the first stated 300 s behind the end's return and the second 300 s \
