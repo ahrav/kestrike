@@ -55,6 +55,8 @@ fn of_a_range(name: &[u8]) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static KILLED_AT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// A case sets the page size that the directories read which the calling thread opens in a pool of ordinary files.
+    pub(crate) static PAGED_RANGES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -695,6 +697,8 @@ impl HeldMemory {
         let (held, path) = own(&above, at, &name)?;
         let (kind, block) = local_fs::kind_and_block(held.as_fd())?;
         let page = (kind == libc::HUGETLBFS_MAGIC).then_some(block);
+        #[cfg(test)]
+        let page = PAGED_RANGES.get().or(page);
         Ok(Self(Arc::new(Directory {
             above,
             name,

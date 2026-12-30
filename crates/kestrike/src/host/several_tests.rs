@@ -482,7 +482,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
     assert!(matches!(places.grow(2, 1), Err(Unplaced::Owner(2))));
     assert_eq!(seats, [5, 4], "premise: each owner takes the highest one");
     let taken = &[4, 5];
-    let beside = OwnerBudgets::admits(host, &locks, &[Path::new("/s")], 1, &seating(taken));
+    let beside = OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken));
     assert!(
         matches!(
             beside,
@@ -494,7 +494,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         "between two starts of an owner its entry holds its processor: {beside:?}"
     );
     drop(places);
-    OwnerBudgets::admits(host, &locks, &[Path::new("/s")], 1, &seating(taken))
+    OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken))
         .expect("the entries end with the process's places");
 }
 
@@ -514,11 +514,7 @@ fn an_owner_of_several_is_refused_at_its_entry_where_its_share_was_taken_behind_
         bind: &unbound,
     };
     let ten: Vec<u32> = (0..10).collect();
-    let names =
-        ["owner.0", "owner.1"].map(|owner| PathBuf::from(format!("/var/lib/kestrike/{owner}")));
-    let names = [&*names[0], &*names[1]];
-    OwnerBudgets::admits(host, &locks, &names, 1_000, &seating(&ten, 3))
-        .expect("two shares of five");
+    OwnerBudgets::admits(host, &locks, 2, 1_000, &seating(&ten, 3)).expect("two shares of five");
     let places = Places::new(host, &locks, 2);
     let name = |owner: &str| PathBuf::from(format!("/var/lib/kestrike/{owner}"));
     let (even, odd) = ([0, 2, 4, 6, 8], [1, 3, 5, 7, 9]);
@@ -554,8 +550,10 @@ fn an_owner_of_several_is_refused_at_its_entry_where_its_share_was_taken_behind_
 }
 
 /// The process lays its ranges' directories on its first thread, and each owner enters the host's table on its own.
+/// Its next start is admitted behind the lift that gives the files back. A lift that leaves them leaves their memory
+/// taken, and an admission that passed over them would refuse the second owner behind the first one's start.
 #[test]
-fn the_entries_of_an_ended_process_count_against_another_start_while_its_ranges_files_stand_and_not_against_its_own()
+fn the_entries_of_an_ended_process_count_against_every_start_while_its_ranges_files_stand_and_against_none_behind_them()
  {
     let setup = Setup::new();
     let host = setup.host();
@@ -604,17 +602,23 @@ fn the_entries_of_an_ended_process_count_against_another_start_while_its_ranges_
         OwnerBudgets::enter(host, &locks, name, 1, &seating)
     };
     let refused = other().expect_err("the host's memory holds the ended process alone");
-    let said = refused.to_string();
-    for owner in 0..2 {
-        let range = held.range(owner).unwrap().made().unwrap().path();
-        let ended = format!("(ended, its files stand under {})", range.display());
-        assert!(said.contains(&ended), "{said}");
+    let next = two.admitted(host, &locks, &seating, Ok(()));
+    let next = next.expect_err("the process's next start asks the memory that its files hold");
+    for said in [refused.to_string(), next.to_string()] {
+        for owner in 0..2 {
+            let range = held.range(owner).unwrap().made().unwrap().path();
+            let ended = format!("(ended, its files stand under {})", range.display());
+            assert!(said.contains(&ended), "{said}");
+        }
     }
-    two.admitted(host, &locks, &seating, Ok(())).expect(
-        "the process's own next start takes the bytes and the processors of its ended entries",
-    );
+    stated(host, 2 * cost.memory(), 1_000);
+    two.admitted(host, &locks, &seating, Ok(()))
+        .expect("the memory holds both, and no thread runs on an ended entry's processor");
+    stated(host, cost.memory(), 1_000);
     held.clear_behind(true).unwrap();
-    other().expect("no file stands, so the ended entries count nothing");
+    two.admitted(host, &locks, &seating, Ok(()))
+        .expect("no file stands, so the ended entries count nothing");
+    other().expect("nor against another start");
 }
 
 struct Lone {

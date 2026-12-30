@@ -1792,3 +1792,74 @@ fn a_lift_in_a_directory_that_was_renamed_under_its_lock_reads_the_owners_below_
         "the mark stays while an owner's function is not asked: {line}"
     );
 }
+
+/// The root was bound for four owners and the process serves two. In the boot of the four binds the lift asks every
+/// function, the two that nobody served among them. Behind a reboot the owners that serve are bound again, and the
+/// two spare records are of the earlier boot: they refuse the lift until each is released.
+#[test]
+fn a_lift_in_a_root_that_was_bound_for_more_owners_than_it_serves_asks_each_record_and_names_a_spare_one_s_release()
+ {
+    let killed = |bdf: &str, spare: fn(&Path)| {
+        let place = Place::new(bdf);
+        place.killed();
+        stated(&place, Place::bound());
+        let host = place.rig.setup.host();
+        let functions: Vec<String> = (0..4).map(|k| format!("0000:00:1{k}.0")).collect();
+        for (owner, bdf) in (0..).zip(&functions) {
+            let state = place.card(owner);
+            fs::create_dir_all(host.pci(bdf)).unwrap();
+            stamp_pci(host, bdf, (0x1d0f, 0xec20));
+            stamp_mark(host, bdf, MARK);
+            let path = state.join("mappings");
+            let mut record = Mappings::read(&path).unwrap();
+            record.eni.as_mut().unwrap().eni.bdf = bdf.clone();
+            record.write(&path).unwrap();
+            if owner >= 2 {
+                spare(&path);
+            }
+        }
+        let start = place.held_by_range(2);
+        let planted = place.standing();
+        let double = Double::over(Scene::killed());
+        let asked = RefCell::new(Vec::new());
+        let controller = |bound: Bound<'_>, lift: super::Lift<'_>| {
+            let function = bound.on(|_| Exchanging {
+                function: &double,
+                exchange: None,
+            });
+            function.admitted(|interval| double.paused(interval), lift)
+        };
+        let port = |function: &EniBinding, mark: InstanceMark, lift: super::PortLift<'_>| {
+            let at = function.eni.bdf.clone();
+            asked.borrow_mut().push(at.clone());
+            let card = port::Double::over(port::Scene::killed());
+            let addressed = Addressed { card: &card, at };
+            quiet_port::admitted(&addressed, mark, |interval| card.paused(interval), lift)
+        };
+        let (lock, clear) = (&place.rig.setup.lock, Ahead(Ok(false)));
+        let pool = place.pool();
+        let ended = under_mark(host, lock, place.shown(), &clear, &pool, controller, port);
+        let line = ended.expect_err("a start under the mark ends with a line");
+        let stands = planted.is_some() && place.standing() == planted;
+        assert_eq!(
+            stands,
+            start.exists(),
+            "the files stay with the mark: {line}"
+        );
+        (line, asked.into_inner() == functions, stands)
+    };
+    let (line, each, stands) = killed("0000:ec:04.0", |_| {});
+    assert!(
+        each && !stands,
+        "the four functions are asked and the mark goes: {line}"
+    );
+    let (line, _, stands) = killed("0000:ec:05.0", |path| {
+        let mut record = Mappings::read(path).unwrap();
+        record.boot = EARLIER.to_owned();
+        record.write(path).unwrap();
+    });
+    let act = "/owner.2 where the next start serves no owner 2; ";
+    assert!(stands && line.contains(act), "{line}");
+    let (line, _, stands) = killed("0000:ec:06.0", |path| fs::remove_file(path).unwrap());
+    assert!(!stands, "a released directory names no function: {line}");
+}

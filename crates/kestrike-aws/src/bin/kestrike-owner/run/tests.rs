@@ -350,6 +350,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             err: &mut direct,
             lines: &handoffs,
             rings: &|| Ok(()),
+            gate: &|_| Ok(()),
         };
         let status = start.run(&words(line));
         let behind = CpuSet::current().expect("the thread's affinity mask");
@@ -659,6 +660,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             err: &mut direct,
             lines: &handoffs,
             rings: &|| Ok(()),
+            gate: &|_| Ok(()),
         };
         let status = start.run(&words(&line(&config, "1", "none")));
         let behind = CpuSet::current().expect("the thread's affinity mask");
@@ -730,6 +732,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 err: &mut direct,
                 lines: &handoffs,
                 rings: &|| Ok(()),
+                gate: &|_| Ok(()),
             };
             let status = start.run(&words(&line(config, "1", "none")));
             let kept = cpus().expect("the thread's affinity mask") == ahead;
@@ -925,6 +928,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             err: &mut direct,
             lines: &handoffs,
             rings: &|| Ok(()),
+            gate: &|_| Ok(()),
         };
         let status = start.run(&words(&line(config, "1", "none")));
         let direct = unpaged(direct);
@@ -933,13 +937,17 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
     std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
 }
 
+type Rings = dyn Fn() -> Result<(), String> + Sync;
+
+type Gate = dyn Fn(&NvmeBinding) -> Result<(), String> + Sync;
+
 fn several_run(
     config: &Path,
     drive: &NvmeBinding,
     cpus: (CpuSet, u32),
     locks: &Path,
 ) -> (u8, String) {
-    several_run_over(config, drive, cpus, locks, &|| Ok(()))
+    several_run_over(config, drive, cpus, locks, (&|| Ok(()), &|_| Ok(())))
 }
 
 fn several_run_over(
@@ -947,7 +955,7 @@ fn several_run_over(
     drive: &NvmeBinding,
     cpus: (CpuSet, u32),
     locks: &Path,
-    rings: &(dyn Fn() -> Result<(), String> + Sync),
+    (rings, gate): (&Rings, &Gate),
 ) -> (u8, String) {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
     let run = || {
@@ -969,6 +977,7 @@ fn several_run_over(
             err: &mut direct,
             lines: &handoffs,
             rings,
+            gate,
         };
         let status = start.run(&words(&line(config, "1", "none")));
         let direct = String::from_utf8(direct).expect("the lines are text");
@@ -978,8 +987,8 @@ fn several_run_over(
 }
 
 #[test]
-fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahead_of_every_access()
-{
+fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_lock_the_lift_and_the_table()
+ {
     let _locks = locking();
     let (files, state, config) = keyed_host("run-several");
     let drive = NvmeBinding {
@@ -988,6 +997,7 @@ fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahea
         ..mapping(DeviceKind::Nvme, 0xcd01)
     };
     let table = files.join("table");
+    drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
     let two_cpus = (
         CpuSet::from_cpus(&[1]).expect("a CPU inside the set's width"),
         0,
@@ -1013,10 +1023,26 @@ fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahea
         .map(|entry| entry.expect("an entry").file_name())
         .collect();
     assert_eq!(listed, ["budgets.lock"], "the admission wrote no entry");
+    let mark = state.join(MARK);
+    std::fs::write(&mark, BOOT).expect("the mark that a killed process left");
+    let ahead = files.join("table-ahead-of-the-lift");
+    let (status, lines) = several_run(&two, &drive, two_cpus, &ahead);
+    let lift = "kestrike-owner: run: cell-unstopped holds this boot's id: a process may have taken this state \
+                directory's device in this boot, and no proof of a quiet controller lifts the mark: ";
+    assert!(
+        status == 10
+            && lines
+                .strip_prefix(cost)
+                .is_some_and(|rest| rest.starts_with(lift)),
+        "the lift answers ahead of the host's table, which this host's processors do not pass: {status}: {lines}"
+    );
+    assert!(!ahead.exists(), "the table is not asked");
+    std::fs::remove_file(&mark).expect("the case's mark");
     let unasked = files.join("table-of-an-older-driver");
     let lacks = "the linked ENA driver lacks its mark: build the native install again\n";
     let older = || Err(lacks.to_owned());
-    let (status, lines) = several_run_over(&two, &drive, two_cpus, &unasked, &older);
+    let open = |_: &NvmeBinding| Ok(());
+    let (status, lines) = several_run_over(&two, &drive, two_cpus, &unasked, (&older, &open));
     let refused = "kestrike-owner: run: a process of several owners starts none: the linked ENA driver lacks \
                    its mark: build the native install again";
     assert!(
@@ -1027,6 +1053,21 @@ fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahea
         !unasked.exists(),
         "the driver is asked ahead of the host's table, so no lock of it is taken"
     );
+    let held = OwnerLock::acquire(&state).expect("another process holds the drive's lock");
+    let gate = kestrike::host::several::gated;
+    let closed = several_run_over(&two, &drive, two_cpus, &unasked, (&|| Ok(()), &gate));
+    let refused = "kestrike-owner: run: this build's serving gate refuses a drive of kind nvme, so the run takes \
+                   no lock and opens no device\n";
+    assert_eq!(
+        closed,
+        (2, format!("{cost}{refused}")),
+        "a closed gate answers ahead of the lock that stands"
+    );
+    let locked = several_run(&two, &drive, two_cpus, &unasked);
+    let refused = "kestrike-owner: run: refused: the state directory's lock is held\n";
+    assert_eq!(locked, (1, format!("{cost}{refused}")));
+    assert!(!unasked.exists(), "the table is asked behind the lock");
+    drop(held);
     let nine = changed(&config, "nine.conf", "port=4000\n", "port=4000\nowners=9\n");
     let refused = "kestrike-owner: run: the configuration is refused for owner 0 of the mapped nvme device \
                    0000:00:1f.0: the values of owners are refused: 9 owners pass the 8 that share one device \
@@ -1085,6 +1126,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 err: &mut direct,
                 lines: &|| Err(io::Error::other("no handoff")),
                 rings: &|| Ok(()),
+                gate: &|_| Ok(()),
             };
             start.plan(&loaded, recovery)
         };
@@ -3268,6 +3310,7 @@ fn termed() {
         err: &mut direct,
         lines: &handoffs,
         rings: &|| Ok(()),
+        gate: &|_| Ok(()),
     };
     let status = start.run(&words(&line(&config, "1", "none")));
     let lines = err.text();

@@ -3,8 +3,9 @@
 //! Invariants:
 //!
 //! - ADMITTED-FIRST: before any claim, `run` verifies that `owners.len()` matches the owner count in [`Admitted`].
-//! - MARK-AHEAD: when the DMA policy admits a host without an IOMMU, `run` lays the boot mark before it maps the
-//!   arena. `run` lifts the mark only when [`SeveralEnded::stopped`] is `true`.
+//! - MARK-AHEAD: when the DMA policy admits a host without an IOMMU, `run` takes the boot mark that the start laid
+//!   ahead of the owners' records ([`readied`](crate::host::several_start::readied)) and refuses a start without
+//!   one ahead of every claim. `run` lifts the mark only when [`SeveralEnded::stopped`] is `true`.
 //! - FUNCTIONS-AHEAD-OF-FINISH: before the environment finishes, `run` proves the stop of every network function
 //!   in `owners`, regardless of owner attachment.
 //! - KEPT-WHOLE: when a release step refuses, `run` skips every later step and leaks the memory they free.
@@ -92,6 +93,7 @@ pub fn bring_up_several<'l, P, N, C, B, R>(
     owners: &[Mappings],
     admitted: &Admitted,
     lock: &OwnerLock,
+    laid: Option<BootMark>,
     held: Option<&HeldRanges>,
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
@@ -107,7 +109,7 @@ where
     B: FnOnce(LentDrive<'_, 'l, N>) -> (Ran<Drive<'l, N>>, R),
 {
     if config.dma.allow_no_iommu && held.is_none() {
-        return unstarted(StartError::Unheld);
+        return unstarted(StartError::Unheld, (lock, laid));
     }
     let mut stages = Native {
         held: library(held),
@@ -118,7 +120,7 @@ where
         config,
         (drive, owners),
         admitted,
-        (lock, held),
+        (lock, laid, held),
         supervisor,
         lines,
         platform,
@@ -137,7 +139,7 @@ pub(crate) fn run<'l, P, S, N, C, B, R>(
     config: &DataplaneConfig<'_>,
     (drive, owners): (&Mappings, &[Mappings]),
     admitted: &Admitted,
-    (lock, files): (&OwnerLock, Option<&HeldRanges>),
+    (lock, mut mark, files): (&OwnerLock, Option<BootMark>, Option<&HeldRanges>),
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -152,23 +154,30 @@ where
     C: DriveStage<'l, P, N>,
     B: FnOnce(LentDrive<'_, 'l, N>) -> (Ran<Drive<'l, N>>, R),
 {
+    if config.dma.allow_no_iommu && mark.is_none() {
+        let unlaid = "the start laid no mark of the boot, and this host may run without an IOMMU";
+        return unstarted(StartError::BootMark(unlaid.to_owned()), (lock, None));
+    }
     if usize::from(admitted.cost().owners) != owners.len() {
-        return unstarted(StartError::Inventory(DataplaneError::Inventory("owners")));
+        return unstarted(
+            StartError::Inventory(DataplaneError::Inventory("owners")),
+            (lock, mark),
+        );
     }
     let allowed = match stages.several(drive, owners) {
         Ok(allowed) => allowed,
-        Err(error) => return unstarted(StartError::Inventory(error)),
+        Err(error) => return unstarted(StartError::Inventory(error), (lock, mark)),
     };
     if let Err(error) = stage.claim() {
-        return unstarted(StartError::CallerClaim(error));
+        return unstarted(StartError::CallerClaim(error), (lock, mark));
     }
     let Some(reservation) = stages.reserve() else {
-        return unstarted(StartError::Second);
+        return unstarted(StartError::Second, (lock, mark));
     };
     let mut reservation = Slot(Some(reservation));
     let Some(core) = stages.core() else {
         reservation.give_back();
-        return unstarted(StartError::Core);
+        return unstarted(StartError::Core, (lock, mark));
     };
     let arena = BufferConfig {
         pools: &HEAD,
@@ -178,31 +187,19 @@ where
         Ok(validated) => validated,
         Err(error) => {
             reservation.give_back();
-            return unstarted(StartError::Config(error));
+            return unstarted(StartError::Config(error), (lock, mark));
         }
     };
-    let boot = drive.boot.as_str();
-    if let Err(refused) = lock.admit_boot(Some(boot)) {
-        reservation.give_back();
-        return unstarted(StartError::BootMark(refused.to_string()));
-    }
     let observed = stages.observed();
     if !observed.admitted(config.dma) {
         reservation.give_back();
         let movable = observed.movable.filter(|_| config.dma.allow_no_iommu);
-        return unstarted(StartError::Dma(DmaObserved {
+        let refused = StartError::Dma(DmaObserved {
             movable,
             ..observed
-        }));
+        });
+        return unstarted(refused, (lock, mark));
     }
-    let laid = (config.dma.allow_no_iommu).then(|| lock.lay_boot_mark(boot));
-    let mut mark = match laid.transpose() {
-        Ok(laid) => laid,
-        Err(refused) => {
-            reservation.give_back();
-            return unstarted(StartError::BootMark(refused.to_string()));
-        }
-    };
     let arena = match stages.arena(&validated, platform, budget) {
         Ok(arena) => arena,
         Err(failure) => {
@@ -469,11 +466,14 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     }
 }
 
-fn unstarted<R, E>(error: StartError<E>) -> SeveralEnded<R, E> {
+fn unstarted<R, E>(
+    error: StartError<E>,
+    (lock, laid): (&OwnerLock, Option<BootMark>),
+) -> SeveralEnded<R, E> {
     SeveralEnded {
         body: Err(error),
         release: Ok(ReleaseReport::default()),
         stopped: true,
-        unlifted: None,
+        unlifted: laid.and_then(|laid| lock.lift_boot_mark(laid).err()),
     }
 }
