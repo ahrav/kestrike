@@ -181,7 +181,7 @@ pub(crate) fn pass_removed<R>(
     during(&s, counter)
 }
 pub(crate) fn pass_sharing<R>(
-    shared: bool,
+    (shared, writes): (bool, bool),
     during: impl FnOnce(&Storage<TestPlatform>, u32) -> R,
 ) -> R {
     use super::super::publish_tests::{PAGE, storage_config, storage_from};
@@ -189,6 +189,9 @@ pub(crate) fn pass_sharing<R>(
     config.volume.shared_tails = shared;
     let index = index_config(&[8], (1, 1), 2);
     let s = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    if writes {
+        s.pool().tail_units().permit();
+    }
     for n in 0..3 {
         completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap();
     }

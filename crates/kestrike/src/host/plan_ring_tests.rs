@@ -787,7 +787,18 @@ fn restarted(end: End) -> Restarted {
     let mut rested = false;
     let mut late = None;
     let (mut asked, mut answered, mut owed) = (None::<u64>, (false, false), None::<u64>);
+    let mut own_sectors = None;
     let script = &mut |round: &mut Round<'_, '_>| {
+        if matches!(end, End::Page(_)) {
+            crate::storage::warm_sim::permit_tails(round.storage);
+            for candidate in round.control.candidates(Stage::Execute) {
+                let [.., write, much, less, high, mid, low] = candidate.0;
+                let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+                if sent == 2 * KEYS && write == 1 && unit >= round.layout.units {
+                    own_sectors.get_or_insert(u16::from_be_bytes([much, less]));
+                }
+            }
+        }
         if rested {
             after += 1;
             if let (
@@ -1120,6 +1131,8 @@ fn restarted(end: End) -> Restarted {
     if matches!(end, End::Contended(..)) {
         crate::storage::SUFFIX_BUSY.set(0);
     }
+    let own = matches!(end, End::Page(_)).then_some((IO_UNIT / 512) as u16);
+    assert_eq!(own_sectors, own, "premise: the body's tail lies on a page");
     let tail = super::TAIL.take();
     let kept = super::OWNER_KEPT.replace(false);
     let rolls = roll_tests::starts();
