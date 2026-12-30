@@ -601,6 +601,7 @@ struct Quiet {
     asks: bool,
     leaks: bool,
     unwinds: bool,
+    falls: bool,
     deaf: bool,
     unmapped: bool,
     bare: bool,
@@ -626,6 +627,7 @@ impl Quiet {
             asks,
             leaks,
             unwinds: false,
+            falls: false,
             deaf: false,
             unmapped: false,
             bare: false,
@@ -638,6 +640,11 @@ impl Quiet {
     }
     fn unwinding(mut self) -> Self {
         self.unwinds = true;
+        self
+    }
+
+    fn falling(mut self) -> Self {
+        self.falls = true;
         self
     }
 
@@ -693,6 +700,10 @@ impl owner_body::Owner for Quiet {
 
     fn place(&self, owner: usize, _: Kept) -> Result<(), String> {
         let earlier = self.places[owner].fetch_add(1, Ordering::AcqRel);
+        assert!(
+            !(self.falls && owner == 0),
+            "planted in the first part of owner 0's first start"
+        );
         let planted = self.unwinds && owner == 1 && earlier == 1;
         assert!(
             !planted,
@@ -2308,6 +2319,30 @@ fn a_contained_panic_of_an_owner_whose_port_is_not_known_stopped_reads_a_lost_po
             crate::host::several::still(1, 2, None, GROUND)
         ],
         "the neighbour ends while the owner that unwound still says its line, and names that owner's port"
+    );
+}
+
+#[test]
+fn an_owner_that_never_started_is_said_to_start_no_more_behind_a_port_that_is_not_proven_stopped() {
+    let (drive, _registration) = leased_drive("several-never-started");
+    let quiet = Quiet::new(false, false).falling().bare();
+    let ran = looped(drive, &quiet, |_| {});
+    let places = [0, 1].map(|owner: usize| quiet.places[owner].load(Ordering::Acquire));
+    assert_eq!(
+        (&ran.held[..], places),
+        (&[0][..], [1, 0]),
+        "premise: owner 0 unwound in its first start, and owner 1 never started"
+    );
+    let said = quiet.said.lock().unwrap().clone();
+    let own: Vec<&String> = said
+        .iter()
+        .filter(|line| line.starts_with("owner 1 "))
+        .collect();
+    assert!(
+        own.len() == 1
+            && own[0]
+                .starts_with("owner 1 starts no more: the port of owner 0 is not proven stopped, "),
+        "{said:?}"
     );
 }
 
