@@ -759,6 +759,77 @@ differing replay of any of its runs may be unlisted, so no suspect of that
 profile gives a catch. Classify each such suspect by
 [the class table](#classify-every-result) before you report it.
 
+## The takeover histories
+
+`net::takeover_history_tests` records histories of one shard across host loss
+and judges each with the history oracle. The Quint guide's section
+[Outcome witnesses through the implementation](../../quint/README.md#outcome-witnesses-through-the-implementation)
+names the model cases that these histories reach and describes what their
+tenures share: the reservation table, the Report table and the serving clocks.
+
+**The tenures.** Tenure A publishes objects whose bytes the oracle generates,
+captures them and writes its checkpoint through its own unit commands. The test
+drives each of these steps, and A's volume drops with no quiesce. A successor
+runs `Takeover::run` over the store double and a scripted reservation card,
+attaches the same media with the capability it reached, and serves a client
+through `Owner::poll`. The reconciler's own steps attach, enroll and designate a
+fresh host. In a suffix history (`suffixed`) the tenure before A is the one that
+captures, and its suffix holds one block, which the test places on the media. A,
+the owner that the record then names, runs no volume: the test records A's
+suffix through `checkpoint::reserve_unbound`, appends the removal records to a
+bare `SuffixLog`, and copies the sealed blocks to the media where the history
+says that they landed.
+
+**The fence.** Once a takeover's preempt has removed a tenure's registration, a
+script of the harness completes each read and write that the tenure's device has
+not executed with Reservation Conflict. The controls that let such a write land
+clear the script. A command that the device executed ahead of the preempt keeps
+its bytes. Where a test goes on stepping a tenure behind a preempt, it first
+asserts that no command waits on that tenure's device; the Quint guide's section
+names the one exception and the premise that the script supplies there. The
+held-write histories (`held_write`) kill an owner and never step it again. In
+their held arms a write whose completion has not been posted ends with the drop
+of the owner's device, and the script plays no part in it. Their obligation
+records name END-foreign and NEW-EXCLUSION as external assumptions of the
+product's fence and END-self as one of the preservation model alone, which
+[the storage assumptions](../storage-assumptions.md) record as measured false on
+`io2`. The held-write histories exercise none of the three.
+
+**Damage.** A damage row comes from the test's injector alone, and it names the
+device unit that the test changed or the whole volume. A successor's report of
+what it lost excuses nothing. A bootstrap read that the harness answers with
+success and other bytes (`Lie`) is such a fault with the media unchanged: its row
+names the unit that the read lied about and stands behind the activation of the
+tenure that took the lie, so it excuses no loss of an earlier tenure. Where a
+load refuses a whole cut on a damaged journal history, a refusal row for each
+journal block that the load read and a recorded fault names excuses the members
+of that cut (`report_match::Load::refused_on` states the conditions).
+
+**The judges.** `World::judged` runs four judgments in this order, and its
+documentation states what each returns and where it panics:
+
+1. The client's acceptances over the whole history (`check_clients`), since the
+   route's high-water spans every key of the shard.
+2. The oracle's preservation rule over each group of at most `MAX_KEYS` objects
+   (`World::key_groups`): each member of a retained set is served or lies on
+   damage that a row records. A row that names no object stands in every group.
+   A restore of any object tells an eviction ahead of it, which may be the
+   recovery's refusal, from a later one. So the World reads the first restore
+   of each activation from its cut over the whole history, and each group that
+   leaves out the restored object holds a mark in its place
+   (`World::first_restores`).
+3. The ownership monitor over the steps that the volume's tenures emitted
+   (`World::ownership`).
+4. The two legs of `report_match`, which hold each load's own report to the
+   rows: its `installed` count to the restores, and its `failed_units` to the
+   damaged units that the load read.
+
+`World::judged_history` runs the first two alone, and `World::judged_group` the
+second over one group, so a history judged by either is held to no monitor and
+to no leg. A published cut whose entries were its tenure's at no point of its
+pass joins `World::off_walk`, which the fleet's retention check reads and
+`World::judged` does not.
+
 ## The fleet world
 
 `net::takeover_history_tests::fleet` runs several shards on several hosts

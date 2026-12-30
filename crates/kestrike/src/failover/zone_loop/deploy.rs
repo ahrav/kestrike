@@ -153,6 +153,7 @@ use crate::failover::zone_loop::plan::{
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::host::plan::ROLL_US;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Alarm, Store, WatermarkLog};
 
@@ -784,6 +785,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             && !super::tests::deploy::planted(super::tests::deploy::Plant::UnreportedUnread);
         View {
             now_us,
+            roll_us: ROLL_US.saturating_add(self.bounds.config().report_period_us),
             zone: self.bounds.config().zone,
             directory: view.directory.version(),
             hosts,

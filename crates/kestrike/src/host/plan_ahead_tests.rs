@@ -172,3 +172,82 @@ fn a_share_that_waits_under_a_silent_store_gives_its_fragments_back_each_60_ms_a
     };
     assert!(seen.ended.iter().all(pressed), "{seen:?}");
 }
+
+#[derive(Debug, Default)]
+struct Wave {
+    /// The most uploads that one turn granted.
+    granted: u32,
+    /// The turns behind the one with the first grant until no upload waited.
+    turns: u64,
+}
+
+/// Two clients fill the PUT places of an owner planned for a large table with one-fragment uploads, each sent ahead
+/// of its READY, while the store is silent. The silence ends once all of them wait, and gives them their room at once.
+fn a_wave_of_grants() -> Wave {
+    let (_, config, plan, volume) = super::classed(super::Classed::Ebs, super::CLASSED_KEYS);
+    let small = plan.owner.put.peer_small_puts;
+    SLOTS.set(Some(small));
+    SOURCES.set(Some(small));
+    LIMITS.set(Some(config.limits));
+    let object = vec![0x5A_u8; 4_096];
+    let mut lanes: Vec<(Upload, u64)> = vec![(None, 0); 2 * small as usize];
+    let (mut began, mut answered, mut first) = (None::<u64>, None::<u64>, None::<u64>);
+    let mut wave = Wave::default();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = round.now;
+        let open = round.storage.with_suffix(|log| log.is_open()) == Ok(true);
+        if !open || round.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let began = *began.get_or_insert(now);
+        assert!(
+            now < began + 1_000_000,
+            "every upload waits, and is granted"
+        );
+        let waits = PUTS.get().map_or(0, |puts| puts.run_waiters);
+        let granted = crate::net::take_granted();
+        if answered.is_none() && waits as usize == lanes.len() {
+            answered = Some(now);
+        } else if answered.is_some() && granted > 0 {
+            wave.granted = wave.granted.max(granted);
+            wave.turns = (now - *first.get_or_insert(now)) / ROUND_US;
+        }
+        STORE_STOPPED.set(answered.is_none());
+        for (at, (upload, version)) in lanes.iter_mut().enumerate() {
+            if upload.is_none() && answered.is_some() {
+                continue;
+            }
+            let client = &mut round.clients[at / small as usize];
+            let named = (turning_key(at as u32), *version);
+            if let Some(end) = put(client, upload, named, &object, now).0 {
+                assert_eq!(end, UploadOutcome::Published);
+                *version += 1;
+            }
+        }
+        if answered.is_some() && lanes.iter().all(|(upload, _)| upload.is_none()) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        store_us: 1_000,
+        ..LAB
+    };
+    let (fresh, serving) = ((Role::Fresh, &volume), (2, Some(stepping)));
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
+    STORE_STOPPED.set(false);
+    LIMITS.set(None);
+    SOURCES.set(None);
+    SLOTS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    wave
+}
+
+#[test]
+fn uploads_whose_room_comes_at_once_are_granted_32_a_turn_and_each_is_published() {
+    let wave = a_wave_of_grants();
+    assert_eq!(wave.granted, 32, "the most of one turn: {wave:?}");
+    assert!(
+        wave.turns <= 224_u64.div_ceil(32),
+        "the turns grant no fewer while uploads wait: {wave:?}"
+    );
+}

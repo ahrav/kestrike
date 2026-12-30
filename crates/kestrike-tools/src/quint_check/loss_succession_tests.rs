@@ -28,12 +28,13 @@ fn frame(case: &Case) -> String {
 }
 
 #[test]
-fn the_family_lists_the_cases_last_and_each_reads_the_model_with_its_own_mutation_alone() {
+fn the_family_lists_the_cases_together_and_each_reads_the_model_with_its_own_mutation_alone() {
     let family = (super::super::LOSS.module.cases)(None).unwrap();
     let own = cases().unwrap();
-    let at = family.len() - own.len();
-    assert_eq!(family[at..], own[..]);
-    assert!(family[..at].iter().all(|case| !owns(case)));
+    let at = family.iter().position(owns).unwrap();
+    let (ours, behind) = family[at..].split_at(own.len());
+    assert_eq!(ours, own);
+    assert!(behind.iter().all(|case| !owns(case)));
     let model = model();
     for case in &own {
         let f = case.fields();

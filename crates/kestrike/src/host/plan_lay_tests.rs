@@ -167,12 +167,14 @@ fn laid_then_evicting(load: &Load) -> Laid {
 fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_as_its_passes_grow_beside_evictions()
  {
     let _memory = super::holding_mib(1_260);
+    // A pass stages its commands beside a suffix step, so the drive answers a command in 1.8 and 2.3 ms for the
+    // passes that 1.1 and 1.3 ms gave while a pass stood still for each step.
     let rows = [
         (
             "closed fills",
             95_000,
             LAID_AT,
-            1_300,
+            2_300,
             2,
             (7_300, 4_180),
             2_250,
@@ -181,7 +183,7 @@ fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_
             "the first pass beside evictions grows",
             93_300,
             81_000,
-            1_100,
+            1_800,
             2,
             (6_200, 4_110),
             7_280,
@@ -190,7 +192,7 @@ fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_
             "a later pass grows",
             93_300,
             118_000,
-            1_100,
+            1_800,
             3,
             (6_200, 4_110),
             7_280,
