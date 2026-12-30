@@ -62,6 +62,7 @@ mod questions;
 mod refused_sends;
 mod session_limits;
 mod sessions;
+mod slow_owner;
 #[cfg(test)]
 test_module! { mod waits; }
 
