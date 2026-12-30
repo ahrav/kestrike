@@ -420,7 +420,8 @@ fn thp(case: &str) {
 /// the call's value reports a refusal there.
 /// The range is a whole number of base pages and one base page longer than a 2 MiB hugepage, so a
 /// binding that cuts the length at a hugepage, or rounds it, gives the script another length.
-/// One deadline holds every call of a case.
+/// One deadline holds the scripted runs of a case: its interval begins behind the page-size query and
+/// the map and ends ahead of the unmap.
 ///
 /// # Panics
 ///
