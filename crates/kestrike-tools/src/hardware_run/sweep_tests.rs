@@ -1194,6 +1194,11 @@ fn a_role_whose_exit_cannot_be_read_holds_the_host_under_its_marker() {
 /// a blocking open waits for a writer, and the bound fails the case. So does a receipt of one
 /// byte more than the budget of a receipt, whose cases name no kill: it is read as no receipt,
 /// where the same receipt within the budget frees the host.
+///
+/// A printed path whose last component is empty or `.` names no regular file: the kernel gives
+/// the receipt's path with `/` or `/.` behind it no file. Such a path holds the host, where the
+/// receipt's own path frees it. A read that opens the pure form of the printed path, which
+/// drops such a component, reads the receipt ahead of it and frees the host.
 #[test]
 fn a_receipt_the_sweep_cannot_read_holds_the_host_and_its_open_waits_for_no_writer() {
     let place = Place::new();
@@ -1212,5 +1217,10 @@ fn a_receipt_the_sweep_cannot_read_holds_the_host_and_its_open_waits_for_no_writ
         text.resize(length, b' ');
         fs::write(&receipt, text).unwrap();
         assert_eq!(sent_kill(&decoded(named.as_bytes())), held, "{length}");
+    }
+    fs::write(&receipt, br#"{"hardware": {"cases": [{"id": "c"}]}}"#).unwrap();
+    for (behind, held) in [("", false), ("/", true), ("/.", true)] {
+        let named = format!("receipt: {}{behind}\n", receipt.display());
+        assert_eq!(sent_kill(&decoded(named.as_bytes())), held, "{behind:?}");
     }
 }
