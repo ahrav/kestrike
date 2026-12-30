@@ -1,10 +1,11 @@
 //! The cases of the owner's store session, over the store's test double: the seed with the host's number, the
-//! reopen over the log the first session wrote, the write at a stale version, and what stands ahead of the
-//! log's first read and of the store's first request.
+//! reopen over the log the first session wrote, the write at a stale version, the log's first record, which
+//! the reset writes and no open, and what stands ahead of the log's first read and of the store's first
+//! request.
 
 use std::fs;
 
-use super::{Seed, WATERMARK_NAME, log_entry, opened, paged, recorded_layout, seeded};
+use super::{Seed, WATERMARK_NAME, first_log, log_entry, opened, paged, recorded_layout, seeded};
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
@@ -43,6 +44,13 @@ fn host(prefix: &str) -> (Scratch, NvmeBinding) {
 
 fn lock(state: &Scratch) -> OwnerLock {
     OwnerLock::acquire(&state.path("")).expect("the state directory's lock")
+}
+
+/// The lock of `state` behind a reset's last act, the watermark log's first record.
+fn reset(state: &Scratch) -> OwnerLock {
+    let lock = lock(state);
+    first_log(&lock).expect("the log's first record");
+    lock
 }
 
 /// The seed of host `number`: the sample's instance, the cases' layout and 1,024 keys.
@@ -103,7 +111,7 @@ fn read_back<'l>(
 fn a_session_seeds_with_its_host_number_reads_back_across_a_reopen_and_refuses_a_stale_write() {
     let (state, nvme) = host("owner-store-seed");
     let store = Shared::new();
-    let mut lock = lock(&state);
+    let mut lock = reset(&state);
     let cap = page_len(4096);
     let line = format!(
         "shard 1 at version 1 names host 7 owner of volume {VOLUME}; coverage pages: 1 of {cap} bytes"
@@ -170,35 +178,40 @@ fn a_session_seeds_with_its_host_number_reads_back_across_a_reopen_and_refuses_a
     assert_eq!((version, record.attempts), (3, 2));
 }
 
-/// An open records no watermark: over a state directory with no log it is refused with the word that seeds,
-/// leaves no entry under the log's name and sends the store no request, where an open that recorded the empty
-/// watermark would take a lost log for a first start. A seed over a log that stands is refused with nothing
-/// written, since a seed follows a reset.
+/// No open records a watermark: over a state directory with no log an open and a seed are each refused with
+/// the word that resets, leave no entry under the log's name and send the store no request, where an open
+/// that recorded the empty watermark would take a lost log for a first start. The reset's last act writes
+/// the log's first record, and behind it a host that seeds nothing opens its session, with the store sent
+/// no request, as a standby's host does behind its reset. A second first record over the log that stands is
+/// refused and leaves the log's bytes.
 #[test]
-fn an_open_over_no_watermark_log_is_refused_and_a_seed_over_one_that_stands_writes_nothing() {
+fn no_open_records_a_watermark_log_and_behind_a_reset_s_record_a_host_that_seeds_nothing_opens() {
     let (state, nvme) = host("owner-store-unseeded");
     let store = Shared::new();
     let mut lock = lock(&state);
-    let refused = opened(&mut lock, &nvme, store.clone()).map(drop);
     let absent = "owner store: the state directory holds no watermark log, and an open records none: a \
-                  session's first open follows `reset --config FILE fresh`, and a log that stood and is \
-                  gone is a lost log, behind which the cycle starts again at a reset";
+                  reset records it (`reset --config FILE`), and a log that stood and is gone is a lost \
+                  log, behind which the cycle starts again at a reset";
+    let refused = opened(&mut lock, &nvme, store.clone()).map(drop);
+    assert_eq!(refused, Err(absent.to_owned()));
+    let refused = seeded(&mut lock, &nvme, store.clone(), &seed(7));
     assert_eq!(refused, Err(absent.to_owned()));
     assert!(!fs::exists(state.path(WATERMARK_NAME)).unwrap());
     assert_eq!(store.0.borrow().received(), 0);
 
-    seeded(&mut lock, &nvme, store.clone(), &seed(7)).expect("the first seed");
-    let (sent, before) = (store.0.borrow().received(), state.entries());
-    let stands =
-        "owner store: a watermark log stands in the state directory, and a seed follows a reset";
-    assert_eq!(
-        seeded(&mut lock, &nvme, store.clone(), &seed(7)),
-        Err(stands.to_owned())
+    assert_eq!(first_log(&lock), Ok(()));
+    let named = opened(&mut lock, &nvme, store.clone()).map(|(_, _, (named, _))| named);
+    assert_eq!(named, Ok(shard()));
+    assert_eq!(store.0.borrow().received(), 0);
+    let recorded = fs::read(state.path(WATERMARK_NAME)).unwrap();
+    let again = first_log(&lock);
+    assert!(
+        again.as_ref().is_err_and(|text| {
+            text.starts_with("owner store: the watermark log's first record: ")
+        }),
+        "{again:?}"
     );
-    assert_eq!(
-        (store.0.borrow().received(), state.entries()),
-        (sent, before)
-    );
+    assert_eq!(fs::read(state.path(WATERMARK_NAME)).unwrap(), recorded);
 }
 
 /// Two hosts read one store: behind host 7's seed, a second host's seed over the same store, under its own
@@ -209,8 +222,8 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
     let (first, nvme) = host("owner-store-first");
     let (second, _) = host("owner-store-second");
     let store = Shared::new();
-    seeded(&mut lock(&first), &nvme, store.clone(), &seed(7)).expect("the first host's seed");
-    let mut theirs = lock(&second);
+    seeded(&mut reset(&first), &nvme, store.clone(), &seed(7)).expect("the first host's seed");
+    let mut theirs = reset(&second);
     let conflict = format!("owner store: the seed of shard 1 and of volume {VOLUME}: Conflict");
     assert_eq!(
         seeded(&mut theirs, &nvme, store.clone(), &seed(8)),
@@ -270,7 +283,7 @@ fn the_layout_ahead_of_the_plan_is_the_volume_record_s_and_none_where_no_record_
     let (state, nvme) = host("owner-store-layout");
     let mut store = Shared::new();
     assert_eq!(recorded_layout(&mut store, &nvme), Ok(None));
-    seeded(&mut lock(&state), &nvme, store.clone(), &seed(7)).expect("the seed");
+    seeded(&mut reset(&state), &nvme, store.clone(), &seed(7)).expect("the seed");
     assert_eq!(recorded_layout(&mut store, &nvme), Ok(Some(LAYOUT)));
 
     let (_, recorded) = held::<VolumeRecord>(&store, Key::Volume(volume()));
@@ -327,7 +340,7 @@ fn a_seed_s_coverage_is_the_fewest_pages_of_one_cap_that_hold_its_intervals_insi
 fn a_reset_removes_the_watermark_log_ahead_of_the_local_records() {
     let (state, nvme) = host("owner-store-reset");
     let store = Shared::new();
-    let mut lock = lock(&state);
+    let mut lock = reset(&state);
     seeded(&mut lock, &nvme, store.clone(), &seed(7)).expect("the seed");
     fs::write(state.path("authority"), b"a local record").unwrap();
     let outcomes = [

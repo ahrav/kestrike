@@ -63,7 +63,8 @@ use super::start::{
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
-    identity_host, lab_host, locking, mapping, record, snapshot, spawning, verified,
+    SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_table, snapshot,
+    spawning, tabled, verified,
 };
 
 /// The usage text, whole.
@@ -325,6 +326,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
             mapped: &|config| mapped(&config.state),
+            store: &opened,
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
@@ -472,12 +474,14 @@ fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_stat
     }
 }
 
-/// The lab host of one case with a key file for both of its configuration's clients: its files' directory,
-/// its state directory and its configuration.
+/// The lab host of one case with a key file for both of its configuration's clients, and with its cell's
+/// table seeded for a plan ([`seed_table`]): its files' directory, its state directory and its
+/// configuration.
 fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
     let (files, state, config) = lab_host(row, None);
     let keys = format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32));
     private(&files.join("principals.1"), &keys);
+    seed_table(&config);
     (files, state, config)
 }
 
@@ -533,6 +537,7 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
         &keys,
         &format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32)),
     );
+    seed_table(&config);
     let text = std::fs::read_to_string(&config).expect("the configuration's text");
     assert!(text.contains("\nput=11;12\n"), "{text}");
     let ungranted = files.join("ungranted.conf");
@@ -572,6 +577,57 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     let accepted = kept(dirs, &line(&config, "7", "rerun"));
     assert_eq!(accepted, (1, locked.to_owned()));
     drop(held);
+    removed([files, state]);
+}
+
+/// The plan's layout is the store's. A table whose open is refused and a table that does not answer the read
+/// each end the run with status 1 and one line, and a table that holds no record of the mapped volume with
+/// status 2, the status of a refused value of the plan, and one line that names the word that seeds one.
+/// Each stands ahead of the owner lock: the run leaves every entry of the two directories as it stood, no
+/// lock file among them, and the table was sent the one read of the volume's record at the most and no
+/// write. Over the table a seed left, the same
+/// command line passes its plan and ends at the assignment, under the lock. A run that planned a volume
+/// with no record as a fresh one, as a run over the state directory's file store did, would pass the plan
+/// over the empty table and take the lock.
+#[test]
+fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead_of_the_owner_lock()
+{
+    let _locks = locking();
+    let (files, state, config) = lab_host("run-table", None);
+    let keys = format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32));
+    private(&files.join("principals.1"), &keys);
+    let dirs = [files.as_path(), state.as_path()];
+    let table = tabled(&state);
+    let run = || kept(dirs, &line(&config, "1", "none"));
+    table.set_away(false, true);
+    let shut = format!("kestrike-owner: run: {SHUT}\n");
+    assert_eq!((run(), table.calls()), ((1, shut), (0, 0)));
+    assert_eq!(table.opens(), 1, "a run opens its store once");
+    table.set_away(false, false);
+    let unseeded = "kestrike-owner: run: the table kestrike-lab holds no record of the volume \
+                    vol-0123456789abcdef0: a cycle starts with `reset --config FILE fresh`\n";
+    assert_eq!((run(), table.calls()), ((2, unseeded.to_owned()), (1, 0)));
+    seed_table(&config);
+    let seeded = table.calls();
+    table.set_away(true, false);
+    let away = "kestrike-owner: run: owner store: the volume record ahead of the plan: the store \
+                returned no value\n";
+    assert_eq!(run(), (1, away.to_owned()));
+    assert_eq!(table.calls(), (seeded.0 + 1, seeded.1));
+    table.set_away(false, false);
+    assert!(
+        !state.join("bind.lock").exists(),
+        "no run took the owner lock"
+    );
+    let (status, lines) = ran(&line(&config, "1", "none"));
+    assert!(
+        status == 1 && lines.starts_with(UNSTARTED),
+        "{status}: {lines}"
+    );
+    assert!(
+        state.join("bind.lock").exists(),
+        "the seeded run took the owner lock"
+    );
     removed([files, state]);
 }
 
@@ -621,6 +677,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             metadata: &Unread,
             cpus: &|| sample.clone(),
             mapped: &|config| mapped(&config.state),
+            store: &opened,
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
@@ -690,6 +747,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
                 mapped: &|config| mapped(&config.state),
+                store: &opened,
                 memory: &memory,
                 entered: &|_, _, _, sample| seated(sample),
                 err: &mut direct,
@@ -759,7 +817,14 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             let mut direct = Vec::new();
             let handoffs = || patient(Kept::default(), Kept::default());
             let line = words(&line(&config, "1", "none"));
-            let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
+            let status = on(
+                &host,
+                &trees.join("locks"),
+                &line,
+                &mut direct,
+                &handoffs,
+                &opened,
+            );
             (
                 status,
                 String::from_utf8(direct).expect("the lines are text"),
@@ -822,7 +887,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             patient(Kept::default(), Kept::default())
         };
         let line = words(&line(&config, "1", "none"));
-        let _status = on(&host, &locks, &line, &mut direct, &handoffs);
+        let _status = on(&host, &locks, &line, &mut direct, &handoffs, &opened);
         asked.take()
     };
     let during = {
@@ -868,6 +933,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
             mapped: &read,
+            store: &opened,
             memory: &memory,
             entered: &|_, _, _, sample| seated(sample),
             err: &mut direct,
@@ -890,6 +956,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
     let recovery = CpuSet::current().expect("the thread's affinity mask");
     let asked = |kind: DeviceKind, device: u16| {
         record(&state, Some(&mapping(kind, device)));
+        seed_table(&config);
         let mut direct = Vec::new();
         let planned = {
             let mut start = Start {
@@ -898,6 +965,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
                 mapped: &|config| mapped(&config.state),
+                store: &opened,
                 memory: &|| Ok(BUDGETS),
                 entered: &|_, _, _, sample| seated(sample),
                 err: &mut direct,
@@ -905,7 +973,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
             };
             start.plan(&loaded, recovery)
         };
-        let (binding, planned) = planned.unwrap_or_else(|status| {
+        let (binding, planned, _) = planned.unwrap_or_else(|status| {
             let lines = String::from_utf8_lossy(&direct);
             panic!("{kind}: status {status}: {lines}")
         });
@@ -1151,7 +1219,14 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
             patient(out.clone(), err.clone())
         };
         let line = words(&line(&config, "1", "none"));
-        let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
+        let status = on(
+            &host,
+            &trees.join("locks"),
+            &line,
+            &mut direct,
+            &handoffs,
+            &opened,
+        );
         let direct = String::from_utf8(direct).expect("the lines are text");
         (status, direct, err.text(), held.get())
     };
@@ -2743,7 +2818,8 @@ fn unanswered() {
         let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
         assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
     }
-    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
+    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n       \
+                 kestrike-owner reset --config FILE fresh\n";
     let answer = answered_over_a_pipe(&words(&["reset"]));
     assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
     let run: Vec<&str> = std::iter::once("run")
@@ -2975,6 +3051,7 @@ fn termed() {
         metadata: &Unread,
         cpus: &plan::recovery_cpus,
         mapped: &|config| mapped(&config.state),
+        store: &opened,
         memory: &|| Ok(BUDGETS),
         entered: &|_, _, _, sample| seated(sample),
         err: &mut direct,

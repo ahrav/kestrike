@@ -447,6 +447,12 @@ fn rows() -> Vec<Row> {
             ConfigError::Missing(Key::Owner(1)),
             "",
         ),
+        row(
+            "an own host whose owner line names another instance than the attachment",
+            with("owner.1", "i-0fedcba9876543210"),
+            ConfigError::Own([Key::Owner(1), Key::Field("attachment")]),
+            "0fedcba",
+        ),
     ];
     for client in [
         "11@10.0.0.11",
@@ -708,6 +714,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     let second = InstanceId::new("i-0fedcba9876543210").unwrap();
     let paired =
         without("owner.1") + "owner.+09=i-0fedcba9876543210\nowner.1=i-0123456789abcdef0\n";
+    let paired = edited(&paired, "attachment", Some("i-0fedcba9876543210"));
     let paired = parse(&edited(&paired, "host", Some("9"))).unwrap();
     let (one, nine) = (Host::new(1).unwrap(), Host::new(9).unwrap());
     assert_eq!(paired.host, nine);

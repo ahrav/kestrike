@@ -2180,141 +2180,6 @@ pub(crate) fn reconciler_client(
     Ok((client, Shard::new(SHARD).expect("nonzero shard")))
 }
 
-/// What a lab client's requests name: the store's one shard, its owner's host and its namespace.
-#[cfg(kestrike_lab)]
-type Named = (Shard, Host, Namespace);
-
-/// The file store's client for a lab owner, over the store directory of the locked state directory, with the
-/// store's one shard, its owner's host and its namespace. It is the test build's gated client with no scripted
-/// wrapper and with a store value of its own, where that client shares one among the clients of a directory
-/// in its process: it preserves the shard record's presence and contents and creates no record, so a store with no
-/// shard record stays without one. The constructor takes `lock` exclusively for the client's life and returns
-/// the shared view of it beside the client: the lock outlives the client, the caller reads the mappings, the
-/// local records and the disk through the view while the client lives, and no second call takes the lock
-/// until the client and the view are gone, so a lock has one client at a time. This borrow excludes a second
-/// client over this lock value and holds neither condition below. The file lock excludes every other writer,
-/// another process's among them, only while two conditions hold, each the caller's duty, which no type
-/// holds. The state directory's `bind.lock` entry stays bound to the file the lock was taken on, from the
-/// acquisition's open until no guard of the lock is held, under maintenance that runs as the directory's
-/// owner as well: `OwnerLock::acquire` compares the entry with the file it locked once, so behind a replaced
-/// entry a second acquisition locks the new file and its client reaches the same store directory. And the store
-/// directory stays under its name in the locked state directory from this call's open through the client's
-/// last use: a directory moved under another state directory is reached under that directory's lock as
-/// well, while this client keeps writing the directory it opened.
-/// Where a condition breaks while this client lives, the store directory's own lock still stands
-/// (DIRECTORY-LOCK): the client's store value holds it from this call until the client drops, and a second
-/// store value over the same directory, in this process or in another, fails to open meanwhile.
-/// The store's exact-version write and the watermark log's slot table are right only with one writer: two
-/// clients over one directory can acknowledge one bump twice or lose a mark. The client is `Send`, so a lane
-/// thread of a scope the lock outlives can own it while the caller's thread keeps the view.
-/// The store's requests reach files of this host alone, so one host reads and writes it.
-///
-/// The call itself works, and not the client's first request. It reads the mappings record of the locked
-/// directory. It creates the store directory where it is absent and syncs the state directory. It opens the
-/// shard record's file and, where one is there, syncs that file's data and reads the record. Over a store
-/// with neither shard record nor watermark it writes the watermark's first form. It then reads the
-/// watermark, writes its bytes back and syncs the file's data and the store directory, so the watermark the
-/// client works under is durable ahead of its first request. A caller that owes a status ahead of its first
-/// store read builds the client behind that status. Behind the store directory's open and ahead of the shard
-/// record's, the call takes the store directory's lock with no wait.
-///
-/// Three functions are refused, each by the borrow the constructor takes: one that drops the lock ahead of
-/// its client, one that calls the constructor a second time while the first client lives, and one that
-/// passes a shared borrow of the lock, under which a second call would compile. The blocks are compiled
-/// where this item is, under the lab cfg alone, so a run of the documentation's cases without that cfg holds
-/// none of them:
-///
-/// ```compile_fail,E0505
-/// fn outlives(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
-///     drop(lock);
-///     drop(client);
-/// }
-/// ```
-///
-/// ```compile_fail,E0499
-/// fn twice(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let first = kestrike::host::lab::lab_client(&mut lock, nvme);
-///     let second = kestrike::host::lab::lab_client(&mut lock, nvme);
-///     drop(first);
-///     drop(second);
-/// }
-/// ```
-///
-/// ```compile_fail,E0308
-/// fn shared(lock: &kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     drop(kestrike::host::lab::lab_client(lock, nvme));
-/// }
-/// ```
-///
-/// # Errors
-///
-/// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
-/// line names it:
-///
-/// 1. A mapping of reach `Instance` or `Attached`, since a lab owner fences through
-///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
-///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
-///    driver attaches the mapping.
-/// 2. A mapping the driver does not attach, with the text of the bound soak's own open, so a record whose
-///    kind and identity state no ownership mechanism yields no client. Of a mapping that breaks several of
-///    these, the refusal returned is the first of: a kind the driver does not attach; a volume ID that is
-///    not a canonical `vol-` name, with the text `soak store: the mappings' volume ID`, which refuses a
-///    spelling the driver's identity rule alone would take; a kind and serial whose identity row the driver
-///    refuses for the volume; a namespace ID that names no single namespace; and a sector size and capacity
-///    no attach accepts.
-/// 3. A mappings record of the locked directory that does not read, that records no NVMe binding, or whose
-///    NVMe binding differs from `nvme` in any field, so the binding judged equals the one that record holds
-///    when the call reads it. Equal values do not show which bind or which boot produced `nvme`: the call
-///    checks neither the record's instance nor its boot, so an equal binding of an earlier bind or of
-///    another directory is admitted.
-///
-/// These three stand ahead of the store directory. Then, each with the soak store's
-/// text: a state directory or a store directory the store's rule refuses; a store directory whose lock another
-/// store value holds; a shard record or a watermark that does not load; a shard record absent while the
-/// watermark holds its mark; and a watermark log that `Client::open` refuses.
-#[cfg(kestrike_lab)]
-pub fn lab_client<'l>(
-    lock: &'l mut OwnerLock,
-    nvme: &NvmeBinding,
-) -> Result<
-    (
-        &'l OwnerLock,
-        Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
-        Named,
-    ),
-    String,
-> {
-    let lock: &'l OwnerLock = lock;
-    let single = reach(nvme);
-    if single != Reach::Shared {
-        let check = crate::failover::single_reach::SingleReachCheck::Reach(single);
-        return Err(format!(
-            "the mappings record kind {} on reach {single:?}, which a lab owner does not open since it fences through reservations: {}",
-            nvme.kind,
-            crate::storage::OpenReason::SingleReach(check)
-        ));
-    }
-    attachable(nvme)?;
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
-    if recorded.nvme.as_ref() != Some(nvme) {
-        return Err(
-            "soak store: the mappings of the locked state directory record another binding"
-                .to_owned(),
-        );
-    }
-    let (dir, owner) = store_dir(lock)?;
-    let store = LocalStore::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
-    let (log, _) = seeded(&store).map_err(Unopened::text)?;
-    let dir = log.dir.clone();
-    let shard = Shard::new(SHARD).expect("nonzero shard");
-    let host = Host::new(HOST).expect("nonzero host");
-    let client = Client::open(store, log).map_err(|error| unopened(error, &dir.shown()).text())?;
-    Ok((lock, client, (shard, host, NAMESPACE)))
-}
-
 /// Whether `name` is the authority record or its staging entry, in any ASCII case, as a directory that folds
 /// names by ASCII case resolves it. The state directory has no case folding, which no code checks, so the
 /// spellings by ASCII case are a guard beyond that premise. A directory that gives a name a second spelling
@@ -2872,7 +2737,10 @@ fn unguarded(
     ))
 }
 
-/// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,
+/// Empties the volume's records under the locked state directory, for the start of a lab cycle. The store
+/// directory it empties is the file store's: the one the soak's bound run writes under its state directory,
+/// and the one a lab owner of an earlier build left, since a lab owner's own store is its table, whose
+/// records no reset removes. In order,
 /// behind the sync of the state directory that [`store_dir`] makes: a look at each of the two names the next
 /// open reads, the shard record's and the watermark's, in the store directory, by which [`reset_order`]
 /// tells the entry that stands last; the entries of the owner's store session's watermark log in the state

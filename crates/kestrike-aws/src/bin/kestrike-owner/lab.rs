@@ -1,7 +1,7 @@
 //! The lab build's words `init`, `reset` and `format-set`, which the lab cfg alone compiles. Each is a thin
 //! caller: the file and store work of `init` and `reset` is the lab door's (`kestrike::host::lab`), the set of
 //! `format-set` is the kernel crate's (`kestrike::failover::rollout::print::word`), and none constructs a gate
-//! or opens a device or port.
+//! or opens a device or port. One form of `reset` opens the configuration's table, for its seed.
 //!
 //! - `init --config FILE`, once a host: it loads the configuration, admits the places of the configuration
 //!   and of its key file, reads the host's instance and boot and then its zone from its metadata, takes the
@@ -20,10 +20,13 @@
 //!   configuration.
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
-//!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
-//!   local records, and behind them, in place, the supervisor's record, the open file and the registrant
-//!   file. It keeps the
-//!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
+//!   process holds it, an owner among them, and removes the store session's watermark log and the volume's
+//!   local records, empties the file store's directory of the state directory, which an earlier build or
+//!   the soak's bound run wrote, and behind them, in place, the supervisor's record, the open file and the
+//!   registrant file. Last it records the session's empty watermark, the log's first record, so a `run`
+//!   opens its store session behind a reset on a host that seeds nothing, as a standby's host is. It sends
+//!   the table nothing: the table's records of the volume are the cell's to empty. It keeps the
+//!   host key, the assignment and the key file, and it seeds no record; the key file is kept while the paths
 //!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
 //!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
 //!   stood at the admission, another one under its name at the reset's first step is refused with nothing
@@ -32,6 +35,17 @@
 //!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
+//! - `reset --config FILE fresh`, the seed of a fresh volume's records: ahead of the owner lock it reads the
+//!   mapped volume, plans the configuration for it as a start does for a volume with no record, and opens
+//!   the configuration's table, so a configuration the plan refuses, mappings that do not read and a table
+//!   that does not open each end it with nothing removed. Under the lock it runs the reset above and, behind
+//!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
+//!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
+//!   configuration's own host as the owner, that host's first attach bound to the instance its `owner.<n>`
+//!   line names. Its line states the entries removed and the seed's line. A table that already holds the
+//!   shard's record under the same owner, volume and pages is left as it is and the seed's line states that
+//!   record's version; one that holds it under another owner or volume refuses the seed, with the reset
+//!   done and the log recorded. No other word seeds: `init` and `reset` write no record of the table.
 //! - `format-set`, with no word behind it: it prints the format set this build declares, under the SHA-256 of
 //!   the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started,
 //!   the program's executable where the program is started by that executable's path, and in the form
@@ -39,10 +53,13 @@
 //!   It loads no configuration, takes no lock and writes no file.
 //!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
-//! `init` or `reset` that is not one of the two forms above and for a configuration that the loader refuses or
+//! `init` or `reset` that is not one of the three forms above and for a configuration that the loader refuses,
 //! whose places are not
-//! admitted, a host whose user or mount table the admission cannot read among them, and for a `format-set`
-//! whose executable could not be read or whose set could not be written.
+//! admitted, a host whose user or mount table the admission cannot read among them, or that a seed's plan
+//! refuses, and for a `format-set`
+//! whose executable could not be read or whose set could not be written; [`FAILED`] for a command that
+//! ended short behind a configuration it accepted, a seed that the table refused behind its reset among
+//! them.
 //! A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
 //!
@@ -53,10 +70,15 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
 
-use kestrike::bind::{Host, Imds, KEPT_ACT, KeptStaging, Metadata, OwnerLock};
+use kestrike::bind::{Host, Imds, KEPT_ACT, KeptStaging, Metadata, NvmeBinding, OwnerLock};
+use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::is_az;
+use kestrike::failover::records::{Host as OwnerHost, Layout};
 use kestrike::host::config::Config;
-use kestrike::host::lab::lab_provision;
+use kestrike::host::lab::{lab_provision, lab_seed};
+use kestrike::host::plan::Plan;
+use kestrike::storage::CpuSet;
+use kestrike::storage::store::Store;
 
 pub(crate) mod acts;
 
@@ -68,9 +90,13 @@ pub(crate) const FAILED: u8 = 1;
 /// read its executable or write its set.
 pub(crate) const REFUSED: u8 = 2;
 
-/// The two command lines of `init` and `reset`.
-const USAGE: &str =
-    "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
+/// The command lines of `init` and `reset`.
+const USAGE: &str = "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n       \
+                     kestrike-owner reset --config FILE fresh";
+
+/// What `reset --config FILE fresh` gives its seed: the mapped volume, the host the shard's record names
+/// owner with the instance its first attach binds, the volume record's layout, and the opened store.
+type Seed<S> = (NvmeBinding, (OwnerHost, InstanceId), Layout, S);
 
 /// The metadata path of the host's zone, which admission reads as well.
 const ZONE: &str = "placement/availability-zone";
@@ -90,14 +116,17 @@ impl Metadata for Service {
 
 /// What a subcommand reads and writes beside its files: the host, whose mount table the admission of the
 /// configuration's places reads, the read of the host's instance and boot, the host's metadata, which names
-/// its zone, and the two streams it prints to. The process's own invocation gives the reader the binder
-/// stamps by (`Host::shown_instance_and_boot`) as that read, and `init` reads the pair nowhere else. That
+/// its zone, the open of the store a configuration names, and the two streams it prints to. The process's
+/// own invocation gives the open of the configuration's table (`table::opened`) as the store's, and the
+/// reader the binder stamps by (`Host::shown_instance_and_boot`) as the read of the pair, which `init`
+/// reads nowhere else. That
 /// reader takes a file for the kernel's text only where the host's `sys` stands on a `sysfs` mount and its
 /// `proc` on a `proc` mount, so the module's cases, which mount nothing, give the pair they name.
-pub(crate) struct Lab<'a> {
+pub(crate) struct Lab<'a, S> {
     pub(crate) host: &'a Host,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) metadata: &'a dyn Metadata,
+    pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
 }
@@ -111,6 +140,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
         host: &host,
         identity: &|| host.shown_instance_and_boot(),
         metadata: &Service,
+        store: &crate::table::opened,
         out: &mut out,
         err: &mut err,
     };
@@ -146,17 +176,19 @@ pub(crate) fn format_set(
     rest.next().is_none().then(print)
 }
 
-impl Lab<'_> {
+impl<S: Store + Send> Lab<'_, S> {
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
         let command = command.to_str()?;
-        let run: fn(&mut Self, &Path) -> u8 = match command {
-            "init" => Self::init,
-            "reset" => Self::reset,
-            _ => return self.act(command, rest),
-        };
-        let status = match rest {
-            [flag, file] if flag == "--config" => run(self, Path::new(file)),
+        if !["init", "reset"].contains(&command) {
+            return self.act(command, rest);
+        }
+        let status = match (command, rest) {
+            ("init", [flag, file]) if flag == "--config" => self.init(Path::new(file)),
+            ("reset", [flag, file]) if flag == "--config" => self.reset(Path::new(file), false),
+            ("reset", [flag, file, fresh]) if flag == "--config" && fresh == "fresh" => {
+                self.reset(Path::new(file), true)
+            }
             _ => self.ended(REFUSED, USAGE),
         };
         Some(status)
@@ -249,11 +281,42 @@ impl Lab<'_> {
         }
     }
 
-    fn reset(&mut self, path: &Path) -> u8 {
+    /// What a seed is given, each read ahead of the owner lock, so a refusal removes nothing and a table that
+    /// waits holds no owner out: the volume of the state directory's mappings, the layout a start plans from
+    /// `config` for that volume, which is the layout the seed's record holds and a later `run` reads, the
+    /// configuration's own host with its instance, and the opened store.
+    fn seed(&mut self, config: &Config) -> Result<Seed<S>, u8> {
+        let nvme = crate::run::mapped(&config.state)
+            .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
+        let plan = Plan::starting(config, CpuSet::empty(), Some(&nvme)).map_err(|refused| {
+            let line = format!(
+                "reset: the configuration is refused for the mapped {} device {}: {refused}",
+                nvme.kind, nvme.bdf
+            );
+            self.ended(REFUSED, line)
+        })?;
+        let Some(instance) = config.instance(config.host) else {
+            let unlisted = "reset: the configuration names no instance of its own host";
+            return Err(self.ended(REFUSED, unlisted));
+        };
+        let store = (self.store)(config)
+            .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
+        Ok((nvme, (config.host, instance), plan.layout(), store))
+    }
+
+    /// `reset`, and behind a reset that ran to its end the seed of `reset --config FILE fresh`
+    /// (`lab_seed`), under the same hold of the owner lock: the volume's
+    /// record with the plan's layout and the shard's with the configuration's own host as its owner. A
+    /// reset that ended short seeds nothing.
+    fn reset(&mut self, path: &Path, fresh: bool) -> u8 {
         // The places `init` admits: a reset removes every regular file of the store directory, and neither the
         // configuration nor its key file stood there at the admission. The admitted value is what resets.
         let (provision, config) = match self.admitted("reset", lab_provision(path, self.host)) {
             Ok(admitted) => admitted,
+            Err(status) => return status,
+        };
+        let seed = match fresh.then(|| self.seed(&config)).transpose() {
+            Ok(seed) => seed,
             Err(status) => return status,
         };
         let (mut lock, swept) = match self.locked("reset", &config) {
@@ -261,11 +324,24 @@ impl Lab<'_> {
             Err(status) => return status,
         };
         let ended = provision.reset(&mut lock);
+        let seeded = seed
+            .filter(|_| ended.is_ok())
+            .map(|(nvme, owner, layout, store)| {
+                lab_seed(&mut lock, &nvme, store, owner, (layout, config.keys_max))
+            });
         drop(lock);
         self.swept("reset", &swept, &config.state);
-        match ended {
-            Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
-            Err(ended) => self.ended(FAILED, format!("reset: {ended}")),
+        match (ended, seeded) {
+            (Err(ended), _) => self.ended(FAILED, format!("reset: {ended}")),
+            (Ok(removed), None) => self.ended(DONE, format!("reset: {removed} entries removed")),
+            (Ok(removed), Some(Ok(seeded))) => {
+                self.ended(DONE, format!("reset: {removed} entries removed; {seeded}"))
+            }
+            (Ok(removed), Some(Err(refused))) => {
+                let line =
+                    format!("reset: {removed} entries removed; the seed is refused: {refused}");
+                self.ended(FAILED, line)
+            }
         }
     }
 }

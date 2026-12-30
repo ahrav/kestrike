@@ -1783,9 +1783,9 @@ refuses both words with status 2:
 `Reconciler::retire`, and
 `kestrike-owner abandon --config FILE --shard ID --volume ID --others N` runs
 that retirement for the volume the shard's receipt records, where ID names
-it, and then `Reconciler::abandon`. Each works on the file store of the state
-directory that FILE names, as the user that owns the directory, and opens no
-store table. Neither is a production command, so the marks stand. Seven of the nine
+it, and then `Reconciler::abandon`. Each works on the table that FILE names, under the
+watermark log of FILE's state directory and as the user that owns that
+directory. Neither is a production command, so the marks stand. Seven of the nine
 writes that take no gate take a volume and a shard from their caller as
 separate inputs. `create_first`, the act that creates a shard's first records,
 takes both in the shard record it is given: it creates the volume's record

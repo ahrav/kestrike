@@ -91,7 +91,6 @@ use std::time::Duration;
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{FreshRecords, Metadata, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
-use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
 use kestrike::failover::identity::Key;
 use kestrike::failover::reconcile::StandbyGate;
@@ -402,7 +401,7 @@ where
     let (arena, registration) = (dataplane.arena, dataplane.registration);
     let volume = inputs.holder().volume;
     let link = Link::default();
-    let unbound = |_: Host| None::<InstanceId>;
+    let listed = |host: Host| config.instance(host);
     let (mut listing, mut refusals) = (config.listing(volume), Refusals::default());
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
     // The fencer's clock is borrowed for as long as the arena, a lifetime the bring-up chooses for its
@@ -503,7 +502,7 @@ where
             taken_us: status.map_or(0, |_| STATUS_US),
         },
         inputs: &inputs,
-        instance: &unbound,
+        instance: &listed,
         execution: Execution::new([0; EXECUTION]),
         client,
         local: &mut local,
