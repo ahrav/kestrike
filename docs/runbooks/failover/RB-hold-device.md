@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 111 |
+| Revision | 112 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1108,14 +1108,22 @@ owner's memory, which stays mapped and counted.
 
 What the end left decides how long the other owners serve:
 
-- Where the network function showed its stop and the range alone did not, the other owners of the drive serve on, and
-  each starts again behind an end of its own.
+- Where the network function showed its stop, the range's commands ended, and the teardown alone passed its deadline,
+  the other owners of the drive serve on.
+- Where the range's commands did not end within 30 s of the owner's end, the drive closes, and every owner of the
+  process stops with it (`Drive::turn` in `storage/device/spdk/drive.rs`). The process ends by row 6 of
+  [its table](#how-the-process-of-several-owners-ends).
 - Where the network function showed no stop, each other owner serves until its own next end and starts no more in the
   process (`Ending::lost`). An owner that waits for its next start at that moment starts no more either. One line for
   each such owner reads `owner <n> ended and starts no more: the port of owner <k> is not proven stopped`, with owner
   k the one whose function showed no stop. Once the last of them has ended, a line that opens
   `every owner of this process has ended` names what each held owner still holds, and the process ends as
   [the table below](#an-owner-that-prints-no-stop-is-shown-of) states for its host.
+
+On a host with no IOMMU an owner starts once in a process. The file of its arena stands until the drive closes, so
+behind each later end of that owner, a planned roll and a lost tenure among them, its next start is refused with
+`owner <k> mapped its range's arena in this process`. Its range is then out until the process starts again, and the
+other owners serve on. Restart the process at the next planned restart; that ends the other owners with it.
 
 - Leave the process running while an owner of it serves. A restart ends every owner of the drive.
 - A line `owner <k> has not ended <n> s behind the stop of every owner: the process waits for its thread` sets no
@@ -1124,8 +1132,11 @@ What the end left decides how long the other owners serve:
   each function quiet or asks for the reboot.
 - Release nothing and bind nothing in the root or in any `owner.<k>` while the process runs. The process holds each
   function's VFIO group, and a release ends `VfioInUse`.
-- Ask for the reboot as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does. It takes every owner of
-  the drive down at once.
+- Go by the act in the held owner's line: stop the process at its next planned restart. On a host with an IOMMU the
+  owner starts with the process. On a host with none the next start proves each device quiet and ends, and the start
+  behind it serves. Where that proof is refused, its line asks for the reboot: ask for it as
+  [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does. The reboot takes every owner of the host down,
+  those of its other drives among them.
 - Behind the process's end, read the mark of the boot in the root and in each `owner.<k>`. A mark in the root bars the
   binds and the releases of the root and of each `owner.<k>` below it, so the record of each owner names the function
   that it was served with until a start's proofs lift the mark or the host boots again. A mark in an `owner.<k>` bars
@@ -1141,16 +1152,20 @@ What the end left decides how long the other owners serve:
 
 #### How the process of several owners ends
 
-The last line of the run opens `kestrike-owner: run: the owners of the drive ended:` or
-`kestrike-owner: run: the start of the owners is refused:`, and the status says which end it was:
+The last line of a run that reached the bring-up opens `kestrike-owner: run: the owners of the drive ended:` or
+`kestrike-owner: run: the start of the owners is refused:`. A start that ends ahead of the bring-up prints its cause
+behind `kestrike-owner: run:`, with status 1, 2 or 10. The status says which end it was:
 
 | Exit status | What ended the process | What follows |
 | --- | --- | --- |
 | 0 | A stop was asked, and each device is shown stopped. | Nothing. |
-| 1 | The bring-up was refused ahead of the first owner, and each device is shown stopped. | The supervisor's next start. |
+| 1 | The start was refused ahead of the first owner. It took no device, or each device is shown stopped. | The supervisor's next start. |
+| 2 | The command line, the configuration or the key file is refused, or the build does not serve the drive. No device was taken. | Correct what the line names and start the unit by hand: it starts nothing behind status 2. |
 | 3 | No owner starts again in this process, or the host's table has no room for what an owner's end kept mapped. A line of that owner names the sum. | The supervisor's next start, which starts every owner. |
-| 6 | The drive closed for a cause of its own: the controller was lost, or a range did not drain in 30 s. | The supervisor's next start. |
-| 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | The operator's `reset`. It empties the store of every owner of the drive and the local records in the drive's root and in each `owner.<k>`. Start the unit behind it. |
+| 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range did not end within 30 s of its stop, where a write of the owner failed, and where the owner gave no status for 60 s and did not end within 30 s of its stop. One line ahead of the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). | The supervisor's next start. |
+| 8 | A line of the run was not written whole. The line ahead of the last one names the end. | The act of that end, and a report to `{escalation_owner}` that the unit's stream took no whole line. |
+| 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | The operator's `reset`. It empties the store of every owner of the drive and the local records in the drive's root and in each `owner.<k>`. A start behind it alone brings no owner up. It also needs, for each range of the drive, the acts that [RB-activation](RB-activation.md) states ahead of a new cycle: every client of the earlier cycle stopped, and the range's metadata prefix wiped, since the roots that stand there refuse a first start with `other-device`. And it needs the shard record and the volume record of each range, which `reset` removed and no program of this tree makes (`Reconciler::create_first` has no caller in one). Escalate to `{escalation_owner}` for them. Start the unit, by hand, once all three stand. |
+| 10 | The mark of the boot ended the start ahead of its bring-up: the start's proofs lifted the mark, or the mark stands. | The act that the line states: the next start where it holds `the next start goes on`, else the reboot, as [the section on the mark](#a-start-that-the-mark-of-the-boot-refuses) says. |
 | 13, or a parked process | A device is not shown stopped, or a step unwound. The line ends `a device is left in reach of memory` ahead of the act. Where a store cycle ended too, the status is 9 in the place of 13. | The act that the line states, by [the table below](#an-owner-that-prints-no-stop-is-shown-of). Behind status 9, the act of the row above first. |
 
 #### The stop of several owners
@@ -1161,17 +1176,24 @@ memory run one owner behind another, and the drive's controller stops behind the
 | Stage | Bound | Where it stands |
 | --- | --- | --- |
 | Each owner's drain, side by side | 30 s | `PATIENCE_US` of `host/range_serves.rs` |
+| The end of each owner's store lane, side by side | no bound: the owner waits for the store call that runs | `Lane` and its `end` |
 | The proof that each range's commands ended, side by side | 120 s | `STOP_BOUND_US` of `host/several.rs` |
+| The reset of each owner's network function, one behind another | no bound in the process; about 8 s each by the reset's own waits | `reset_shown`, and `PENDING_READS` of the function's configuration space |
+| The holder's proof for each range that gave none, side by side | 150 s | `patience` of the trait `Owner` |
 | The undo of each owner's memory, one behind another | 60 s for each owner | the teardown of `Plan::dataplane` in `host/plan.rs` |
-| The disable of the drive's controller | 30 s | `DRAIN_BOUND_US` of `storage/device/spdk/drive.rs` |
+| The disable of the drive's controller | 30 s, inside the 150 s where that wait runs | `DRAIN_BOUND_US` of `storage/device/spdk/drive.rs` |
 | The release of the process's own dataplane | 60 s | the same teardown |
 | The run's two streams and the supervisor's | 6 s | `DRAIN` of `run/lines.rs` and of `supervise.rs` |
 
-The sum is 246 s and 60 s for each owner: 366 s for 2 owners, 486 s for 4 and 726 s for 8. The unit's
-`TimeoutStopSec` is set for one owner and is shorter than each of them. A run that outlasts it is ended by a kill,
-which leaves the mark of the boot on a host with no IOMMU, so the next start only lifts the mark and ends. Ahead of
-the first start of several owners on such a unit, state `TimeoutStopSec` in a drop-in of that instance: the sum and
-24 s for the steps between the stages, which is 390 s for 2 owners, 510 s for 4 and 750 s for 8. No run has shown a
+The longest road through the bounds is a drive that proves its stop late: 366 s plus 60 s for each owner, which is
+486 s for 2 owners, 606 s for 4 and 846 s for 8. The two rows with no bound come on top.
+
+The owner's unit is set for one owner. It ends the process by a kill 40 s behind the stop (`TimeoutStopSec`), which is
+shorter than each sum, so a stop with a drive that answers late ends by that kill. On a host with an IOMMU the next
+start serves. On a host with no IOMMU the kill leaves the mark of the boot: the next start lifts it and ends, and the
+start behind that one serves. Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
+drop-in of that instance: the sum, 8 s for each owner's reset and 24 s for the steps between the stages, which is 526 s
+for 2 owners, 662 s for 4 and 934 s for 8. A store call that does not end outlasts each of them. No run has shown a
 stop that came near a bound.
 
 ### What an ended owner leaves in the pool
@@ -1250,6 +1272,7 @@ release held behind one, and a start or an incarnation that unwound print a line
 | --- | --- | --- |
 | `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none` | The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices. The process has ended, as a killed owner ends: each page that a device was given lies in a file of this start. The end removes neither the files nor the mark, and the next start goes by what it finds. Status 13 is the end inside the owner's stop, at a deadline or behind an unwind; a start that was refused ends with status 1, and an incarnation whose release was held with its own status. `kestrike-owner status` shows the end by that status. | Nothing ahead of the next start, which runs the proof of quiet devices where the mark stands. Behind status 9 the operator's `reset` comes first and that start second, since the supervisor starts nothing ahead of the reset; the line says so ahead of these words. Where that start is refused by the mark, the reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot). Where the line holds `the probe:`, the words behind it are the driver's own: for a want of memory, or a count of free pages near zero on the run's last line, give the pool more pages first. |
 | `this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process`, or `the process keeps its custody: the host's IOMMU contains its devices, so end the process` | The host has an IOMMU that contains the devices, whatever the configuration's `no_iommu` says. The process is parked for good: its unit reads active, and it serves nothing. For an owner, `kestrike-owner status` shows that start with `phase=KeepsCustody` until its `end` row, and a `line` row whose text opens `custody ` and repeats the line. The IOMMU lets the devices write this process's own memory alone, and takes that away with the process. No stop request ends it. | The end of the process, by a kill or by the timeout of its unit's stop, and its next start. No reboot. |
+| `that owner's own line behind this one states the act` | The function is one owner's of [several that share a drive](#one-owner-of-several-that-share-a-drive). The process goes on, and its other owners serve until their own next ends. | The act in that owner's next line, which opens `owner <k> ended with a device`. |
 | `this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset` | A program that holds no named files, as a hosted client, is parked for good on a host with no IOMMU. A mark of the boot can be lifted by a next start whose proof passes; this process can not. | The reboot, by step M1's request, with this line. Until then leave the process, its files and the mark. A reboot of the host's system signals the process itself, and on one host its kill came about 6 s ahead of the new kernel: for those seconds only the kernel's own reset of the function, which comes with the end of the process, stands between the function and pages that the host uses again. A forced stop of the instance sends the process nothing, and it loses the bytes of a disk that leaves with its instance. |
 
 ### Step M1: Read the refused start and ask for the reboot
