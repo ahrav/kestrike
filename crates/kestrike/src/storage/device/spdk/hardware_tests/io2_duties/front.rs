@@ -6,17 +6,24 @@
 //!
 //! - AT-INTENDED: a front of an open tape starts a row at the first step that reads its clock at or past the row's
 //!   intended time, the span's begin and the row's offset, and finds a flight free. The row's sample holds that intended
-//!   time whatever its start. A get that misses is answered by a fill of its object, which starts ahead of the tape's
-//!   next row and whose sample holds the get's intended time.
-//! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front was given. A row that is due then waits, and
-//!   the wait stands inside its sample.
+//!   time whatever its start. The rows start in their order, so a tape is refused where a row is due ahead of the one before
+//!   it: that row's sample would hold a wait that no owner caused. A get that misses is answered by a fill of its object,
+//!   which starts ahead of the tape's next row and whose sample holds the get's intended time.
+//! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front was given, which is one at the least and the
+//!   client's places for large PUTs at the owner at the most. A row that is due then waits, and the wait stands inside its
+//!   sample.
 //! - ENDS-AT-READ: a sample's end is the reading of the front's clock that stands directly behind the client's poll in
-//!   which it read the request's end. One reading ends each request of that poll, and a step reads what stands ahead of
-//!   each start of its own, the making of a fill's bytes among them. Where the front is stepped in both calls
-//!   of the watch, a request is timed from its intended time to the client's first read behind the owner's send of its
-//!   reply. A duties' turn that the request waits out ahead of its service stands inside that interval, as it does for a
-//!   caller on another machine. No duties' turn behind the send does, and nothing else that the owner does there but the
-//!   rest of the poll that sent the reply.
+//!   which it read the request's end. One reading ends each request of that poll, and each start of a step has a reading of
+//!   its own directly ahead of it. Where the front is stepped in both calls of the watch, a request is timed from its
+//!   intended time to the client's first read behind the owner's send of its reply. A duties' turn that the request waits
+//!   out ahead of its service stands inside that interval, as it does for a caller on another machine. No duties' turn
+//!   behind the send does, and nothing else that the owner does there but the rest of the poll that sent the reply.
+//! - CLIENT-INSIDE: the client works on the owner's thread, so its own work stands inside a sample too, where a caller on
+//!   another machine has it on a processor of its own. Between a request's start and the reading that ends it stand the
+//!   client's sends and its polls, with the checks of the frames that they take. A fill's bytes are made behind the reading
+//!   of its start, and their copies follow. A get's bytes are compared with the object's as they come, those of its last
+//!   poll behind the reading and those of an earlier one ahead of it. The same work for each other request that stands
+//!   meanwhile is inside the sample as well.
 //! - LOAD-UNSAMPLED: a load hands out no sample.
 //! - ONE-FRONT: a front counts and samples each flight that ends in a step of it. It is cut where the client holds
 //!   another number of flights than the front has standing. The comparison shows that the numbers agree and not whose the
@@ -34,7 +41,8 @@ use super::super::io2::tenure::Counted;
 use super::client::{Flight, Objects, TapeClient};
 
 /// The request that a front sends behind `request`, which ended as `outcome`: a load's refused fill again, and a fill of
-/// the object that a tape's get missed. A tape's refused or failed request is sent once.
+/// the object that a tape's get missed. A tape's refused or failed request is sent once. A refusal is one that can pass
+/// ([`uploaded`](super::client::uploaded)), so a load ends at a fill that the owner refuses for good.
 ///
 /// # Errors
 ///
@@ -82,8 +90,8 @@ impl<'r> Front<'r> {
     /// refused is sent again, ahead of the next row, until the owner acknowledges it. The owner refuses a fill that comes
     /// to its publication while the storage asks a log record of it and the log is not open, a stretch that a load meets
     /// in a cold tenure, around the first Publish. A load whose fills stay refused does not end, and its caller bounds
-    /// it. A load that ended had each row acknowledged once. That says nothing of a key that the owner evicted since, to
-    /// make room for a later one.
+    /// it: over a device that fails each write the owner's status is one that can pass. A load that ended had each row
+    /// acknowledged once. That says nothing of a key that the owner evicted since, to make room for a later one.
     pub(super) fn load(rows: &'r [Row], objects: Objects<'r>, flights: usize) -> Self {
         Self {
             rows,
@@ -99,15 +107,31 @@ impl<'r> Front<'r> {
     }
 
     /// The open-loop tape: each of `rows` is due its offset behind `begin_us`, a reading of the clock that the steps take.
+    ///
+    /// # Errors
+    ///
+    /// The cut names the first row, counted from 0, that states no time, that is due past the clock's end, or that is due
+    /// ahead of the row before it.
     pub(super) fn tape(
         (rows, begin_us): (&'r [Row], u64),
         objects: Objects<'r>,
         flights: usize,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Cut> {
+        let mut last_us = begin_us;
+        for (nth, row) in rows.iter().enumerate() {
+            let cut = |why: &str| Cut::new(format!("front: row {nth} {why}"));
+            let offset_us = row.offset_us.ok_or_else(|| cut("states no time"))?;
+            let due_us = (begin_us.checked_add(offset_us))
+                .ok_or_else(|| cut("is due past the clock's end"))?;
+            if due_us < last_us {
+                return Err(cut("is due ahead of the row before it"));
+            }
+            last_us = due_us;
+        }
+        Ok(Self {
             begin_us: Some(begin_us),
             ..Self::load(rows, objects, flights)
-        }
+        })
     }
 
     /// The requests that ended so far, counted as the io2 module counts a span's rows. A load's refused fills are counted
@@ -123,10 +147,9 @@ impl<'r> Front<'r> {
     ///
     /// # Errors
     ///
-    /// The cut names a clock that does not read or goes back, a row that states no time in an open tape, a load's fill
-    /// that failed, a client that holds another number of flights than the front has standing, or a count of flights that
-    /// is none or passes the owner's PUTs, or it is the client's or `take`'s own. A cut front answers the same cut from
-    /// then on.
+    /// The cut names a clock that does not read or goes back, a load's fill that failed, a client that holds another number
+    /// of flights than the front has standing, or a count of flights that is none or passes the client's places for large
+    /// PUTs at the owner, or it is the client's or `take`'s own. A cut front answers the same cut from then on.
     pub(super) fn step(
         &mut self,
         client: &mut TapeClient<'_>,
@@ -147,9 +170,11 @@ impl<'r> Front<'r> {
         clock: &mut dyn FnMut() -> Option<u64>,
         take: &mut dyn FnMut(Sample) -> Result<(), Cut>,
     ) -> Result<bool, Cut> {
-        let (flights, puts) = (self.flights, client.puts);
-        if !(1..=puts).contains(&flights) {
-            let why = format!("front: {flights} flights over an owner of {puts} PUTs");
+        let (flights, places) = (self.flights, client.places);
+        if !(1..=places as usize).contains(&flights) {
+            let why = format!(
+                "front: {flights} flights over the client's {places} places for large PUTs"
+            );
             return Err(Cut::new(why));
         }
         let (held, standing) = (client.in_flight(), self.standing);
@@ -163,7 +188,7 @@ impl<'r> Front<'r> {
         let standing = self.standing;
         while client.ready() && client.in_flight() < flights {
             let start_us = client.read(clock)?;
-            let Some((intended_us, request)) = self.due(start_us)? else {
+            let Some((intended_us, request)) = self.due(start_us) else {
                 break;
             };
             client.start((intended_us, start_us), request, self.objects)?;
@@ -215,24 +240,19 @@ impl<'r> Front<'r> {
         }))
     }
 
-    /// The request to start at `at`, with its intended time.
-    fn due(&mut self, at: u64) -> Result<Option<(u64, Request)>, Cut> {
+    /// The request to start at `at`, with its intended time. A load's row is due whenever a flight is free.
+    fn due(&mut self, at: u64) -> Option<(u64, Request)> {
         if let Some(owed) = self.owed.pop_front() {
-            return Ok(Some(owed));
+            return Some(owed);
         }
-        let Some(row) = self.rows.get(self.next) else {
-            return Ok(None);
-        };
-        let intended_us = match self.begin_us {
-            None => at,
-            Some(begin_us) => (row.offset_us)
-                .and_then(|offset_us| begin_us.checked_add(offset_us))
-                .ok_or_else(|| Cut::new("a row past the clock"))?,
-        };
+        let row = self.rows.get(self.next)?;
+        // `tape` took the time of each of its rows, and their sums with the begin.
+        let timed = self.begin_us.zip(row.offset_us);
+        let intended_us = timed.map_or(at, |(begin_us, offset_us)| begin_us + offset_us);
         if intended_us > at {
-            return Ok(None);
+            return None;
         }
         self.next += 1;
-        Ok(Some((intended_us, row.request)))
+        Some((intended_us, row.request))
     }
 }

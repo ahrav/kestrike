@@ -1,4 +1,4 @@
-//! The thirteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The fifteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -18,14 +18,14 @@ use crate::host::{Duties, HostGate, Lane};
 use crate::net::owner_tests::OWNER;
 use crate::net::ownership::Shard;
 use crate::net::{
-    BUFFERS_PER_READ, Datagrams, FragmentGeometry, Keys, Kind, MAX_REQUEST_SLOTS, OwnerConfig,
-    PacketPool, RequestId,
+    BUFFERS_PER_READ, Datagrams, FragmentGeometry, Keys, Kind, MAX_REQUEST_SLOTS, Owner,
+    OwnerConfig, PacketPool, RequestId,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::volume_fixture::TICK;
 use crate::storage::{
-    BufferConfig, CpuSet, HostShare, IO_UNIT, NodeMask, PhysicalClock, PoolKind, PoolSpec,
+    BufferConfig, CpuSet, Disk, HostShare, IO_UNIT, NodeMask, PhysicalClock, PoolKind, PoolSpec,
     RecordConfig, RecoveryLimits, Storage, TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig,
     VolumeWatermarks, work_bound,
 };
@@ -48,8 +48,12 @@ where
 
 /// The host's side of a plan for `shape`: the shape under its own record, the pools of that record beside a packet pool of a
 /// window for each PUT and a batch, which this owner copies out of the packets, and an endpoint. This tree has no owner that
-/// starts, so nothing here plans from a rate, and `asked` is unused. The poll is the cell's rig's, and no bound holds the
-/// writes that stand open.
+/// starts, so nothing here plans from a rate, and `asked` gives its reservation commands alone, for the table's share that
+/// is left to writes. The poll is the cell's rig's, and no bound holds the writes that stand open.
+///
+/// The arena stands on memory node 0 whatever the CPU of the shape's owner, as the arenas of this tree's cell do, beside the
+/// storage's volume and its placement. The measured tree's owner has its arena on the node of its CPU, and that tree's form
+/// refuses a pair on another node than 0, so no run compares two owners whose arenas stand apart.
 ///
 /// The endpoint is the fixture's for one client with a place for each request that the shape keeps in flight, a GET or a
 /// PUT. Every request slot is backed by a read's record and buffers, which this owner asks of all its slots, and the slots
@@ -64,7 +68,6 @@ where
 /// bound leaves no slot beside the PUTs, or `buffer_bytes`, where one write of the record's buffers passes the bytes that
 /// the endpoint submits in a turn, which the owner's start refuses.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
-    let _ = asked;
     let (recorded, values, puts) = (shape.pools()?, shape.values(), shape.concurrency);
     let buffers = recorded.pool(PoolKind::ReadResponse).count;
     let backed = (values.read_ops).min(buffers / (BUFFERS_PER_READ + u32::from(values.read_ahead)));
@@ -101,6 +104,9 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         pools: &pools.collect::<Vec<_>>(),
     };
     let arena = config.validate();
+    let held = (values.read_commands)
+        .saturating_add(values.metadata_commands)
+        .saturating_add(asked.limits.commands());
     Ok(Host {
         owner,
         places: Places {
@@ -114,6 +120,7 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         rates: None,
         write_join: None,
         poll: TICK,
+        write_share: u32::from(values.table_depth).saturating_sub(held),
         open_writes: None,
         shape: shape.clone(),
         arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
@@ -221,6 +228,22 @@ pub(super) fn attachment(
     }
 }
 
+/// Sets no bound: the start commit's serving start sets none behind its attach, and its volume has none.
+pub(super) fn bound_writes<'a, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, TestPlatform, D, T>,
+    open_writes: Option<u32>,
+) {
+    let _ = (owner, open_writes);
+}
+
+/// Reads nothing: this owner gives no reading of its volume's room for writes.
+pub(super) fn write_room<'a, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
+) -> Option<usize> {
+    let _ = owner;
+    None
+}
+
 /// The network side of the owner. This [`Endpoint`] names no CPU for the checks of a body: the owner makes them on its own
 /// thread.
 pub(super) fn endpoint<'k, 'm, 'a, T>(
@@ -256,7 +279,7 @@ pub(super) fn hit_end() -> Kind {
     Kind::Complete
 }
 
-/// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a
+/// The cell's outcome of a get that ended complete with other bytes than the named object's, or otherwise behind such a
 /// byte: an error, since this cell has no outcome of its own for it.
 pub(super) fn mismatched() -> Outcome {
     Outcome::Error
@@ -330,7 +353,8 @@ mod endpoint_tests {
 
     /// What a plan states on this tree: the fixture's values, no rate, no join and no bound on open writes. The pool holds a
     /// window of 4 for each of the 8 PUTs and a batch of 8, and a turn copies 8 fragments of 8,192 bytes. The poll and the
-    /// depth are those of the cell's rig over the plan's shape.
+    /// depth are those of the cell's rig over the plan's shape. Beside 4 read commands, 1 metadata command and 2 reservation
+    /// commands the table of 16 leaves 9 to writes.
     #[test]
     fn a_plan_states_the_fixture_s_values_with_no_rate_and_no_join() {
         let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
@@ -351,6 +375,7 @@ mod endpoint_tests {
             batch: 8,
             copy_bytes: 65_536,
             poll: TICK,
+            write_share: 9,
             open_writes: None,
             depth: 16,
         };

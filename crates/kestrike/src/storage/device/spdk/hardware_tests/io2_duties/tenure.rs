@@ -15,9 +15,9 @@
 //!   shipped poll lacks, and this module holds no timed span.
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
-//!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table
-//!   and an arena that carry the plan, with the buffers free that the open takes, an attach that a dry run takes, a clock
-//!   that reads, and no entry at the store's name in the state directory.
+//!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table,
+//!   a storage poll and an arena that carry the plan, with the buffers free that the open takes, an attach that a dry run
+//!   takes, a clock that reads, and no entry at the store's name in the state directory.
 //! - SEED-ONCE: the tenure makes the store's directory itself, by a create that asks mode 0700 and refuses a taken
 //!   name, directly ahead of the open of the store's client, and it refuses a state directory that holds an entry at the
 //!   store's name, whatever the entry holds. The module does these two things for a fresh store and no more. That open
@@ -169,13 +169,14 @@ pub(super) struct Turn<'t, 'l> {
     pub(super) behind: bool,
     /// The duties' counts of refused and abandoned captures.
     pub(super) captures: Captures,
-    /// Set in the second call by a watch that asks the duties for a pass over a tenure that changed nothing
-    /// ([`host_form::owe`]). Set in the first call, it asks for none.
+    /// Set by a watch, in the second call, that asks the duties for a pass over a tenure that changed nothing
+    /// ([`host_form::owe`]).
     pub(super) owed: &'t Cell<bool>,
     /// The one client of the owner's endpoint, over its end of the owner's link. It sends and receives nothing but where
     /// the watch turns it, so on the owner's thread. A client that no watch turns asks for no session.
     pub(super) client: &'t RefCell<TapeClient<'l>>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
+    room: &'t dyn Fn() -> Option<usize>,
     stray: &'t dyn Fn(),
 }
 
@@ -183,6 +184,12 @@ impl Turn<'_, '_> {
     /// The checkpoint in the owner's report entry, which the last record view read. Each call builds an entry.
     pub(super) fn checkpoint(&self) -> Option<NamedCheckpoint> {
         (self.named)()
+    }
+
+    /// The writes that the owner's volume has room for at this reading: over an idle volume the bound on open writes that
+    /// the tenure set, and none on a tree whose owner gives no such reading.
+    pub(super) fn write_room(&self) -> Option<usize> {
+        (self.room)()
     }
 
     /// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area
@@ -491,7 +498,7 @@ where
         .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
     let entries = owner_tests::entries();
     let principals = &owner_tests::PRINCIPALS[..1];
-    let memory = Memory::new(&config)?;
+    let memory = Memory::new(&config, plan.host.places.client_large)?;
     let pool = memory.pool()?;
 
     let rig = RefCell::new(rig);
@@ -641,7 +648,7 @@ where
     };
     // The attach takes the driver, and an unwind of it leaves by this call with the driver dropped.
     let brought = contain(bring_up).map_err(|_| kept(&rig, (), "the bring-up unwound"))?;
-    let owner = match brought {
+    let mut owner = match brought {
         Ok(owner) => owner,
         Err(unbrought) => {
             // The exit of a refused setup step or attach is a fault that holds the refusal's text.
@@ -658,6 +665,9 @@ where
         }
     };
 
+    // A serving start sets this bound between its attach and its owner's start. Here it follows both, and no fill comes
+    // ahead of it: the client sends nothing until a serving turn shows it to the watch.
+    host_form::bound_writes(&mut owner, plan.stated().open_writes);
     let session = owner.tenure().get();
     std::thread::scope(|threads| {
         // An unwind of the setup is a refused setup: the owner ends through `serve`, and its driver stops.
@@ -713,6 +723,7 @@ where
                             owed: &owed,
                             client: &wire,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
+                            room: &|| host_form::write_room(owner),
                             stray: &|| host_form::stray(&storage),
                         });
                         if behind && owed.get() {

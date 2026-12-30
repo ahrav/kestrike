@@ -9,10 +9,11 @@ use super::super::cell::ops::{Class, Op, Outcome, Request, key_bytes};
 use super::super::cell::owner::Cut;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
-use super::client::{Objects, TapeClient, WAIT_US};
-use super::client_tests::{SEED, frames, mixed, now_us, request, watched};
+use super::client::{Objects, TapeClient};
+use super::client_tests::{SEED, WAIT_US, frames, mixed, now_us, request, standing, watched};
 use super::front::{Front, answered};
 use super::host_form;
+use super::sizing::Plan;
 use crate::net::link::Net;
 use crate::net::{Header, Kind, Status};
 
@@ -281,7 +282,7 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
             return true;
         };
         let begin_us = clock.read(received()).unwrap();
-        front = Front::tape((rows, begin_us), objects, flights);
+        front = Front::tape((rows, begin_us), objects, flights).unwrap();
         left.stretches.push(Stretch {
             begin_us,
             samples: Vec::new(),
@@ -418,7 +419,7 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
         classes: &sized.0.classes,
     };
     let (rows, clock) = ([get(0, 0), get(0, 1)], Ticking::default());
-    let mut front = Front::tape((&rows, now_us()), objects, FLIGHTS);
+    let mut front = Front::tape((&rows, now_us()), objects, FLIGHTS).unwrap();
     let mut read = Vec::new();
     watched(&sized, &mut |turn| {
         let mut client = turn.client.borrow_mut();
@@ -461,80 +462,190 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
     assert_eq!(read[0], read[1]);
 }
 
-/// The front under a clock that the case sets, over a client whose session stands and that the owner answers nothing
-/// meanwhile. A row starts at the first step that reads its intended time and not a microsecond ahead of it. A front of no
-/// flight or of nine, a front that has fewer flights standing than the client holds, one that has more, a clock that goes
-/// back and a load's fill that failed are each a cut. A front that was cut answers its cut from then on, also where no
-/// flight of its own is left. A caller that turns the client until it holds no flight goes on with another front. The last
-/// start whose deadline the clock can read is taken, and one a microsecond later is a cut that starts nothing.
+/// A tape whose rows stand in the order of their times is taken, two rows of one time among them. One whose second row is
+/// due a microsecond ahead of its first is refused where it is made.
 #[test]
-fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
-    fn step(front: &mut Front<'_>, client: &mut TapeClient<'_>, at: u64) -> Result<bool, Cut> {
-        let none = &mut |sample| panic!("no request is answered: {sample:?}");
-        front.step(client, &mut || Some(at), none)
-    }
-    let sized = mixed(4);
+fn a_tape_with_a_row_due_ahead_of_the_one_before_it_is_refused() {
     let objects = Objects {
         seed: SEED,
-        classes: &sized.0.classes,
+        classes: &[],
     };
-    let (rows, load) = ([get(10, 0)], [fill(1)]);
-    watched(&sized, &mut |turn| {
-        let client = &mut *turn.client.borrow_mut();
-        let at = client.read(&mut || Some(now_us())).unwrap();
-        let mut idle = Front::tape((&[], at), objects, FLIGHTS);
-        assert_eq!(step(&mut idle, client, at), Ok(true));
-        if !client.ready() {
-            return false;
-        }
-        for flights in [0, FLIGHTS + 1] {
-            let mut front = Front::tape((&rows, at), objects, flights);
-            let why = format!("front: {flights} flights over an owner of 8 PUTs");
-            assert_eq!(step(&mut front, client, at + 10), Err(Cut::new(why)));
-        }
-        let mut load = Front::load(&load, objects, FLIGHTS);
-        assert_eq!(step(&mut load, client, at), Ok(false));
-        let failed = Err(Cut::new("load: the fill of key 1 error"));
-        let at = at + WAIT_US;
-        assert_eq!(step(&mut load, client, at), failed);
-        assert_eq!((client.in_flight(), load.counts().fills_failed), (0, 1));
-        assert_eq!(step(&mut load, client, at), failed);
+    let refused = |rows: &[Row]| Front::tape((rows, 100), objects, FLIGHTS).err();
+    assert_eq!(refused(&[get(4, 0), get(4, 1), get(5, 2)]), None);
+    let why = Cut::new("front: row 1 is due ahead of the row before it");
+    assert_eq!(refused(&[get(4, 0), get(3, 1), get(5, 2)]), Some(why));
+}
 
-        let mut tape = Front::tape((&rows, at), objects, FLIGHTS);
+/// A row that states no time, as a load's row does, and one that is due a microsecond past the clock's end are each refused
+/// where the tape is made. A row that is due at the clock's end is taken.
+#[test]
+fn a_tape_with_a_row_that_has_no_time_of_the_clock_is_refused() {
+    let objects = Objects {
+        seed: SEED,
+        classes: &[],
+    };
+    for (row, why) in [
+        (get(5, 1), None),
+        (fill(1), Some("front: row 1 states no time")),
+        (get(6, 1), Some("front: row 1 is due past the clock's end")),
+    ] {
+        let rows = [get(0, 0), row];
+        let refused = Front::tape((&rows, u64::MAX - 5), objects, FLIGHTS).err();
+        assert_eq!(refused, why.map(Cut::new));
+    }
+}
+
+/// A step of `front` whose readings all stand at `at`, and in which no request of a tape ends.
+fn step(front: &mut Front<'_>, client: &mut TapeClient<'_>, at: u64) -> Result<bool, Cut> {
+    let none = &mut |sample| panic!("no request is answered: {sample:?}");
+    front.step(client, &mut || Some(at), none)
+}
+
+/// A row starts at the first step that reads its intended time, and not a microsecond ahead of it.
+#[test]
+fn a_row_starts_at_the_first_step_that_reads_its_time() {
+    standing(&mut |client, at, objects| {
+        let rows = [get(10, 0)];
+        let mut tape = Front::tape((&rows, at), objects, FLIGHTS).unwrap();
         assert_eq!(step(&mut tape, client, at + 9), Ok(false));
         assert_eq!(client.in_flight(), 0, "a row ahead of its time");
         assert_eq!(step(&mut tape, client, at + 10), Ok(false));
         assert_eq!(client.in_flight(), 1, "a row at its time");
-        let why = Cut::new("front: the client's count of flights is 1 and the front's 0");
-        assert_eq!(step(&mut idle, client, at + 10), Err(why));
-        for at in [at + 9, at + 10] {
-            assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
-        }
-
-        let drop = &mut |_, _, _| Ok(());
-        let at = at + 10 + WAIT_US;
-        client.turn(&mut || Some(at), drop).unwrap();
-        let mut left = Front::tape((&rows, at), objects, FLIGHTS);
-        assert_eq!(step(&mut left, client, at + 10), Ok(false));
-        let at = u64::MAX - WAIT_US - 10;
-        client.turn(&mut || Some(at), drop).unwrap();
-        let why = Cut::new("front: the client's count of flights is 0 and the front's 1");
-        assert_eq!(step(&mut left, client, at), Err(why));
-        let rows = [get(10, 0), get(11, 1)];
-        let mut tape = Front::tape((&rows, at), objects, FLIGHTS);
-        assert_eq!(step(&mut tape, client, at + 10), Ok(false));
-        let why = Cut::new("client: a deadline past the clock");
-        assert_eq!(step(&mut tape, client, at + 11), Err(why));
-        assert_eq!(client.in_flight(), 1, "the last row that has a deadline");
-        true
     });
 }
 
-/// A load's fill that the owner refuses, over the product's wire. Eight fills of the case hold the owner's PUT shares: the
-/// client gives them up at their deadline, to which the case steps the client's clock alone, and the owner keeps each to
-/// that deadline on its own clock, 30 s on. So it refuses the load's fill. The refusal that the client reads in time is
-/// counted, and the fill is sent again. The next one is read in a turn that opens a microsecond ahead of the fill's
-/// deadline and whose second reading stands at it: that fill failed, which cuts the load, and no BEGIN leaves behind it.
+/// A front starts one flight and as many as the client's share of the owner's places for large PUTs, where one row more is
+/// due, and the client has a slot for each of them. None and one past the share are each a cut that starts nothing. The
+/// share is the plan's: in this tree the host gives it as half of the owner's places, 11 of 23 at the case's rates, so a
+/// front bounded by the owner's own count would start more than its client may have there. In the start commit's tree both
+/// are the shape's concurrency.
+#[test]
+fn a_front_starts_as_many_flights_as_the_client_has_large_places_and_no_more() {
+    let (shape, residents) = mixed(4);
+    let plan = Plan::new(&shape, &residents, 8, 32).unwrap();
+    let places = plan.stated().places.client_large as usize;
+    standing(&mut |client, mut at, objects| {
+        let due = |flights: usize| (0..=flights as u64).map(|key| get(0, key));
+        for flights in [0, places + 1] {
+            let rows: Vec<Row> = due(flights).collect();
+            let mut front = Front::tape((&rows, at), objects, flights).unwrap();
+            let why = format!(
+                "front: {flights} flights over the client's {places} places for large PUTs"
+            );
+            assert_eq!(step(&mut front, client, at), Err(Cut::new(why)));
+            assert_eq!(client.in_flight(), 0, "{flights} flights");
+        }
+        for flights in [1, places] {
+            let rows: Vec<Row> = due(flights).collect();
+            let mut front = Front::tape((&rows, at), objects, flights).unwrap();
+            assert_eq!(step(&mut front, client, at), Ok(false));
+            let stands = (client.in_flight(), client.admitted());
+            assert_eq!(stands, (flights, flights));
+            at += WAIT_US;
+            let end = &mut |_, _, _| Ok(());
+            client.turn(&mut || Some(at), end).unwrap();
+        }
+    });
+}
+
+/// A front is cut where the client holds another number of flights than the front has standing: one more, which another
+/// front started, and one fewer, whose end the front's caller read itself. A caller that turned the client until it holds
+/// no flight goes on with another front.
+#[test]
+fn a_front_is_cut_where_the_client_s_count_of_flights_is_not_its_own() {
+    standing(&mut |client, at, objects| {
+        let other = |held: u32, standing: u32| -> Result<bool, Cut> {
+            let counts = format!("of flights is {held} and the front's {standing}");
+            Err(Cut::new(format!("front: the client's count {counts}")))
+        };
+        let rows = [get(0, 0)];
+        let mut idle = Front::tape((&[], at), objects, FLIGHTS).unwrap();
+        assert_eq!(step(&mut idle, client, at), Ok(true));
+        let mut left = Front::tape((&rows, at), objects, FLIGHTS).unwrap();
+        assert_eq!(step(&mut left, client, at), Ok(false));
+        assert_eq!(step(&mut idle, client, at), other(1, 0));
+        let at = at + WAIT_US;
+        let end = &mut |_, _, _| Ok(());
+        client.turn(&mut || Some(at), end).unwrap();
+        assert_eq!(client.in_flight(), 0, "the flight that the caller read");
+        assert_eq!(step(&mut left, client, at), other(0, 1));
+        let mut next = Front::tape((&rows, at), objects, FLIGHTS).unwrap();
+        assert_eq!(step(&mut next, client, at), Ok(false));
+        assert_eq!(client.in_flight(), 1, "the next front's row");
+    });
+}
+
+/// A clock that goes back cuts the front, which answers that cut again over a clock that reads on.
+#[test]
+fn a_clock_that_goes_back_ends_a_front() {
+    standing(&mut |client, at, objects| {
+        let rows = [get(0, 0)];
+        let mut tape = Front::tape((&rows, at), objects, FLIGHTS).unwrap();
+        assert_eq!(step(&mut tape, client, at), Ok(false));
+        for at in [at - 1, at] {
+            assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
+        }
+    });
+}
+
+/// A load whose fill failed is cut, and it answers that cut again although no flight of its own is left.
+#[test]
+fn a_load_whose_fill_failed_is_cut_and_stays_cut_with_no_flight_left() {
+    standing(&mut |client, at, objects| {
+        let rows = [fill(1)];
+        let mut load = Front::load(&rows, objects, FLIGHTS);
+        assert_eq!(step(&mut load, client, at), Ok(false));
+        let failed = Err(Cut::new("load: the fill of key 1 error"));
+        for _ in 0..2 {
+            assert_eq!(step(&mut load, client, at + WAIT_US), failed);
+            assert_eq!((client.in_flight(), load.counts().fills_failed), (0, 1));
+        }
+    });
+}
+
+/// A get that the product's client took ends failed in the turn that opens exactly at its deadline, and not in one that
+/// opens a microsecond ahead of it. Its sample holds the turn that took it and the deadline.
+#[test]
+fn a_get_that_the_client_took_ends_failed_in_the_turn_that_opens_at_its_deadline() {
+    standing(&mut |client, at, objects| {
+        let rows = [get(0, 0)];
+        let mut tape = Front::tape((&rows, at), objects, FLIGHTS).unwrap();
+        let mut ends = Vec::new();
+        let take = &mut |sample: Sample| {
+            ends.push((sample.start_us, sample.end_us, sample.outcome));
+            Ok(())
+        };
+        let deadline = at + WAIT_US;
+        for (at, ended) in [(at, false), (deadline - 1, false), (deadline, true)] {
+            let stepped = tape.step(client, &mut || Some(at), take);
+            assert_eq!(stepped, Ok(ended));
+            assert_eq!(client.admitted(), usize::from(!ended));
+        }
+        assert_eq!(ends, [(at, deadline, Outcome::Error)]);
+        assert_eq!(tape.counts().failed, 1);
+    });
+}
+
+/// The last start whose deadline the clock can read is taken, and one a microsecond later is a cut that starts nothing.
+#[test]
+fn the_last_start_that_has_a_deadline_is_taken() {
+    standing(&mut |client, _, objects| {
+        let at = u64::MAX - WAIT_US;
+        let rows = [get(0, 0), get(1, 1)];
+        let mut tape = Front::tape((&rows, at), objects, FLIGHTS).unwrap();
+        assert_eq!(step(&mut tape, client, at), Ok(false));
+        let why = Cut::new("client: a deadline past the clock");
+        assert_eq!(step(&mut tape, client, at + 1), Err(why));
+        assert_eq!(client.in_flight(), 1, "the last row that has a deadline");
+    });
+}
+
+/// A load's fill that the owner refuses, over the product's wire. The client gives eight fills up at their deadline, to
+/// which the case steps the client's clock alone, and the owner keeps each to that deadline on its own clock, 30 s on, with
+/// the wire slot of its request. The load's fill takes the lowest of these slots again, so the owner refuses it. The
+/// refusal that the client reads in time is counted, and the fill is sent again. The next one is read in a turn that opens
+/// a microsecond ahead of the fill's deadline and whose second reading stands at it: that fill failed, which cuts the load,
+/// and no BEGIN leaves behind it.
 #[test]
 fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_again() {
     fn step(

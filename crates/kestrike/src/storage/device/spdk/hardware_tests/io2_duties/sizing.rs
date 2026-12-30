@@ -138,6 +138,8 @@ pub(super) struct Stated {
     pub(super) copy_bytes: usize,
     /// The commands that one poll of the storage submits, the ends that it applies and the bytes that it checks, at most.
     pub(super) poll: TickConfig,
+    /// The commands of the command table that its read, metadata and reservation commands leave to writes.
+    pub(super) write_share: u32,
     /// The writes that stand open at the device at once at most.
     pub(super) open_writes: Option<u32>,
     /// The commands that the command table holds.
@@ -149,7 +151,8 @@ pub(super) struct Stated {
 pub(super) struct Host {
     /// The shape under the record of the attach that this owner runs, which the rig is built from too.
     pub(super) shape: Shape,
-    /// The pools of this owner's arena, on the node of the shape's owner CPU.
+    /// The pools of this owner's arena. In this tree it stands on the node of the shape's owner CPU. In the start commit's
+    /// tree it stands on node 0 whatever that CPU, as that tree's own arena does.
     pub(super) arena: ValidatedBufferConfig,
     /// This owner's endpoint for one client. Its places for live PUTs are the host's, and what a caller keeps in flight is
     /// the shape's concurrency, which is no member of it.
@@ -163,8 +166,10 @@ pub(super) struct Host {
     /// The rates that this side of the plan was made from, and the join of its attach.
     pub(super) rates: Option<(u64, u64)>,
     pub(super) write_join: Option<u32>,
-    /// The storage poll of the attach, and its bound on the writes that stand open.
+    /// The storage poll of the attach, the share of its command table that is left to writes, and its bound on the writes that
+    /// stand open.
     pub(super) poll: TickConfig,
+    pub(super) write_share: u32,
     pub(super) open_writes: Option<u32>,
 }
 
@@ -293,6 +298,7 @@ impl Plan {
             batch: owner.batch,
             copy_bytes: owner.put.copy_bytes,
             poll: host.poll,
+            write_share: host.write_share,
             open_writes: host.open_writes,
             depth: host.shape.values().table_depth,
         }
@@ -316,10 +322,12 @@ impl Plan {
     }
 
     /// Holds a rig to what the plan and a driver of `limits` ask of it: `cap`, the bytes the owner may write, its
-    /// `planner`, and its `arena`, whose response buffers are all free at this reading, as the owner's start asks, and
-    /// which has a receive buffer free, as the fencer asks. The volume's attach, that start and the fencer refuse a rig
-    /// short of these as well, but behind the store's first records and the driver. The rig runs at the depth and the
-    /// buffer lengths that the shape's record states, so a run's record names what it ran at.
+    /// `planner`, whose storage poll is the plan's, and its `arena`, whose pools are the plan's in count and length, whose
+    /// response buffers are all free at this reading, as the owner's start asks, and which has a receive buffer free, as
+    /// the fencer asks. The volume's attach, that start and the fencer refuse a rig short of these as well, but behind the
+    /// store's first records and the driver, and they take a larger pool and any poll with no zero field. The rig runs at
+    /// the depth and the buffer lengths that the shape's record states and at the poll and the pools that the plan states,
+    /// so a run's record names what it ran at.
     ///
     /// # Errors
     ///
@@ -353,11 +361,16 @@ impl Plan {
                 values.table_depth
             ));
         }
+        if planner.tick != self.host.poll {
+            return Err(format!(
+                "storage poll: {:?} where the plan has {:?}",
+                planner.tick, self.host.poll
+            ));
+        }
         let pools = arena.config();
-        let asked = PoolKind::ALL.map(|kind| self.host.arena.pool(kind));
-        for asked in asked.into_iter().filter(|asked| asked.count > 0) {
+        for asked in PoolKind::ALL.map(|kind| self.host.arena.pool(kind)) {
             let held = pools.pool(asked.kind);
-            if held.count < asked.count || held.buffer_len != asked.buffer_len {
+            if held != asked {
                 return Err(format!(
                     "arena: the plan asks {asked:?}, and the rig holds {held:?}"
                 ));

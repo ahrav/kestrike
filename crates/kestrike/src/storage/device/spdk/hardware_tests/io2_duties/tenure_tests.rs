@@ -152,9 +152,12 @@ enum Plant {
 thread_local! {
     /// The thread's plant, and the number of the tenure's own reading that it begins at.
     static PLANT: Cell<Option<(u32, Plant)>> = const { Cell::new(None) };
+    /// The readings of the thread's turn clock through [`planted`].
+    static READINGS: Cell<u32> = const { Cell::new(0) };
 }
 
 fn planted() -> Option<u64> {
+    READINGS.set(READINGS.get() + 1);
     let ticks = boot_ticks();
     let begun = PLANT.get().filter(|(from, _)| OWN.get() >= *from);
     match begun.map(|(_, plant)| plant) {
@@ -308,9 +311,9 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
 }
 
 /// Duties whose open stopped start no pass, and no bound of the plan latches with it. A layout of 32 units is one that
-/// no plan makes: its 41 entries and three slots take 15 units, and the 17 left admit no suffix step of 64, so the first
-/// view stops the open. The tenure ends as a fault behind its driver's stop, where nobody asked it to stop. Without that
-/// it would serve until the case asks, and end as stopped.
+/// no plan makes: behind its three slots it leaves fewer blocks than the 64 of one suffix step, so the first view stops
+/// the open. The tenure ends as a fault behind its driver's stop, where nobody asked it to stop. Without that it would
+/// serve until the case asks, and end as stopped.
 #[test]
 fn a_tenure_whose_duties_open_stopped_ends_as_a_fault() {
     let setup = owner_setup();
@@ -484,6 +487,32 @@ fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
     assert_eq!(run(Some(3)), (Ok(Exit::Fault(late)), false));
 }
 
+/// The serving loop reads its turn clock once between the hooks of two turns, on either tree. The tenure rests on it at
+/// its teardown: a reading with no hook since the one before it stands behind the last turn, and there the tenure drops
+/// what the link holds toward the client. A loop that read twice would drop the owner's datagrams while it serves.
+#[test]
+fn the_serving_loop_reads_its_clock_once_between_two_hooks() {
+    let setup = owner_setup();
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
+    let _clocked = Clocked::by(None);
+    let (mut read, mut turns) = (None, 0);
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+        if !turn.behind {
+            let readings = READINGS.get();
+            if let Some(last) = read.replace(readings) {
+                assert_eq!(readings - last, 1, "behind {turns} turns");
+            }
+            turns += 1;
+        }
+        stop.store(turns == 100, Ordering::Release);
+    });
+    assert_eq!((ended, turns), (Ok(Exit::Stopped), 100));
+}
+
 /// Each thing that the tenure asks of its thread, its rig, its adapter and its state directory is asked ahead of the
 /// first write and of the driver, so each refusal leaves no store and has started no driver:
 ///
@@ -491,13 +520,14 @@ fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
 ///   attachment, and one whose pair, the adapter's and the records' too, has the key of another attach than the seed's;
 /// - a thread that runs the lane itself, and one that runs a helper's job itself;
 /// - a cap of 32 MiB under a plan of 64 MiB;
-/// - a command table of 7, which 4 reads, 1 metadata command and 2 reservation commands fill, a table of 8 that a
-///   third reservation command fills, with the tick's burst of 8 inside it, and a table of 7 under that burst, where a
-///   plan of 2 reads leaves a write 2 slots of it;
-/// - an arena of 12 response buffers, which the cell gives 8 reads, under the plan's 16 reads and 20 buffers, an arena
-///   of 20 response buffers of 8,192 bytes under the plan's 20 of 16,384, and the plan's arena with one buffer held;
+/// - a command table of 7, which the plan's reads, its metadata command and 2 reservation commands fill, a table of 8 that
+///   a third reservation command fills as well, and a table of 7 under the poll's burst, where a plan of 2 reads leaves a
+///   write 2 slots of it;
+/// - the arena that the cell gives a shape with no record, whose pools are short of the plan's, the plan's arena with
+///   response buffers of half the length, and the plan's arena with one buffer held;
 /// - a driver of 3 reservation commands over the arena's 2 reservation buffers;
 /// - an attach budget of one byte;
+/// - an endpoint of no datagram a poll, whose batch the wire client's set-up takes and the product's client refuses;
 /// - a preempt timeout past the authority's window and a Report's timeout under the gated owner's floor, where a timeout
 ///   of the window itself and one of the floor itself are taken;
 /// - a retirement marker that is no marker;
@@ -640,6 +670,10 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     refused(doubled(), &arena, |_| {}, &one);
     drop(held);
     refused(doubled(), &arena, |rig| rig.budget = 1, "attach: ");
+    let mut idle = plan.clone();
+    idle.host.owner.batch = 0;
+    let cut = refused_by(&idle, doubled(), &arena, |_| {});
+    assert_eq!(cut, Cut::new("client: the initialization panicked"));
     let held = "the rig holds an earlier driver";
     refused(doubled(), &arena, |rig| rig.contained = 1, held);
     let attached: fn(&mut Sim<'_>) = |rig| drop(rig.driver().unwrap());
@@ -951,4 +985,27 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     assert!(INTERPOSE_AFTER_ISSUE.get().is_none(), "no facade issued");
     assert_eq!(ended, Err(Cut::unproven("the bring-up unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));
+}
+
+/// A tenure's volume runs under the plan's bound on the writes that stand open. Over an idle tenure no write stands open,
+/// and in a turn in which no metadata command stands either the volume has room for as many writes as its bound lets it.
+/// With no bound set it would have the write share, the metadata slot and all but one of the read slots that the kind's
+/// row lends: 23, 1 and 69 at the case's rates. The start commit's volume has no such bound, and its form reads none.
+#[test]
+fn a_tenure_s_volume_has_room_for_no_more_open_writes_than_the_plan_s_bound() {
+    let setup = owner_setup();
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
+    let (mut most, mut turns) = (None, 0);
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+        most = most.max(turn.write_room());
+        turns += 1;
+        stop.store(turns == 200, Ordering::Release);
+    });
+    assert_eq!(ended, Ok(Exit::Stopped));
+    let bound = plan.stated().open_writes.map(|most| most as usize);
+    assert_eq!(most, bound, "the largest room of an idle volume");
 }

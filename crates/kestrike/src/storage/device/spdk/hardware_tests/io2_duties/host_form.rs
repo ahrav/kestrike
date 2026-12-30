@@ -1,7 +1,8 @@
-//! The thirteen calls whose form differs between the two trees that the module is built in, in this tree's form.
-//! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases, of the
-//! literal answers that `endpoint` and `mismatched` give here, of the attach and the arena that `host` takes from the host's
-//! plan, and of the cut and the road of a fill over them.
+//! The fifteen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! `host_form.start.rs` holds the same functions in the start commit's form. Each form holds cases of what it answers on its
+//! own tree. Those here are of the literal answers of `endpoint` and `mismatched`, of what `host` takes from the host's plan
+//! and what it refuses, and of the cut and the road of a fill over that plan. Those of the start form are of the fixture's
+//! endpoint and of what a plan states there.
 
 use std::io::Write;
 use std::ops::Range;
@@ -20,11 +21,13 @@ use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, RequestId};
+use crate::net::{
+    Datagrams, FragmentGeometry, Keys, Kind, Owner, OwnerConfig, PacketPool, RequestId,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CpuSet, HostGrant, PhysicalClock, Storage, TickConfig, VolumeConfig, VolumeWatermarks,
+    CpuSet, Disk, HostGrant, PhysicalClock, Storage, TickConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// Starts the store lane in `scope` over `client`. A failed start drops the client in either form: this tree's
@@ -120,10 +123,11 @@ mod deployed {
 /// The host's side of a plan for `shape`, at the rates of `asked`: what an owner of this tree starts with on a volume of the
 /// kind. The start commit has no owner that starts, so its form keeps the shape's own record and the wire fixture's values.
 ///
-/// - The attach, whole and with its join, and the storage poll. They take the place of a record that `shape` states.
+/// - The attach, whole and with its join, and the storage poll. They take the place of a record that `shape` states, and the
+///   join that the plan states is the one of the record that takes its place.
 /// - The pools of the arena, the packets of the receive pool among them. The rig's driver registers that arena, so a write
 ///   can leave from the packets that brought its bytes. The volume decides that by the record's length: one of more than
-///   half the join leaves from its packets, and a shorter one is copied and joined with others.
+///   half the join leaves from its packets, and a shorter one from a copy, which the volume can join with others.
 /// - The endpoint: the windows, the budgets of a turn, each count of requests and of live PUTs, the client's share of them,
 ///   the waits, and the packets kept from data use. `Plan::owner` asks for a storage that the same plan initialized, so the
 ///   form makes one for the call and drops it.
@@ -131,11 +135,21 @@ mod deployed {
 /// The storage of a tenure stays the module's own: its layout holds a checkpoint slot for each pass and a journal block for
 /// each fill, and its watermarks stand at the floor of the owner's places, where the host's stand above it.
 ///
+/// The host lays the arena on the memory node of the owner's CPU. The start commit's owner has its arena on node 0 whatever
+/// that CPU is, so over a CPU on another node the two trees would not run one comparison, and the form takes no such pair. A
+/// host of one node has none.
+///
 /// # Errors
 ///
-/// The plan's refusal of the shape or the rates, in its words, and rates at which the host's owner checks the bodies of
-/// fills on threads of its own, which the tenure's does not start.
+/// A CPU pair on another node than 0. The plan's refusal of the shape or the rates, in its words, and rates at which the
+/// host's owner checks the bodies of fills on threads of its own, which the tenure's does not start.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
+    let node = shape.cpus.and_then(|cpus| cpus.node()).unwrap_or(0);
+    if node != 0 {
+        return Err(format!(
+            "cpus: the owner's CPU is on memory node {node}, and the start commit's owner has its arena on node 0 whatever its CPU"
+        ));
+    }
     let plan = deployed::plan(shape, asked)?;
     if let Some(checks) = plan.body_check_shortfall() {
         return Err(checks);
@@ -148,6 +162,10 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let (data, storage) = (plan.dataplane(), plan.storage(TestPlatform::heap(4096))?);
     let owner = plan.owner(&storage)?;
     let (arena, put) = (data.arena.validate(), owner.put);
+    let shape = Shape {
+        record,
+        ..shape.clone()
+    };
     Ok(Host {
         places: Places {
             large: put.puts - put.small_puts,
@@ -159,13 +177,11 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         reserve: data.reserve,
         requests: owner.request_slots,
         rates: Some(asked.rates),
-        write_join: Some(plan.shaped().shape.write_join),
+        write_join: Some(shape.values().write_join),
         poll: plan.tick(),
+        write_share: plan.shaped().write_commands,
         open_writes: Some(plan.shaped().open_writes),
-        shape: Shape {
-            record,
-            ..shape.clone()
-        },
+        shape,
         arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
     })
 }
@@ -260,6 +276,24 @@ pub(super) fn attachment(
     }
 }
 
+/// Holds the owner's volume to `open_writes` writes that stand open at the device at once, as a serving start of this tree
+/// does behind its attach. The start commit's start sets no such bound and its volume has none.
+pub(super) fn bound_writes<'a, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, TestPlatform, D, T>,
+    open_writes: Option<u32>,
+) {
+    if let Some(most) = open_writes {
+        owner.bound_open_writes(most);
+    }
+}
+
+/// The writes that the owner's volume has room for at this reading, which its bound on open writes holds down.
+pub(super) fn write_room<'a, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
+) -> Option<usize> {
+    Some(owner.volume_write_room())
+}
+
 /// The network side of the owner. The start commit's [`Endpoint`] lacks the member `body_check_cpus`. The tenure names no
 /// CPU in it, so the owner checks each body on its own thread, as the start commit's does. The host names none either at
 /// the rates that [`host`] takes.
@@ -299,7 +333,7 @@ pub(super) fn hit_end() -> Kind {
     Kind::Data
 }
 
-/// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a
+/// The cell's outcome of a get that ended complete with other bytes than the named object's, or otherwise behind such a
 /// byte. The start commit's cell has no outcome of its own for it. Over either tree the io2 module's count takes it for a
 /// failed get.
 pub(super) fn mismatched() -> Outcome {
@@ -314,16 +348,18 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 }
 
 mod deployed_tests {
-    use super::super::super::cell::owner::Shape;
+    use super::super::super::cell::owner::{Shape, cpus_of};
     use super::super::client_tests::mixed;
     use super::super::sizing::{Asked, Plan, RECORD};
     use super::super::sizing_tests::{asked, small};
     use crate::storage::owner_fixture::TestPlatform;
-    use crate::storage::{AttachShape, PoolKind};
+    use crate::storage::{AttachShape, CpuSet, NodeMask, PoolKind};
 
     /// A plan runs the attach that the host plans at the same rates: the rig's shape and storage poll, the pools of its
     /// arena, and the join of its storage. The case takes each value from the host's own plan and states none, so a form
-    /// that keeps the case's record or leaves the join out fails here.
+    /// that keeps the case's record or leaves the join out fails here. The two rules by which the kind places a fill, the
+    /// best fit and the hold of a full volume, are the kind's row's at the volume that the form makes. The storage states
+    /// the second of them alone, so the first one is read at that volume.
     ///
     /// At 100,000 operations and 4,000 MiB a second the host's owner checks bodies on a thread of its own, and the form
     /// refuses the plan.
@@ -347,12 +383,41 @@ mod deployed_tests {
         assert_eq!(plan.shape().tick(), host.tick());
         assert_eq!(Ok(plan.host.arena), host.dataplane().arena.validate());
         assert_eq!(plan.storage().unwrap().write_join, ran.write_join);
+        let row = AttachShape::named(super::KIND.name()).unwrap();
+        assert!(row.best_fit && row.hold_full, "premise: the kind's rules");
+        let cpus = CpuSet::current().unwrap();
+        let formed = super::volume_on(cpus, 48 << 20, 896, 721, &values);
+        let rules = (formed.write_join, formed.best_fit, formed.hold_full);
+        assert_eq!(rules, (ran.write_join, row.best_fit, row.hold_full));
+        assert_eq!(plan.storage().unwrap().hold_full, row.hold_full);
         let fast = Asked {
             rates: (100_000, 4_000 << 20),
             ..asked()
         };
         let why = super::host(&shape, &fast).expect_err("an owner with a body checker");
         assert!(why.starts_with("body checks: "), "{why}");
+    }
+
+    /// A CPU pair whose owner's CPU is on memory node 1 is refused in words that name the start commit's owner, whose arena
+    /// stands on node 0 whatever its CPU. A pair on node 0, and one whose host states no node, are planned with the arena
+    /// there.
+    #[test]
+    fn a_plan_refuses_an_owner_s_cpu_on_another_node_than_0() {
+        let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+        let pair = cpus_of(Ok(CpuSet::from_cpus(&[3, 7, 11]).unwrap()), Ok(7)).unwrap();
+        let planned = |node| {
+            let shape = Shape {
+                cpus: Some(pair.on(node)),
+                ..shape.clone()
+            };
+            Plan::new(&shape, &[24], 24, 8).map(|plan| *plan.host.arena.nodes())
+        };
+        for node in [None, Some(0)] {
+            assert_eq!(planned(node), Ok(NodeMask::from_nodes(&[0]).unwrap()));
+        }
+        let why = planned(Some(1)).expect_err("an owner on another node");
+        let named = "cpus: the owner's CPU is on memory node 1, and the start commit's owner has its arena on node 0 whatever its CPU";
+        assert_eq!(why, named);
     }
 
     /// The endpoint that a tenure starts is the host's own, member by member, and so is each value that its plan states: at
@@ -400,6 +465,7 @@ mod deployed_tests {
             assert_eq!(stated.batch, owner.batch);
             assert_eq!(stated.copy_bytes, owner.put.copy_bytes);
             assert_eq!(stated.poll, host.tick());
+            assert_eq!(stated.write_share, shaped.write_commands);
             assert_eq!(stated.open_writes, Some(shaped.open_writes));
             assert_eq!(stated.depth, host.depth());
             depths.push(stated.depth);
@@ -447,38 +513,56 @@ mod lent_tests {
     use std::collections::BTreeMap;
     use std::rc::Rc;
 
-    use super::super::super::cell::ops::{Op, Outcome};
-    use super::super::super::cell::owner::CellRig;
+    use super::super::super::cell::ops::{Op, Outcome, Request};
+    use super::super::super::cell::owner::{CellRig, Shape};
     use super::super::client::Objects;
     use super::super::client_tests::{SEED, frames, mixed, now_us, request, watched, watched_on};
-    use super::super::sizing::RECORD;
+    use super::super::sizing::{Plan, RECORD};
     use super::super::sizing_tests::small;
-    use crate::net::Kind;
+    use crate::net::{FRAGMENT_LEN, Kind};
     use crate::storage::device::sim::{Captured, SimControl};
-    use crate::storage::{Operation, PoolKind};
+    use crate::storage::{IO_UNIT, Operation, PoolKind};
 
-    /// Three fills of 15,791 bytes and then three of the largest class, 241,059 bytes: the driver is given no payload of the
-    /// first from a packet and some of the second. A write is known by the place of its bytes in the rig's arena, the
-    /// packet pool's span or another pool's. Over an arena apart the command table takes no range of a packet, and the
-    /// count of the large fills is 0.
+    /// A fill leaves from its packets where its record is longer than half the join that the plan states, and from a copy
+    /// where it is not. A record is the object behind its header, in whole units: that of an object of half the join's bytes
+    /// is one unit longer than the half, and that of an object a unit shorter is the half itself. Three fills of each length
+    /// follow one another, and each is read from its start to its acknowledgment. The driver is given no write of a shorter
+    /// one from the packet pool and some from the receive-write pool, and some of a longer one from the packet pool. A write
+    /// is known by the place of its first byte in the rig's arena. Over an arena apart the command table takes no range of a
+    /// packet, and no fill leaves from there.
+    ///
+    /// One fill stands at a time, so the case shows no write that joins two.
     #[test]
-    fn a_fill_of_the_largest_class_alone_is_written_from_its_packets() {
-        let sized = mixed(12);
+    fn a_fill_leaves_from_its_packets_where_its_record_is_longer_than_half_the_join() {
+        let join = |(shape, residents): &(Shape, Vec<u64>)| {
+            let plan = Plan::new(shape, residents, 12, 8).unwrap();
+            plan.stated().write_join.unwrap() as usize
+        };
+        let half = join(&mixed(12)) / 2;
+        let lengths = [half - IO_UNIT, half].map(|bytes| (48, bytes - 48));
+        let shape = Shape {
+            concurrency: 1,
+            ..small(12, &lengths, RECORD).unwrap()
+        };
+        let sized = (shape, vec![6, 6]);
+        assert_eq!(join(&sized), 2 * half, "premise: one join for both shapes");
         let objects = Objects {
             seed: SEED,
             classes: &sized.0.classes,
         };
         let control = Rc::new(RefCell::new(None::<SimControl>));
-        let span = RefCell::new(0..0);
-        let (mut counts, mut acked) = ([0; 2], [0; 2]);
+        let spans = RefCell::new([0..0, 0..0]);
+        let (mut begun, mut acked) = (0, Vec::new());
         watched_on(
             &sized,
             &mut |rig| {
                 let arena = rig.arena().config();
-                let packets = arena.pool(PoolKind::PacketReceive);
-                let start = arena.start(PoolKind::PacketReceive);
-                let bytes = packets.count as usize * packets.buffer_len as usize;
-                span.replace(start..start + bytes);
+                spans.replace(
+                    [PoolKind::PacketReceive, PoolKind::ReceiveWrite].map(|kind| {
+                        let (start, pool) = (arena.start(kind), arena.pool(kind));
+                        start..start + pool.count as usize * pool.buffer_len as usize
+                    }),
+                );
                 let control = Rc::clone(&control);
                 rig.watch = Some(Box::new(move |given| {
                     if let Some(given) = given {
@@ -488,37 +572,52 @@ mod lent_tests {
             },
             &mut |turn| {
                 let mut client = turn.client.borrow_mut();
-                let part = usize::from(acked[0] == 3);
-                let now = now_us();
+                let captured = || control.borrow().as_ref().unwrap().capture();
+                let (now, key) = (now_us(), acked.len() as u64);
                 if client.ready() && client.in_flight() == 0 {
-                    let key = [1, 2][part] + 4 * acked[part];
-                    let fill = request(Op::Fill, key);
+                    let fill = Request {
+                        class: usize::from(key >= 3),
+                        ..request(Op::Fill, key)
+                    };
                     client.start((now, now), fill, objects).unwrap();
+                    begun = captured().events.len();
                 }
+                let mut ended = false;
                 let end = &mut |_, outcome, _| {
-                    acked[part] += u64::from(outcome == Outcome::Acked);
+                    ended = outcome == Outcome::Acked;
                     Ok(())
                 };
                 client.turn(&mut || Some(now), end).unwrap();
-                if acked[part] < 3 {
+                if !ended {
                     return false;
                 }
-                let capture = control.borrow().as_ref().unwrap().capture();
+                let capture = captured();
                 assert!(!capture.overflow, "the capture holds each command");
-                let sent = capture.events.iter().filter(|event| {
-                    matches!(event, Captured::Submitted { operation: Operation::Write, host, .. }
-                        if span.borrow().contains(host))
-                });
-                counts[part] = sent.count();
-                part == 1
+                let mut writes = Vec::new();
+                for event in &capture.events[begun..] {
+                    if let Captured::Submitted {
+                        operation: Operation::Write,
+                        host,
+                        ..
+                    } = event
+                    {
+                        writes.push(*host);
+                    }
+                }
+                let spans = spans.borrow();
+                let from = |pool: usize| writes.iter().any(|host| spans[pool].contains(host));
+                acked.push((from(0), from(1)));
+                acked.len() == 6
             },
         );
-        assert_eq!(counts[0], 0, "a small fill left from its packets");
-        assert!(counts[1] > 0, "no write left from its packets");
+        let (shorter, longer) = acked.split_at(3);
+        assert_eq!(shorter, [(false, true); 3], "packets and copies");
+        assert!(longer.iter().all(|&(packets, _)| packets), "{longer:?}");
     }
 
-    /// The READY of a fill of the largest class names a first fragment that is shorter than a full one, which the owner does
-    /// where it writes the fill from its packets and where its receive pool holds the packets for each PUT that it admits.
+    /// The READY of a fill of the largest class names a first fragment that is shorter than a full one and not empty, which
+    /// the owner does where it writes the fill from its packets and where its receive pool holds the packets for each PUT
+    /// that it admits. The frame states by how much the fragment is short.
     #[test]
     fn a_large_fill_s_ready_names_a_short_first_fragment_where_the_pool_meets_the_lending() {
         let sized = mixed(4);
@@ -530,7 +629,8 @@ mod lent_tests {
             let mut client = turn.client.borrow_mut();
             let mut arrived = frames(&client.net, 0).into_iter();
             if let Some(ready) = arrived.find(|frame| frame.kind == Kind::PutReady) {
-                assert!(ready.offset > 0, "a full first fragment: {ready:?}");
+                let short = 1..u64::from(FRAGMENT_LEN);
+                assert!(short.contains(&ready.offset), "the first one: {ready:?}");
                 return true;
             }
             let now = now_us();

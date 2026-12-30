@@ -3,6 +3,7 @@
 //! end of a request reads as.
 
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -11,7 +12,9 @@ use super::super::cell::owner::{Cut, Shape};
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::boot_ticks;
 use super::super::io2::tenure::Counted;
-use super::client::{Flight, Handed, Objects, WAIT_US, config, fetched, uploaded};
+use super::client::{
+    Flight, Handed, Objects, TapeClient, config, fetched, offers, prepares, uploaded,
+};
 use super::host_form;
 use super::sizing::{Plan, RECORD};
 use super::sizing_tests::small;
@@ -19,16 +22,18 @@ use super::tenure::{Turn, tenure};
 use super::tenure_tests::{WAIT, doubled};
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::host::Exit;
-use crate::net::link::Net;
+use crate::net::link::{Faults, Net};
 use crate::net::{
-    Caps, FRAGMENT_LEN, HEADER_LEN, Header, KIND_AT, Kind, Outcome as Fetched, OwnerConfig, Status,
-    UploadOutcome, parse,
+    Caps, FRAGMENT_LEN, HEADER_LEN, Header, KIND_AT, Kind, Outcome as Fetched, OwnerConfig,
+    PrepareRefused, Status, SupplyRefused, UploadOutcome, parse,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Crc32c, EXTENT_PAYLOAD};
 
 /// The tape's seed of these cases.
 pub(super) const SEED: u64 = 5;
+/// The longest wait of the owner that a plan gives, in microseconds. The first case below holds the plan's to it.
+pub(super) const WAIT_US: u64 = 30_000_000;
 /// The metadata and the body of the workload's four classes.
 const SIZES: [(usize, usize); 4] = [(48, 8192), (48, 15_743), (48, 241_011), (0, 8076)];
 
@@ -69,21 +74,50 @@ pub(super) fn watched_on(
     change: &mut dyn FnMut(&mut Sim<'_>),
     watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
 ) {
-    let setup = owner_setup();
     let plan = Plan::new(shape, residents, 2 * shape.keys, 32).unwrap();
+    watched_over(&plan, change, watch);
+}
+
+/// [`watched_on`] over a plan that the case made.
+fn watched_over(
+    plan: &Plan,
+    change: &mut dyn FnMut(&mut Sim<'_>),
+    watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
+) {
+    let setup = owner_setup();
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let mut rig = Sim::shaped(&arena, plan.shape());
     change(&mut rig);
     let (stop, mut done) = (AtomicBool::new(false), false);
     let mut serving = None;
     let records = owner_records(&setup);
-    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+    let ended = tenure(&mut rig, &doubled(), (plan, records), &stop, &mut |turn| {
         let since = serving.get_or_insert_with(Instant::now);
         done = done || watch(turn);
         stop.store(done || since.elapsed() > WAIT, Ordering::Release);
     });
     assert_eq!((ended, done), (Ok(Exit::Stopped), true));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+}
+
+/// Hands `case` a client whose session stands, the reading of its last turn and the objects of `mixed(4)`. It runs in one
+/// call of the watch under a clock that it sets, so the owner answers nothing meanwhile.
+pub(super) fn standing(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>)) {
+    let sized = mixed(4);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    watched(&sized, &mut |turn| {
+        let client = &mut *turn.client.borrow_mut();
+        let at = client.read(&mut || Some(now_us())).unwrap();
+        let end = &mut |_, _, _| Ok(());
+        client.turn(&mut || Some(at), end).unwrap();
+        if client.ready() {
+            case(client, at, objects);
+        }
+        client.ready()
+    });
 }
 
 /// The header of each frame that stands in the link toward `side`, as the product's parser reads it: 0 is the client's
@@ -111,12 +145,14 @@ pub(super) fn frames(net: &RefCell<Net<'_>>, side: usize) -> Vec<Header> {
 /// the wave's first turn, so the wave ahead of it left none taken.
 ///
 /// The deadline is the longest that the owner's endpoint keeps a request, as the plan of the tenure states it. The slots
-/// are the client's own, whatever an owner of as many PUTs has beside them.
+/// are the client's own, two more than its places for large PUTs, however many the owner's session has beside them. The
+/// wave's first turn sends as many of its requests as the client has slots and room in its batch.
 #[test]
 fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
     let sized = mixed(32);
     let plan = Plan::new(&sized.0, &sized.1, 64, 32).unwrap();
     let endpoint = plan.host.owner;
+    let places = plan.host.places.client_large;
     assert_eq!(endpoint.serve.max_wait_us, WAIT_US);
     let wide = OwnerConfig {
         caps: Caps {
@@ -125,9 +161,10 @@ fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
         },
         ..endpoint
     };
-    let slots = config(&endpoint).caps.slots;
-    assert_eq!(config(&wide).caps.slots, slots);
-    let (count, batch) = (slots as usize + 2, endpoint.batch as usize);
+    let slots = config(&endpoint, places).caps.slots;
+    assert_eq!(slots, places + 2);
+    assert_eq!(config(&wide, places).caps.slots, slots);
+    let (count, first) = (slots as usize + 2, slots.min(endpoint.batch) as usize);
     let cancelled = slots.div_ceil(endpoint.batch);
     let objects = Objects {
         seed: SEED,
@@ -162,7 +199,7 @@ fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
         let sent = frames(&client.net, 1).into_iter();
         let sent = sent.filter(|frame| frame.kind == kind).count();
         let stands = (client.in_flight(), client.admitted(), sent);
-        assert_eq!(stands, (count, slots as usize, batch), "{op:?}");
+        assert_eq!(stands, (count, slots as usize, first), "{op:?}");
         ahead_us += WAIT_US;
         false
     });
@@ -203,12 +240,120 @@ fn a_request_that_the_client_refuses_for_good_ends_at_its_deadline() {
     });
 }
 
+/// The client holds its requests to the longest wait of its own owner's endpoint. Over a wait of 7 s a fill and a get that
+/// the owner leaves with no answer stand a microsecond ahead of 7 s behind their start and end failed in the turn that
+/// opens there. The product's client is given the resends of a fill's control frame for the same wait, one each 3 ms.
+#[test]
+fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
+    const OTHER_US: u64 = 7_000_000;
+    let (shape, residents) = mixed(4);
+    let mut plan = Plan::new(&shape, &residents, 8, 32).unwrap();
+    plan.host.owner.serve.max_wait_us = OTHER_US;
+    let configured = config(&plan.host.owner, plan.host.places.client_large);
+    assert_eq!(configured.upload.attempts, 2_333);
+    let objects = Objects {
+        seed: SEED,
+        classes: &shape.classes,
+    };
+    watched_over(&plan, &mut |_| {}, &mut |turn| {
+        let client = &mut *turn.client.borrow_mut();
+        let (at, mut ends) = (now_us(), Vec::new());
+        let end = &mut |flight: Flight, outcome, _| {
+            ends.push((flight.request.op, outcome));
+            Ok(())
+        };
+        client.turn(&mut || Some(at), end).unwrap();
+        if !client.ready() {
+            return false;
+        }
+        let ops = [Op::Fill, Op::Get];
+        for op in ops {
+            client.start((at, at), request(op, 0), objects).unwrap();
+        }
+        for (behind_us, stand) in [(0, 2), (OTHER_US - 1, 2), (OTHER_US, 0)] {
+            client.turn(&mut || Some(at + behind_us), end).unwrap();
+            assert_eq!(client.in_flight(), stand, "{behind_us} us behind the start");
+        }
+        assert_eq!(ends, ops.map(|op| (op, Outcome::Error)));
+        true
+    });
+}
+
+/// A request that no tape holds starts no flight and is a cut that names it: one of a class that the objects lack, and an
+/// invalidation.
+#[test]
+fn a_request_that_no_tape_holds_starts_no_flight() {
+    standing(&mut |client, at, objects| {
+        let unnamed = Request {
+            class: SIZES.len(),
+            ..request(Op::Get, 0)
+        };
+        for (asked, why) in [
+            (unnamed, "client: key 0 names no class"),
+            (
+                request(Op::Invalidate, 0),
+                "client: a tape holds no invalidation",
+            ),
+        ] {
+            let started = client.start((at, at), asked, objects);
+            assert_eq!((started, client.in_flight()), (Err(Cut::new(why)), 0));
+        }
+    });
+}
+
+/// Each turn whose poll finds the link failed is a cut that names the link's error, and the flight that stands stays the
+/// client's. Once the link carries again, a turn goes on.
+#[test]
+fn a_turn_over_a_link_that_failed_is_a_cut() {
+    standing(&mut |client, at, objects| {
+        client
+            .start((at, at), request(Op::Get, 0), objects)
+            .unwrap();
+        let failing = Faults {
+            error: 100,
+            ..Faults::default()
+        };
+        let named = format!("client: the link failed, {:?}", Some(libc::EIO));
+        for (faults, turned) in [
+            (failing, Err(Cut::new(&named))),
+            (failing, Err(Cut::new(&named))),
+            (Faults::default(), Ok(())),
+        ] {
+            client.net.borrow_mut().set_faults(0, faults);
+            let end = &mut |_, outcome, _| panic!("the get ended {outcome:?}");
+            assert_eq!(client.turn(&mut || Some(at), end), turned);
+            assert_eq!(client.in_flight(), 1);
+        }
+    });
+}
+
+/// The opening of a session that the owner answers nothing sends its first frame 51 times, 20 ms apart, and has failed 20 ms
+/// behind the last one. Each turn from there on is a cut.
+#[test]
+fn a_session_that_does_not_open_is_a_cut_behind_its_fiftieth_resend() {
+    watched(&mixed(4), &mut |turn| {
+        let client = &mut *turn.client.borrow_mut();
+        let at = now_us();
+        for sent in 0..53 {
+            let end = &mut |_, _, _| Ok(());
+            let turned = client.turn(&mut || Some(at + sent * 20_000), end);
+            let failed = Err(Cut::new("client: no session"));
+            assert_eq!(turned, if sent > 50 { failed } else { Ok(()) }, "{sent}");
+        }
+        let sent = frames(&client.net, 1);
+        let hellos = sent.iter().filter(|frame| frame.kind == Kind::Hello);
+        assert_eq!((hellos.count(), sent.len()), (51, 51));
+        assert!(!client.ready());
+        true
+    });
+}
+
 /// A fill is acknowledged although its owner is unheard until the fill's 22nd BEGIN has left: every frame toward the
 /// client is dropped until then, and twenty resends would have ended the fill behind its 21st. Its `PutResult` frame is
 /// read in a turn whose two readings stand a microsecond ahead of its deadline. The fill behind it ends failed although the
 /// owner published it: the turn that reads its `PutResult` opens a microsecond ahead of its deadline too, and the reading
-/// that ends it stands at the deadline. A fill that the owner refuses, as it does ahead of its log's opening, is sent
-/// again.
+/// that ends it stands at the deadline. Each of the two ends comes from the turn that took the fill's own `PutResult`, so
+/// no other cause can stand for it. A fill that the owner refuses, as it does ahead of its log's opening, is sent again.
 #[test]
 fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_is_no_success() {
     let sized = mixed(2);
@@ -235,14 +380,15 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
         }
         let published =
             |frame: &Header| frame.kind == Kind::PutResult && Some(frame.request) == asked;
-        if stands && frames(&client.net, 0).iter().any(published) {
+        let taken = stands && frames(&client.net, 0).iter().any(published);
+        if taken {
             let last = begun_us + WAIT_US - 1;
             ahead_us += last + key - readings[0];
             readings = [last, last + key];
         }
         let end = &mut |flight: Flight, outcome, _| {
             if outcome != Outcome::Refused {
-                ends.push((flight.request.key, outcome));
+                ends.push((flight.request.key, outcome, taken));
             }
             Ok(())
         };
@@ -256,11 +402,60 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
         begins += if turn.behind { begun.len() } else { 0 };
         ends.len() == 2
     });
-    assert_eq!(ends, [(0, Outcome::Acked), (1, Outcome::Error)]);
+    assert_eq!(ends, [(0, Outcome::Acked, true), (1, Outcome::Error, true)]);
+}
+
+/// A get whose last bytes come in a poll that opens a microsecond ahead of its deadline hits, although the reading that
+/// ends its sample stands at the deadline. The product's client expires a get by the reading that opens the turn alone, and
+/// what it completed there was whole and in time. A client that held a get's end to the deadline, as it holds a fill's,
+/// would lose such a hit.
+#[test]
+fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends_at_it() {
+    let sized = mixed(1);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let (mut op, mut begun_us, mut asked) = (Op::Fill, 0, None);
+    let (mut late, mut ends) = (false, Vec::new());
+    watched(&sized, &mut |turn| {
+        let mut client = turn.client.borrow_mut();
+        let mut readings = [now_us(); 2];
+        if client.ready() && client.in_flight() == 0 {
+            begun_us = readings[0];
+            let begin = (begun_us, begun_us);
+            client.start(begin, request(op, 0), objects).unwrap();
+        }
+        // The object has two fragments, so one poll reads both of them.
+        let last = |frame: &Header| {
+            let whole = frame.kind != Kind::Data || frame.index + 1 == frame.count;
+            frame.kind == host_form::hit_end() && whole && Some(frame.request) == asked
+        };
+        if op == Op::Get && frames(&client.net, 0).iter().any(last) {
+            let deadline = begun_us + WAIT_US;
+            (late, readings) = (true, [deadline - 1, deadline]);
+        }
+        let end = &mut |_: Flight, outcome, _| {
+            match (op, outcome) {
+                (Op::Fill, Outcome::Acked) => op = Op::Get,
+                (Op::Fill, _) => {}
+                _ => ends.push((late, outcome)),
+            }
+            Ok(())
+        };
+        let mut readings = readings.into_iter();
+        client.turn(&mut || readings.next(), end).unwrap();
+        let sent = frames(&client.net, 1).into_iter();
+        let gets = sent.filter(|frame| frame.kind == Kind::Get);
+        asked = gets.map(|frame| frame.request).last().or(asked);
+        !ends.is_empty()
+    });
+    assert_eq!(ends, [(true, Outcome::Hit)]);
 }
 
 /// Eight fills of the largest class, 30 fragments each, all send the fragments of their first grant, a window, while the client
 /// hears of no receipt: each receipt is dropped, so no buffer of a fill comes free, and no fill can wait for another one's.
+/// Each fill's own fragments are those of its first grant and no other, so none stalls behind another one's.
 /// The buffers rest on the bound of one extent, so a list with a longer class is refused, also for a request of another
 /// class, and so is one with a class of no body. The client then holds no flight.
 ///
@@ -277,9 +472,10 @@ fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
     let unfit = [(1, extent), (48, 0)].map(|(metadata, body)| Class { metadata, body });
     let unfit = unfit.map(|class| [objects.classes[0], class]);
     let plan = Plan::new(&sized.0, &sized.1, 64, 32).unwrap();
-    let granted = 8 * plan.host.owner.put.window as usize;
+    let window = plan.host.owner.put.window;
+    let granted = 8 * window as usize;
     let mut started = None;
-    let mut sending = std::collections::BTreeSet::new();
+    let mut sending = BTreeMap::<_, BTreeSet<u32>>::new();
     watched(&sized, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let now = started.unwrap_or_else(now_us);
@@ -303,10 +499,19 @@ fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
         let end = &mut |flight: Flight, outcome, _| panic!("{:?} {outcome:?}", flight.request);
         client.turn(&mut || Some(now), end).unwrap();
         let sent = frames(&client.net, 1).into_iter();
-        let data = sent.filter(|frame| frame.kind == Kind::PutData);
-        sending.extend(data.map(|frame| (frame.request, frame.index)));
-        sending.len() == granted
+        for frame in sent.filter(|frame| frame.kind == Kind::PutData) {
+            sending
+                .entry(frame.request)
+                .or_default()
+                .insert(frame.index);
+        }
+        sending.values().map(BTreeSet::len).sum::<usize>() >= granted
     });
+    let grant: BTreeSet<u32> = (0..window).collect();
+    assert_eq!(sending.len(), 8, "fills that sent data");
+    for (request, sent) in &sending {
+        assert_eq!(sent, &grant, "{request:?}");
+    }
 }
 
 /// A tenure whose watch stops it while a get's data stands in the link, and turns the client no more, still drains and
@@ -379,12 +584,40 @@ fn one_other_byte_in_any_fragment_is_no_hit() {
     assert_eq!(complete(&split), host_form::mismatched());
 }
 
+/// What a turn does behind each refusal of the product's client to take a fill's PREPARE or a fragment. One that passes
+/// leaves the fill for a later turn, and an index that is held or receipted, or that is not the one that the last free slot
+/// waits for, sends it on to another index. One that no later turn gets past is a cut that names it.
+#[test]
+fn a_refusal_of_a_fill_s_prepare_or_fragment_that_does_not_pass_is_a_cut() {
+    let cut = |what: &str| Err(Cut::new(format!("client: a fill's {what}")));
+    for (answer, taken) in [
+        (Ok(()), Ok(true)),
+        (Err(PrepareRefused::Phase), Ok(false)),
+        (Err(PrepareRefused::Mismatch), cut("PREPARE, Mismatch")),
+        (Err(PrepareRefused::Ttl), cut("PREPARE, Ttl")),
+    ] {
+        assert_eq!(prepares(answer), taken, "{answer:?}");
+    }
+    for (refused, next) in [
+        (SupplyRefused::NotReady, None),
+        (SupplyRefused::Slots, None),
+        (SupplyRefused::Index, Some(8)),
+        (SupplyRefused::Prefix(3), Some(3)),
+        (SupplyRefused::Prefix(7), None),
+    ] {
+        assert_eq!(offers(refused, 7), Ok(next), "{refused:?}");
+    }
+    let length = offers(SupplyRefused::Length, 7).expect_err("a fragment of another length");
+    assert_eq!(length, Cut::new("client: a fill's fragment, Length"));
+}
+
 /// Each end that the product's client reads of a get and of a fill, as the cell's outcome and as the io2 module counts
 /// it. A refusal and a failure stand apart, and neither is a success: a get's refusal is the owner's pressure ahead of
 /// any byte, and behind handed-out bytes the same status is a failure. A get that handed out other bytes than the
-/// object's, or more than its last one, is counted with the failed gets, whether it ended complete or not. The split
-/// counts for a complete get alone. A fill whose end is read at its deadline or behind it failed, whatever the end: a
-/// refusal among them, so a load does not send such a fill again.
+/// object's, or more than its last one, is counted with the failed gets, whatever ended it. The split counts for a complete
+/// get alone. A fill is refused by the six statuses that can pass, and any other status is a failure, so a load ends there
+/// and does not send such a fill again. A fill whose end is read at its deadline or behind it failed, whatever the end: a
+/// refusal among them.
 #[test]
 fn an_end_that_is_no_success_counts_as_refused_or_failed_and_as_no_hit_or_acknowledged_fill() {
     let pressure = Status::ReadOpsPressure;
@@ -437,6 +670,9 @@ fn an_end_that_is_no_success_counts_as_refused_or_failed_and_as_no_hit_or_acknow
         (Fetched::Incomplete(pressure), &part, Outcome::Error, failed),
         (Fetched::Incomplete(pressure), &other, mismatched, failed),
         (Fetched::Incomplete(pressure), &long, mismatched, failed),
+        (Fetched::Missing, &other, mismatched, failed),
+        (Fetched::Pressure(pressure), &other, mismatched, failed),
+        (Fetched::Failed(pressure), &long, mismatched, failed),
         (
             Fetched::Incomplete(pressure),
             &split,
@@ -453,24 +689,30 @@ fn an_end_that_is_no_success_counts_as_refused_or_failed_and_as_no_hit_or_acknow
         assert_eq!(fetched(end, handed), outcome, "{end:?}");
         assert_eq!(counted(Op::Get, outcome), count, "{end:?}");
     }
-    for (end, outcome, count) in [
+    let refused = one(|c| &mut c.fills_refused);
+    let failed = one(|c| &mut c.fills_failed);
+    let passing = [
+        Status::Contended,
+        Status::InProgress,
+        Status::LeasePressure,
+        Status::ObjectPressure,
+        Status::RequestPressure,
+        Status::StoragePressure,
+    ];
+    let statuses: Vec<Status> = (0..=64).filter_map(Status::from_wire).collect();
+    assert!(statuses.len() >= 28, "{statuses:?}");
+    let statuses = statuses.into_iter().map(|status| {
+        let (outcome, count) = match passing.contains(&status) {
+            true => (Outcome::Refused, refused),
+            false => (Outcome::Error, failed),
+        };
+        (UploadOutcome::Failed(status), outcome, count)
+    });
+    for (end, outcome, count) in statuses.chain([
         (UploadOutcome::Published, Outcome::Acked, answered),
-        (
-            UploadOutcome::Failed(pressure),
-            Outcome::Refused,
-            one(|c| &mut c.fills_refused),
-        ),
-        (
-            UploadOutcome::Unknown,
-            Outcome::Error,
-            one(|c| &mut c.fills_failed),
-        ),
-        (
-            UploadOutcome::NotStarted,
-            Outcome::Error,
-            one(|c| &mut c.fills_failed),
-        ),
-    ] {
+        (UploadOutcome::Unknown, Outcome::Error, failed),
+        (UploadOutcome::NotStarted, Outcome::Error, failed),
+    ]) {
         assert_eq!(uploaded(end, false), outcome, "{end:?}");
         assert_eq!(uploaded(end, true), Outcome::Error, "{end:?} read late");
         assert_eq!(counted(Op::Fill, outcome), count, "{end:?}");

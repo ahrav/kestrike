@@ -1,5 +1,6 @@
 //! The plan of a duties' tenure: at the workload's sizes, at the bounds of what it takes, and against a rig.
 
+use super::super::TICK;
 use super::super::cell::binding::filtered;
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{CellRig, Shape, cpus_of};
@@ -17,7 +18,7 @@ use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{
     BufferConfig, CpuSet, Decision, IO_UNIT, NodeMask, PoolKind, PoolSpec, ReservationLimits,
-    WorkBudget, test_volume_with,
+    TickConfig, WorkBudget, test_volume_with,
 };
 
 /// What the module's cases state of their volume and driver: the two rates that a volume of the kind is provisioned at,
@@ -40,7 +41,8 @@ impl Plan {
         Self::over(shape, residents, fills, passes, &asked())
     }
 
-    /// This plan with `member` of its shape's record at `value`, whatever the host's side of it states there.
+    /// This plan with `member` of its shape's record at `value`, whatever the host's side of it states there. A rig of the
+    /// shape then polls as the cell does for a record that no host planned, and the plan states that poll.
     pub(super) fn restated(&self, member: &str, value: u32) -> Self {
         let mut record = self.shape().record.as_ref().unwrap().json();
         record[member] = value.into();
@@ -49,6 +51,7 @@ impl Plan {
         members.retain(|name, _| name != "sha256" && !name.ends_with("_buffers"));
         let mut plan = self.clone();
         plan.host.shape.record = Some(Record::parse(record.to_string().as_bytes()).unwrap());
+        plan.host.poll = TICK;
         plan
     }
 
@@ -418,10 +421,64 @@ fn a_rig_is_carried_at_its_record_s_figures_and_with_the_buffers_its_open_needs(
     }
 }
 
+/// A rig whose storage poll is another than the plan's is refused with both polls, in each of the three figures by itself:
+/// one submission, one end or half the checked bytes fewer in a poll. The attach takes each of these polls, so an owner
+/// would run at it beside a record that states the plan's.
+#[test]
+fn a_rig_that_polls_otherwise_than_the_plan_states_is_refused() {
+    let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let (storage, planned) = (plan.storage().unwrap(), plan.stated().poll);
+    let changes: [fn(&mut TickConfig); 3] = [
+        |poll| poll.submit_burst -= 1,
+        |poll| poll.terminal_burst -= 1,
+        |poll| poll.validate_bytes /= 2,
+    ];
+    for change in changes {
+        let mut planner = Sim::shaped(&arena, plan.shape()).planner();
+        assert_eq!(planner.tick, planned);
+        change(&mut planner.tick);
+        let why = format!(
+            "storage poll: {:?} where the plan has {planned:?}",
+            planner.tick
+        );
+        let taken = plan.attachable(&storage, &arena, (&planner, limits()));
+        assert_eq!(taken, Ok(()), "premise: the attach takes the poll");
+        let carried = plan.carried((shape.bytes, &planner), &arena, limits());
+        assert_eq!(carried, Err(why));
+    }
+}
+
+/// A rig whose arena holds one buffer more than the plan in a pool is refused with both pools, for each pool of the plan,
+/// the packets that the owner receives into among them. A larger pool takes no part in any refusal of the attach, and the
+/// owner would run with packets that the plan's figures do not name.
+#[test]
+fn a_rig_with_one_buffer_more_than_the_plan_in_a_pool_is_refused() {
+    let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let pools = PoolKind::ALL.map(|kind| plan.host.arena.pool(kind));
+    let packets = plan.host.arena.pool(PoolKind::PacketReceive).count;
+    assert!(packets > 0, "premise: the plan states its packets");
+    for asked in pools.into_iter().filter(|pool| pool.count > 0) {
+        let held = PoolSpec {
+            count: asked.count + 1,
+            ..asked
+        };
+        let more = plan.repooled(|pool| if pool == asked { held } else { pool });
+        let arena = more.arena(TestPlatform::heap(4096)).unwrap();
+        let planner = Sim::shaped(&arena, plan.shape()).planner();
+        let carried = plan.carried((shape.bytes, &planner), &arena, limits());
+        let why = format!("arena: the plan asks {asked:?}, and the rig holds {held:?}");
+        assert_eq!(carried, Err(why));
+    }
+}
+
 /// Figures that every other check of the plan takes and that no attach does: a record with no read command, one that
 /// reads eight buffers ahead where the product's bound is seven, one whose buffers of 4,096 bytes hold no whole chunk of
-/// 8,192, in an arena of the same length, a tick with a zero field, and a budget of one byte. A driver whose Report has
-/// another deadline than the plan was asked at is refused too: the host's table was planned for the other one.
+/// 8,192, in an arena of the same length, a tick with a zero field, which the plan states as well, and a budget of one byte.
+/// A driver whose Report has another deadline than the plan was asked at is refused too: the host's table was planned for
+/// the other one.
 #[test]
 fn a_plan_s_dry_attach_refuses_what_no_attach_takes() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
@@ -445,6 +502,8 @@ fn a_plan_s_dry_attach_refuses_what_no_attach_takes() {
     });
     let mut other = planned.clone();
     other.limits = ReservationLimits::new(8, 2, WINDOW_US / 4, WINDOW_US / 2).unwrap();
+    let mut idle = planned.clone();
+    idle.host.poll.validate_bytes = 0;
     for (refused, named) in [
         (dry(&other, |_| {}), "the plan was asked at "),
         (
@@ -454,7 +513,7 @@ fn a_plan_s_dry_attach_refuses_what_no_attach_takes() {
         (dry(&planned.restated("read_ahead", 8), |_| {}), "ReadAhead"),
         (dry(&short, |_| {}), "ChunkLen"),
         (
-            dry(&planned, |planner| planner.tick.validate_bytes = 0),
+            dry(&idle, |planner| planner.tick.validate_bytes = 0),
             "ZeroTickField",
         ),
         (dry(&planned, |planner| planner.budget = 1), "attach: "),

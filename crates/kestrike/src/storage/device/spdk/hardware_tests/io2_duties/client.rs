@@ -10,12 +10,12 @@
 //!   owner's `PutResult` frame alone.
 //! - EXACT-BYTES: a get ends `Hit` only where it ended complete and the fragments that it handed out are, in order and to
 //!   the last byte, the object that the request names, under that object's split into metadata and body. A get that ended
-//!   complete with anything else ends `Mismatched` over this tree's cell, and so does one that ended incomplete behind a
+//!   complete with anything else ends `Mismatched` over this tree's cell, and so does one that ended otherwise behind a
 //!   byte that is not the object's.
-//! - DECIDED: each flight ends once, at the latest in the first turn that opens [`WAIT_US`] behind the flight's own start
-//!   or later and that no cut ends ahead of it. Each turn of a client whose link or whose session's opening failed is a
-//!   cut. So is each turn up to the deadline of a later request that the client refuses for good, as it does each one
-//!   behind a lost session. A turn that a cut of its caller's or an unread clock ends leaves the ends that it had not
+//! - DECIDED: each flight ends once, at the latest in the first turn that opens the owner's longest wait behind the
+//!   flight's own start or later and that no cut ends ahead of it. Each turn whose poll finds the link failed is a cut, and
+//!   so is each turn behind an opening of the session that failed. So is each turn up to the deadline of a request that the
+//!   client refuses for good. A turn that a cut of its caller's or an unread clock ends leaves the ends that it had not
 //!   handed out to the next one. The product's client expires a get that is undecided at the reading that opens a turn, so
 //!   a get that it read whole in a turn opened ahead of the deadline is a hit, also where that turn's poll returned behind
 //!   the deadline or a later turn hands the get out. A fill is held to the reading that ends its sample: at its deadline
@@ -34,21 +34,17 @@ use super::super::cell::owner::Cut;
 use super::{host_form, sizing};
 use crate::entropy::os_entropy;
 use crate::net::link::{LinkEnd, Net};
-use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena};
+use crate::net::owner_tests::{PRINCIPALS, configured_client, packet_arena};
 use crate::net::{
     Caps, Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Outcome as Fetched,
-    OwnerConfig, PacketPool, PutRefused, Releases, RequestId, SessionState, ShardRoutes,
-    SupplyRefused, UploadConfig, UploadOutcome,
+    OwnerConfig, PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState,
+    ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::{TestPlatform, arena};
 use crate::storage::{BufferArena, CacheVersion, EXTENT_PAYLOAD, EngineBudget, PoolKind, contain};
 
 /// The bytes of a receive buffer at either end of the link.
 pub(super) const PACKET_LEN: u32 = 16_384;
-/// The deadline of a request, in microseconds behind its flight's start: the longest that the owner's endpoint keeps a
-/// request, which cuts a longer wait of a client to its own. A stall of the owner's thread is one of the client's as
-/// well, so a stall past this ends every flight that stands as failed.
-pub(super) const WAIT_US: u64 = OWNER.serve.max_wait_us;
 /// A fill's time to live, about 49.7 days, so no object of a tape expires while the tape plays.
 const TTL_MS: u32 = u32::MAX;
 
@@ -56,10 +52,10 @@ const TTL_MS: u32 = u32::MAX;
 type Wire<'m> = Client<'m, LinkEnd<'m>>;
 
 /// The configuration of a client of the session which `owner` admits. Its window is the owner's. Its slots, within the
-/// owner's, are one for each PUT that the owner admits, which is the workload's concurrency, and two more for requests
-/// that ended and whose slots a later turn frees. Its receive boxes back a whole window for each slot, so a get of an
-/// admitted slot never waits for one. Its batch is the owner's, so one poll of it receives all that one poll of the owner
-/// sent into an empty link.
+/// owner's, are one for each of `places`, the client's places for large PUTs and so the most flights that a front takes, and
+/// two more for requests that ended and whose slots a later turn frees. Its receive boxes back a whole window for each slot,
+/// so a get of an admitted slot never waits for one. Its batch is the owner's, so one poll of it receives all that one poll
+/// of the owner sent into an empty link.
 ///
 /// A get whose owner answers nothing is resent 30 times, behind a first wait of 3 ms that doubles to 24 ms, and then ends
 /// as failed. Those waits come to 693 ms where each poll is on time. A fill's control frame is resent each 3 ms up to the
@@ -68,9 +64,9 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// a poll at most. Where the watch steps a front once in each of its calls, at most four polls of this client stand
 /// between two of the owner on the same thread, so a stall of that thread spends four resends of the get's ladder at most.
 /// The session's opening gives up behind 50 resends 20 ms apart.
-pub(super) fn config(owner: &OwnerConfig) -> ClientConfig {
+pub(super) fn config(owner: &OwnerConfig, places: u32) -> ClientConfig {
     let (retry_us, window) = (3_000, owner.caps.window);
-    let slots = owner.caps.slots.min(owner.put.puts.saturating_add(2));
+    let slots = owner.caps.slots.min(places.saturating_add(2));
     ClientConfig {
         endpoint: owner.endpoint,
         principal: PRINCIPALS[0],
@@ -83,7 +79,7 @@ pub(super) fn config(owner: &OwnerConfig) -> ClientConfig {
         },
         upload: UploadConfig {
             retry_us,
-            attempts: (WAIT_US / retry_us) as u32,
+            attempts: (owner.serve.max_wait_us / retry_us) as u32,
         },
         bootstrap_retry_us: 20_000,
         bootstrap_attempts: 50,
@@ -100,18 +96,20 @@ pub(super) struct Memory {
     /// them, ahead of the grants that send them, and no fill waits for another one's buffers.
     sources: BufferArena<TestPlatform>,
     releases: Releases,
-    /// The PUTs that the owner's endpoint admits at once.
-    puts: usize,
+    /// The client's places for large PUTs at the owner, which [`TapeClient::places`] hands on.
+    places: u32,
+    /// The owner's longest wait, which [`TapeClient`] holds each flight to.
+    wait_us: u64,
 }
 
 impl Memory {
-    /// The memory of a client of the owner that `owner` configures.
+    /// The memory of a client of the owner that `owner` configures, which gives it `places` places for large PUTs.
     ///
     /// # Errors
     ///
     /// The cut names an arena that does not map, or the refused release board.
-    pub(super) fn new(owner: &OwnerConfig) -> Result<Self, Cut> {
-        let config = config(owner);
+    pub(super) fn new(owner: &OwnerConfig, places: u32) -> Result<Self, Cut> {
+        let config = config(owner, places);
         let releases = Releases::new(config.caps.slots, &mut EngineBudget::unlimited())
             .map_err(|error| Cut::new(format!("client: releases {error:?}")))?;
         let fragments = (EXTENT_PAYLOAD / u64::from(FRAGMENT_LEN)) as u32 + 1;
@@ -120,7 +118,8 @@ impl Memory {
             packets: packet_arena(config.fetch.boxes + config.batch, PACKET_LEN),
             sources: arena(config.caps.slots * fragments),
             releases,
-            puts: owner.put.puts as usize,
+            places,
+            wait_us: owner.serve.max_wait_us,
             config,
         })
         .map_err(|_| Cut::new("client: an arena does not map"))
@@ -190,7 +189,7 @@ pub(super) struct Flight {
     /// The reading of the turn in which the product's client took the request. A request that it never took holds the
     /// flight's own start.
     pub(super) start_us: u64,
-    /// [`WAIT_US`] behind the flight's own start.
+    /// The owner's longest wait behind the flight's own start.
     deadline_us: u64,
     pub(super) request: Request,
     pub(super) class: Class,
@@ -246,10 +245,14 @@ impl Flight {
 
     /// Moves the request on by what the client's last poll brought, and returns its end once the client reads one. `end_us`
     /// is the reading behind that poll, which ends the request's sample.
-    fn moved(&mut self, client: &mut Wire<'_>, end_us: u64) -> Option<Outcome> {
+    ///
+    /// # Errors
+    ///
+    /// The cut names a fill's PREPARE or a fragment of it that the product's client refuses for good.
+    fn moved(&mut self, client: &mut Wire<'_>, end_us: u64) -> Result<Option<Outcome>, Cut> {
         let late = end_us >= self.deadline_us;
         let Some(id) = self.id else {
-            return late.then_some(Outcome::Error);
+            return Ok(late.then_some(Outcome::Error));
         };
         let class = self.class;
         match &mut self.doing {
@@ -259,7 +262,8 @@ impl Flight {
                     let split = (split.metadata_len as usize, split.body_len as usize);
                     handed.take(split, fragment.bytes());
                 }
-                client.outcome(id).map(|outcome| fetched(outcome, handed))
+                let outcome = client.outcome(id);
+                Ok(outcome.map(|outcome| fetched(outcome, handed)))
             }
             Doing::Fill {
                 bytes,
@@ -269,56 +273,104 @@ impl Flight {
                 if let Some(outcome) = client.put_outcome(id) {
                     // The product's client reads an answer ahead of its own deadlines, so a late one decides the fill
                     // there.
-                    return Some(uploaded(outcome, late));
+                    return Ok(Some(uploaded(outcome, late)));
                 }
                 if !*prepared {
-                    // Refused until the owner's authority for the fill is in.
                     let (metadata, body) = (class.metadata as u32, class.body as u32);
-                    *prepared = client.prepare(id, metadata, body, TTL_MS).is_ok();
+                    *prepared = prepares(client.prepare(id, metadata, body, TTL_MS))?;
                 }
-                supplied(client, id, bytes, next);
-                None
+                supplied(client, id, bytes, next)?;
+                Ok(None)
             }
         }
     }
 }
 
-/// Copies the fragments of `bytes` from `next` on, as the form file cuts them, into the client's source slots, until it
-/// refuses one: ahead of the owner's READY, and where all slots are taken. The last free slot goes to the least fragment
-/// that the owner still waits for, which the refusal of another one names.
-fn supplied(client: &mut Wire<'_>, id: RequestId, bytes: &[u8], next: &mut u32) {
-    while let Some(range) = host_form::fragment(client, id, *next, bytes.len()) {
-        match client.supply(id, *next, &bytes[range]) {
-            // An index that the client holds, or that the owner has receipted, needs no copy.
-            Ok(_) | Err(SupplyRefused::Index) => *next += 1,
-            Err(SupplyRefused::Prefix(wanted)) if wanted != *next => *next = wanted,
-            Err(_) => return,
-        }
+/// Whether the product's client has a fill's PREPARE, by its answer to one. It refuses one that comes ahead of the owner's
+/// authority for the fill, and a later turn hands it over again.
+///
+/// # Errors
+///
+/// The cut names any other refusal, which each later turn would meet again.
+pub(super) fn prepares(answer: Result<(), PrepareRefused>) -> Result<bool, Cut> {
+    match answer {
+        Ok(()) => Ok(true),
+        Err(PrepareRefused::Phase) => Ok(false),
+        Err(refused) => Err(Cut::new(format!("client: a fill's PREPARE, {refused:?}"))),
     }
 }
 
+/// The fragment that a fill offers behind the refusal of fragment `at`, or none for this turn: ahead of the owner's READY,
+/// and where all source slots are taken. A fragment that the client holds, or that the owner has receipted, needs no copy.
+/// The last free slot goes to the least fragment that the owner still waits for, which the refusal of another one names.
+///
+/// # Errors
+///
+/// The cut names a fragment of another length than the owner's READY gives it, which each later turn would offer again.
+pub(super) fn offers(refused: SupplyRefused, at: u32) -> Result<Option<u32>, Cut> {
+    match refused {
+        SupplyRefused::Index => Ok(Some(at + 1)),
+        SupplyRefused::Prefix(wanted) if wanted != at => Ok(Some(wanted)),
+        SupplyRefused::Prefix(_) | SupplyRefused::NotReady | SupplyRefused::Slots => Ok(None),
+        SupplyRefused::Length => Err(Cut::new("client: a fill's fragment, Length")),
+    }
+}
+
+/// Copies the fragments of `bytes` from `next` on, as the form file cuts them, into the client's source slots, as far as
+/// [`offers`] goes on behind a refusal. The form file gives no fragment past the object's last one.
+///
+/// # Errors
+///
+/// The cut is that of [`offers`].
+fn supplied(client: &mut Wire<'_>, id: RequestId, bytes: &[u8], next: &mut u32) -> Result<(), Cut> {
+    while let Some(range) = host_form::fragment(client, id, *next, bytes.len()) {
+        *next = match client.supply(id, *next, &bytes[range]) {
+            Ok(_) => *next + 1,
+            Err(refused) => match offers(refused, *next)? {
+                Some(index) => index,
+                None => break,
+            },
+        };
+    }
+    Ok(())
+}
+
 /// The cell's outcome of a get that the product's client ended as `outcome` and that `handed` out what it did. A get that
-/// ended with an error status behind handed-out bytes failed, also where the same status ahead of any byte is a refusal.
+/// handed out a byte that is not the object's reads as one of other bytes, whatever ended it. One that ended with an error
+/// status behind the object's own bytes failed, also where the same status ahead of any byte is a refusal.
 pub(super) fn fetched(outcome: Fetched, handed: &Handed) -> Outcome {
     match outcome {
         Fetched::Complete if handed.whole() => Outcome::Hit,
         Fetched::Complete => host_form::mismatched(),
-        Fetched::Incomplete(_) if handed.other() => host_form::mismatched(),
+        _ if handed.other() => host_form::mismatched(),
         Fetched::Missing => Outcome::Miss,
         Fetched::Pressure(_) => Outcome::Refused,
         Fetched::Failed(_) | Fetched::Incomplete(_) => Outcome::Error,
     }
 }
 
-/// The cell's outcome of a fill that the product's client decided as `outcome`. The owner's status for a fill that did
-/// not publish is a refusal, and a fill whose end no word of the owner settled failed. So did each one whose end was read
-/// `late`, at its deadline or behind it.
+/// The cell's outcome of a fill that the product's client decided as `outcome`. A status by which the owner refuses a fill
+/// for the moment is a refusal, and the same fill can pass later: another request holds what the fill needs, or the owner's
+/// places, leases, slots or log have no room for it. Any other status is an error, and so is a fill whose end no word of
+/// the owner settled. So is each one whose end was read `late`, at its deadline or behind it.
+///
+/// The owner answers `StoragePressure` for a payload with no room and for a device that failed the fill's writes alike, and
+/// a client cannot tell them apart. Both read as a refusal.
 pub(super) fn uploaded(outcome: UploadOutcome, late: bool) -> Outcome {
     match outcome {
         _ if late => Outcome::Error,
         UploadOutcome::Published => Outcome::Acked,
-        UploadOutcome::Failed(_) => Outcome::Refused,
-        UploadOutcome::NotStarted | UploadOutcome::Unknown => Outcome::Error,
+        UploadOutcome::Failed(
+            Status::Contended
+            | Status::InProgress
+            | Status::LeasePressure
+            | Status::ObjectPressure
+            | Status::RequestPressure
+            | Status::StoragePressure,
+        ) => Outcome::Refused,
+        UploadOutcome::Failed(_) | UploadOutcome::NotStarted | UploadOutcome::Unknown => {
+            Outcome::Error
+        }
     }
 }
 
@@ -330,8 +382,15 @@ pub(super) struct TapeClient<'m> {
     flights: Vec<Flight>,
     /// Requests that ended and whose slots the product's client has not freed.
     ended: Vec<RequestId>,
-    /// The PUTs that the owner's endpoint admits at once, which are the workload's concurrency.
-    pub(super) puts: usize,
+    /// The most flights that a front takes over this client: its share of the owner's places for large PUTs, since each
+    /// flight can be a fill of the largest class, and the owner refuses one past the share. In this tree the host gives one
+    /// client half of the owner's places. In the start commit's the share is all of them, one for each request that the
+    /// shape keeps in flight.
+    pub(super) places: u32,
+    /// The deadline of a request, in microseconds behind its flight's start: the longest that the owner's endpoint keeps a
+    /// request, which cuts a longer wait of a client to its own. A stall of the owner's thread is one of the client's as
+    /// well, so a stall past this ends every flight that stands as failed.
+    wait_us: u64,
     /// The last reading of the clock.
     read_us: u64,
 }
@@ -360,7 +419,8 @@ impl<'m> TapeClient<'m> {
                 net,
                 flights: Vec::new(),
                 ended: Vec::new(),
-                puts: memory.puts,
+                places: memory.places,
+                wait_us: memory.wait_us,
                 read_us: 0,
             })
             .map_err(|_| Cut::new("client: the initialization panicked"))
@@ -377,8 +437,7 @@ impl<'m> TapeClient<'m> {
         Ok(self.read_us)
     }
 
-    /// Whether the client's session opened. It answers true as well over a session that is lost since: the next request
-    /// that is offered then names the loss.
+    /// Whether the client's session opened. It says nothing of a session that is lost since.
     pub(super) fn ready(&self) -> bool {
         self.client.state() == SessionState::Active
     }
@@ -429,7 +488,7 @@ impl<'m> TapeClient<'m> {
             return Err(Cut::new(why));
         }
         let deadline_us = start_us
-            .checked_add(WAIT_US)
+            .checked_add(self.wait_us)
             .ok_or_else(|| Cut::new("client: a deadline past the clock"))?;
         let doing = match op {
             Op::Get => {
@@ -467,9 +526,8 @@ impl<'m> TapeClient<'m> {
     /// # Errors
     ///
     /// The cut names a clock that [`read`](Self::read) refuses, a link that failed, a session that the owner did not
-    /// open, or a request that the product's client refused for another cause than room, or it is `ended`'s own. A session
-    /// that is lost once it stood is named at the next request that is offered. The requests that stood then end as
-    /// errors.
+    /// open, or a request, a fill's PREPARE or a fragment that the product's client refused for good, or it is `ended`'s
+    /// own.
     pub(super) fn turn(
         &mut self,
         clock: &mut dyn FnMut() -> Option<u64>,
@@ -497,7 +555,7 @@ impl<'m> TapeClient<'m> {
         let end_us = self.read(clock)?;
         let mut at = 0;
         while let Some(flight) = self.flights.get_mut(at) {
-            match flight.moved(&mut self.client, end_us) {
+            match flight.moved(&mut self.client, end_us)? {
                 None => at += 1,
                 Some(outcome) => {
                     let flight = self.flights.remove(at);
