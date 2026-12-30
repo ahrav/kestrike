@@ -381,14 +381,19 @@ const fn unit_ns(bytes: u64) -> u64 {
 }
 /// `pass_ns` estimates the duration in nanoseconds of one capture pass over `objects` objects.
 fn pass_ns(objects: u64, unit_ns: u64, slot_ns: u64) -> u64 {
-    let units = objects.div_ceil(UNIT_ENTRIES).saturating_add(1);
-    (units.saturating_mul(unit_ns)).saturating_add(objects.saturating_mul(slot_ns))
+    (pass_units(objects).saturating_mul(unit_ns)).saturating_add(objects.saturating_mul(slot_ns))
 }
+
+fn pass_units(objects: u64) -> u64 {
+    objects.div_ceil(UNIT_ENTRIES).saturating_add(1)
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AskedRegion {
     objects: u64,
     pass_ns: u64,
     least: u64,
+    by_rate: u64,
     region: u64,
     sealed: u64,
 }
@@ -400,11 +405,15 @@ impl AskedRegion {
         let pressed = unit_ns(AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec).1);
         let pass_ns = pass_ns(objects, pressed, AttachShape::pass_slot_ns(kind));
         let rates = (config.volume_iops, config.volume_bytes_per_sec);
+        let asks = |units| {
+            AttachShape::new_delta_region(kind, rates, (pass_ns, units), config.volume_bytes)
+        };
         Self {
             objects,
             pass_ns,
             least: AttachShape::least_region(kind),
-            region: AttachShape::new_delta_region(kind, rates, pass_ns, config.volume_bytes),
+            by_rate: asks(0),
+            region: asks(pass_units(objects)),
             sealed: AttachShape::sealed_blocks(kind, rates),
         }
     }
@@ -1940,8 +1949,8 @@ impl Plan {
         u64::try_from(filled / (2 * u128::from(pass_ns.max(1)))).unwrap_or(u64::MAX)
     }
 
-    /// Returns a report line when the block rate of this plan's volume asks a longer delta region than its device
-    /// kind's, or when its owner can seal more blocks a second than
+    /// Returns a report line when the block rate of this plan's volume, or the writes of one pass, ask a longer delta
+    /// region than its device kind's, or when its owner can seal more blocks a second than
     /// [`region_blocks_a_second`](Self::region_blocks_a_second), and `None` otherwise.
     pub fn region_line(&self) -> Option<String> {
         let (held, asked) = self.region;
@@ -1957,8 +1966,11 @@ impl Plan {
             ),
             false => String::new(),
         };
-        let asks =
-            format!("the volume's block rate asks a region of {region} blocks, and it holds");
+        let rule = match asked.by_rate == region {
+            true => "the volume's block rate asks",
+            false => "the writes of one pass ask",
+        };
+        let asks = format!("{rule} a region of {region} blocks, and it holds");
         let took = match (held.most.cmp(&region), outrun) {
             (Ordering::Less, _) => format!("{asks} the shorter one, by its volume record"),
             (_, true) => "no longer region is laid out for this volume".to_owned(),
