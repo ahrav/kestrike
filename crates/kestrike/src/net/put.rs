@@ -326,6 +326,8 @@ pub struct Put<'s, 'a, P: Platform> {
     window: u32,
     /// The first fragment's length that PUT READY names: [`FRAGMENT_LEN`] until the fill is ready, then the fill's lending length if it takes device references.
     first: u32,
+    /// The upload's fragments by its lengths and `first`; [`cut`](Self::cut) writes both. Zero until the PREPARE.
+    count: u32,
     /// Write commands the fill had in flight at the last observation, counted in the peer's share.
     commands: u32,
     /// The commands the fill had in flight at the latest read a progress visit made of it on entry, when that read found every fragment consumed and every unit submitted; zero otherwise. While it is nonzero and `commands` equals it, no command of the fill ended since that read, so the write set's counts are as that read found them, and the fill fails only when its token stops admitting fills.
@@ -431,8 +433,15 @@ impl<P: Platform> Put<'_, '_, P> {
             && put_placed(header.offset).is_some_and(|(first, _)| first == FRAGMENT_LEN)
     }
 
+    /// Cuts the upload into fragments, the first of `first` bytes.
+    fn cut(&mut self, first: u32) {
+        let total = self.fingerprint.manifest().total();
+        self.first = first;
+        self.count = FragmentGeometry::cut_fragments(first, total) as u32;
+    }
+
     fn count(&self) -> u32 {
-        FragmentGeometry::cut_fragments(self.first, self.fingerprint.manifest().total()) as u32
+        self.count
     }
 
     #[inline(always)]
@@ -2182,6 +2191,7 @@ impl<'m> PutCore<'m> {
             granted: 0,
             window: 0,
             first: FRAGMENT_LEN,
+            count: 0,
             commands: 0,
             quiet: 0,
             staged: false,
@@ -2318,6 +2328,7 @@ impl<'m> PutCore<'m> {
         };
         let shape = Shape::of(header);
         put.fingerprint.shape = Some(shape);
+        put.cut(FRAGMENT_LEN);
         if self.config.ahead != 0 && header.grant == 1 && header.count == 1 && header.offset == 0 {
             let until_us = now_us.saturating_add(self.config.run_wait_us);
             let hold_us = match header.flags & PUT_AHEAD {
@@ -2744,7 +2755,9 @@ impl<'m> PutCore<'m> {
                             FragmentGeometry::cut_fragments(first, total) <= u64::from(LENT)
                         });
                     *filling = Filling::Ready;
-                    put.first = lent.unwrap_or(FRAGMENT_LEN);
+                    if let Some(first) = lent {
+                        put.cut(first);
+                    }
                     put.granted = put.count().min(put.window);
                     if let Ahead::Open {
                         until_us,
