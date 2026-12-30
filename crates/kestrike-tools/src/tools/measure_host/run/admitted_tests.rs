@@ -1,0 +1,172 @@
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::super::call::arguments;
+use super::{Admitted, swept};
+use crate::measure::sha256;
+use crate::paths::tests::Scratch;
+use crate::tools::measure_host::share::Metric;
+
+#[test]
+fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
+    let scratch = Scratch::new("measure-host-ceiling");
+    let path = scratch.0.join("ceiling");
+    let sizes = sha256::hex(b"sizes");
+    let whole = format!(
+        "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \"write_cache\": \"write through\", \
+         \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \
+         \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \"sequential-write\", \
+         \"size\": \"workload\", \"bound\": \"drive\", \"held_rung\": 0, \"least_in_flight\": 8, \
+         \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"rungs\": [{{\"road\": \"kernel\", \
+         \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 50, \"payload_bytes_per_s\": 5}}]}}]}}"
+    );
+    let read = |text: &str| {
+        std::fs::write(&path, text).expect("the ceiling");
+        swept(&path, "A", Metric::Fill, &sizes)
+    };
+    let own = read(&whole).expect("a ceiling");
+    assert_eq!((own.per_s, own.in_flight, own.shape), (5.0, 8, (8, 1)));
+    assert_eq!(own.ahead_s, 50);
+    for (from, to, reason) in [
+        ("\"serial\": \"A\"", "\"serial\": \"B\"", "is not A"),
+        ("\"drive\"", "\"unsettled\"", "reads unsettled"),
+        ("kernel", "spdk", "its road is spdk"),
+        ("write through", "write back", "reports write back"),
+        ("fresh", "sustained", "under the condition sustained"),
+        ("68719476736", "68719476737", "no whole count of GiB"),
+        (
+            "68719480832",
+            "68719480831",
+            "under 4096 bytes of the drive",
+        ),
+        (sizes.as_str(), "0", "of another workload"),
+        (
+            "\"form\": 1",
+            "\"form\": 2",
+            "no record of measure-raw sweep",
+        ),
+        (
+            "\"word\": \"sweep\"",
+            "\"word\": \"point\"",
+            "no record of measure-raw sweep",
+        ),
+        ("\"drives\": [", "\"drives\": [{}, ", "more drives than one"),
+        (
+            "\"depth\": 8",
+            "\"depth\": 257",
+            "depth and queues (257, 1)",
+        ),
+        ("\"queues\": 1", "\"queues\": 0", "depth and queues (8, 0)"),
+        (
+            "sequential-write",
+            "random-read",
+            "no sequential-write climb",
+        ),
+    ] {
+        let refused = read(&whole.replace(from, to)).err().expect(to);
+        assert!(refused.contains(reason), "{to}: {refused}");
+    }
+}
+
+#[test]
+fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
+    let scratch = Scratch::secluded("measure-host-admitted");
+    let at = |name: &str| scratch.0.join(name);
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let targets = at("top/verification/measurement/targets");
+    fs::create_dir_all(&targets).expect("the targets");
+    let sizes = top.join("verification/measurement/targets/workload-nvme.json");
+    let sizes = fs::read_to_string(sizes).expect("the sealed workload");
+    let other = sizes.replacen("\"nvme\"", "\"io2\"", 1);
+    let texts = [("nvme", &sizes), ("io2", &other)];
+    let ceilings = texts.map(|(kind, text)| {
+        fs::write(targets.join(format!("workload-{kind}.json")), text).expect("a workload");
+        ["A", "B"].map(|serial| {
+            let name = at(&format!("ceiling-{kind}-{serial}"));
+            let climb = |load: &str| {
+                format!(
+                    "{{\"load\": \"{load}\", \"size\": \"workload\", \"bound\": \"drive\", \
+                     \"held_rung\": 0, \"least_in_flight\": 64, \
+                     \"ceiling\": {{\"payload_bytes_per_s\": 6825550000}}, \
+                     \"rungs\": [{{\"road\": \"kernel\", \"depth\": 32, \"queues\": 2, \
+                     \"payload_bytes_per_s\": 6825550000, \
+                     \"load_ahead_s\": 50}}]}}"
+                )
+            };
+            let ceiling = format!(
+                "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \
+                 \"split\": {{\"workload_sha256\": \"{}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
+                 \"drives\": [{{\"serial\": \"{serial}\", \"write_cache\": \"write through\", \
+                 \"span_bytes\": 274877906944, \"bytes\": 274877911040}}], \
+                 \"climbs\": [{}, {}]}}",
+                sha256::hex(text.as_bytes()),
+                climb("random-read"),
+                climb("sequential-write")
+            );
+            let wide = ceiling.replace("\"queues\": 2", "\"queues\": 128");
+            fs::write(at(&format!("wide-{kind}-{serial}")), wide).expect("a ceiling of 128 queues");
+            fs::write(name, ceiling).expect("a ceiling");
+        })
+    });
+    assert_eq!(ceilings.len(), 2);
+    fs::write(at("shape"), "{\"read_ops\": 64}").expect("a shape");
+    fs::write(at("none"), "{\"read_ops\": 0}").expect("a shape of no request");
+    fs::write(at("image"), "the measure").expect("an image");
+    fs::create_dir(at("open")).expect("a directory");
+    fs::set_permissions(at("open"), fs::Permissions::from_mode(0o777)).expect("its mode");
+    let own = scratch.0.display();
+    let line = format!(
+        "--kind nvme --drive /dev/nvme0n1=A@0-1 --ceiling {own}/ceiling-nvme-A --metric hit --load half \
+         --pairs 10 --raw-cpus 4-5 --fio /fio --measure {own}/image --burst-s 5 \
+         --commit 0123456789abcdef0123456789abcdef01234567 --wc-manifest /w --shape {own}/shape \
+         --dir {own}/run"
+    );
+    let second = format!(" --drive /dev/nvme1n1=B@2-3 --ceiling {own}/ceiling-nvme-B --dir");
+    let two = line.replace(" --dir", &second);
+    let fill = "--metric fill --load saturation";
+    let half = "--metric hit --load half";
+    for (line, reason) in [
+        (
+            line.replace("4-5", "4"),
+            "a drive 1 processors and its ceiling 2 queues",
+        ),
+        (two.clone(), "a drive 1 processors and its ceiling 2 queues"),
+        (line.replace("4-5", "4-4,4"), "no list of processors"),
+        (
+            line.replace("--kind nvme", "--kind io2"),
+            "attaches the kind io2",
+        ),
+        (
+            two.replace("4-5", "4-7").replace(half, fill),
+            "fill at saturation takes one drive",
+        ),
+        (
+            line.replace(&format!("{own}/run"), &format!("{own}/open/run")),
+            "another user can write",
+        ),
+        (
+            line.replace(&format!("{own}/run"), &format!("{own}/image")),
+            "an entry stands at --dir",
+        ),
+        (line.replace("/shape", "/none"), "the workload of this plan"),
+        (
+            line.replace("--burst-s 5", "--burst-s 90")
+                .replace(half, fill),
+            "the phase that the row reads holds",
+        ),
+        (
+            line.replace("/ceiling-", "/wide-")
+                .replace("4-5", "0-127")
+                .replace(half, fill),
+            "bytes of the burst",
+        ),
+    ] {
+        let args: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
+        let call = arguments(&args).expect("a call");
+        let refused = Admitted::of(&call, &at("top")).err().expect(reason);
+        assert!(refused.contains(reason), "{reason}: {refused}");
+        assert!(!at("run").exists() && !at("open/run").exists());
+    }
+}

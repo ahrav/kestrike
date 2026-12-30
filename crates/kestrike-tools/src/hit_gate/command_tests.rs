@@ -15,7 +15,7 @@ use super::{
     CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, usage, verdict_exit,
 };
 use crate::hardware_lane::ENVELOPE;
-use crate::heap::limited;
+use crate::heap::{asked, limited};
 use crate::hit_gate::run_support::{
     Arranged as Campaign, EPISODE, as_object as members, as_object_mut, at_mut, client_named,
     counts, integer_value as integer, text,
@@ -25,8 +25,8 @@ use crate::hit_gate::test_support::{
     repeated, top,
 };
 use crate::hit_gate::{
-    Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids, parse,
-    schedule,
+    Form, Kind, MANIFEST, OBLIGATIONS, Refusal, admit, campaign_id, campaign_seed, obligation_ids,
+    parse, schedule,
 };
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -822,7 +822,12 @@ fn the_recorded_document_names_its_three_scripts_by_digest_and_its_judge_is_the_
 /// `stdout` of the row `judge over the committed manifest in place`, which runs over the committed
 /// file. The change that adds a profile here also writes that file's SHA-256 there, and so does the
 /// change that adds [`INPUT_ADDED_SINCE_THE_RECORDING`] to a case.
-const ADDED_SINCE_THE_RECORDING: [&str; 2] = ["ena-failed-start", "spdk-grant-shape"];
+const ADDED_SINCE_THE_RECORDING: [&str; 4] = [
+    "ena-failed-start",
+    "spdk-grant-shape",
+    "page-pin",
+    "hosted-client-containment",
+];
 
 /// The input that cases of the committed manifest gained since the rows were recorded: the name
 /// under which the fault controller hands a fault case its volume. The recorded rows replay none of
@@ -1881,6 +1886,29 @@ fn a_failed_write_of_either_stream_exits_120() {
         let exit = command(&top(), &refused.args, &mut out, &mut Failing { at_flush });
         assert_eq!((exit, out.len()), (120, 0), "{at_flush}");
     }
+}
+
+/// Under a limit that refuses every request of the allocator, `refused` writes the line of a marked
+/// refusal and returns 2, returns 120 where the write fails, here on a descriptor opened for
+/// reading, and asks for no byte.
+#[test]
+fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
+    let mark = Refusal::unfit();
+    let mut err = Vec::with_capacity(64);
+    let read_only = File::open("/dev/null").expect("the null device opens for reading");
+    let mut unwritable = Unbuffered(read_only.as_fd());
+    let ((taken, failed), bytes) = limited(0, || {
+        asked(|| {
+            (
+                super::refused(&mut err, &mark),
+                super::refused(&mut unwritable, &mark),
+            )
+        })
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(std::str::from_utf8(&err), Ok("hit-gate: refused: \n"));
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 /// The script prints the campaign line and then faults where the cell's key holds a lone surrogate;

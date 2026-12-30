@@ -61,8 +61,8 @@ fn script<'s>(
 
 /// Two simulated peer links behind one transport.
 fn ends<'a>() -> Mux<'a> {
-    let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
-    let (_, b, _) = network(4, 8384, 2, [Faults::default(); 2]);
+    let (_, a, _) = network(4, 8400, 1, [Faults::default(); 2]);
+    let (_, b, _) = network(4, 8400, 2, [Faults::default(); 2]);
     Mux::new(vec![a, b])
 }
 
@@ -377,7 +377,7 @@ fn releases() -> Releases {
 }
 
 fn client_end<'m>() -> LinkEnd<'m> {
-    network(64, 8384, 3, [Faults::default(); 2]).0
+    network(64, 8400, 3, [Faults::default(); 2]).0
 }
 
 /// Every shape refusal leaves the supplier uncalled; a zero or unavailable
@@ -422,6 +422,15 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
     };
     let own = [entries()[0]];
     let other = [entries()[1]];
+    // The short pool's refusal with what its three bounds read: 20 buffers less the 8 reserved, the fetch boxes, the reserve, the ring of the counting transport, which reports none, the batch and the pool's own data room.
+    let short_pool = ClientError::Pool {
+        data_cap: 12,
+        boxes: config.fetch.boxes,
+        reserve: 8,
+        ring: 0,
+        batch: config.batch,
+        data_room: short.report().data_room,
+    };
     // The key ring's charge alone, so the session table's charge, the next one, is refused.
     let ring = KeyRing::charge(1);
     // The configuration under a fetch and an upload retry interval of these microseconds.
@@ -463,7 +472,7 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
         },
         Case {
             pool: &short,
-            ..case(Some(ClientError::Pool), 0)
+            ..case(Some(short_pool), 0)
         },
         Case {
             nonce: Ok([0; 16]),

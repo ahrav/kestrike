@@ -6507,3 +6507,182 @@ fn a_create_commits_only_a_shard_whose_page_cap_its_store_commits_under_each_pag
         }
     }
 }
+
+type Beside = (
+    Client<Grouped, Counted>,
+    Vec<Key>,
+    Vec<Read<CoveragePage>>,
+    Read<ShardRecord>,
+    GroupedCalls,
+    Counted,
+);
+
+fn beside(store: &Shared, pages: u16) -> Beside {
+    let keys = paged(store, pages);
+    let grouped = Grouped::over(store, false);
+    let calls = std::rc::Rc::clone(&grouped.calls);
+    let log = Counted::default();
+    let mut owner = Client::open(grouped, log.clone()).unwrap();
+    let reads = owner.read_all::<CoveragePage>(&keys);
+    let reads: Vec<_> = reads.into_iter().map(Result::unwrap).collect();
+    let record = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    calls.borrow_mut().clear();
+    (owner, keys, reads, record, calls, log)
+}
+
+fn fenced(
+    reads: &[Read<CoveragePage>],
+) -> impl Iterator<Item = (&Read<CoveragePage>, CoveragePage)> {
+    reads.iter().map(|read| {
+        let next = CoveragePage {
+            fence: 5,
+            ..read.value().clone()
+        };
+        (read, next)
+    })
+}
+
+fn sizes(calls: &GroupedCalls) -> Vec<usize> {
+    calls.borrow().iter().map(|(keys, _)| keys.len()).collect()
+}
+
+#[test]
+fn page_writes_held_beside_a_record_write_leave_in_its_store_call_and_one_log_write_records_every_mark()
+ {
+    let store = Shared::new();
+    let (mut owner, mut keys, reads, record, calls, log) = beside(&store, 3);
+    let logged = log.writes.get();
+    let (pages, led) = owner.replace_beside(fenced(&reads), |client| {
+        let led = client.replace(&record, *record.value());
+        assert_eq!(
+            log.writes.get(),
+            logged + 1,
+            "the marks are durable ahead of the lead's result"
+        );
+        assert_eq!(&log.log.held(), client.watermark());
+        led
+    });
+
+    keys.push(Key::Shard(shard()));
+    assert_eq!(calls.borrow().len(), 1, "one store call");
+    assert_eq!(
+        calls.borrow()[0].0,
+        keys,
+        "the pages first, the record last"
+    );
+    assert!(pages.iter().all(Result::is_ok) && pages.len() == 3);
+    assert_eq!(
+        led.map(|read| read.version()),
+        Ok(record.version().next().unwrap())
+    );
+    assert_eq!(log.writes.get(), logged + 1, "one log write for four marks");
+    assert_eq!(&log.log.held(), owner.watermark());
+}
+
+#[test]
+fn page_writes_held_beside_a_lead_that_sends_no_write_leave_in_one_store_call_behind_it() {
+    let store = Shared::new();
+    let (mut owner, _, reads, _, calls, log) = beside(&store, 3);
+    let logged = log.writes.get();
+    let (pages, sent) = owner.replace_beside(fenced(&reads), |_| sizes(&calls));
+    assert_eq!(sent, [0_usize; 0], "no call while the lead ran");
+    assert_eq!(sizes(&calls), [3]);
+    assert!(pages.iter().all(Result::is_ok) && pages.len() == 3);
+    assert_eq!(log.writes.get(), logged + 1);
+}
+
+#[test]
+fn sixteen_page_writes_beside_a_record_write_send_fifteen_with_it_and_the_last_in_a_call_of_its_own()
+ {
+    let store = Shared::new();
+    let (mut owner, keys, reads, record, calls, _) = beside(&store, 16);
+    let (pages, led) = owner.replace_beside(fenced(&reads), |client| {
+        client.replace(&record, *record.value())
+    });
+    assert_eq!(sizes(&calls), [AT_ONCE, 1]);
+    assert_eq!(calls.borrow()[0].0[AT_ONCE - 1], Key::Shard(shard()));
+    assert_eq!(calls.borrow()[1].0, [keys[15]]);
+    assert!(pages.iter().all(Result::is_ok) && pages.len() == 16 && led.is_ok());
+}
+
+#[test]
+fn a_withdrawn_client_sends_neither_the_held_page_writes_nor_the_record_write() {
+    let store = Shared::new();
+    let (mut owner, keys, reads, record, calls, log) = beside(&store, 3);
+    log.log.fail.set(true);
+    advance(&store, keys[2]);
+    assert_eq!(
+        owner.read::<CoveragePage>(keys[2]).map(drop),
+        Err(StoreError::Log)
+    );
+    assert!(owner.withdrawn());
+    let asked = store.0.borrow().asked();
+    let (pages, led) = owner.replace_beside(fenced(&reads[..2]), |client| {
+        client.replace(&record, *record.value()).map(drop)
+    });
+    let pages: Vec<_> = pages.into_iter().map(|page| page.map(drop)).collect();
+    assert_eq!(pages, [Err(StoreError::Withdrawn); 2]);
+    assert_eq!(led, Err(StoreError::Withdrawn));
+    assert_eq!(
+        (sizes(&calls), store.0.borrow().asked()),
+        (Vec::new(), asked)
+    );
+}
+
+#[test]
+fn a_lead_that_unwinds_drops_the_held_page_writes_and_the_next_record_write_leaves_alone() {
+    let store = Shared::new();
+    let (mut owner, keys, reads, record, calls, _) = beside(&store, 3);
+    let asked = |key: &Key| store.0.borrow().requests(key);
+    let before: Vec<u64> = keys.iter().map(asked).collect();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        owner.replace_beside(fenced(&reads), |_| panic!("the lead unwinds"))
+    }));
+    assert!(unwound.is_err() && !owner.withdrawn());
+    assert!(owner.replace(&record, *record.value()).is_ok());
+    assert_eq!(
+        sizes(&calls),
+        Vec::<usize>::new(),
+        "no call carried a page write"
+    );
+    assert_eq!(keys.iter().map(asked).collect::<Vec<u64>>(), before);
+}
+
+#[test]
+fn a_failed_log_write_beside_a_record_write_withdraws_the_client_and_answers_log_for_every_raised_mark()
+ {
+    let store = Shared::new();
+    let (mut owner, keys, reads, record, _, log) = beside(&store, 2);
+    log.log.fail.set(true);
+    let (pages, led) = owner.replace_beside(fenced(&reads), |client| {
+        client.replace(&record, *record.value()).map(drop)
+    });
+    let pages: Vec<_> = pages.into_iter().map(|page| page.map(drop)).collect();
+    assert_eq!(pages, [Err(StoreError::Log); 2]);
+    assert_eq!(led, Err(StoreError::Log));
+    assert!(owner.withdrawn());
+    let commits = |key: &Key| store.0.borrow().commit_count(key);
+    assert_eq!(
+        (commits(&keys[0]), commits(&keys[1])),
+        (2, 2),
+        "the store holds both pages"
+    );
+}
+
+#[test]
+fn a_page_commit_that_regresses_beside_a_record_write_leaves_the_later_commits_of_the_call_unknown()
+{
+    let store = Shared::new();
+    let (mut owner, keys, reads, record, calls, _) = beside(&store, 2);
+    advance(&store, keys[0]);
+    store.schedule(Arm::DoubleWin);
+    let (pages, led) = owner.replace_beside(fenced(&reads), |client| {
+        client.replace(&record, *record.value()).map(drop)
+    });
+    let pages: Vec<_> = pages.into_iter().map(|page| page.map(drop)).collect();
+    let regression = Err(StoreError::Regression(Regression::Value(keys[0])));
+    assert_eq!(pages, [regression, Err(StoreError::Unknown)]);
+    assert_eq!(led, Err(StoreError::Unknown));
+    assert_eq!(sizes(&calls), [3]);
+    assert!(owner.withdrawn());
+}

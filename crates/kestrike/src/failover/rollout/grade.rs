@@ -5,14 +5,16 @@ use crate::failover::report::{
     Ended, EndedExit, Exit, ExitStatus, Hold, HostReport, Metadata, Phase, RecordedRole,
     RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal,
 };
-use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
+use crate::failover::rollout::gate::{
+    Action, ActionKind, Bounds, Observation, Reason, ShardFact, usable,
+};
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::evidence::waits;
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 
 /// `VERSION` identifies the rules [`graded`] uses to grade an admitted action.
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,11 +47,15 @@ pub enum Grade {
 /// a higher sequence than `action.seen`; and the observation window since admission to have passed. Full evidence
 /// adds a checkpoint in the record whose session matches `tenure(record)`.
 ///
+/// A restart's basic evidence also requires [`pairs`] to read [`Pairs::Whole`] for the restart's host. When
+/// [`pairs`] reads [`Pairs::Withdrawn`], the restart grades [`Reason::Withdrawal`]. An unhealthy reading of the
+/// host's own entry takes precedence over that grade.
+///
 /// A healthy grade releases a restart. It releases a transfer only beside two readings the gate keeps across ticks:
 /// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
 /// a takeover that left the same record.
 pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
-    graded(action, observation, bounds, false).0
+    graded(action, observation, bounds, false, &|_| false).0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +77,7 @@ pub(crate) fn graded(
     observation: &Observation<'_>,
     bounds: &Bounds,
     open: bool,
+    passed: &dyn Fn(&ShardRecord) -> bool,
 ) -> (Grade, Lineage) {
     let windowed =
         open || observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
@@ -133,6 +140,13 @@ pub(crate) fn graded(
     if let Some(reason) = unhealthy(entry, renewed, action.saved) {
         return (Grade::Unhealthy(reason), lineage);
     }
+    let beside = match action.kind {
+        ActionKind::Restart { .. } => pairs(action.host, passed, observation),
+        ActionKind::Transfer { .. } => Pairs::Whole,
+    };
+    if let Pairs::Withdrawn(_) = beside {
+        return (Grade::Unhealthy(Reason::Withdrawal), lineage);
+    }
     let later = action
         .seen
         .is_some_and(|(boot, sequence)| report.writer.boot != boot || report.sequence > sequence);
@@ -149,6 +163,7 @@ pub(crate) fn graded(
         && entry.read_defects == Some(0)
         && (!action.saved || entry.retention.is_some())
         && standby_of(fact, record, observation).is_ok()
+        && beside == Pairs::Whole
         && windowed;
     let grade = match basic {
         true => Grade::Healthy {
@@ -300,16 +315,93 @@ pub(crate) fn standby_of<'a>(
         });
     };
     let report = observation.report(standby).ok_or(Reason::Stale)?;
-    let listed = (report.entries.iter()).any(|entry| {
+    if !(fact.enrolled && waiting(report, record)) {
+        return Err(Reason::Enrolling);
+    }
+    Ok((standby, report))
+}
+
+/// Whether `report` holds the entry a standby's wait publishes for `record`'s shard and active volume: the entry
+/// satisfies `evidence::waits` and reads the record as naming its host standby.
+pub(crate) fn waiting(report: &HostReport, record: &ShardRecord) -> bool {
+    (report.entries.iter()).any(|entry| {
         entry.shard == record.shard
             && entry.volume == record.active
             && entry.named == Some(true)
             && waits(entry)
-    });
-    if !(fact.enrolled && listed) {
-        return Err(Reason::Enrolling);
+    })
+}
+
+/// One tick's reading of the pairs of a host: the listed shards whose record names the host standby and another
+/// host owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pairs {
+    /// Every pair is whole. A host with no pair reads `Whole`.
+    Whole,
+    /// At least one pair is short of whole. `Withdrawn` takes precedence over `Short`.
+    Short,
+    /// The owner of the indicated shard reports an unplanned withdrawal.
+    Withdrawn(Shard),
+}
+
+/// Releasing a restart requires [`Pairs::Whole`] for its host. A pair of `host` is whole when two
+/// conditions hold. The record's owner has a fresh report whose owner entry at the record's tenure is [`usable`].
+/// The fresh report of `host` holds the wait entry of the shard's active volume ([`waiting`]). A shard whose
+/// survey state is `RetirementRequested` counts as whole.
+///
+/// An unplanned withdrawal is a cause other than `Planned` that requests no flip
+/// ([`Withdrawal::requests_flip`]), on the entry of the record's shard and active volume in the owner's fresh
+/// report. The reading returns [`Pairs::Withdrawn`] for it whatever the shard's survey state, and ahead of
+/// [`Pairs::Short`].
+pub(crate) fn pairs(
+    host: Host,
+    passed: &dyn Fn(&ShardRecord) -> bool,
+    observation: &Observation<'_>,
+) -> Pairs {
+    pairs_among(&|standby| standby == host, passed, observation)
+}
+
+pub(crate) fn pairs_among(
+    among: &dyn Fn(Host) -> bool,
+    passed: &dyn Fn(&ShardRecord) -> bool,
+    observation: &Observation<'_>,
+) -> Pairs {
+    #[cfg(test)]
+    if super::tests::replaces(super::tests::Plant::PairsUnread, || {
+        pairs_among(among, passed, observation) != Pairs::Whole
+    }) {
+        return Pairs::Whole;
     }
-    Ok((standby, report))
+    let mut short = false;
+    for fact in &observation.shards {
+        let stands = |record: &&ShardRecord| {
+            (record.standby).is_some_and(|standby| standby != record.owner && among(standby))
+        };
+        let Some(record) = fact.record.filter(stands) else {
+            continue;
+        };
+        let owner = observation.report(record.owner);
+        let cause = owner
+            .and_then(|report| entry_of(report, record))
+            .and_then(|entry| entry.withdrawal);
+        if cause.is_some_and(|cause| cause != Withdrawal::Planned && !cause.requests_flip()) {
+            return Pairs::Withdrawn(fact.shard);
+        }
+        if fact.state == ShardState::RetirementRequested || passed(record) {
+            continue;
+        }
+        let serves = owner
+            .and_then(|report| owner_entry(report, record))
+            .is_some_and(usable);
+        let own = record
+            .standby
+            .and_then(|standby| observation.report(standby));
+        short |= !(serves && own.is_some_and(|report| waiting(report, record)));
+    }
+    match short {
+        true => Pairs::Short,
+        false => Pairs::Whole,
+    }
 }
 
 /// Whether the report names the restart's target digest; a transfer names no build.

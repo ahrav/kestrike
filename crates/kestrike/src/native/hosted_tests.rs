@@ -156,20 +156,14 @@ fn a_case_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
 /// with one page of 2 MiB.
 const POOLS: [&str; 3] = [
     "read-response:8x16384",
-    "packet-receive:18x16384",
+    "packet-receive:34x16384",
     "packet-header:8x4096",
 ];
-/// Pools that back the arena with nine pages of 2 MiB, as the unit's do,
-/// over the packet pools of the bring-up cases' configuration, which the
-/// scripted stages hold their ring's bound and their mocks to: 1,024
-/// response buffers of 16,384 bytes are eight pages, and the packet pools
-/// behind them reach into a ninth.
 const NINE_PAGES: [&str; 3] = [
     "read-response:1024x16384",
-    "packet-receive:18x16384",
+    "packet-receive:34x16384",
     "packet-header:8x4096",
 ];
-/// The budget of the unit's words, which covers a backing of nine pages.
 const UNIT_BUDGET: (&str, &str) = ("--engine-bytes", "67108864");
 
 /// A mappings' directory of a case's own: a fresh entry of the checked
@@ -2571,9 +2565,14 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         let held = held(&state);
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
+        // The typed refusal carries the hosted start's own sentence of the file, behind the file's path: the binder's sentence behind a file of another instance, and the clause of the program's own line behind one of another boot.
         let typed = match instance {
-            true => "Inventory(\\\"instance\\\")",
-            false => "Inventory(\\\"boot\\\")",
+            true => {
+                "the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device"
+            }
+            false => {
+                "the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them"
+            }
         };
         let file = "/var/lib/kestrike/client/mappings";
         let typed = format!("Config(Mappings(\"\\\"{file}\\\": {typed}\"))");
@@ -2620,8 +2619,9 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
 #[test]
 fn a_start_that_cannot_read_its_host_s_identities_says_which_reading_failed() {
     let file = "/var/lib/kestrike/client/mappings";
+    // The typed refusal carries the hosted start's own sentence of an unread host, behind the file's path.
     let failed = format!(
-        "the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings \"{file}\" were held against no identity: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"host\\\")\"))"
+        "the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings \"{file}\" were held against no identity: Config(Mappings(\"\\\"{file}\\\": the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot\"))"
     );
     let unmet = "the start ended otherwise than at 0: ready went unreported";
     let tables = COVERS.map(|(_, cover)| Some(format!("{MOUNTS}{cover}")));
@@ -2676,7 +2676,7 @@ fn a_start_over_mappings_of_another_instance_and_boot_keeps_the_instance_s_sente
     );
     let file = "/var/lib/kestrike/client/mappings";
     let failed = format!(
-        "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"instance\\\")\"))"
+        "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: Config(Mappings(\"\\\"{file}\\\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device\"))"
     );
     assert_eq!(shown.said.first(), Some(&failed));
     let _ = std::fs::remove_dir_all(&state);
@@ -2902,17 +2902,8 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
     }
 }
 
-/// The size words a client host's unit is started with back the arena with
-/// nine pages of 2 MiB: 1,024 receive buffers of 16,384 bytes, 508
-/// header buffers of 4,096 bytes and one response buffer of 16,384 bytes
-/// are 18,874,368 bytes, and 18,874,368 over
-/// 2,097,152 is 9 with nothing left. Those words pass the hosted
-/// configuration's checks, which a start runs ahead of every stage. The pools the scripted starts read a
-/// nine-page drop over back nine pages too. The cases' own pools
-/// back one page, the same pools on 1 GiB pages one page of that size, and
-/// words that give the arena no valid configuration back none.
 #[test]
-fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
+fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     let state = Path::new("/var/lib/kestrike/client/state");
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
     let page = std::fs::read_to_string(&page)
@@ -2933,16 +2924,17 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         .collect();
     pools.sort_by_key(|(_, count, _)| *count);
     let stated = [
-        (PoolKind::ReadResponse, 1, 16_384),
+        (PoolKind::ReadResponse, 8, 16_384),
         (PoolKind::PacketHeader, 508, 4096),
         (PoolKind::PacketReceive, 1024, 16_384),
     ];
     assert_eq!(pools, stated, "the pools the page's prose gives");
     assert!(!start.dma.allow_no_iommu, "the unit's example refuses");
     let arena = start.config().arena.validate().expect("a valid arena");
-    assert_eq!(arena.backing_len(), 18_874_368);
+    assert_eq!(1_024 * 16_384 + 508 * 4_096 + 8 * 16_384, 18_989_056);
+    assert_eq!(arena.backing_len(), 20_971_520);
     assert_eq!(arena.hugepage().bytes(), 2_097_152);
-    assert_eq!(start.backing(), Some(9));
+    assert_eq!(start.backing(), Some(10));
     let valid = start.hosted(&credential()).validate();
     assert!(
         valid.is_ok(),
@@ -2951,15 +2943,15 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     let hosted = start.hosted(&credential());
     let client = &hosted.clients[0];
     let windows = (client.caps.window, client.fetch.window);
-    assert_eq!(windows, (16, 16), "the session's window and a get's");
+    assert_eq!(windows, (32, 32), "the session's window and a get's");
     let data = (start.config().receive - start.reserve) as u64;
     let boxes = u64::from(client.fetch.boxes);
     assert_eq!(
         (boxes, data),
-        (32, 424),
+        (64, 424),
         "a get's boxes in the data buffers"
     );
-    assert_eq!(boxes * 16_384, 524_288);
+    assert_eq!(boxes * 16_384, 1_048_576);
     let fits = |slots: u32| {
         let words = Start {
             slots,
@@ -2969,49 +2961,89 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         crate::net::driver::boxes_fit(&hosted.clients, data as u32)
     };
     assert!(
-        fits(26) && !fits(27),
+        fits(13) && !fits(14),
         "the driver's rule on a client's boxes"
     );
     for stated in [
-        "its gets may hold 16 receive buffers for each of the `--slots` at once: 32",
-        "here, 524,288 bytes of the nine pages",
-        "that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at",
+        "bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and",
+        "receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes",
+        "leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a",
+        "to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds",
+        "largest power of two that is at most half the pool's count: 512 below 2,048",
+        "takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
     // A session of an owner planned under a stated rate: 80 slots, as the sizing page's own case builds them
-    // from the plan. The client's boxes follow its slots, 16 for each, so the 80 take 1,280 data buffers, which
-    // a receive pool of 1,880 holds beside the reserve of 600, and not those of an 81st slot. A client whose
-    // boxes stayed at the page's 32 would hold 2 of the 80 in flight.
+    // from the plan. A receive pool of 3,592 less a reserve of 1,032 leaves 2,560 data buffers, 32 for each slot.
     let session = 80_u32;
-    let wide = Start {
-        slots: session,
-        ..start.clone()
-    };
-    let boxes = wide.hosted(&credential()).clients[0].fetch.boxes;
-    assert_eq!(boxes, session * 16, "a session's slots times the window");
-    let held = |slots: u32, receive: u32| {
-        let words = Start {
+    let sized = |(slots, reserve): (u32, u32), receive: u32, budget: usize| {
+        let mut wide = Start {
             slots,
+            reserve,
+            budget,
             ..start.clone()
         };
-        let hosted = words.hosted(&credential());
+        let pools = wide.pools.iter_mut();
+        for pool in pools.filter(|pool| pool.kind == PoolKind::PacketReceive) {
+            pool.count = receive;
+        }
+        wide
+    };
+    let wide = |slots, receive, budget| sized((slots, 1_032), receive, budget);
+    let asked = wide(session, 3_592, 134_217_728);
+    let boxes = asked.hosted(&credential()).clients[0].fetch.boxes;
+    assert_eq!(boxes, session * 32, "a session's slots times the window");
+    let held = |slots: u32, receive: u32| {
+        let hosted = wide(slots, receive, 134_217_728).hosted(&credential());
+        crate::net::driver::boxes_fit(&hosted.clients, receive - 1_032)
+    };
+    assert!(
+        held(80, 3_592) && !held(81, 3_592) && !held(80, 3_591),
+        "a pool of 3,592 receive buffers holds the boxes of 80 slots and no more"
+    );
+    let ring = |buffers: u32| u32::from(crate::native::ena::rx_ring_for(buffers, u16::MAX));
+    assert_eq!([1_024, 2_040, 2_047].map(ring), [512; 3]);
+    assert_eq!([2_048, 3_592].map(ring), [1_024; 2]);
+    let kept = |slots: u32, receive: u32| {
+        let hosted = sized((slots, start.reserve), receive, start.budget).hosted(&credential());
+        assert!(
+            hosted.clone().validate().is_ok(),
+            "{slots} slots under the unit's budget"
+        );
         crate::net::driver::boxes_fit(&hosted.clients, receive - start.reserve)
     };
     assert!(
-        held(80, 1_880) && !held(81, 1_880) && !held(80, 1_879),
-        "a pool of 1,880 receive buffers holds the boxes of 80 slots and no more"
+        kept(45, 2_040) && !kept(45, 2_039) && !kept(46, 2_047),
+        "45 slots are the most of a pool whose ring stays at 512"
+    );
+    let batch = client.batch;
+    assert!(
+        ring(1_024) + batch <= start.reserve,
+        "the unit's own reserve"
     );
     assert_eq!(
-        (1_880_u64 * 16_384, 1_024_u64 * 16_384),
-        (30_801_920, 16_777_216)
+        ring(3_592) + batch,
+        1_032,
+        "a reserve that stayed at 600 would be refused over the larger pool's ring"
+    );
+    assert!(asked.hosted(&credential()).validate().is_ok());
+    let short = wide(session, 3_592, start.budget).hosted(&credential());
+    assert!(
+        short.validate().is_err() && start.budget == 67_108_864,
+        "the unit's own budget is short of 80 slots and their pool"
+    );
+    assert_eq!(
+        (3_592_u64 * 16_384, 1_024_u64 * 16_384),
+        (58_851_328, 16_777_216)
     );
     for stated in [
         "on a driver that keeps 192 commands, 64 of them a client's gets. A client",
-        "buffers, whatever the owner offers. So `--slots 80` takes 1,280, which",
-        "`--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and",
-        "not an 81st slot: 30,801,920 bytes of receive buffers where the pools above",
-        "hold 16,777,216. A client that keeps `--slots 2` under such an owner holds",
+        "buffers, whatever the owner offers. So `--slots 80` takes 2,560, which",
+        "`--pool packet-receive:3592x16384` holds beside a `--reserve` of 1032, and",
+        "not an 81st slot: 58,851,328 bytes of receive buffers where the pools above",
+        "hold 16,777,216. Such a start charges more than the `--engine-bytes` of the",
+        "unit holds, and 134217728 holds it. A client that keeps `--slots 2` under",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
@@ -4712,19 +4744,56 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     let neither: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, neither).unwrap();
     let read = format!(
-        "the mappings: {entry:?}: the file's `device` is missing, repeated, unknown or malformed"
+        "the mappings: {entry:?}: the file's `device` is missing, repeated, unknown or malformed, or holds a value this read refuses"
     );
     assert_eq!(admit().map(drop), Err(read), "neither device");
     for (from, to, field) in REFUSED_VALUES {
         written_with(&entry, from, to);
         let read = format!(
-            "the mappings: {entry:?}: the file's `{field}` is missing, repeated, unknown or malformed"
+            "the mappings: {entry:?}: the file's `{field}` is missing, repeated, unknown or malformed, or holds a value this read refuses"
         );
         assert_eq!(admit().map(drop), Err(read), "{field}");
     }
     mappings(false).write(&entry).unwrap();
     let (_locks, given, _) = admit().expect("the client's inventory, behind the refused starts");
     assert_eq!(given, mappings(false), "the start is given its inventory");
+}
+
+#[test]
+fn a_start_refuses_the_record_of_an_owner_s_interface_below_a_shared_drive_s_record() {
+    let _live = Live::enter();
+    let client = Client::new("serve", false);
+    let owner = client.bound.join("owner.0");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&owner)
+        .unwrap();
+    let entry = owner.join("mappings");
+    mappings(false).write(&entry).unwrap();
+    let (_, start) = Client::start_in(&client.root, "serve", &client.state, &entry);
+    let admit = || {
+        super::hosted::admitted_on(&Host::system(), &start, Duration::ZERO, &mut Vec::new())
+            .map(drop)
+    };
+    let drive = Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    let above = client.bound.join("mappings");
+    drive.write(&above).unwrap();
+    let line = format!(
+        "the mappings: {entry:?}: the record stands in an owner's directory of the drive that the record in {:?} names: a client binds a network interface of its own",
+        client.bound.canonicalize().unwrap()
+    );
+    assert_eq!(admit(), Err(line));
+    std::fs::write(&above, "no record\n").unwrap();
+    let unread = admit().unwrap_err();
+    assert!(
+        unread.contains("the record above its directory did not read"),
+        "{unread}"
+    );
+    mappings(false).write(&above).unwrap();
+    assert_eq!(admit(), Ok(()), "the record above names no controller");
 }
 
 /// What a case's stream took: the bytes of each write, with whether the
@@ -6589,7 +6658,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         ),
         (
             "a reserve at the receive pool's count",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "18")])),
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "34")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
         ),
@@ -6811,7 +6880,11 @@ fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records
 /// A start leaves a record's displaced name alone. A whole record of the start's user with one link stands
 /// under `ready.displaced` and under `end.displaced`, the names an exchanging write of those records would
 /// leave a displaced entry under, in a state directory that holds no staged record. The start is admitted, so
-/// its sweep keeps no entry and it is refused for none, and each file keeps its bytes and its inode.
+/// its sweep keeps no entry and it is refused for none; behind the admission it runs, and publishes its ready
+/// and its end beside the two files, so neither write is denied for the entry at its record's displaced name
+/// or consumes it. Behind the admission and again behind the run, each file holds its bytes, and its name
+/// links the file laid there, with its one name: the case holds a descriptor of each across the start, so
+/// no later file can take the inode it compares.
 #[test]
 fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_beside_it() {
     let [(_, ready), (_, end)] = published_records();
@@ -6820,27 +6893,63 @@ fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_besi
         .write(&client.bound.join("mappings"))
         .unwrap();
     let entries = [("ready.displaced", ready), ("end.displaced", end)];
-    let stood = entries.each_ref().map(|(name, bytes)| {
-        staged_record(&client.state.join(name), bytes);
-        std::fs::metadata(client.state.join(name)).unwrap().ino()
+    let laid = entries.each_ref().map(|(name, bytes)| {
+        let path = client.state.join(name);
+        staged_record(&path, bytes);
+        std::fs::File::open(path).unwrap()
     });
+    let left = || {
+        std::array::from_fn::<_, 2, _>(|at| {
+            let (name, bytes) = &entries[at];
+            let path = client.state.join(name);
+            let kept = std::fs::read(&path).ok().map(|kept| &kept == bytes);
+            (kept, crate::bind::fixture::laid(&path, &laid[at]))
+        })
+    };
+    let stood = [(Some(true), Some((true, 1))); 2];
     let admitted = super::hosted::admitted_on(
         &Host::system(),
         &client.start,
         Duration::ZERO,
         &mut Vec::new(),
-    )
-    .map(drop);
-    let left = entries.each_ref().map(|(name, bytes)| {
-        let path = client.state.join(name);
-        let held = std::fs::read(&path).ok().map(|held| &held == bytes);
-        (held, std::fs::metadata(&path).ok().map(|meta| meta.ino()))
-    });
-    assert_eq!(admitted, Ok(()), "the start is admitted");
+    );
+    let behind_admission = left();
+    let (locks, refused) = match admitted {
+        Ok((locks, _, _)) => (Some(locks), Ok(())),
+        Err(refused) => (None, Err(refused)),
+    };
+    assert_eq!(refused, Ok(()), "the start is admitted");
     assert_eq!(
-        left,
-        stood.map(|inode| (Some(true), Some(inode))),
-        "each displaced name's file: its bytes and its inode"
+        behind_admission, stood,
+        "behind the admission, each displaced name's file: its bytes, and whether its name links the file \
+         laid there with its one name"
+    );
+    let counts = no_share(free(10), free(6), free(10));
+    let shown = run_in(
+        client.kind,
+        &client.start,
+        &held(&client.state),
+        (None, None),
+        &counts,
+        true,
+    );
+    drop(locks);
+    let published = ["ready", "end"].map(|name| {
+        let path = client.state.join(name);
+        let text = std::fs::read_to_string(path).ok();
+        text.map(|text| text.contains(&format!("run={RUN}\n")))
+    });
+    assert_eq!(
+        (shown.ok, shown.reported, published),
+        (true, true, [Some(true); 2]),
+        "the start behind the admission: it ran, it reported, and its ready and its end hold its run: {:?}",
+        shown.said
+    );
+    assert_eq!(
+        left(),
+        stood,
+        "behind the start's ready and end, each displaced name's file: its bytes, and whether its name \
+         links the file laid there with its one name"
     );
 }
 

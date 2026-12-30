@@ -342,6 +342,9 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v120-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
         b"fleet-v121-a-duty-exit-names-the-withdrawal-cause-its-tenure-s-authority-held",
         b"fleet-v122-a-duty-exit-names-whether-its-turn-read-the-tenure-s-lapse-verified",
+        b"fleet-v123-a-hold-s-row-names-the-first-report-sealed-under-it-and-a-composition-s-hold-reaches-the-agent-through-its-cell",
+        b"fleet-v124-a-paused-host-s-clock-runs-on-and-a-flip-request-for-a-tenure-its-record-left-counts-apart-and-each-get-no-watch-judges-counts",
+        b"fleet-v125-a-cold-tenure-of-the-drawn-cycles-takes-the-standing-policy-and-no-capture-pass-by-time",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -2603,6 +2606,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         roles: 2,
         shares: vec![share],
         peak_bytes: 200,
+        pass_bytes: 0,
     };
     let one = std::slice::from_ref(&used);
     assert_eq!(oracles::within_share(one), Verdict::Pass);
@@ -2625,6 +2629,20 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
     assert_eq!(
         oracles::within_share(&[over]).rule(),
         Some("a host's recovery reads passed twice its share")
+    );
+    // `within_share` applies the inclusive twice-share limit separately to `pass_bytes` and `peak_bytes`.
+    let passes = |pass_bytes| HostUse {
+        pass_bytes,
+        ..used.clone()
+    };
+    assert_eq!(oracles::within_share(&[passes(200)]), Verdict::Pass);
+    assert_eq!(
+        oracles::within_share(&[passes(201)]),
+        failed(
+            Some("a host's recovery reads passed twice its share"),
+            "host 1 pass read 201 of 100"
+        ),
+        "one read-back byte past twice the share"
     );
     let widest = HostUse {
         shares: vec![HostShare {
@@ -2656,6 +2674,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
             rounds: 9,
             faulted: 0,
             splits: 0,
+            deposed: oracles::DeposedViews::default(),
         },
         waits: None,
     };
@@ -2876,6 +2895,60 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         Verdict::Pass,
         "three views over eleven rounds, whose fourth period is not whole"
     );
+    let once = oracles::DeposedViews {
+        tenures: 1,
+        volume: 1,
+        shard: 2,
+        other: 0,
+        writes: 0,
+        moved: 1,
+    };
+    let beside = |deposed: oracles::DeposedViews| {
+        read_with(oracles::Views {
+            deposed,
+            ..watch.views
+        })
+    };
+    assert_eq!(
+        beside(once),
+        Verdict::Pass,
+        "one view of a deposed tenure behind a version of the volume record new to it"
+    );
+    let unviewed = oracles::DeposedViews {
+        tenures: 1,
+        ..oracles::DeposedViews::default()
+    };
+    assert_eq!(
+        beside(unviewed),
+        Verdict::Pass,
+        "a deposed tenure with no view"
+    );
+    let apart = "an untouched shard's deposed tenures made requests other than one record view each at most: one volume-record and one shard-record read, and one shard-record read more behind a version of the volume record new to the tenure";
+    let twice = beside(oracles::DeposedViews {
+        volume: 2,
+        shard: 3,
+        ..once
+    });
+    let at = "shard 1 deposed tenures 1 reads volume 2 shard 3 other 0 writes 0".to_owned();
+    assert_eq!(
+        twice,
+        Verdict::Fail(apart, at),
+        "two views of one deposed tenure"
+    );
+    let unmoved = beside(oracles::DeposedViews { moved: 0, ..once });
+    assert_eq!(
+        unmoved.rule(),
+        Some(apart),
+        "a second shard-record read behind no new version"
+    );
+    let none_deposed = beside(oracles::DeposedViews { tenures: 0, ..once });
+    assert_eq!(
+        none_deposed.rule(),
+        Some(apart),
+        "a view of another host's duties with no deposed tenure at the sample"
+    );
+    let rewrote = beside(oracles::DeposedViews { writes: 1, ..once });
+    assert_eq!(rewrote.rule(), Some(apart), "a write of a deposed tenure");
     let wrote = Watched {
         views: oracles::Views {
             writes: 1,
@@ -3040,6 +3113,7 @@ fn a_swept_tenure_is_accounted_only_with_every_object_served_and_none_excused() 
         },
         peak_bytes: 1,
         read_bytes: 0,
+        pass_bytes: 0,
         saturated: 0,
     };
     let whole = Preserved {
@@ -3205,7 +3279,12 @@ fn a_hosts_use_takes_each_shards_largest_attach_peak_and_every_share() {
     assert!(owned.len() > 1, "the host owns {} shards", owned.len());
     let share = fleet.share(owned[0]);
     let host = fleet.topology.members[member].host;
-    let charge = |load| Charge { host, share, load };
+    let charge = |load| Charge {
+        host,
+        share,
+        load,
+        pass: 0,
+    };
     fleet.cells[owned[0]].charges = vec![charge(900), charge(100)];
     fleet.cells[owned[1]].charges = vec![charge(30)];
     let used = &fleet.host_use()[member];

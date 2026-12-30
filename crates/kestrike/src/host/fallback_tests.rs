@@ -482,7 +482,7 @@ fn incarnation_through<S: Store, R>(
     let wire = Wire::new();
     let receive = wire.pool();
     let faults_of_link = [crate::net::link::Faults::default(); 2];
-    let (_far, owner_end, net) = crate::net::link::network(64, 8384, 21, faults_of_link);
+    let (_far, owner_end, net) = crate::net::link::network(64, 8400, 21, faults_of_link);
     let mut budget = EngineBudget::new(BUDGET.get());
     let mut ticks = turns(&control);
     let applied = RefCell::new(vec![0_u32; faults.len()]);
@@ -1498,7 +1498,11 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
             assert_eq!(owner.readiness(), Readiness::Live, "{row}");
             assert_eq!(owner.recovery_report().warm.installed, 0, "{row}");
         });
-        assert_eq!(commits(&store), at + 1, "{row}: the cold bump alone");
+        assert_eq!(
+            commits(&store),
+            at + 2,
+            "{row}: the cold bump and the close behind its page fences"
+        );
         assert_eq!(next.alarm(), Alarm::Clear, "{row}");
         assert_eq!(
             floored(),

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 59 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -346,7 +346,11 @@
   which keeps the owner, the group and the mode, where a plain `cp` by root makes a file of root's whose mode
   root's umask cuts. A restart that
   returns the previous value under this lock, and a start behind an exit 2, load that copy, put back with the
-  recorded owner, group and mode. Where one of these is
+  recorded owner, group and mode. Make the copy ahead of the comparison's last readings: behind that step's readings
+  ahead of a read, make the copy, read `directory` from the copy, show by `sudo cmp -- {config} COPY`, which exits 0,
+  that `{config}` equals it, and then take the two change times and the resolution of the path once more. A file
+  put at `{config}` ahead of the copy shows in those last readings, and one put there behind the copy in the
+  `cmp` or in them. Where one of these is
   not shown, or the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it
   stands: remove the proposed file, release `{directory_lock}` and resume the deploy dispatch from the stop that
   this step set.

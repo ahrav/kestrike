@@ -121,6 +121,8 @@ pub struct WarmReport {
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
     pub slot_superseded: u64,
     pub slot_withheld: u64,
+    /// `slot_version` identifies the loaded slot's checkpoint family version.
+    pub slot_version: Option<u32>,
     /// Entries the conversion omitted with an absent pair, with a covered `(key, version)`, or at version 0 with a
     /// key the coverage touches.
     pub omitted: u64,
@@ -211,6 +213,19 @@ impl Milestone {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCause {
+    Tail,
+    Unit,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FillHold {
+    pub cause: HeldCause,
+    pub units: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Record {
     phases: [PhaseReport; RECOVERY_PHASES],
@@ -252,6 +267,7 @@ struct WarmRecord {
     first_lsn_read: Option<ReadEnd>,
     slot_superseded: u64,
     slot_withheld: u64,
+    slot_version: Option<u32>,
     omitted: u64,
     expired: u64,
     installed: u64,
@@ -345,6 +361,7 @@ impl Recorder {
         warm.second_reads = load.second_reads;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
+        warm.slot_version = load.version;
         self.report.suffix_missed = load.suffix.missed;
         self.report.suffix_overlong = load.suffix.overlong;
     }
@@ -445,6 +462,7 @@ impl Recorder {
                 suffix_overlong,
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,
+                slot_version: warm.slot_version,
                 omitted: warm.omitted,
                 expired: warm.expired,
                 installed: warm.installed,

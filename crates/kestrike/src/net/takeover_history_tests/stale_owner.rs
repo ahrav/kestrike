@@ -989,7 +989,7 @@ fn control_a_frame_counted_after_the_observation_fails_the_quiet_check() {
 }
 
 /// The planted GET starts before D takes over. The client receives C's held reply in the round C withdraws.
-/// The GET times out one round later, but `surfaced_none` still detects the byte received after takeover.
+/// The client observes the GET's completion in the next round; `surfaced_none` detects the byte received after takeover.
 #[test]
 fn control_a_reply_received_before_the_observation_fails_the_no_byte_check() {
     // Skipping client polls keeps the planted reply on the link until D takes over.
@@ -1031,12 +1031,8 @@ fn control_a_reply_received_before_the_observation_fails_the_no_byte_check() {
                     turn + 1,
                     "C withdrew in the round the reply arrived"
                 );
-                assert_eq!(
-                    c.turn,
-                    observed + 1,
-                    "the deadline ended the GET a round later"
-                );
-                assert_eq!(ended.outcome, Fetched::Incomplete(Status::TimedOut));
+                assert_eq!(c.turn, observed + 1, "the next round reads the GET's end");
+                assert_eq!(ended.outcome, Fetched::Complete);
                 assert_eq!(early, super::content(1, super::first(1)));
                 let violated =
                     "a client surfaced a byte of a deposed tenure after its successor's takeover";

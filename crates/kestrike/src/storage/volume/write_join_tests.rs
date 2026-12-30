@@ -32,6 +32,14 @@ fn joined_storage(join: u32) -> Storage<TestPlatform> {
     storage_changed(1, |volume| volume.write_join = join).expect("valid")
 }
 
+fn full_joined_storage(join: u32) -> Storage<TestPlatform> {
+    storage_changed(1, |volume| {
+        volume.write_join = join;
+        volume.hold_full = true;
+    })
+    .expect("valid")
+}
+
 fn adjacent<'s, D: Disk>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut Volume<'s, '_, TestPlatform, D>,
@@ -238,11 +246,11 @@ fn a_member_past_the_join_s_bytes_and_members_opens_a_second_run() {
 #[test]
 fn a_segment_past_the_join_at_a_run_s_front_or_at_an_older_run_s_end_opens_its_own_run_whole() {
     let unit = u64::from(UNIT);
-    opens_its_own_run_whole(&[2, 1], &[1, 0], &[(2 * unit, UNIT), (0, 2 * UNIT)]);
+    opens_its_own_run_whole(&[2, 1], &[1, 0], &[(0, 2 * UNIT), (2 * unit, UNIT)]);
     opens_its_own_run_whole(
         &[1, 2, 1, 1],
         &[0, 3, 1],
-        &[(0, UNIT), (4 * unit, UNIT), (unit, 2 * UNIT)],
+        &[(0, 2 * UNIT), (2 * unit, UNIT), (4 * unit, UNIT)],
     );
 }
 
@@ -265,16 +273,20 @@ fn opens_its_own_run_whole(units: &[u32], order: &[usize], writes: &[(u64, u32)]
     );
     let mut out = Vec::with_capacity(8);
     poll(&mut volume, &mut out);
+    held_matches_census(&volume, "the flush");
+    super::super::volume_fixture::settle(&mut volume, &control);
     let first = device_byte(&storage, sets[0].0.locator()) as u64;
     assert_eq!(
         accepted_writes(&control),
         Vec::from_iter(writes.iter().map(|&(at, len)| (first + at, len))),
-        "{units:?}: each run goes out as it was opened, and the two-unit segment whole"
+        "{units:?}: the runs go out in the order of their places, and the first takes what continues it up to the join"
     );
-    super::super::volume_fixture::settle(&mut volume, &control);
     for &index in order {
         let progress = volume.write_progress(sets[index].1).expect("live");
         assert!(progress.is_ready(), "{units:?}: set {index}: {progress:?}");
+        let at = device_byte(&storage, sets[index].0.locator());
+        let len = (units[index] * UNIT) as usize;
+        assert_eq!(control.device(at, len), vec![paint(index); len]);
     }
     held_matches_census(&volume, "the terminals");
 }
@@ -290,6 +302,7 @@ fn a_join_takes_no_room_and_a_segment_past_a_gap_refuses_table_full_at_zero_room
     // The room, the join and the refused segment take two sets more than the room: nine where the device lends its read share.
     let storage = storage_changed(4, |volume| {
         volume.write_join = JOIN;
+        volume.hold_full = true;
         volume.slot_count = 16;
     })
     .expect("valid");
@@ -1087,7 +1100,7 @@ fn a_loss_latched_in_a_refused_submit_of_another_reason_fails_every_run_as_a_dev
 /// With a taken terminal in `scratch`, `poll_terminals` seals the open run on a live volume and fails every open run once the table records a loss.
 #[test]
 fn a_flush_behind_a_taken_terminal_seals_its_runs_and_on_loss_fails_them() {
-    let storage = joined_storage(JOIN);
+    let storage = full_joined_storage(JOIN);
     let arena = arena_with(4, 8);
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
@@ -1349,7 +1362,7 @@ fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_qu
         Err(Refusal::Device(refusal)),
         "premise: the flush ahead of the header ends the tail's run unwritten"
     );
-    volume.begin_write_turn(1);
+    volume.begin_write_turn(1, 0);
     assert!(
         volume.take_refusal_saved(),
         "the flush that write_at runs marks the refusal it saved, and an owner turn that starts ahead of the take leaves the mark"
@@ -1402,7 +1415,7 @@ fn a_member_appended_behind_a_multi_unit_run_lands_at_its_byte_offset() {
 /// A queue-full refusal of the first run leaves the run queued behind it sealed as well, so an adjacent segment of the next pass opens a third run.
 #[test]
 fn a_full_queue_seals_the_runs_queued_behind_the_refused_one() {
-    let storage = joined_storage(JOIN);
+    let storage = full_joined_storage(JOIN);
     let arena = arena_with(4, 8);
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let sets = adjacent(&storage, &mut volume, &[1, 1, 1, 1]);
@@ -2341,6 +2354,8 @@ fn a_run_of_one_member_is_the_command_a_join_size_of_zero_issues() {
 #[test]
 fn a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_or_refused() {
     cut_over_a_joined_command(false);
+    let _nvme = super::super::failed_read_leaves_tests::held(crate::bind::DeviceKind::Nvme);
+    cut_over_a_joined_command(false);
 }
 
 #[test]
@@ -3006,7 +3021,7 @@ fn an_armed_volume_answers_closed_ahead_of_the_loss_and_the_refused_token_s_segm
 fn a_segment_between_two_open_runs_joins_the_run_opened_first_and_leaves_the_other() {
     const { assert!(3 * UNIT <= JOIN, "premise: the three units fit one join") };
     for first in [0, 2] {
-        let storage = joined_storage(JOIN);
+        let storage = full_joined_storage(JOIN);
         let arena = arena_with(4, 8);
         let (mut volume, control) = attach(&storage, &arena, TICK);
         let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
@@ -3904,7 +3919,11 @@ fn a_loss_latched_between_the_pick_and_the_apply_fails_every_member_of_a_written
 #[test]
 fn open_runs_take_every_idle_read_slot_but_one_and_a_read_takes_the_kept_slot_before_their_flush() {
     const READS: u32 = 3;
-    let storage = storage_changed(READS, |volume| volume.write_join = JOIN).expect("valid");
+    let storage = storage_changed(READS, |volume| {
+        volume.write_join = JOIN;
+        volume.hold_full = true;
+    })
+    .expect("valid");
     let arena = arena_with(4, 16);
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let depth = u32::from(DEPTH);
@@ -4223,11 +4242,11 @@ fn a_run_whose_metadata_is_no_longer_open_at_the_flush_ends_unwritten_and_fails_
 #[test]
 fn a_run_past_the_turn_s_write_allowance_waits_sealed_and_goes_out_first_in_the_next_turn() {
     use super::write::RunState;
-    let storage = joined_storage(JOIN);
+    let storage = full_joined_storage(JOIN);
     let arena = arena_with(4, 8);
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let sets = adjacent(&storage, &mut volume, &[1, 1, 1, 1]);
-    volume.begin_write_turn(1);
+    volume.begin_write_turn(1, 0);
     for index in [0, 2] {
         assert_eq!(
             segment(&mut volume, &arena, sets[index].1, index, 1),
@@ -4271,7 +4290,7 @@ fn a_run_past_the_turn_s_write_allowance_waits_sealed_and_goes_out_first_in_the_
         "the sealed run takes no member: the adjacent segment opens a run of its own"
     );
     held_matches_census(&volume, "the later segment");
-    volume.begin_write_turn(1);
+    volume.begin_write_turn(1, 0);
     volume.flush_writes();
     assert_eq!(
         accepted_writes(&control),
@@ -4279,7 +4298,7 @@ fn a_run_past_the_turn_s_write_allowance_waits_sealed_and_goes_out_first_in_the_
         "the next turn's one command goes to the run that waited, first in line"
     );
     assert_eq!(volume.open_runs.len(), 1, "the later run waits its turn");
-    volume.begin_write_turn(1);
+    volume.begin_write_turn(1, 0);
     volume.flush_writes();
     assert_eq!(
         accepted_writes(&control),
@@ -4641,3 +4660,9 @@ mod holds;
 
 #[path = "write_mark_tests.rs"]
 mod marks;
+
+#[path = "write_place_tests.rs"]
+mod places;
+
+#[path = "write_pages_tests.rs"]
+mod pages;

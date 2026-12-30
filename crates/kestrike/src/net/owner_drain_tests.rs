@@ -13,10 +13,10 @@ use super::frame::{Header, Kind, Status};
 use super::owner::DrainStage;
 use super::owner_entry_tests::{active, entry, viewed};
 use super::owner_tenure_tests::{observe, shard_at, token};
-use super::owner_tests::{PRINCIPALS, key, payload};
+use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put_tests::{
     Scene, error, fenced_coverage, pin_holes, prepare, ready_upload, ready_upload_from, request,
-    run_wait_scene, scene, send_all, upload_within, versions,
+    run_wait_scene, scene, scene_over, send_all, upload_within, versions,
 };
 use crate::failover::report::{ExitOperation, ExitStatus, Observed, Resume};
 use crate::failover::serving::{Cause, Event};
@@ -25,7 +25,7 @@ use crate::storage::page_coverage::{Cover, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{record, shard};
-use crate::storage::{InvalidateError, WorkBudget};
+use crate::storage::{FillPublishError, InvalidateError, ReceiveError, WorkBudget};
 
 /// A planted defect that a control runs a stage test, or a case of the kept INVALIDATED answers, against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +47,8 @@ pub(crate) enum Plant {
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
-    pub(crate) static COVER_SORTS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static COVER_SCANS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static ROWS_ENDED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether the running test planted `plant`.
@@ -982,7 +983,6 @@ fn a_drain_to_stage_two_from_open_ends_uploads_and_a_lower_stage_changes_nothing
 /// `Closed` with the key kept in stage 2.
 #[test]
 fn the_local_paths_follow_the_drain_stages() {
-    use crate::storage::FillPublishError;
     fn ready_fill<'s, 'a>(
         scene: &mut Scene<'s, 'a>,
         name: u8,
@@ -1040,6 +1040,47 @@ fn the_local_paths_follow_the_drain_stages() {
             );
         });
     }
+}
+
+#[test]
+fn a_local_fill_refused_behind_the_mutation_stop_takes_its_bytes_after_the_resume_and_a_staged_run_is_given_up()
+ {
+    let unit = crate::storage::IO_UNIT as u32;
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let body = payload(100, 6);
+        let (own, version) = (scene.storage, crate::storage::CacheVersion(4));
+        let [mut waiting, mut late] = [5, 6].map(|name| {
+            crate::storage::owner_fixture::reserve_at(own, &key(name), version, 0, body.len())
+                .expect("a fill record and units")
+        });
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        let taken = (scene.owner).receive_fill(&mut waiting, &body, &mut budget);
+        assert_eq!(taken.ok(), Some(body.len()));
+        let progress = scene.owner.fill_progress(&waiting);
+        assert_eq!(progress.outstanding_commands, 1, "premise: a run waits");
+        let sent = scene.owner.volume_report().writes_submitted;
+
+        scene.owner.drain(DrainStage::Mutations, scene.turn * 100);
+        let refused = (scene.owner).receive_fill(&mut late, &body, &mut budget);
+        assert_eq!(refused.err(), Some(ReceiveError::Closed));
+        scene.turns(8);
+        assert_eq!(scene.owner.volume_report().writes_submitted, sent);
+        let progress = scene.owner.fill_progress(&waiting);
+        assert!(progress.failed && progress.outstanding_commands == 0);
+
+        assert!(scene.owner.resume(Resume::Cut));
+        let taken = (scene.owner).receive_fill(&mut late, &body, &mut budget);
+        assert_eq!(taken.ok(), Some(body.len()), "no byte was consumed");
+        scene.turns(8);
+        let tries = &mut WorkBudget::new(1024);
+        let published = (scene.owner).publish_fill(late, u64::MAX, 2, tries);
+        drop(published.expect("the late fill publishes"));
+        assert!(scene.visible(6));
+        let published = (scene.owner).publish_fill(waiting, u64::MAX, 2, tries);
+        assert_eq!(published.err(), Some(FillPublishError::Incomplete));
+        assert!(!scene.visible(5));
+    });
 }
 
 /// In stage 2 headroom pressure evicts no member over many polls; after the resume the same pressure evicts the

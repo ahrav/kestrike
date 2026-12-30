@@ -3,7 +3,10 @@
 //! A fn's name is `scope::name`: the scopes are the names of its enclosing inline modules and a `{}` for each
 //! other enclosing brace block. The name drops an `r#` prefix. A fn receives an ignore attribute if its
 //! header match is the first to end after the attribute. A test or `cfg` attribute belongs to a fn only as
-//! one of its outer attributes, so a macro template's `#[test]` stays with the template's fn.
+//! one of its outer attributes, so a macro template's `#[test]` stays with the template's fn. Between those
+//! attributes and `fn` the read passes the qualifiers, a macro fragment such as `$vis` and a macro
+//! repetition such as `$(#[$meta])*`. It passes a repetition whole, with the attributes inside it, since a
+//! repetition can expand to nothing.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -12,9 +15,10 @@ use std::sync::LazyLock;
 use regex::bytes::NoExpand;
 use regex::{Match, Regex};
 
-use crate::classes::{SPACE, WORD, compiled};
+use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::control_text::outer_attributes;
-use crate::rust_text::{FUNCTION, IGNORE, code};
+use crate::orderings::sites::opener;
+use crate::rust_text::{IGNORE, code};
 use crate::text::words;
 
 use super::patterns::{REASON, SCOPE, text_of};
@@ -86,24 +90,61 @@ pub fn functions(text: &str) -> Vec<Function> {
     named(&view, &HEADER).into_iter().map(read).collect()
 }
 
+/// `attributes` returns the outer attribute spans for the `fn` at `header`, nearest first. It joins the
+/// runs of attributes that only [`passed`] text separates.
 fn attributes(text: &str, view: &str, header: usize) -> Vec<Range<usize>> {
-    let mut ahead = view[..header].trim_end();
-    while let Some(rest) = QUALIFIERS.iter().find_map(|word| ahead.strip_suffix(word)) {
-        ahead = rest.trim_end();
+    let mut found = Vec::new();
+    let mut at = header;
+    loop {
+        let run = outer_attributes(text, view, passed(&view[..at]).len());
+        let Some(first) = run.last() else {
+            return found;
+        };
+        at = first.start;
+        found.extend(run);
     }
-    if let Some((rest, _)) = ahead
-        .strip_suffix(')')
-        .and_then(|path| path.rsplit_once('('))
-        && let Some(rest) = rest.trim_end().strip_suffix("pub")
-    {
-        ahead = rest.trim_end();
+}
+
+/// `passed` trims from the end of `ahead` the text that may stand between two outer attributes of a fn or
+/// between them and `fn`: white space, the qualifiers, a `pub(..)`, a macro fragment and a macro repetition.
+fn passed(mut ahead: &str) -> &str {
+    loop {
+        ahead = ahead.trim_end();
+        let rest = fragment(ahead)
+            .or_else(|| QUALIFIERS.iter().find_map(|word| ahead.strip_suffix(word)))
+            .or_else(|| restricted(ahead))
+            .or_else(|| repetition(ahead));
+        let Some(rest) = rest else {
+            return ahead;
+        };
+        ahead = rest;
     }
-    outer_attributes(text, view, ahead.len())
+}
+
+fn restricted(ahead: &str) -> Option<&str> {
+    let (rest, _) = ahead.strip_suffix(')')?.rsplit_once('(')?;
+    rest.trim_end().strip_suffix("pub")
+}
+
+fn fragment(ahead: &str) -> Option<&str> {
+    let sign = ahead.trim_end_matches(is_word);
+    sign.strip_suffix('$').filter(|_| sign.len() < ahead.len())
+}
+
+/// `repetition` returns the text ahead of the macro repetition that ends `ahead`: `$(..)`, its separator
+/// and its `*`, `+` or `?`. White space and the brackets `()[]{}` delimit the separator.
+fn repetition(ahead: &str) -> Option<&str> {
+    let separated = ahead.strip_suffix(['*', '+', '?'])?.trim_end();
+    let separator = |c: char| !c.is_whitespace() && !"()[]{}".contains(c);
+    let body = separated.trim_end_matches(separator).trim_end();
+    let inside = body.strip_suffix(')')?;
+    let open = opener(inside, inside.len()).filter(|&open| inside.as_bytes()[open] == b'(')?;
+    inside[..open].strip_suffix('$')
 }
 
 pub fn declarations(text: &str) -> Declarations {
     let view = code(text);
-    let mut functions: Vec<(usize, String, Vec<String>)> = named(&view, &FUNCTION)
+    let mut functions: Vec<(usize, String, Vec<String>)> = named(&view, &HEADER)
         .into_iter()
         .map(|(header, name)| (header.end(), name, Vec::new()))
         .collect();

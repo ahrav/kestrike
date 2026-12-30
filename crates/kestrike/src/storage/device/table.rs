@@ -17,7 +17,7 @@
 //!   A proven quiesce ends the device's access to host memory; writes outstanding at the stop have unknown device outcomes.
 //! - After every public call, `free_slots + pending + abandoned + retired = depth`, and with one table over one arena, `pending + abandoned` equals the pools' storage plus quarantined buffers and `abandoned` equals the quarantined buffers.
 //!   The reservation commands the report counts as `reservations` lie among `pending + abandoned`.
-//! - Data submit, cancel, close and report do O(1) work; reservation buffer selection, recycling and Report lookup do O(N_resv) work. Poll handles at most min(spare, depth) terminals and one bounded pick; quiesce adds at most one driver quiesce before proven stop. The stopped drain advances its cursor past each delivered record, visiting each record once across calls. Table bookkeeping allocates nothing after construction and never waits (NO-HIT-ALLOC).
+//! - Single-buffer read and write submissions, cancel, close and report take O(1) work. Reservation buffer selection, recycling and Report lookup take O(N_resv) work. Poll handles at most min(spare, depth) terminals and one bounded pick. Quiesce adds at most one driver quiesce before proven stop. The stopped drain advances its cursor past each delivered record, visiting each record once across calls. Table bookkeeping allocates only during construction and remains nonblocking (NO-HIT-ALLOC).
 //! - Publication, extent reuse and response sending rely on one type rule: [`ReadDone`] alone presents bytes as a read result, and it covers exactly the requested length of a successful read.
 //!   A failed or quiesced read returns a plain buffer with unspecified contents.
 //!
@@ -27,20 +27,23 @@
 use std::fmt;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::ops::Range;
+use std::ptr::NonNull;
 
 use super::super::contain;
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::os::Platform;
 use super::arena::BufferArena;
-use super::config::PoolKind;
+use super::config::{IO_UNIT, PoolKind};
 pub use super::custody::Admission;
 use super::custody::{self, Ending, Phase, SLOT_BITS, Submitted};
 use super::disk::{
-    CommandToken, Completion, CompletionSink, Disk, QuiesceStatus, RefusalReason, SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
+    SubmitRefusal,
 };
 use super::geometry::{DeviceGeometry, DeviceGeometryError, DeviceRange, ValidDeviceGeometry};
 use super::identify::AttachFacts;
-use super::pool::{Buffer, Held, Pools};
+use super::pool::{Buffer, Held, NicHold, Pools};
 use super::reservation::{ReservationCommand, ReservationLimits};
 use super::status::{Classification, DeviceStatus};
 
@@ -60,7 +63,8 @@ pub enum Refusal {
     ForeignArena,
     /// The range ends past the device's usable capacity.
     OutOfCapacity,
-    /// The range is longer than the device's maximum transfer.
+    /// A read exceeds the geometry's maximum transfer, or a write exceeds both that maximum and the driver's
+    /// `long_write()`.
     TooLong,
     /// The range is longer than the buffer.
     SpanTooLong,
@@ -95,9 +99,10 @@ pub enum Failure {
     Short {
         transferred: u32,
     },
+    Unsent,
 }
 
-/// Evidence that the device wrote exactly the requested length of this buffer in a successful read.
+/// Evidence of a successful read into this buffer.
 #[derive(Debug)]
 pub struct ReadDone<'a> {
     buffer: Buffer<'a>,
@@ -105,13 +110,21 @@ pub struct ReadDone<'a> {
 }
 
 impl<'a> ReadDone<'a> {
-    /// The bytes the device wrote: exactly the requested length.
     pub fn bytes(&self) -> &[u8] {
         &self.buffer.bytes()[..self.len as usize]
     }
 
     pub fn read_len(&self) -> u32 {
         self.len
+    }
+
+    /// For `Tail::Kept` reads, `present` exposes the device-read prefix and the prefilled tail up to `len` for verification.
+    pub(crate) fn present(&mut self, len: u32) -> bool {
+        let fits = self.len <= len && len as usize <= self.buffer.bytes().len();
+        if fits {
+            self.len = len;
+        }
+        fits
     }
 
     /// The buffer, no longer presented as a read result.
@@ -259,6 +272,24 @@ impl Shape {
     const PHASE_SHIFT: u32 = 40;
     const RESERVATION_BIT: u64 = 1 << 33;
     const TIMED_OUT_BIT: u64 = 1 << 34;
+    const HOLDS_SHIFT: u32 = 35;
+    const LIST_AT_SHIFT: u32 = 44;
+
+    #[inline(always)]
+    fn with_list(self, holds: u8, at: u32) -> Self {
+        let at = u64::from(at / IO_UNIT as u32);
+        Self(self.0 | u64::from(holds) << Self::HOLDS_SHIFT | at << Self::LIST_AT_SHIFT)
+    }
+
+    #[inline(always)]
+    fn holds(self) -> usize {
+        (self.0 >> Self::HOLDS_SHIFT) as usize & LIST_HOLDS
+    }
+
+    #[inline(always)]
+    fn list_at(self) -> usize {
+        (self.0 >> Self::LIST_AT_SHIFT) as usize * IO_UNIT
+    }
 
     #[inline(always)]
     fn new(op: Operation, len: u32, phase: Phase) -> Self {
@@ -305,7 +336,7 @@ impl Shape {
 
     #[inline(always)]
     fn phase(self) -> Phase {
-        match self.0 >> Self::PHASE_SHIFT {
+        match self.0 >> Self::PHASE_SHIFT & 3 {
             0 => Phase::Reserved,
             1 => Phase::Accepted,
             _ => Phase::Detached,
@@ -314,7 +345,7 @@ impl Shape {
 
     #[inline(always)]
     fn with_phase(self, phase: Phase) -> Self {
-        let kept = self.0 & ((1 << Self::PHASE_SHIFT) - 1);
+        let kept = self.0 & !(3 << Self::PHASE_SHIFT);
         Self(kept | (phase as u64) << Self::PHASE_SHIFT)
     }
 }
@@ -325,11 +356,20 @@ struct ReservationSlot<'a> {
     report: Option<Snapshot>,
 }
 
-/// What [`CommandTable::planned`] read of a driver and took of the arena for one table: the validated geometry,
-/// the reservation share and report size the driver states, and the share's buffers, which
-/// [`CommandTable::assembled`] puts into the table.
+/// What [`CommandTable::planned`] read of a driver, took of the arena and allocated for one table: every part
+/// of the table that is read, taken or allocated. It holds the arena's pools and the table's hold of its arena
+/// borrow, the validated geometry, the bound of a long write, the records, the free list and the completion
+/// scratch, and the reservation share and report size the driver states with the share's buffers.
+/// [`CommandTable::assembled`] moves these into the table beside the driver and sets the table's other fields
+/// to their starting values. A plan that drops unassembled returns its reservation buffers to the arena.
 pub(crate) struct Planned<'a> {
+    pools: &'a Pools,
+    arena_use: BorrowUntilDrop<'a>,
     geometry: ValidDeviceGeometry,
+    long_write: u32,
+    records: Box<[Record<'a>]>,
+    free: Vec<u16>,
+    scratch: Vec<Completion>,
     reservation_share: u32,
     reservation_bytes: u32,
     reservation_buffers: Vec<ReservationSlot<'a>>,
@@ -424,6 +464,9 @@ struct Record<'a> {
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
 ///     }
+///     fn ring(&mut self) -> u32 {
+///         0
+///     }
 /// }
 ///
 /// let pools = [
@@ -514,6 +557,8 @@ pub struct CommandTable<'a, D: Disk> {
     /// Dropping the table uses its arena borrow, so the arena's release compiles only after the table drops.
     _arena_use: BorrowUntilDrop<'a>,
     geometry: ValidDeviceGeometry,
+    /// `long_write` is the larger of the driver's `long_write()` and the geometry's largest transfer, in bytes.
+    long_write: u32,
     records: Box<[Record<'a>]>,
     free: Vec<u16>,
     scratch: Vec<Completion>,
@@ -551,6 +596,7 @@ struct Reservation<'t, 'a> {
     len: u32,
     buffer: Option<Buffer<'a>>,
     reservation: bool,
+    list: (u8, u32),
 }
 
 impl<'a> Reservation<'_, 'a> {
@@ -571,7 +617,9 @@ impl<'a> Reservation<'_, 'a> {
             token: self.token,
             command: Some(Command {
                 buffer: buffer.into_storage(),
-                shape: Shape::new(self.op, self.len, phase).with_reservation(self.reservation),
+                shape: Shape::new(self.op, self.len, phase)
+                    .with_reservation(self.reservation)
+                    .with_list(self.list.0, self.list.1),
             }),
         };
         *self.admission = admission;
@@ -605,6 +653,163 @@ fn token_of(slot: u16, generation: u64) -> CommandToken {
 
 /// Records the stopped drain steps past one at a time, for one terminal, before it passes whole runs of that many.
 const RUN: usize = 8;
+
+pub const LIST_HOLDS: usize = 31;
+
+const HOLD_BYTES: usize = 16;
+
+const _: () = assert!(LIST_HOLDS == 0x1f);
+
+/// A write list's references in arrival order, with each reference's identity bytes and list entry.
+/// [`CommandTable::list`] checks and adds a reference; [`CommandTable::submit_write_list`] adds the buffer's head and tail.
+pub struct ListRun<'a> {
+    holds: Vec<NicHold<'a>>,
+    /// `pieces[0]` reserves the head slot, `pieces[1..=holds.len()]` stores the reference ranges in arrival order, and `pieces[holds.len() + 1]` reserves the tail slot.
+    pieces: Box<[DmaRange]>,
+    /// Each reference's [`HOLD_BYTES`] in arrival order: incarnation, buffer index, then pool kind number.
+    identities: Box<[u8]>,
+    /// The sum of the references' lengths.
+    bytes: u32,
+    /// The header bytes that [`CommandTable::front`] writes ahead of the first reference; zero once written.
+    front: u32,
+    /// The pools of the table that checked the references.
+    pools: Option<&'a Pools>,
+}
+
+impl<'a> ListRun<'a> {
+    /// A run that holds at most `min(pieces, LIST_HOLDS)` references.
+    pub fn with_capacity(pieces: usize) -> Self {
+        let pieces = pieces.min(LIST_HOLDS);
+        let unlisted = DmaRange::new(NonNull::dangling(), 0, 0);
+        Self {
+            holds: Vec::with_capacity(pieces),
+            pieces: vec![unlisted; pieces + 2].into_boxed_slice(),
+            identities: vec![0; pieces * HOLD_BYTES].into_boxed_slice(),
+            bytes: 0,
+            front: 0,
+            pools: None,
+        }
+    }
+
+    /// Heap bytes that [`with_capacity`](Self::with_capacity) allocates for `pieces`.
+    pub fn heap_bytes(pieces: usize) -> usize {
+        let pieces = pieces.min(LIST_HOLDS);
+        pieces * (size_of::<NicHold<'_>>() + size_of::<DmaRange>() + HOLD_BYTES)
+            + 2 * size_of::<DmaRange>()
+    }
+
+    pub fn len(&self) -> usize {
+        self.holds.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.holds.is_empty()
+    }
+
+    /// The drain yields references in arrival order when iterated forward and leaves the run empty.
+    pub fn drain(&mut self) -> std::vec::Drain<'_, NicHold<'a>> {
+        (self.bytes, self.front) = (0, 0);
+        self.holds.drain(..)
+    }
+
+    /// Clearing the run preserves its association with `pools`.
+    pub fn clear(&mut self) {
+        (self.bytes, self.front) = (0, 0);
+        self.holds.clear();
+    }
+
+    /// `fronts` returns `true` if the pending header length is zero or the first reference accepts a header of that length ([`NicHold::fronts`]).
+    pub fn fronts(&self) -> bool {
+        self.front == 0 || (self.holds.first()).is_some_and(|first| first.fronts(self.front))
+    }
+}
+
+/// [`Listing`] caches whether the run's recorded pools are compatible with the table's pools across calls to [`list`](Self::list) and [`list_padded`](Self::list_padded).
+pub(crate) struct Listing<'r, 'a> {
+    holds: &'r mut Vec<NicHold<'a>>,
+    /// `slots[n]` and `places[n]` take reference `n`'s list entry and identity bytes; both slices end at the run's limit.
+    slots: &'r mut [DmaRange],
+    places: &'r mut [[u8; HOLD_BYTES]],
+    /// `words` borrows `run.bytes`, `run.front` (the pending header length), and `run.pools` (the recorded pools), in that order.
+    words: (&'r mut u32, &'r mut u32, &'r mut Option<&'a Pools>),
+    pools: Option<&'a Pools>,
+    /// `most` is the device's maximum transfer in bytes minus the pending header length, floored at zero.
+    most: u32,
+    count: usize,
+    bytes: u32,
+}
+
+impl<'r, 'a> Listing<'r, 'a> {
+    /// # Errors
+    ///
+    /// As [`CommandTable::list`].
+    #[inline]
+    pub(crate) fn list(&mut self, hold: NicHold<'a>) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.add(hold, false)
+    }
+
+    /// # Errors
+    ///
+    /// As [`CommandTable::list_padded`].
+    #[inline]
+    pub(crate) fn list_padded(&mut self, hold: NicHold<'a>) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.add(hold, true)
+    }
+
+    pub(crate) fn drain(self) -> std::vec::Drain<'r, NicHold<'a>> {
+        (*self.words.0, *self.words.1) = (0, 0);
+        self.holds.drain(..)
+    }
+
+    #[inline(always)]
+    fn add(&mut self, mut hold: NicHold<'a>, pad: bool) -> Result<(), (NicHold<'a>, Refusal)> {
+        let unit = IO_UNIT as u32;
+        let (offset, len) = hold.span();
+        let count = self.count;
+        let front = match count {
+            0 if !pad => hold.fronting(),
+            _ => 0,
+        };
+        let padded = match pad {
+            true => len.checked_next_multiple_of(unit),
+            false => Some(len),
+        };
+        let bytes = padded
+            .and_then(|len| self.bytes.checked_add(len))
+            .filter(|sum| sum.checked_add(front).is_some_and(|sum| sum <= self.most));
+        let room = count < self.slots.len() && self.holds.len() < self.holds.capacity();
+        let (Some(bytes), true) = (bytes, room) else {
+            return Err((hold, Refusal::TooLong));
+        };
+        if !self.pools.is_some_and(|pools| hold.belongs_to(pools)) {
+            return Err((hold, Refusal::ForeignArena));
+        }
+        if pad && !hold.pad_back() {
+            return Err((hold, Refusal::Unaligned));
+        }
+        let (offset, len) = match pad {
+            true => hold.span(),
+            false => (offset - front, len + front),
+        };
+        if !offset.is_multiple_of(unit) || !len.is_multiple_of(unit) || len == 0 {
+            return Err((hold, Refusal::Unaligned));
+        }
+        let ((kind, index, incarnation), memory) = (hold.identity(), hold.memory());
+        self.holds.push(hold);
+        let place = &mut self.places[count];
+        place[..8].copy_from_slice(&incarnation.to_le_bytes());
+        place[8..12].copy_from_slice(&index.to_le_bytes());
+        place[12..].copy_from_slice(&(kind.index() as u32).to_le_bytes());
+        self.slots[count] = memory;
+        (self.count, self.bytes) = (count + 1, bytes);
+        (*self.words.0, *self.words.2) = (bytes, self.pools);
+        if front != 0 {
+            *self.words.1 += front;
+            self.most -= front;
+        }
+        Ok(())
+    }
+}
 
 /// The count of whole runs of [`RUN`] records at the start of `records` that hold no command.
 /// Always inlined: the scan runs inside the drain's loop, which lets the compiler keep the loop's cursor and counts in registers across it.
@@ -685,15 +890,20 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         budget: &mut EngineBudget,
     ) -> Result<Self, (TableError, D)> {
         match Self::planned(&disk, arena, depth, budget) {
-            Ok(planned) => Ok(Self::assembled(disk, arena, depth, planned)),
+            Ok(planned) => Ok(Self::assembled(disk, planned)),
             Err(error) => Err((error, disk)),
         }
     }
 
-    /// Everything [`new`](Self::new) reads of the driver and takes of the arena, through a borrow of the driver:
-    /// its checks, the charge to `budget` and the reservation buffers, in the order `new` states. A caller that
-    /// must keep its hold of the driver until none of its methods is left to call runs this first and hands the
-    /// driver to [`assembled`](Self::assembled), which calls none.
+    /// Everything [`new`](Self::new) reads of the driver, takes of the arena and allocates, through a borrow of
+    /// the driver: its checks, the charge to `budget`, the reservation buffers and the table's own vectors, in
+    /// the order `new` states. Every call of the driver and every call that can unwind stands here, so a caller
+    /// that must keep its hold of the driver until nothing is left to call runs this first and hands the driver
+    /// to [`assembled`](Self::assembled), which calls nothing.
+    ///
+    /// Where a call here unwinds, the driver is still the caller's. A charge made ahead of the unwind stays on
+    /// `budget`, which nothing refunds, and the reservation buffers acquired ahead of it return to the arena as
+    /// the unwind drops them.
     ///
     /// # Errors
     ///
@@ -730,35 +940,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let reservation_bytes = disk
             .reservation_limits()
             .map_or(0, |limits| limits.report_bytes());
+        let long_write = disk.long_write().max(geometry.max_transfer());
         Ok(Planned {
-            geometry,
-            reservation_share,
-            reservation_bytes,
-            reservation_buffers,
-        })
-    }
-
-    /// The table over `disk` from what [`planned`](Self::planned) read of it and took of `arena` at `depth`. It
-    /// calls no method of the driver, so a caller that moved the driver out of its own state for this call meets
-    /// no unwind of the driver before the table holds it: the driver is stopped through the table or through the
-    /// caller, and is dropped in no frame between them.
-    pub(crate) fn assembled<P: Platform>(
-        disk: D,
-        arena: &'a BufferArena<P>,
-        depth: u16,
-        planned: Planned<'a>,
-    ) -> Self {
-        let Planned {
-            geometry,
-            reservation_share,
-            reservation_bytes,
-            reservation_buffers,
-        } = planned;
-        Self {
-            disk,
             pools: arena.pools(),
-            _arena_use: BorrowUntilDrop::new(),
+            arena_use: BorrowUntilDrop::new(),
             geometry,
+            long_write,
             records: (0..depth)
                 .map(|slot| Record {
                     token: token_of(slot, 0),
@@ -767,6 +954,40 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 .collect(),
             free: (0..depth).rev().collect(),
             scratch: Vec::with_capacity(usize::from(depth)),
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        })
+    }
+
+    /// The table over `disk` from the plan [`planned`](Self::planned) made for it: the plan's parts and the
+    /// driver, moved into the table. `disk` is the driver `planned` read for this plan: the plan's geometry and
+    /// reservation sizes are that driver's. It calls nothing, neither a method of the driver nor an allocation,
+    /// so a caller that moved the driver out of its own state for this call meets no unwind before the table
+    /// holds it: the driver is stopped through the table or through the caller, and is dropped in no frame
+    /// between them.
+    pub(crate) fn assembled(disk: D, planned: Planned<'a>) -> Self {
+        let Planned {
+            pools,
+            arena_use,
+            geometry,
+            long_write,
+            records,
+            free,
+            scratch,
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        } = planned;
+        Self {
+            disk,
+            pools,
+            _arena_use: arena_use,
+            geometry,
+            long_write,
+            records,
+            free,
+            scratch,
             admission: Admission::Open,
             gone: false,
             abandoned: 0,
@@ -831,6 +1052,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             Ok(self.disk)
         } else {
             Err(self)
+        }
+    }
+
+    pub fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        if custody::admits_submit(self.admission) {
+            self.disk.write_lane(lane);
         }
     }
 
@@ -901,6 +1128,234 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         device: DeviceRange,
     ) -> Result<CommandToken, Rejected<'a>> {
         self.submit_command(Operation::Write, buffer, device, None)
+    }
+
+    /// Checks `hold` and adds it to `run` with its identity bytes and list entry.
+    ///
+    /// # Errors
+    ///
+    /// Each refusal returns `hold` and leaves `run` unchanged. `TooLong`: the run is full or adding `hold` would exceed the device's maximum transfer. `ForeignArena`: `hold` belongs to a pool outside `self.pools`, or `run.pools` identifies a different `Pools` instance.
+    #[inline]
+    pub fn list(
+        &self,
+        run: &mut ListRun<'a>,
+        hold: NicHold<'a>,
+    ) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.listing(run).list(hold)
+    }
+
+    /// Like [`list`](Self::list), but uses [`NicHold::pad_back`] to extend the reference to an [`IO_UNIT`] boundary. `TooLong` and `ForeignArena` return `hold` before padding, preserving its range and buffer bytes.
+    pub fn list_padded(
+        &self,
+        run: &mut ListRun<'a>,
+        hold: NicHold<'a>,
+    ) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.listing(run).list_padded(hold)
+    }
+
+    /// `front` prepends `header` to the first reference and lists the extended range. It returns `false` and leaves `run` unchanged if `run.holds` is empty, `run.front` is zero, `header.len()` differs from `run.front`, or [`NicHold::put_front`] refuses the header.
+    pub fn front(&self, run: &mut ListRun<'a>, header: &[u8]) -> bool {
+        let Some(first) = run.holds.first_mut() else {
+            return false;
+        };
+        if run.front == 0 || header.len() != run.front as usize || !first.put_front(header) {
+            return false;
+        }
+        run.pieces[1] = first.memory();
+        run.bytes += std::mem::take(&mut run.front);
+        true
+    }
+
+    /// The listing of `run` under this table's pools and largest transfer.
+    #[inline]
+    pub(crate) fn listing<'r>(&self, run: &'r mut ListRun<'a>) -> Listing<'r, 'a> {
+        let ListRun {
+            holds,
+            pieces,
+            identities,
+            bytes,
+            front,
+            pools,
+        } = run;
+        let (places, _) = identities.as_chunks_mut::<HOLD_BYTES>();
+        let slots = pieces.get_mut(1..).unwrap_or_default();
+        let limit = (slots.len().saturating_sub(1)).min(places.len());
+        let checked = pools.is_none_or(|pools| std::ptr::eq(pools, self.pools));
+        Listing {
+            pools: checked.then_some(self.pools),
+            most: self.geometry.max_transfer().saturating_sub(*front),
+            count: holds.len(),
+            bytes: *bytes,
+            slots: &mut slots[..limit],
+            places: &mut places[..limit],
+            holds,
+            words: (bytes, front, pools),
+        }
+    }
+
+    pub fn submit_write_list(
+        &mut self,
+        buffer: Buffer<'a>,
+        head: u32,
+        run: &mut ListRun<'a>,
+        tail: Range<u32>,
+        device: DeviceRange,
+    ) -> Result<CommandToken, Rejected<'a>> {
+        if run.holds.is_empty() && tail.is_empty() && head == device.byte_len() {
+            return self.submit_write(buffer, device);
+        }
+        if let Err(refusal) = self.check_list(&buffer, head, run, &tail, device) {
+            return Err(Rejected { buffer, refusal });
+        }
+        let full = self.free.len() as u32 + self.reservation_pending <= self.reservation_share;
+        let Some(slot) = (!full).then(|| self.free.pop()).flatten() else {
+            let refusal = Refusal::TableFull {
+                abandoned: self.abandoned,
+            };
+            return Err(Rejected { buffer, refusal });
+        };
+        let mut buffer = buffer;
+        let count = run.holds.len();
+        let identities = head as usize..head as usize + count * HOLD_BYTES;
+        buffer.bytes_mut()[identities].copy_from_slice(&run.identities[..count * HOLD_BYTES]);
+        let Ok(whole) = buffer.range(IO_UNIT as u32) else {
+            unreachable!("a pool buffer holds one unit")
+        };
+        let own = |at: u32, len: u32| {
+            let addr = NonNull::new(whole.addr().as_ptr().wrapping_add(at as usize));
+            let Some(addr) = addr else {
+                unreachable!("an offset inside a mapped buffer")
+            };
+            DmaRange::new(addr, whole.offset() + at as usize, len)
+        };
+        let (first, mut end) = (usize::from(head == 0), count + 1);
+        if head > 0 {
+            run.pieces[0] = own(0, head);
+        }
+        if !tail.is_empty() {
+            run.pieces[end] = own(tail.start, tail.end - tail.start);
+            end += 1;
+        }
+        let record = &mut self.records[usize::from(slot)];
+        let token = custody::next_token(record.token.raw())
+            .map(CommandToken::from_raw)
+            .unwrap_or_else(|| unreachable!("a free slot has not issued the maximum generation"));
+        let reservation = Reservation {
+            record,
+            admission: &mut self.admission,
+            token,
+            op: Operation::Write,
+            len: device.byte_len(),
+            buffer: Some(buffer),
+            reservation: false,
+            list: (count as u8, head),
+        };
+        let kept = ManuallyDrop::new(std::mem::take(&mut run.holds));
+        let listed = std::mem::take(&mut run.bytes);
+        // SAFETY: The reservation owns `buffer`, and `next_token` gives the free slot a fresh generation. Each `NicHold` keeps its buffer off the free stack and its handle's mutable view closed until the table returns the reference at the command's terminal event or a proven stop. `list` verified that each reference's pool is one of the table's and that its buffer offset and length are multiples of `IO_UNIT`. `check_list` verifies that the head and the tail lie on multiples of `IO_UNIT` and that the lengths sum to `device.byte_len()`.
+        let result = unsafe {
+            self.disk
+                .submit_write_list(token, device, &run.pieces[first..end])
+        };
+        let mut kept = ManuallyDrop::into_inner(kept);
+        match result {
+            Ok(()) => {
+                reservation.accept();
+                kept.drain(..).for_each(|hold| _ = hold.into_raw());
+                run.holds = kept;
+                self.admission = custody::relayed(self.admission, self.reported_loss());
+                Ok(token)
+            }
+            Err(refusal) => {
+                run.holds = kept;
+                run.bytes = listed;
+                let buffer = reservation.refuse(refusal.reason == RefusalReason::DeviceGone);
+                self.release(slot);
+                Err(Rejected {
+                    buffer,
+                    refusal: Refusal::Device(refusal),
+                })
+            }
+        }
+    }
+
+    fn check_list(
+        &self,
+        buffer: &Buffer<'a>,
+        head: u32,
+        run: &ListRun<'a>,
+        tail: &Range<u32>,
+        device: DeviceRange,
+    ) -> Result<(), Refusal> {
+        if buffer.kind() == PoolKind::Reservation {
+            return Err(Refusal::ReservationBuffer);
+        }
+        let unit = IO_UNIT as u32;
+        let Ok(probe) = DeviceRange::new(device.start(), unit) else {
+            return Err(Refusal::Unaligned);
+        };
+        self.check(buffer, probe, false)?;
+        if device.end() > self.geometry.capacity() {
+            return Err(Refusal::OutOfCapacity);
+        }
+        let count = run.holds.len();
+        if device.byte_len() > self.geometry.max_transfer() || count > LIST_HOLDS {
+            return Err(Refusal::TooLong);
+        }
+        let room = match tail.is_empty() {
+            true => buffer.capacity() as u64,
+            false => u64::from(tail.start),
+        };
+        if u64::from(head) + (count * HOLD_BYTES) as u64 > room
+            || tail.end as usize > buffer.capacity()
+        {
+            return Err(Refusal::SpanTooLong);
+        }
+        if count > 0
+            && !run
+                .pools
+                .is_some_and(|pools| std::ptr::eq(pools, self.pools))
+        {
+            return Err(Refusal::ForeignArena);
+        }
+        let whole = |offset: u32, len: u32| offset.is_multiple_of(unit) && len.is_multiple_of(unit);
+        let sum =
+            u64::from(head) + u64::from(run.bytes) + u64::from(tail.end.saturating_sub(tail.start));
+        if !whole(head, tail.start)
+            || !whole(tail.end, 0)
+            || run.front != 0
+            || !device.byte_len().is_multiple_of(self.geometry.block_size())
+            || sum != u64::from(device.byte_len())
+        {
+            return Err(Refusal::Unaligned);
+        }
+        Ok(())
+    }
+
+    fn return_list(pools: &Pools, buffer: &Buffer<'a>, count: usize, at: usize) {
+        if count == 0 {
+            return;
+        }
+        let bytes = buffer.bytes();
+        let (places, _) = bytes[at..at + count * HOLD_BYTES].as_chunks::<HOLD_BYTES>();
+        for place in places {
+            let (words, _) = place.as_chunks::<4>();
+            let &[low, high, index, kind] = words else {
+                unreachable!("an identity is four words")
+            };
+            let incarnation =
+                u64::from(u32::from_le_bytes(low)) | u64::from(u32::from_le_bytes(high)) << 32;
+            let Some(&kind) = PoolKind::ALL.get(u32::from_le_bytes(kind) as usize) else {
+                unreachable!("the submit wrote a pool kind's number")
+            };
+            // SAFETY: The submit that accepted this command wrote these identities into the buffer's tail and took over each reference once, on these pools. The buffer stayed in the command's record from that submit until this call, and the record is empty now, so this call is the only return of each reference.
+            let returned =
+                unsafe { pools.nic_return(kind, u32::from_le_bytes(index), incarnation) };
+            debug_assert!(
+                returned,
+                "a list's reference is live until its command ends"
+            );
+        }
     }
 
     /// Submits using a table-owned reservation buffer. One submission per ordinal has quota independent of data. Report interests become eligible at their not-before ordinal.
@@ -1086,7 +1541,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         true
     }
 
-    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange) -> Result<(), Refusal> {
+    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange, long: bool) -> Result<(), Refusal> {
         if !custody::admits_submit(self.admission) {
             return Err(match self.admission {
                 Admission::Closed => Refusal::Closed,
@@ -1105,7 +1560,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
-        if device.byte_len() > self.geometry.max_transfer() {
+        let most = match long {
+            true => self.long_write,
+            false => self.geometry.max_transfer(),
+        };
+        if device.byte_len() > most {
             return Err(Refusal::TooLong);
         }
         if device.byte_len() as usize > buffer.capacity() {
@@ -1155,7 +1614,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         } else {
             device
         };
-        if let Err(refusal) = self.check(&buffer, check_range) {
+        let long = !reservation && op == Operation::Write;
+        if let Err(refusal) = self.check(&buffer, check_range, long) {
             return Err(Rejected { buffer, refusal });
         }
         let full = if reservation {
@@ -1206,6 +1666,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             len,
             buffer: Some(buffer),
             reservation,
+            list: (0, 0),
         };
         // SAFETY: the buffer moved into the reservation, so every reference to its bytes ended, and it leaves only as a refused buffer, or as storage custody that only the record's terminal event or a proven stop revives.
         // The table borrows the arena for `'a`, so the backing stays mapped. Data memory has the device range's length; reservation memory has the command's validated payload length and fits the checked Reservation buffer.
@@ -1284,7 +1745,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let Some(command) = self.pending_command(token) else {
             return Err(Stale);
         };
-        if !custody::cancels(admission, command.shape.phase()) {
+        if !custody::cancels(admission, command.shape.phase()) || command.shape.holds() > 0 {
             return Err(Stale);
         }
         command.shape = command.shape.with_phase(Phase::Detached);
@@ -1358,6 +1819,13 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
             self.disk.service();
+        }
+    }
+
+    pub fn ring_disk(&mut self) -> u32 {
+        match custody::reaches_driver(self.admission) {
+            true => self.disk.ring(),
+            false => 0,
         }
     }
 
@@ -1472,6 +1940,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             return true;
         }
         let buffer = command.buffer.into_buffer(self.pools);
+        let (holds, at) = (command.shape.holds(), command.shape.list_at());
+        Self::return_list(self.pools, &buffer, holds, at);
         match (status.classify(len), op) {
             (Classification::Success, Operation::Read) => out.push(Terminal::Read {
                 token,
@@ -1497,6 +1967,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 status,
                 failure: if status.deposes() {
                     Failure::Deposed
+                } else if status == DeviceStatus::Unsent {
+                    Failure::Unsent
                 } else {
                     Failure::Device
                 },
@@ -1594,11 +2066,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                     status: None,
                 })
             } else {
-                place.write(Terminal::Quiesced {
-                    token,
-                    op,
-                    buffer: buffer.into_buffer(pools),
-                })
+                let buffer = buffer.into_buffer(pools);
+                Self::return_list(pools, &buffer, shape.holds(), shape.list_at());
+                place.write(Terminal::Quiesced { token, op, buffer })
             };
         }
         self.drain += unscanned - ahead.len();
@@ -1614,6 +2084,16 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// One call makes at most one bounded pick and one driver quiesce before the device stops, and no driver call after.
     /// Only `Quiesced` ends the table's obligations. `Draining` and `Unproven` deliver nothing from the table's records, though the call's pick may deliver finished commands; every outstanding buffer stays owned.
     pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress {
+        self.quiesce_behind(out, false)
+    }
+
+    /// [`quiesce`](Self::quiesce) for a caller that `waits` for the terminals of its open commands: where the call's pick leaves a command outstanding on a device that shows no loss, the call returns `Draining` and asks no stop of the driver, which keeps running and ends its commands.
+    /// A call that does not wait, one whose pick leaves no command and one on a lost device act as `quiesce` does.
+    pub(crate) fn quiesce_behind(
+        &mut self,
+        out: &mut Vec<Terminal<'a>>,
+        waits: bool,
+    ) -> QuiesceProgress {
         self.close();
         if custody::reaches_driver(self.admission) {
             self.poll(out);
@@ -1622,6 +2102,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             }
             if !self.recorded_loss() {
                 self.gone = self.reported_loss();
+            }
+            if waits && !self.gone && !self.recorded_loss() {
+                return QuiesceProgress::Draining {
+                    outstanding: self.pending() + self.abandoned,
+                };
             }
             match self.disk.quiesce() {
                 QuiesceStatus::Pending => {

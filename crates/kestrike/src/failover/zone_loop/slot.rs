@@ -10,13 +10,6 @@
 //!   A shard whose count reaches [`MOVES_MAX`] is unserved until a served tenure, a new active volume or an admitted
 //!   directory that omits the shard.
 //!   `Slots::retain_walks` drops the move count of a shard that an admitted directory omits.
-//! - SLOT-HOLD: `Clock::withheld` is true while the plan withholds every step of the slot. `Plan::withholds` maps a
-//!   shard to `true` when its row reads `Blocker::MoveBound` or the plan discards its slot's attach step for a
-//!   waiting unit. It maps each other shard whose records the plan read to `false` when the shard's count is below
-//!   [`MOVES_MAX`] or its row serves a fresh need. `ZoneLoop::survey` writes each mapped value into the shard's
-//!   clock. A shard outside `Plan::withholds` retains its `Clock::withheld` value. While the flag is true, the
-//!   clock excludes each survey gap, and `ZoneLoop::stuck` excludes the same gap from the request, sighting and
-//!   listing clocks of the slot host's live attach.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,7 +21,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
 use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{Short, refuses, short_of_service};
+use crate::failover::zone_loop::plan::{Short, reaches, refuses, short_of_service};
 use crate::failover::zone_loop::silent::{UNHEALTHY_REPORTS, owner_serves};
 use crate::failover::zone_loop::status::Moved;
 use crate::net::ownership::Shard;
@@ -533,7 +526,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(_) => Reached::Enrolled,
             };
             let kept = (clocks.get(&held.shard).copied()).filter(|clock| {
-                (clock.host, clock.volume, clock.attempt) == (host, record.active, attempt)
+                let (reserved, live) = clock.attempt;
+                (clock.host, clock.volume, live) == (host, record.active, attempt.1)
+                    && reaches(reserved, target)
             });
             let read = kept.is_some_and(|clock| clock.read);
             let kept = kept.filter(|clock| reached <= clock.reached);
@@ -554,6 +549,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 withheld: false,
                 read,
             });
+            clock.attempt = attempt;
             if bare {
                 clock.since_us = now_us;
                 clocks.insert(held.shard, clock);

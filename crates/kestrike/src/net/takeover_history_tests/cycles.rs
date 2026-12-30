@@ -1557,8 +1557,6 @@ fn rewrite_volume(world: &World, edit: impl FnOnce(&mut VolumeRecord)) {
 
 /// `make_room` removes one gone entry for an attach of `host` when `record` is full.
 /// A record of [`MAX_EVENTS`] entries loses the gone entry `record_standby` removes before the same append.
-/// Among candidates whose instances `listed` omits, [`VolumeRecord::preferred_shed`] sheds an entry behind another
-/// host's mark only when shedding any candidate would close a host.
 /// Panics when a full record holds no such entry.
 ///
 /// [`MAX_EVENTS`]: crate::failover::records::MAX_EVENTS
@@ -2564,6 +2562,7 @@ fn serve_phase(
                         return Err(did);
                     }
                     let n = run.next_fill;
+                    let held = serving.owner.fills_held().is_some();
                     let published = n <= run.config.fills.1 && serving.fill(world, n);
                     // The fill table's records of both index shards are released, as the storage's fill
                     // service does between fills.
@@ -2579,7 +2578,7 @@ fn serve_phase(
                         phase.report.buckets.applied += 1;
                     } else {
                         phase.report.buckets.refused += 1;
-                        if suffix && n <= run.config.fills.1 {
+                        if suffix && !held && n <= run.config.fills.1 {
                             let rule =
                                 "a FILL a tenure with an open suffix was offered did not publish";
                             fail(&mut run.progress, rule, at(&format!("object {n}")));
@@ -2788,6 +2787,7 @@ fn sampled(
         .read::<VolumeRecord>(Key::Volume(record.active))
         .expect("the volume record");
     let (coverage_entries, page_bytes) = coverage_of(&world.records);
+    let evicted = serving.storage.maintain_totals().evicted;
     let in_flight = |pass: &Pass| {
         use crate::storage::CaptureError;
         !matches!(
@@ -2817,7 +2817,7 @@ fn sampled(
         suffixes: record.ancestry.as_slice().len() as u64,
         attachments: volume.value().live_hosts().count() as u64,
         accounted: Accounted {
-            resident_slots: restored + u64::from(fills) - removed,
+            resident_slots: restored + u64::from(fills) - removed - evicted,
             coverage_entries: run.covered.len() as u64,
             suffixes: run.suffixes,
         },

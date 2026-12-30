@@ -56,6 +56,13 @@ const INVARIANTS: &[&str] = &["OneOwner", "ReplayReflectsCut", "NoResurrection",
                               "ClosedEndExact", "NoLateReturn", "DamageFromFault", "LostBlockReported",
                               "LandingsWithinRun"];
 
+/// Two searches part the free scheduler's schedules by the unit of the run's first entry, so together they check
+/// `safety` on every schedule up to the family's bound. `suffix-safety` checks it at [`SEARCH_BOUND`].
+const HALVES: [(&str, &str, u8); 2] = [
+    ("first-entry-on-unit-one-safety", "firstOnUnitOne", 1),
+    ("first-entry-on-unit-two-safety", "firstOnUnitTwo", 2),
+];
+
 /// A cap that binds inside one tenure.
 const TIGHT: &[(&str, &str)] = &[("UNCERTIFIED", "2")];
 
@@ -239,7 +246,7 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
     ("wrap-before-floor", "wrapRefused", "HistoryNotReused",
      &[("val capacityNext = (if (floor < reserved) floor else reserved) + J", "val capacityNext = reserved + J")]),
     ("rebase-past-start", "tombLost", "InTenureCapacity",
-     &[("val raised = (if (lsnHead < start) lsnHead else start) + J", "val raised = lsnHead + J")]),
+     &[("capacity' = room(lower(c, moved), durable)", "capacity' = c + J")]),
     ("recover-installs-nothing", "tombLost", "ReplayReflectsCut",
      &[(LOADED, "val loaded = candidates.filter(p => false)")]),
     ("drop-intact", "staleUnit", "Retained",
@@ -282,6 +289,8 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
         r#".filter(r => r.kind != "rem" and ks._1 == suffixes.length()).map(r => (ks._1, r))"#)]),
     ("load-ignores-its-damage", "damageBelowClosedEnd", "ClosedEndExact",
      &[("val refused = damaged", "val refused = false")]),
+    ("refused-load-writes-an-end", "damageBelowClosedEnd", "ClosedEndExact",
+     &[("chain' = if (opens and end > 0) raised(suffixes, end)", "chain' = if (writes and end > 0) raised(suffixes, end)")]),
     ("reader-by-distance", "wholeBehindDamage", "LostBlockReported",
      &[(LATER_COMMAND, "l >= hole + RUN and valid(sfx, l)")]),
     ("reader-takes-own-command", "frontierBehindHole", "DamageFromFault",
@@ -313,6 +322,8 @@ const MUTANT_RECIPES: &[(&str, Recipe)] = &[
     ("end-past-hole", &[&[FILL_X, "seal", COMPLETE, "lose", "recover"]]),
     ("end-read-again-at-the-write", &[LATE_REMOVE, &[LOAD_LATE, LAND, "raiseEnd", "openSuffix", "lose", "recover"]]),
     ("closed-insert-skipped", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", "lose", "recover"]]),
+    ("refused-load-writes-an-end", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", FILL_Y, "seal", COMPLETE, "corrupt(0)",
+                                       "lose", "recover"]]),
     ("frontier-before-hole", &[PUBLISHED_X, &[FILL_Y, "seal", COMPLETE, "certify", EVICT_X, "seal", COMPLETE, "corrupt(1)",
                                               "lose", "recover"]]),
     ("removals-behind-tail", &[PUBLISHED_X, &[FILL_Y, "seal", EVICT_X, "seal", LAND_2, "lose", "recover", "lose",
@@ -327,6 +338,14 @@ const DRAINED: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", "stopFills"
 const PENDING_REMOVE: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", "stopFills", "publish", EVICT_X, "seal",
                                   "stopMutations"];
 
+const SUFFIX_REPLAYED: &str = concat!(
+    r#"ev == "handoffRecover" and recovered == prior._1 and not(damage) and cut == 1 "#,
+    "and base.map(r => r.id) == Set(1) and recovered.map(r => r.id) == Set(2) and excludedIds == Set(1)"
+);
+
+#[rustfmt::skip]
+const CERTIFIED_BEHIND_STOP: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", "extend", COMPLETE,
+    "stopFills", "publish", EVICT_X, "seal", "stopMutations", COMPLETE, "certify"];
 #[rustfmt::skip]
 const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
     ("handoffCutExact", &[DRAINED, &["transfer", "recover"]],
@@ -337,10 +356,15 @@ const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.key == 1)"#),
     ("handoffResumeAdmitsFill", &[&["stopFills", "resumeDrain", FILL_X]],
      r#"ev == "fill" and phase == "serving" and open.length() == 1"#),
-    ("handoffSealed", &[&[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", "extend", COMPLETE, "stopFills",
-                          "publish", EVICT_X, "seal", "stopMutations", COMPLETE, "certify", "transfer"]],
+    ("handoffSealed", &[CERTIFIED_BEHIND_STOP, &["transfer"]],
      concat!(r#"phase == "transferred" and cut == 2 and certified == 3 and base.map(r => r.id) == Set(1, 2) "#,
              "and live.map(r => r.id) == Set(2)")),
+    ("handoffOnEarlierPublish", &[&[FILL_X, "seal", COMPLETE, "certify", "publish", FILL_Y, "seal", COMPLETE,
+                                    "stopFills", EVICT_X, "seal", "stopMutations", COMPLETE, "certify", "transfer",
+                                    "recover"]], SUFFIX_REPLAYED),
+    ("handoffPassUnderWay", &[&[FILL_X, "seal", COMPLETE, "startPass", FILL_Y, "seal", COMPLETE, "stopFills", EVICT_X,
+                                "seal", "publishPass", "stopMutations", COMPLETE, "certify", "transfer", "recover"]],
+     SUFFIX_REPLAYED),
 ];
 
 #[rustfmt::skip]
@@ -349,13 +373,72 @@ const SEALS_OPEN: (&str, &str) = (
     "    val sealed = open.length() == 0\n",
     "    val sealed = true\n",
 );
-const SKIPS_PUBLISH: (&str, &str) = (
-    r#"phase == "published", sealed, tick("stopMutations"),"#,
-    r#"Set("fillsStopped", "published").contains(phase), sealed, tick("stopMutations"),"#,
+const STANDING: &str = r#"phase == "fillsStopped" and named and cut >= start and passCut < 0"#;
+const ANY_CHECKPOINT: (&str, &str) = (
+    STANDING,
+    r#"phase == "fillsStopped" and named and passCut < 0"#,
+);
+const LEAVES_PASS: (&str, &str) = (
+    STANDING,
+    r#"phase == "fillsStopped" and named and cut >= start"#,
 );
 const CERTIFIED_HEAD: &str = "val certifiedThroughHead = certified == lsnHead";
 const SKIPS_CERTIFY: (&str, &str) = (CERTIFIED_HEAD, "val certifiedThroughHead = true");
 const RECOVERED_DAMAGE: &str = "recovered' = loaded.map(p => p._2), damage' = damaged,";
+
+const STOPPED: &[&str] = &["stopFills", "stopMutations"];
+
+/// The line of `transfer` that keeps the record, which stands once in the first module.
+const KEEPS_RECORD: &str = "      sameRecord, sameLive,";
+/// The writes of `sameRecord` with one chain, one cut and one checkpoint in place of the record's own.
+macro_rules! record_writes {
+    ($chain:literal, $cut:literal, $base:literal) => {
+        concat!(
+            "chain' = ",
+            $chain,
+            ", owed' = owed, applied' = applied, departed' = departed, cut' = ",
+            $cut,
+            ", base' = ",
+            $base,
+            ", passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage, ",
+            "conflict' = conflict, excludedIds' = excludedIds, supersededIds' = supersededIds, ",
+            "droppedIds' = droppedIds, session' = session, named' = named, ",
+            "drainPublished' = drainPublished"
+        )
+    };
+}
+/// The line of `KEEPS_RECORD` with those writes.
+macro_rules! transfer_writes {
+    ($chain:literal, $cut:literal, $base:literal) => {
+        concat!("      ", record_writes!($chain, $cut, $base), ", sameLive,")
+    };
+}
+const MOVES_CUT: Pairs = &[(KEEPS_RECORD, transfer_writes!("chain", "lsnHead", "base"))];
+const DROPS_CHECKPOINT: Pairs = &[(KEEPS_RECORD, transfer_writes!("chain", "cut", "Set()"))];
+/// In its recipe the write lowers a standing cut after recovery. It leaves the exit's own publish unchanged.
+const LOWERS_STANDING_CUT: Pairs = &[(
+    KEEPS_RECORD,
+    transfer_writes!(
+        "chain",
+        "if (origin > 0 and not(drainPublished)) start else cut",
+        "base"
+    ),
+)];
+/// The dropped suffix ends at or below the cut, so a recovery would skip it even if kept and load the same membership.
+/// The model alone hands such a chain over: the code runs a pass of its own over a predecessor's checkpoint.
+const DROPS_CHAIN: Pairs = &[(KEEPS_RECORD, transfer_writes!("[]", "cut", "base"))];
+const CERTIFY_MOVES_SEALED_CUT: Pairs = &[(
+    r#"tick("certify"), phase' = phase, sameLog, sameRecord,"#,
+    concat!(
+        r#"tick("certify"), phase' = phase, sameLog, "#,
+        record_writes!(
+            "chain",
+            r#"if (phase == "sealed") lsnHead else cut"#,
+            "base"
+        ),
+        ","
+    ),
+)];
 
 #[rustfmt::skip]
 const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
@@ -366,11 +449,8 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[(CERTIFIED_HEAD, "val certifiedThroughHead = certified == durable")]),
     ("transfer-unsealed", "HandoffCutIsExact", &[UNSEALED, &["transfer", "recover"]], &[SEALS_OPEN]),
     ("transfer-with-open-block", "TransferAtCertifiedHead", &[UNSEALED, &["transfer"]], &[SEALS_OPEN]),
-    ("transfer-before-publish", "TransferFollowsPublish",
-     &[&[FILL_X, "seal", COMPLETE, "certify", "stopFills", "stopMutations", "transfer"]], &[SKIPS_PUBLISH]),
-    ("transfer-on-earlier-publish", "TransferFollowsPublish",
-     &[&[FILL_X, "seal", COMPLETE, "certify", "publish", "stopFills", EVICT_X, "seal", COMPLETE, "certify",
-         "stopMutations", "transfer"]], &[SKIPS_PUBLISH]),
+    ("transfer-before-publish", "TransferNamesOwnCheckpoint",
+     &[&[FILL_X, "seal", COMPLETE, "lose", "recover", "stopFills", "stopMutations", "transfer"]], &[ANY_CHECKPOINT]),
     ("fill-after-stop", "TransferFollowsPublish",
      &[&["stopFills", "publish", FILL_X, "seal", COMPLETE, "certify", "stopMutations", "transfer"]],
      &[(r#"phase == "serving", open.length() == 0, not(owned.contains(u)), live.forall(x => x.key != k),"#,
@@ -379,6 +459,24 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[SKIPS_CERTIFY, (RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = true,")]),
     ("handoff-damage-unreported", "HandoffCutIsExact", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
      &[(RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = false,")]),
+    ("standing-insert-uncertified", "HandoffCutIsExact",
+     &[&[FILL_Y, "seal", COMPLETE, "publish", FILL_X, "seal"], STOPPED, &["transfer", "recover"]], &[SKIPS_CERTIFY]),
+    ("standing-removal-uncertified", "HandoffCutIsExact",
+     &[PUBLISHED_X, EVICT_SEALED, STOPPED, &["transfer", "recover"]], &[SKIPS_CERTIFY]),
+    ("standing-unsealed", "HandoffCutIsExact",
+     &[PUBLISHED_X, &["certify", EVICT_X], STOPPED, &["transfer", "recover"]], &[SEALS_OPEN]),
+    ("standing-leaves-pass", "TransferNamesOwnCheckpoint",
+     &[PUBLISHED_X, &[FILL_Y, "seal", COMPLETE, "certify", "startPass"], STOPPED, &["transfer"]], &[LEAVES_PASS]),
+    ("transfer-moves-cut", "HandoffCutIsExact", &[DRAINED, &["transfer", "recover"]], MOVES_CUT),
+    ("transfer-moves-cut-at-transfer", "TransferKeepsRecord", &[DRAINED, &["transfer"]], MOVES_CUT),
+    ("transfer-drops-checkpoint", "HandoffCutIsExact", &[DRAINED, &["transfer", "recover"]], DROPS_CHECKPOINT),
+    ("transfer-drops-checkpoint-at-transfer", "TransferKeepsRecord", &[DRAINED, &["transfer"]], DROPS_CHECKPOINT),
+    ("transfer-lowers-standing-cut", "TransferKeepsRecord",
+     &[&["lose", "recover", FILL_X, "seal", COMPLETE, "certify", "publish"], STOPPED, &["transfer"]],
+     LOWERS_STANDING_CUT),
+    ("transfer-drops-chain", "TransferKeepsRecord",
+     &[DRAIN_ROOT, &["fill(2, 2, true)", "seal", "publish", "lose", "recover"], STOPPED, &["transfer"]], DROPS_CHAIN),
+    ("certify-moves-sealed-cut", "TransferKeepsRecord", &[CERTIFIED_BEHIND_STOP], CERTIFY_MOVES_SEALED_CUT),
 ];
 
 const CHAIN: &str = "suffix-chain-";
@@ -422,9 +520,9 @@ const WRAP: &[&str] = &[EVICT_Y, "seal", COMPLETE, FILL_X, "seal", COMPLETE];
 const ASKED: &[&str] = &["turnOn", FILL_X, "seal", COMPLETE, "startPass", "sendPass"];
 const STRAYED: &[&str] = &["turnOn", FILL_X, "seal", ABANDON, COMPLETE, "publish"];
 const HIDDEN: &[&str] = &["turnOn", FILL_X, "seal", HIDE, COMPLETE, "publish"];
-/// A tenure whose ring turns publishes at cut 1 while block 0 is pending, which raises its start to 1 and its capacity
-/// to 5. The write of block 0 then ends with a made-up completion, blocks 0 to 3 complete, and the tenure publishes
-/// at cut 4.
+/// A tenure whose ring turns publishes at cut 1 while block 0 is pending, which raises its start to 1 and leaves its
+/// capacity at 4. The write of block 0 then ends with a made-up completion, blocks 0 to 3 complete, and the tenure
+/// publishes at cut 4.
 #[rustfmt::skip]
 const ENDED_BEHIND_A_RAISE: &[&str] = &["turnOn", FILL_X, "seal", "publish", ABANDON, COMPLETE, EVICT_X, "seal",
                                         COMPLETE, FILL_Y, "seal", COMPLETE, "extend", EVICT_Y, "seal", COMPLETE,
@@ -460,6 +558,13 @@ const RING_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "recover" and cut == 0 and recovered.size() == 1 and not(damage) and session == 4"#),
     ("endedRingRaisesNothing", &[ENDED_BEHIND_A_RAISE],
      r#"ev == "publish" and ring == "ended" and stray.size() == 1 and cut == 4 and start == 1 and capacity == 4"#),
+    ("roomFollowsTheCompletion", &[&["turnOn", FILL_X, "seal", "publish", COMPLETE]],
+     r#"ev == "complete" and ring == "turns" and prior._4 == 1 and cut == 1 and start == 1 and capacity == 5"#),
+    ("roomAheadOfABadEndStays",
+     &[TURNED, &[EVICT_X, "seal", ABANDON, COMPLETE, FILL_Y, "seal", COMPLETE, "certify", "extend", "extend"], WRAP,
+       &["nondet b = stray.oneOf() landStray(b)"]],
+     concat!(r#"ev == "landStray" and ring == "ended" and capacity == 5 and stray.size() == 0 and replaced == 0 "#,
+             "and blockAt(4).lsn == 4 and blockAt(1).lsn == 1")),
     ("lateWriteOverATurnedRegion",
      &[TURNED, NEAR_WRAP, &[EVICT_Y, "seal", COMPLETE, FILL_X, "seal", "lose", LOAD_LATE, LAND, "raiseEnd",
                             "openSuffix", "lose", "recover"]],
@@ -474,17 +579,19 @@ const RING_RUNS: &[(&str, Recipe, &str)] = &[
              "and recovered.map(r => r.id) == Set(3, 4) and missed == Set(1, 2) and gone == Set()")),
 ];
 
-/// The first four mutants weaken the conditions for ring reuse, allowing a late landing to replace a block at or
+const ROOM_WHILE_TURNING: &str = "if (ring == \"turns\") done else origin";
+
+/// The first five mutants weaken the conditions for ring reuse, allowing a late landing to replace a block at or
 /// above the cut. Under `lap-block-is-damage`, a load treats the previous lap's same-session block at the hole as a
 /// checked block of the suffix and reports damage.
 #[rustfmt::skip]
 const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("stray-keeps-the-ring", "HistoryNotReused",
      &[STRAYED, NEAR_WRAP, WRAP, &["nondet b = stray.oneOf() landStray(b)"]],
-     &[("      origin' = origin, ring' = \"ended\",\n", "      origin' = origin, ring' = ring,\n")]),
+     &[("    origin' = origin, ring' = \"ended\",", "    origin' = origin, ring' = ring,")]),
     ("reuse-ahead-of-the-publication", "HistoryNotReused", &[ASKED, NEAR_WRAP, WRAP],
      &[("    start' = start, capacity' = capacity, askedCut' = passCut,\n",
-        "    start' = raisedStart(passCut, true), capacity' = settled(passCut + J), askedCut' = passCut,\n")]),
+        "    start' = raisedStart(passCut, true), capacity' = room(passCut, durable), askedCut' = passCut,\n")]),
     ("completed-lands-later", "HistoryNotReused",
      &[HIDDEN, NEAR_WRAP, WRAP, &["nondet b = hidden.oneOf() landHidden(b)"]],
      &[("    sameAsked, sameReach, stray' = stray,\n    hidden' = hidden.filter(h => h.lsn != b.lsn),\n",
@@ -492,7 +599,11 @@ const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("ended-ring-raises-at-a-publication", "HistoryNotReused",
      &[ENDED_BEHIND_A_RAISE,
        &["certify", "extend", FILL_X, "seal", COMPLETE, "nondet b = stray.oneOf() landStray(b)"]],
-     &[("lsnHead + J else allowed(raised)) },\n", "lsnHead + J else raised) },\n")]),
+     &[(ROOM_WHILE_TURNING, "if (ring != \"once\") done else origin")]),
+    ("room-over-a-pending-block", "HistoryNotReused",
+     &[&["turnOn", FILL_X, "seal", "publish", ABANDON, COMPLETE], NEAR_WRAP, WRAP,
+       &["nondet b = stray.oneOf() landStray(b)"]],
+     &[(ROOM_WHILE_TURNING, "if (ring == \"turns\") f else origin")]),
     ("lap-block-is-damage", "DamageFromFault", &[SECOND_LAP, TORN_RUN, &["recover"]],
      &[("hole < sfx.certified or lsns(sfx).exists(",
         "hole < sfx.certified or blockAt(hole).session == sfx.session or lsns(sfx).exists(")]),
@@ -515,6 +626,12 @@ const RING_WITNESSES: &[&str] = &["witnessTurned", "witnessSettledRaise"];
 const FALLBACK_TURNS: usize = 7;
 const FALLBACK_WITNESSES: &[&str] = &["witnessWarmBehindDrop", "witnessColdAgain"];
 const DRAIN_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "certify"];
+const STANDING_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "publish", FILL_Y, "seal"];
+const PASS_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "startPass", FILL_Y, "seal"];
+const ROAD_WITNESSES: &[&str] = &[
+    "witnessHandoffInsertLoaded",
+    "witnessHandoffInsertAndRemoval",
+];
 const DRAIN_TURNS: usize = 10;
 const HANDOFF_WITNESSES: &[&str] = &[
     "witnessHandoffRecovered",
@@ -524,10 +641,17 @@ const HANDOFF_WITNESSES: &[&str] = &[
 
 const CLOSED: &str = "suffix-closed-";
 const CLOSED_PROPERTY: &str = "ClosedReleaseUnclaimed";
+/// Two searches part the schedules by the unit of the run's first entry, so together they take every schedule up to the
+/// bound.
+const CLOSED_HALVES: [(&str, &str); 2] = [
+    ("first-entry-on-unit-one-safety", "firstOnUnitOne"),
+    ("first-entry-on-unit-two-safety", "firstOnUnitTwo"),
+];
 const CLOSED_WITNESSES: &[&str] = &[
     "neverClosedReleaseRecovered",
     "neverDrainedReleaseRecovered",
 ];
+const DURABLE_X: &[&str] = &[FILL_X, "seal", "complete"];
 const REMOVED_X: &[&str] = &[FILL_X, "seal", "complete", "evict(1)"];
 const SAMPLED: &str = r#"begin("sampled")"#;
 const PROMISED: &str = r#"begin("promised")"#;
@@ -546,10 +670,16 @@ const CLOSED_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("close-read-ahead-of-the-gate-alone", "ClosedReturnUntaken",
      &[REMOVED_X, &[SAMPLED, "close", "service(1)", "take(1)"]], &[GATE_UNREAD]),
     ("placement-granted-with-the-close-unread", "ClosedReturnUngranted",
-     &[&[FILL_X, "seal", "complete", PROMISED, "close", "drain(1)"], PLACED], &[GRANT_UNREAD]),
+     &[DURABLE_X, &[PROMISED, "close", "drain(1)"], PLACED], &[GRANT_UNREAD]),
     ("placement-writes-with-the-close-unread", CLOSED_PROPERTY,
      &[REMOVED_X, &[PROMISED, "close"], PLACED, &["write"]], &[GRANT_UNREAD, RECEIVE_UNREAD]),
+    ("capture-starts-behind-the-drain", "DrainedEntryRetained",
+     &[DURABLE_X, &["close", "drain(1)", "publish", "lose", "recover"]],
+     &[("action publish = { val barred = drainMarked", "action publish = { val barred = false")]),
 ];
+/// The drain runs between the pass's proof and its store write.
+#[rustfmt::skip]
+const PROVED_CUT: Recipe = &[DURABLE_X, &["startPass", "prove", "close", "drain(1)", "publishPass", "lose", "recover"]];
 /// Each case checks `ClosedReleaseUnclaimed` with either `closedUnderGate` or `closedAtGrant` fixed to `false`.
 const CLOSED_BARRED: &[(&str, (&str, &str))] = &[
     ("gate-unread-writes-nothing", GATE_UNREAD),
@@ -653,7 +783,10 @@ fn declaration() -> Result<Declaration, Refusal> {
             metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
             metadata.insert("uncertified", uncertified(&settings));
             let steps = match name {
-                "handoffSealed" | "appenderWrap" => recipe.len(),
+                "handoffSealed"
+                | "handoffOnEarlierPublish"
+                | "handoffPassUnderWay"
+                | "appenderWrap" => recipe.len(),
                 _ => driven(name, &recipe),
             };
             Trace::new(name, MODEL, metadata)?.driven(steps)
@@ -694,7 +827,24 @@ fn run_settings(run: &str) -> Pairs {
 ///
 /// `cases` returns `Refusal` for an unknown mutant run name or a case validation failure.
 fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let mut cases = vec![forms::typecheck(FAMILY)?, forms::safety(FAMILY)?];
+    let whole = CaseFields {
+        settings: settings(SEARCH_BOUND, &[]),
+        ..forms::safety(FAMILY)?.fields().clone()
+    };
+    let mut cases = vec![forms::typecheck(FAMILY)?, Case::try_from(whole)?];
+    let (_, bound) = CONSTANTS[0];
+    let bound = Integer::from_digits(false, bound).expect("a bound is a count of steps");
+    for (name, step, unit) in HALVES {
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("safety".into()),
+            depth: Some(Depth::after(&bound)),
+            step: Some(step.into()),
+            extra: format!(
+                "  action {step} = all {{ ever.forall(r => r.id != 1 or r.unit == {unit}), step }}\n"
+            ),
+            ..forms::declaration(FAMILY, format!("{FAMILY}-{name}"))
+        })?);
+    }
     for &name in INVARIANTS {
         let mut f = forms::declaration(FAMILY, format!("{FAMILY}-{name}"));
         f.invariant = Some(name.into());
@@ -849,30 +999,43 @@ fn ring_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
 }
 
 // The safety depth counts the initial state and all drain turns.
-fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
-    let root: Vec<_> = DRAIN_ROOT.iter().copied().map(String::from).collect();
-    let bound = DRAIN_ROOT.len() + DRAIN_TURNS;
+fn drain_cases(
+    cases: &mut Vec<Case>,
+    name: &str,
+    root: &[&str],
+    witnesses: &[&str],
+) -> Result<(), Refusal> {
+    let after = Integer::from(root.len() + 1);
+    let bound = root.len() + DRAIN_TURNS;
+    let root: Vec<_> = root.iter().copied().map(String::from).collect();
     let common = CaseFields {
         step: Some("prefixed".into()),
         settings: settings(bound, &[]),
         extra: prefixed(&root, Some("drainStep")),
-        ..forms::declaration(FAMILY, "suffix-handoff-safety".into())
+        ..forms::declaration(FAMILY, format!("suffix-{name}-safety"))
     };
     cases.push(Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         depth: Some(Depth::after(&Integer::from(bound))),
         ..common.clone()
     })?);
-    for witness in HANDOFF_WITNESSES {
+    for witness in witnesses {
         cases.push(Case::try_from(CaseFields {
-            name: format!("suffix-handoff-reach-{witness}"),
+            name: format!("suffix-{name}-reach-{witness}"),
             invariant: Some("unreached".into()),
             expected: Expected::Violation,
-            after: Some(Integer::from(DRAIN_ROOT.len() + 1)),
+            after: Some(after.clone()),
             extra: format!("{}  val unreached = not({witness})\n", common.extra),
             ..common.clone()
         })?);
     }
+    Ok(())
+}
+
+fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    drain_cases(cases, "handoff", DRAIN_ROOT, HANDOFF_WITNESSES)?;
+    drain_cases(cases, "standing", STANDING_ROOT, ROAD_WITNESSES)?;
+    drain_cases(cases, "pass", PASS_ROOT, ROAD_WITNESSES)?;
     for &(name, recipe, outcome) in HANDOFF_RUNS {
         let recipe = recipe.concat();
         cases.extend(run_cases(name, &recipe, outcome, run_settings(name))?);
@@ -950,11 +1113,14 @@ fn closed_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     })?);
     let (_, bound) = CONSTANTS[0];
     let bound = Integer::from_digits(false, bound).expect("a bound is a count of steps");
-    cases.push(Case::try_from(CaseFields {
-        invariant: Some("closedSafety".into()),
-        depth: Some(Depth::after(&bound)),
-        ..named("safety")
-    })?);
+    for (name, step) in CLOSED_HALVES {
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("closedSafety".into()),
+            depth: Some(Depth::after(&bound)),
+            step: Some(step.into()),
+            ..named(name)
+        })?);
+    }
     let owned = |(old, new): (&str, &str)| (old.to_owned(), new.to_owned());
     for &witness in CLOSED_WITNESSES {
         cases.push(Case::try_from(CaseFields {
@@ -963,6 +1129,14 @@ fn closed_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
             ..named(&format!("reach-{witness}"))
         })?);
     }
+    let recipe = PROVED_CUT.concat();
+    cases.push(Case::try_from(CaseFields {
+        invariant: Some("neverDrainedEntryInCheckpoint".into()),
+        expected: Expected::Violation,
+        trace: Some(Integer::from(recipe.len() + 1)),
+        recipe: recipe.into_iter().map(String::from).collect(),
+        ..named("proved-cut-reach-neverDrainedEntryInCheckpoint")
+    })?);
     for &(name, property, recipe, mutations) in CLOSED_MUTANTS {
         let recipe = recipe.concat();
         cases.push(Case::try_from(CaseFields {

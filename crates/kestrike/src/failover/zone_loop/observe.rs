@@ -314,6 +314,22 @@ pub(crate) fn active_in(shards: &[&ShardView], shard: Shard) -> Option<ActiveVol
 }
 
 impl ZoneView {
+    fn records_foreign(&self) -> bool {
+        let read = (self.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
+        let mut bound = read
+            .flat_map(|records| {
+                let live = records.active.live_attaches();
+                live.filter_map(|(_, host)| records.active.latest(host)?.1.instance)
+            })
+            .peekable();
+        if bound.peek().is_none() {
+            return false;
+        }
+        let hosts = self.directory.hosts().iter();
+        let listed: BTreeSet<InstanceId> = hosts.map(|entry| entry.instance).collect();
+        !bound.any(|instance| listed.contains(&instance))
+    }
+
     /// Given an `Ok` volume listing, `listing` returns the first matching row's attachments if all rows matching
     /// `volume` agree up to attachment order, each attachment ID parses as an `InstanceId`, and every matching
     /// `InUse` row lists at least one attachment.
@@ -354,6 +370,11 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub fn records_foreign(&self) -> Option<bool> {
+        let view = self.zone.as_ref().ok().filter(|_| self.answered)?;
+        Some(view.records_foreign())
+    }
+
     /// The source that left the whole zone unobserved: the directory, or the census.
     pub fn unobserved(&self) -> Option<Source> {
         match &self.zone {
@@ -1030,13 +1051,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let keys = directory.keys();
         let zone: Vec<Host> = directory.zone_hosts().map(|entry| entry.host).collect();
         self.telemetry.track(&zone);
+        let mut answers = sources.latest(&zone).into_iter();
         let (mut unanswered, mut refused) = (BTreeSet::new(), Vec::new());
         let mut absent = Vec::new();
         let mut read = BTreeSet::new();
         for entry in directory.zone_hosts() {
             let host = entry.host;
             let standing = self.refused.remove(&host);
-            let bytes = match sources.latest(host) {
+            let bytes = match answers.next().unwrap_or(Err(Unreachable)) {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => {
                     if self.reports.latest(host).is_some() {
@@ -1403,7 +1425,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut read: Vec<&mut ShardRecords> = (shards.iter_mut())
             .filter_map(|shard| shard.records.as_mut().ok()?.as_mut())
             .collect();
-        let subjects: Vec<(VolumeId, BTreeSet<VolumeId>, Reach)> = (read.iter())
+        let subjects: Vec<(VolumeId, BTreeSet<VolumeId>)> = (read.iter())
             .map(|records| {
                 let record = &records.record;
                 let repair = created(record, records.receipt.as_ref());
@@ -1412,7 +1434,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let own = [Some(record.active), repair, lookup.unrecorded(records)];
                 let own = own.into_iter().flatten();
                 let own = own.chain(owned.into_iter().flatten().copied());
-                (record.active, own.collect(), record.reach)
+                (record.active, own.collect())
             })
             .collect();
         let judged = self.volumes.judge_each(&subjects, &lookup.named, tick);
@@ -1531,6 +1553,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (mut named, settled) = Lookup::named(read, |volume| self.volumes.listed(volume, tick));
         let unnamed: Vec<VolumeId> = (self.volumes.unavailable(tick))
             .filter(|volume| !named.contains(volume) && !settled.contains(volume))
+            .filter(|volume| !self.uncounted.contains(volume))
             .collect();
         let (mut recordless, mut undecoded, mut answered) = (false, false, true);
         let mut owned: BTreeMap<Shard, BTreeSet<VolumeId>> = BTreeMap::new();
@@ -1595,9 +1618,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let tagged = (listed.iter())
             .filter(|row| row.layout.is_some())
             .map(|row| row.volume);
+        let kept = &self.survey.retired;
         let due = tagged
             .chain(self.survey.unread.iter().copied())
-            .filter(|volume| !named.contains(volume) && !retired.contains(volume));
+            .filter(|volume| !named.contains(volume) && !retired.contains(volume))
+            .filter(|volume| !kept.contains(volume));
         Some(due.collect())
     }
 
@@ -1611,11 +1636,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             omitted: Vec::new(),
             named: Vec::new(),
             unread: BTreeSet::new(),
+            retired: BTreeSet::new(),
         };
         let keys: Vec<Key> = due.iter().map(|&volume| Key::Volume(volume)).collect();
         let read = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
         for (&volume, read) in due.iter().zip(read) {
             let held = present(read);
+            if matches!(&held, Ok(Some(record)) if !live(record)) {
+                pass.retired.insert(volume);
+            }
             let selected = held.map(|held| held.and_then(|held| held.shard.zip(debtor(&held))));
             match selected {
                 Ok(Some((shard, host)))
@@ -1678,6 +1707,7 @@ pub(super) struct Pass {
     pub(super) named: Vec<(VolumeId, (Shard, Host))>,
     /// The volumes whose record the pass failed to read or decode.
     pub(super) unread: BTreeSet<VolumeId>,
+    pub(super) retired: BTreeSet<VolumeId>,
 }
 
 /// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. A debt

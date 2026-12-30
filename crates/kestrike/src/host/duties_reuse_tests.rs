@@ -1,7 +1,7 @@
 use super::*;
 use crate::failover::records::{FIRST_SLOT_UNIT, Reach};
 use crate::host::duties::Set;
-use crate::host::duties::capture::{Ahead, Pace, publish_ahead_due};
+use crate::host::duties::capture::{Ahead, Pace, beside_over, publish_ahead_due};
 use crate::storage::device::sim::{Captured, Fault};
 use crate::storage::device::{DeviceStatus, Operation};
 use crate::storage::{IO_UNIT, LSN_LIMIT};
@@ -281,7 +281,14 @@ fn tenure(
             };
             let pass_us = u128::from(PASS_US);
             let record = (true, Some(floor));
-            if publish_ahead_due(&log, record, MARGIN, pass_us, windows, moving) {
+            if publish_ahead_due(
+                &log,
+                record,
+                MARGIN,
+                pass_us,
+                windows,
+                (moving, false, None),
+            ) {
                 pass = Some((head, now + PASS_US));
                 pace.pass_starts();
             }
@@ -418,11 +425,229 @@ fn a_tenure_that_published_no_checkpoint_starts_its_pass_at_once_over_a_log_that
     };
     let windows = [(4 * REGION, PASS_US); 3];
     let pass_us = u128::from(PASS_US);
-    let due = |cut| publish_ahead_due(&log, (true, cut), MARGIN, pass_us, windows, true);
+    let due = |cut| {
+        publish_ahead_due(
+            &log,
+            (true, cut),
+            MARGIN,
+            pass_us,
+            windows,
+            (true, false, None),
+        )
+    };
     assert_eq!(
         (due(None), due(Some(1_000))),
         (true, false),
         "over an empty log the tenure's first pass is due at once, and a pass behind its own checkpoint waits \
          for the margin"
+    );
+}
+
+#[test]
+fn a_moving_log_that_turns_leads_its_capacity_by_half_its_region_while_its_pass_is_untimed() {
+    // A region of 4,096 blocks whose capacity counts the floor 1,000: the last block is 5,095. A pass of 10 ms
+    // at 100 blocks a second lets one block in, so its own lead is the margin and that block.
+    const SPAN: u64 = 4_096;
+    let at = |head: u64| Ahead {
+        head,
+        room: Some((1_000 + SPAN - head, LSN_LIMIT + 1 - (1_000 + SPAN))),
+        turning: Some((1_000, 0)),
+        reach: SPAN / 2,
+    };
+    let windows = [(100, 1_000_000); 3];
+    let own = MARGIN + 1;
+    let due = |head, cut, moving, half| {
+        publish_ahead_due(
+            &at(head),
+            (true, cut),
+            MARGIN,
+            10_000,
+            windows,
+            (moving, half, None),
+        )
+    };
+    let (above, on) = (1_000 + SPAN - SPAN / 2 - 1, 1_000 + SPAN - SPAN / 2);
+    for cut in [None, Some(1_000)] {
+        assert_eq!(
+            (due(above, cut, true, true), due(on, cut, true, true)),
+            (false, true),
+            "with 2,049 blocks left the pass waits, and with 2,048, half the region, it is due: {cut:?}"
+        );
+        assert_eq!(
+            (
+                due(on, cut, true, false),
+                due(1_000 + SPAN - own - 1, cut, true, false)
+            ),
+            (false, false),
+            "a tenure whose pass is timed keeps the pass's own lead: {cut:?}"
+        );
+        assert!(
+            due(1_000 + SPAN - own, cut, true, false) && due(1_000 + SPAN - own, cut, true, true),
+            "the pass's own lead holds with and without the half: {cut:?}"
+        );
+    }
+    assert!(
+        !due(on, Some(1_001), true, true),
+        "a capacity that does not yet count the published cut starts no pass"
+    );
+    let bounded = Ahead {
+        turning: None,
+        ..at(on)
+    };
+    let once = |half| {
+        publish_ahead_due(
+            &bounded,
+            (true, Some(1_000)),
+            MARGIN,
+            10_000,
+            windows,
+            (true, half, None),
+        )
+    };
+    assert_eq!(
+        (once(true), once(false)),
+        (false, false),
+        "a log with a bound takes no lead from the half"
+    );
+}
+
+#[test]
+fn the_time_beside_a_pass_s_units_follows_the_units_up_to_twice_those_of_the_measured_pass() {
+    // A pass over 100 units took 300 ms beside its units, 3 ms a unit.
+    let over = |units| beside_over(300_000, units, 100);
+    assert_eq!(
+        [over(100), over(150), over(200)],
+        [(300_000, false), (450_000, false), (600_000, false)],
+        "150 units take 450 ms and 200 take 600 ms"
+    );
+    assert_eq!(
+        [over(201), over(50_000)],
+        [(600_000, true); 2],
+        "past twice the measured units the time stays at twice, and the table has outgrown the measure"
+    );
+    assert_eq!(
+        [over(99), over(1)],
+        [(300_000, false); 2],
+        "a table that shrank keeps the measured time"
+    );
+    assert_eq!(
+        (beside_over(300_000, 50_000, 0), beside_over(7, 3, 2)),
+        ((300_000, false), (11, false)),
+        "a measure with no unit count is taken as it stands, and a part of a microsecond counts as one"
+    );
+}
+
+#[test]
+fn a_walk_rests_nineteen_times_a_batch_s_own_time_and_a_long_turn_lends_its_time_to_the_next_batches()
+ {
+    use crate::host::duties::capture::WalkShare;
+    let started = WalkShare::at(100);
+    assert_eq!(
+        [99, 100, 119, 138, 200].map(|now| started.lent_ns(now)),
+        [None, Some(0), Some(1_000), Some(2_000), Some(5_263)],
+        "19 us beyond the rest's end lend 1 us of walking, and 100 us lend 5,263 ns"
+    );
+    let rests = |own_ns, lent_ns| WalkShare::behind(100, own_ns, lent_ns);
+    assert_eq!(
+        [rests(1_500, 0), rests(1_200, 0), rests(1_700, 0)],
+        [WalkShare::at(130), WalkShare::at(124), WalkShare::at(134)],
+        "1.5 us of a batch and 28.5 us of rest are 30 us, a twentieth of it the batch; 24 and 34 us likewise"
+    );
+    assert_eq!(
+        (rests(1_500, 0).lent_ns(129), rests(1_500, 0).lent_ns(130)),
+        (None, Some(0)),
+        "the walk takes no batch on a turn inside the rest"
+    );
+    assert_eq!(
+        [rests(4_500, 5_263), rests(3_000, 1_000), rests(0, 0)],
+        [WalkShare::at(105), WalkShare::at(141), WalkShare::at(100)],
+        "4.5 us under 5,263 ns lent owe nothing and count up to 5 us; 3 us under 1 us lent owe 2 us, 38 us and 3"
+    );
+    assert_eq!(
+        [rests(50_000, 0), rests(50_001, 0), rests(10_000_000, 0)],
+        [WalkShare::at(1_100); 3],
+        "50 us of a batch rest a millisecond with their own time, and a longer batch rests no longer"
+    );
+    assert_eq!(
+        WalkShare::behind(u64::MAX - 5, u64::MAX, 0),
+        WalkShare::at(u64::MAX)
+    );
+}
+
+#[test]
+fn a_tenure_s_unmeasured_pass_counts_twenty_times_its_last_whole_walk_s_own_time_where_that_is_longer()
+ {
+    use crate::host::duties::capture::walked_over;
+    let turns = 3_700_000_u64.div_ceil(410);
+    assert_eq!(turns, 9_025);
+    assert_eq!(
+        [
+            walked_over(turns, 2, 0),
+            walked_over(turns, 2, 65_000_000),
+            walked_over(turns, 200, 65_000_000),
+            walked_over(turns, 0, 1),
+        ],
+        [18_050, 1_300_000, 1_805_000, 1],
+        "9,025 turns of 2 us are 18 ms; a walk whose batches took 65 ms takes 1.3 s at a twentieth; turns of 200 us \
+         take longer than that; a part of a microsecond counts as one"
+    );
+    assert_eq!(walked_over(u64::MAX, 2, u64::MAX), u64::MAX);
+}
+
+#[test]
+fn a_pass_measured_beside_no_eviction_counts_one_and_a_half_times_once_evictions_have_begun() {
+    use crate::host::duties::capture::evicted_over;
+    let (calm, outgrown) = beside_over(1_760_000, 43_634, 37_844);
+    assert_eq!(
+        (calm, outgrown),
+        (2_029_274, false),
+        "a pass of 1.76 s over 37,844 units is reckoned at 2.03 s over 43,634"
+    );
+    let blocks = |pass_us: u128| (pass_us * 3_946).div_ceil(1_000_000);
+    assert_eq!(
+        (blocks(2_490_000), blocks(calm), blocks(evicted_over(calm))),
+        (9_826, 8_008, 12_012),
+        "at 3,946 blocks a second the pass of 2.49 s lets in 9,826: the reckoning of 2.03 s leads by 8,008 and \
+         one and a half times it, 3.04 s, by 12,012"
+    );
+    assert_eq!(
+        [evicted_over(0), evicted_over(1), evicted_over(u128::MAX)],
+        [0, 2, u128::MAX]
+    );
+}
+
+#[test]
+fn a_graded_pass_leads_its_capacity_by_the_blocks_it_lets_in_and_by_half_the_region_at_the_most() {
+    // A region of 4,096 blocks whose capacity counts the floor 1,000. At 1,000 blocks a second a pass of 1 s lets in
+    // 1,000 blocks, one of 3 s 3,000, over half the region, and one of 5 s 5,000, over the whole.
+    const SPAN: u64 = 4_096;
+    let lead = |pass_us: u128, graded: Option<u64>| {
+        let due = |left: &u64| {
+            let log = Ahead {
+                head: 1_000 + SPAN - left,
+                room: Some((*left, LSN_LIMIT + 1 - (1_000 + SPAN))),
+                turning: Some((1_000, 0)),
+                reach: SPAN / 2,
+            };
+            let windows = [(1_000, 1_000_000); 3];
+            let state = (true, false, graded);
+            publish_ahead_due(&log, (true, Some(1_000)), MARGIN, pass_us, windows, state)
+        };
+        (0..=SPAN).rev().find(due)
+    };
+    let second = 1_000_000;
+    assert_eq!(
+        [1, 3, 5].map(|seconds| lead(seconds * second, Some(0))),
+        [Some(1_000 + MARGIN), Some(SPAN / 2), Some(SPAN / 2)]
+    );
+    assert_eq!(
+        [900, 1_500, 5_000].map(|stepped| lead(second, Some(stepped))),
+        [Some(1_000 + MARGIN), Some(1_500), Some(SPAN / 2)],
+        "the blocks of a pressed pass at the volume's stated rate hold the lead up where they are more"
+    );
+    assert_eq!(
+        [1, 3, 5].map(|seconds| lead(seconds * second, None)),
+        [Some(1_000 + MARGIN), Some(3_000 + MARGIN), Some(MARGIN)],
+        "a pass that runs at the counted pace leads by all it lets in, and by the margin once that is a region"
     );
 }

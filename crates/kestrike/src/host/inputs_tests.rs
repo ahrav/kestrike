@@ -2,7 +2,7 @@ use super::inputs::{Inputs, fresh, peers, reads, restart, takeover};
 use crate::failover::attachments::{Mismatch, Peer};
 use crate::failover::detect::tests::clock;
 use crate::failover::fresh::tests::{fresh_of, registrant};
-use crate::failover::poll::{self, Verdict};
+use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::poll_tests::{report_of, with_events};
 use crate::failover::records::{
     ERA, EventKind, Host, Record, RecordedPair, VolumeId, VolumeRecord,
@@ -24,7 +24,11 @@ use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store_tests::{client, shard};
 
 pub(super) fn inputs_of(host: Host) -> Inputs {
-    Inputs::new(shard(), holder_of(host), bounds_of(limits()), limits(), 4).unwrap()
+    inputs_over(holder_of(host))
+}
+
+pub(super) fn inputs_over(holder: Holder) -> Inputs {
+    Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap()
 }
 
 fn peer(host: Host) -> Peer {

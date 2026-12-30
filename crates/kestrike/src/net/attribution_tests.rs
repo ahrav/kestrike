@@ -82,8 +82,10 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
 
         let census = scene.owner.census();
         let peer = scene.get(0, request(1, 1 << 20), 1);
+        let repeat = scene.get(0, request(1, 1 << 20), 1);
         let table = scene.get(1, request(1, 1), 1);
         scene.inject(0, &peer);
+        scene.inject(0, &repeat);
         scene.inject(1, &table);
         scene.polls(1);
         let one_turn = scene.owner.serve_report();
@@ -92,27 +94,25 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
             census,
             "the refusals leave the census"
         );
-        assert_eq!(pressure(&one_turn), (0, 1, 1));
+        assert_eq!(
+            (pressure(&one_turn), one_turn.waited),
+            ((0, 1, 1), quiet.waited + 1),
+            "peer 0's GET waits behind its draining record, and the owner refuses its repeat for the peer's share"
+        );
         assert_eq!(one_turn.refused_of(Status::RequestPressure), 2);
         assert_eq!(one_turn.requests, quiet.requests);
 
-        let busy = scene.get(0, request(0, 2), 1);
-        scene.inject(0, &busy);
         let stale = scene.get(0, request(0, 0), 1);
         scene.inject(0, &stale);
         let invalid = scene.get(0, request(9, 1), 1);
         scene.inject(0, &invalid);
         scene.polls(1);
         let mixed = scene.owner.serve_report();
-        assert_eq!(
-            pressure(&mixed),
-            (1, 1, 1),
-            "the busy wire slot counts under busy"
-        );
+        assert_eq!(pressure(&mixed), (0, 1, 1));
         assert_eq!(mixed.refused_of(Status::InvalidRequest), 1);
         assert_eq!(
             mixed.refused_by_status.iter().sum::<u64>(),
-            one_turn.refused_by_status.iter().sum::<u64>() + 2,
+            one_turn.refused_by_status.iter().sum::<u64>() + 1,
             "the stale generation's dropped frame is no refusal"
         );
 
@@ -123,7 +123,7 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
         }
         scene.polls(1);
         let ring = scene.owner.serve_report();
-        assert_eq!(pressure(&ring), (1, 1, 3));
+        assert_eq!(pressure(&ring), (0, 1, 3));
         assert!(
             ring.dropped_replies > dropped,
             "the one-reply ring dropped a refusal's ERROR"
@@ -413,7 +413,7 @@ fn maintaining<'s, 'a, 'm>(
         epoch: 1,
         put: &[],
     };
-    let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
+    let (_, end, _) = network(4, 8400, 1, [Faults::default(); 2]);
     let config = OwnerConfig {
         maintain_work: 1 << 16,
         ..OWNER
@@ -703,8 +703,10 @@ fn refusal_history(refuse: bool) -> (History, (u64, u64, u64)) {
         saturate(&mut scene);
         if refuse {
             let peer = scene.get(0, request(1, 1 << 20), 1);
+            let repeat = scene.get(0, request(1, 1 << 20), 1);
             let table = scene.get(1, request(1, 1), 1);
             scene.inject(0, &peer);
+            scene.inject(0, &repeat);
             scene.inject(1, &table);
         }
         scene.polls(1);
@@ -809,7 +811,7 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
     use super::DropReason;
     use super::owner_tests::{RELABEL, Relabel};
     type Case = (Option<DropReason>, fn(&mut Scene<'_, '_>));
-    let cases: [Case; 11] = [
+    let cases: [Case; 10] = [
         (None, |scene| {
             let get = scene.get(0, request(0, 1), 1);
             scene.inject(0, &get);
@@ -860,14 +862,6 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
             let ack = scene.frame(0, Kind::PutAck, request(0, 1), 1, |_| {});
             scene.inject(0, &ack);
         }),
-        (Some(DropReason::Body), |scene| {
-            let object = payload(3000, 7);
-            let (header, body) = scene.fragment(request(0, 1), 9, &object, 0);
-            scene.inject_edited(1, &header, &body, |encoded| {
-                encoded[164] ^= 1;
-                super::frame_tests::reseal(encoded);
-            });
-        }),
         (Some(DropReason::Declined), |scene| {
             let object = payload(3000, 7);
             let (header, body) = scene.fragment(request(0, 1), 9, &object, 0);
@@ -897,6 +891,21 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
             assert!(accounted(&twice).is_some(), "{reason:?}: the self-test");
         });
     }
+    // The body crc is checked behind the fragment's claim, so its case runs over a ready upload.
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(3000, 7);
+        let (at, serial) = super::put_tests::ready_upload(&mut scene, &object);
+        let (before, after) = examined(&mut scene, |scene| {
+            let (header, body) = scene.fragment(at, serial, &object, 0);
+            scene.inject_edited(1, &header, &body, |encoded| {
+                encoded[164] ^= 1;
+                super::frame_tests::reseal(encoded);
+            });
+        });
+        assert_eq!(moved(&before, &after), [(Some(DropReason::Body), 1)]);
+        assert_eq!(after.received - before.received, 1);
+        assert_eq!(accounted(&after), None);
+    });
 }
 
 /// The session table refuses this CONFIRM: its epoch exceeds peer 0's
@@ -1054,16 +1063,18 @@ fn the_first_failed_check_names_the_reason_and_each_group_fragment_counts_once()
         assert_eq!(after.received - before.received, 4);
         assert_eq!(
             moved(&before, &after),
-            [(None, 3), (Some(DropReason::Body), 1)]
+            [
+                (None, 1),
+                (Some(DropReason::Body), 1),
+                (Some(DropReason::Declined), 2)
+            ],
+            "the last fragment passes, the third fails its body, and the first two find their place gone"
         );
         assert_eq!(accounted(&after), None);
     });
     scene_with(OWNER, &[], |mut scene| {
         let (before, after) = examined(&mut scene, |scene| group(scene, request(0, 1), 9));
-        assert_eq!(
-            moved(&before, &after),
-            [(Some(DropReason::Body), 1), (Some(DropReason::Declined), 3)]
-        );
+        assert_eq!(moved(&before, &after), [(Some(DropReason::Declined), 4)]);
         assert_eq!(after.received - before.received, 4);
         let (before, after) = examined(&mut scene, |scene| {
             for index in 0..2 {

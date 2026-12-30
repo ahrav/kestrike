@@ -28,7 +28,7 @@ use shipped::output;
 /// What a probe prints where it loaded the library, read the interface's
 /// generation from the version call and found no shared SPDK or DPDK library
 /// in its map.
-const LOADED: &str = "version 3\nmapped 0\n";
+const LOADED: &str = "version 4\nmapped 0\n";
 
 /// The opening of a shared SPDK or DPDK library's file name.
 const SHARED_NATIVE: [&str; 2] = ["librte_", "libspdk_"];
@@ -161,7 +161,7 @@ mod library {
     };
 
     /// The shipped library loads at program start and through `dlopen`,
-    /// answers the version call with 3 both times while the process maps no
+    /// answers the version call with 4 both times while the process maps no
     /// shared SPDK or DPDK library, holds no text relocation, needs no shared
     /// SPDK or DPDK library, states its own file name as its soname and
     /// defines the five constructors. The check of
@@ -232,7 +232,7 @@ mod library {
         for opening in SHARED_NATIVE {
             let named = probe(library, &format!("{opening}probe"), &["-lkestrike_c"]);
             let mapped = named
-                .strip_prefix("version 3\nmapped ")
+                .strip_prefix("version 4\nmapped ")
                 .and_then(|count| count.trim_end().parse::<u32>().ok());
             assert!(
                 mapped.is_some_and(|count| count > 0),

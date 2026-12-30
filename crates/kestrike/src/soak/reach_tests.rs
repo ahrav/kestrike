@@ -726,6 +726,7 @@ fn a_run_that_reached_live_keeps_its_acceptance_code_beside_a_later_metadata_fai
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let delta = (FIRST_SLOT_UNIT + 1) * IO_UNIT as u64..TEST_METADATA_UNITS * IO_UNIT as u64;
     let failed = SoakFailure::Metadata {

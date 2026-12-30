@@ -456,11 +456,6 @@ fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_or_the_restart
 /// holds it, so a target whose cut lacks the FILL counts one object fewer eligible and still serves all it counts;
 /// holding H5's sweep to that count fails such a target.
 ///
-/// The outgoing tenure's cycle ends ahead of H5's fence. The fleet tears the tenure down with its owner shut, which
-/// `Owner::shutdown` grants only over a quiesced volume, in a round before the one in which H5's wait reads its
-/// role, and H5's restart with the preempt of its lineage arm follows that read. No command of the outgoing tenure
-/// waits on its device when the preempt lands, and a tenure that is torn down issues none behind it.
-///
 /// The admission is shown at the zone loop's tick over the fleet's directory. The history does not show that the
 /// gate reads the directory state.
 #[test]
@@ -480,7 +475,14 @@ fn a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_th
     let [wait] = &shard.wait_exits[..] else {
         panic!("one ended period of H5's wait: {:?}", shard.wait_exits);
     };
-    assert!(stopped < wait.round, "{transfer:?} against {wait:?}");
+    let Some((recovered, ..)) = transfer.recovered else {
+        panic!("H5's recovery: {transfer:?}");
+    };
+    let started = recovered - shard.recoveries[1].rounds;
+    assert!(
+        stopped <= wait.round && wait.round < started,
+        "{transfer:?} against {wait:?} and H5's recovery, which starts at round {started}"
+    );
     assert_eq!(report.hosts.stale_hits, 0, "{}", lines());
     assert_eq!(report.verdicts.retained, Verdict::Pass);
     let held = held_to_the_acknowledged_membership(report);

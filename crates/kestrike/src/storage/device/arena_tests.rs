@@ -561,7 +561,8 @@ fn release_refuses_while_a_device_mempool_serves_a_kind() {
             (PoolKind::Maintenance, true),
             (PoolKind::PacketReceive, false),
             (PoolKind::PacketHeader, false),
-            (PoolKind::Reservation, false)
+            (PoolKind::Reservation, false),
+            (PoolKind::ReceiveSmall, false)
         ]
     );
     assert!(blocked.held.iter().all(|(_, count)| *count == 0));

@@ -236,7 +236,7 @@ use kept_threads::{Kept, forget_payload};
 use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
-    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf, sweep,
 };
 
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
@@ -273,10 +273,10 @@ fn authority_record(name: &[u8]) -> bool {
 /// eligible file at such a name alone and keeps an entry of every other spelling, so a caller that must not lose
 /// a file to an acquisition of the owner lock holds the file's name against this rule. The predicate reads the
 /// name and no file: it is also true for an entry the sweep would keep, such as a link or a file of two names.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn swept_name(name: &[u8]) -> bool {
     let record = name.strip_suffix(super::mappings::STAGING_SUFFIX.as_bytes());
-    record.is_some_and(|record| OWNER_RECORDS.iter().any(|family| (family.names)(record)))
+    record.is_some_and(owner_record)
 }
 
 /// For a digest-named stage, removal requires the stage's record name to match `refusal_name` or
@@ -527,7 +527,15 @@ pub struct OwnerLock {
     state_dir: PathBuf,
     named: PathBuf,
     kept: Vec<KeptStaging>,
+    lent: std::cell::OnceCell<NvmeBinding>,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
+}
+
+#[derive(Debug)]
+pub enum Unlent {
+    Mappings(MappingsError),
+    Mapped,
+    Twice,
 }
 
 /// If [`OwnerLock`] implements `Sync`, two `AmbiguousIfSync` implementations apply and the lookup becomes ambiguous.
@@ -771,6 +779,7 @@ impl OwnerLock {
             state_dir: canonical,
             named,
             kept,
+            lent: std::cell::OnceCell::new(),
             _one_thread: std::marker::PhantomData,
         })
     }
@@ -998,7 +1007,30 @@ impl OwnerLock {
     /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
     /// non-regular, oversized or non-UTF-8 file, then the parse errors of [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
-        self.mappings_where(|_| true)
+        Mappings::ruled_in(&self.directory, &self.state_dir)
+    }
+
+    /// [`entered`](Self::entered) uses `entry` as a fallback NVMe mapping for this lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Mappings` if `mappings()` fails, `Mapped` if the file supplies an NVMe mapping, and
+    /// `Twice` if the lock already holds a lent entry.
+    pub fn lend_entry(&self, entry: NvmeBinding) -> Result<(), Unlent> {
+        let mappings = self.mappings().map_err(Unlent::Mappings)?;
+        if mappings.nvme.is_some() {
+            return Err(Unlent::Mapped);
+        }
+        self.lent.set(entry).map_err(|_| Unlent::Twice)
+    }
+
+    /// Returns [`mappings`](Self::mappings) with the lent entry as the NVMe mapping when the file holds none.
+    pub(crate) fn entered(&self) -> Result<Mappings, MappingsError> {
+        let mut mappings = self.mappings()?;
+        if mappings.nvme.is_none() {
+            mappings.nvme = self.lent.get().cloned();
+        }
+        Ok(mappings)
     }
 
     /// [`mappings`](Self::mappings) where `accept` admits the metadata of the file the read opened, so a rule of
@@ -1027,15 +1059,13 @@ impl OwnerLock {
         Mappings::read_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 
-    /// [`mappings`](Self::mappings) with the SHA-256 of the bytes that read decoded, taken in the call that
-    /// decoded them. A release reads its record through this call, so the digest it reports is of the bytes
-    /// it decoded under this lock, and of no earlier and no later read (THE RELEASE'S RECORD).
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`mappings`](Self::mappings).
-    pub(crate) fn mappings_digested(&self) -> Result<(Mappings, String), MappingsError> {
-        Mappings::read_digested_in(&self.directory, OsStr::new(MAPPINGS_NAME), |_| true)
+    /// `mappings_digested_of` returns the record that `pin` holds and the SHA-256 digest of the exact bytes it
+    /// decoded.
+    pub(crate) fn mappings_digested_of(
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<(Mappings, String), MappingsError> {
+        Mappings::read_digested_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 }
 

@@ -435,9 +435,340 @@ fn a_passing_case_the_lane_leaves_uncredited_is_inconclusive_with_the_lane_reaso
     told.uncredited(0);
 }
 
+/// The lane leaves an entry with its exit event `end` and no `summary` for a case whose
+/// transcript it could not read. The receipt here holds such an entry with an exit of 101, as a
+/// failed test leaves it, and the lane's sentence on the transcript. The verdict is INCONCLUSIVE
+/// and the reason says that the test's result was not read: a controller that takes the absent
+/// `summary` as one with no failed line says that the test passed.
+#[test]
+fn a_case_whose_transcript_the_lane_did_not_read_is_inconclusive_and_not_called_passing() {
+    let close = |closing: &mut Closing| {
+        closing.credited = "false";
+        closing.first_failure =
+            r#""case has a transcript at '/run/case.stderr' that cannot be read""#;
+        closing.cases = Some(r#"[{"id": "case", "exit": 101, "end": {"kind": "exit"}}]"#);
+        closing.exit = 1;
+    };
+    let lane = LanePlan::default();
+    let plan = Plan::default();
+    let told = told("end-unread", LATENCY, &[], plan, lane, close, vec![]);
+    assert_eq!(told.ended.verdict(), "INCONCLUSIVE");
+    assert_eq!(
+        told.ended.failure(),
+        "the case's lane receipt is uncredited and its test's result was not read: \
+         case has a transcript at '/run/case.stderr' that cannot be read"
+    );
+    assert!(told.ended.proof());
+    told.uncredited(0);
+}
+
+/// The lane records a case's exit ahead of its exit event and reads the transcripts behind that
+/// event. Where the event's append fails, the lane ends the case there: the entry holds its start
+/// event and an exit of 101, neither `end` nor `summary`, and the receipt holds the lane's
+/// sentence on the append, under a supervisor that exited 2. No transcript was read, the verdict
+/// is INCONCLUSIVE, and the reason says that the test's result was not read: a controller that
+/// takes a result for unread only beside the exit event says that the test passed. So does the
+/// reason of every other receipt that holds an entry with no summary line, or no entry: an entry
+/// with no exit and no summary, of a case that did not start or whose supervision failed behind
+/// its start; an exit of 101 or of 0 beside a summary of no line; an entry with a passing line
+/// beside one with none; and no case at all. A controller that calls a receipt passing
+/// wherever it finds no failed line, no death and no exit without a summary gives each of
+/// those the words of a passing test. The entry of an exit of 0 beside a passing line keeps
+/// those words.
+#[test]
+fn a_case_whose_exit_event_the_lane_could_not_append_is_not_called_passing() {
+    let unstarted = "the case's lane receipt is uncredited and its test's result was not read: \
+                     case lacks inputs ['KESTRIKE_MAPPINGS']";
+    let lacks = r#""case lacks inputs ['KESTRIKE_MAPPINGS']""#;
+    let rows = [
+        (
+            r#"[{"id": "case", "start": {"kind": "start"}, "exit": 101}]"#,
+            r#""the observer's log cannot be appended: no room""#,
+            2,
+            "the case's lane receipt is uncredited and its test's result was not read: the \
+             observer's log cannot be appended: no room",
+        ),
+        (r#"[{"id": "case"}]"#, lacks, 1, unstarted),
+        (
+            r#"[{"id": "case", "start": {"kind": "start"}, "ready": null, "seconds": 0.5}]"#,
+            lacks,
+            2,
+            unstarted,
+        ),
+        (
+            r#"[{"id": "case", "exit": 101, "summary": []}]"#,
+            lacks,
+            1,
+            unstarted,
+        ),
+        (
+            r#"[{"id": "case", "exit": 0, "summary": []}]"#,
+            lacks,
+            1,
+            unstarted,
+        ),
+        (
+            r#"[{"id": "case", "exit": 0, "summary": ["test result: ok. 1 passed; 0 failed"]},
+            {"id": "next", "exit": 0, "summary": []}]"#,
+            lacks,
+            1,
+            unstarted,
+        ),
+        ("[]", lacks, 1, unstarted),
+        (
+            r#"[{"id": "case", "exit": 0, "summary": ["test result: ok. 1 passed; 0 failed"]}]"#,
+            lacks,
+            1,
+            "the case's lane receipt is uncredited with its test passing: case lacks inputs \
+             ['KESTRIKE_MAPPINGS']",
+        ),
+    ];
+    for (cases, first, code, reason) in rows {
+        let close = |closing: &mut Closing| {
+            closing.credited = "false";
+            closing.first_failure = first;
+            closing.cases = Some(cases);
+            closing.exit = code;
+        };
+        let lane = LanePlan::default();
+        let plan = Plan::default();
+        let told = told("end-unappended", LATENCY, &[], plan, lane, close, vec![]);
+        assert_eq!(told.ended.verdict(), "INCONCLUSIVE", "{cases}");
+        assert_eq!(told.ended.failure(), reason, "{cases}");
+    }
+}
+
+/// A death by a signal stands ahead of an unread result, and the lane's own declared kill is no
+/// such death. Each receipt holds an entry with its exit event `end` and no `summary`, as the
+/// lane leaves a case whose transcript it could not read, under a supervisor that exited 1. An
+/// exit of -6 is DISPROVEN by signal 6, with the lane's `killed` event beside it as well: a
+/// controller that reads the unread mark ahead of the exit calls it INCONCLUSIVE. An exit of -9
+/// beside the lane's `killed` event of the case is INCONCLUSIVE with the unread result's words:
+/// the lane sent that signal at the point its role declares, and a controller that reads every
+/// negative exit as a death calls the declared kill DISPROVEN. So is that exit beside the member
+/// the lane writes for a kill it sent and could not record, with the exit event and without
+/// it, and beside a null `killed`, which a lane with no observer log stores behind its send: a
+/// controller that takes the `killed` event alone for the lane's kill calls each DISPROVEN by
+/// signal 9. The same exit with no `killed`
+/// member and with a `killed`
+/// event of another case is DISPROVEN by signal 9, and so is a `killed` event of the case
+/// under another episode, profile or role than the receipt's, each event otherwise with the
+/// receipt's whole route: a controller that holds the event to its case alone calls those
+/// three INCONCLUSIVE. So is the lane's `killed` event that
+/// holds `ended`, the status of a leader that had ended ahead of the lane's send: that leader
+/// died by a signal of its own, and a controller that takes every `killed` event of the case
+/// calls it INCONCLUSIVE. An exit of -6 beside a kill the lane
+/// could not record is DISPROVEN by signal 6. A death by signal 6 in an entry behind the
+/// declared kill is still found, and a failed summary line in one entry stands ahead of an
+/// unread second entry. The declared kill is the lane's act whether or not it read the case's
+/// transcripts: with an empty `summary` in the entry, as a killed case that printed no result
+/// line leaves it, and the lane's sentence on a witness the case lacks, the verdict is
+/// INCONCLUSIVE in words that name the kill, for the `killed` event, for a kill the lane could
+/// not record and for a null `killed` alike, where a controller that takes the kill for the
+/// lane's only beside an unread result calls it DISPROVEN by signal 9.
+#[test]
+fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_kill_is_none() {
+    let unread = "the case's lane receipt is uncredited and its test's result was not read: case \
+                  has a transcript at '/run/case.stderr' that cannot be read";
+    let died = |signal: u8| {
+        format!("the case's lane receipt is uncredited and its case died by signal {signal}")
+    };
+    let failed = "the case's lane receipt is uncredited and its test failed";
+    let rows: [(&str, &'static str, &str, String); 15] = [
+        (
+            "a death by signal 6",
+            r#"[{"id": "case", "exit": -6, "end": {"kind": "exit", "status": -6}}]"#,
+            "DISPROVEN",
+            died(6),
+        ),
+        (
+            "the declared kill",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "case",
+            "episode": "e1", "profile": "fis-read", "role": "owner"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "INCONCLUSIVE",
+            unread.to_owned(),
+        ),
+        (
+            "no killed event",
+            r#"[{"id": "case", "exit": -9, "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "a kill the lane could not record",
+            r#"[{"id": "case", "exit": -9, "killed": {"unrecorded": "no room"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "INCONCLUSIVE",
+            unread.to_owned(),
+        ),
+        (
+            "a kill and an exit event the lane could not record",
+            r#"[{"id": "case", "exit": -9, "killed": {"unrecorded": "no room"}}]"#,
+            "INCONCLUSIVE",
+            unread.to_owned(),
+        ),
+        (
+            "a kill with no observer log",
+            r#"[{"id": "case", "exit": -9, "killed": null, "end": null}]"#,
+            "INCONCLUSIVE",
+            unread.to_owned(),
+        ),
+        (
+            "another signal beside a kill the lane could not record",
+            r#"[{"id": "case", "exit": -6, "killed": {"unrecorded": "no room"},
+            "end": {"kind": "exit", "status": -6}}]"#,
+            "DISPROVEN",
+            died(6),
+        ),
+        (
+            "a killed event of another case",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "other",
+            "episode": "e1", "profile": "fis-read", "role": "owner"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "a killed event of the case under another episode",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "case",
+            "episode": "e2", "profile": "fis-read", "role": "owner"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "a killed event of the case under another profile",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "case",
+            "episode": "e1", "profile": "fis-write", "role": "owner"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "a killed event of the case under another role",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "case",
+            "episode": "e1", "profile": "fis-read", "role": "owner-b"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "a kill behind a leader that had ended by a signal of its own",
+            r#"[{"id": "case", "exit": -9,
+            "killed": {"kind": "killed", "case": "case", "ended": -9,
+            "episode": "e1", "profile": "fis-read", "role": "owner"},
+            "end": {"kind": "exit", "status": -9}}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+        (
+            "another signal beside the killed event",
+            r#"[{"id": "case", "exit": -6, "killed": {"kind": "killed", "case": "case",
+            "episode": "e1", "profile": "fis-read", "role": "owner"},
+            "end": {"kind": "exit", "status": -6}}]"#,
+            "DISPROVEN",
+            died(6),
+        ),
+        (
+            "a death behind the declared kill",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "case",
+            "episode": "e1", "profile": "fis-read", "role": "owner"},
+            "end": {"kind": "exit", "status": -9}},
+            {"id": "next", "exit": -6, "end": {"kind": "exit", "status": -6}}]"#,
+            "DISPROVEN",
+            died(6),
+        ),
+        (
+            "a failed line ahead of an unread entry",
+            r#"[{"id": "first", "exit": 101, "summary": ["test result: FAILED. 0 passed"]},
+            {"id": "case", "exit": 101, "end": {"kind": "exit", "status": 101}}]"#,
+            "DISPROVEN",
+            failed.to_owned(),
+        ),
+    ];
+    let judged = |cases: &'static str, first: &'static str| {
+        let close = |closing: &mut Closing| {
+            closing.credited = "false";
+            closing.first_failure = first;
+            closing.cases = Some(cases);
+            closing.exit = 1;
+        };
+        let lane = LanePlan::default();
+        let plan = Plan::default();
+        let told = told("end-killed", LATENCY, &[], plan, lane, close, vec![]);
+        (told.ended.verdict(), told.ended.failure())
+    };
+    let unreadable = r#""case has a transcript at '/run/case.stderr' that cannot be read""#;
+    for (what, cases, verdict, reason) in rows {
+        let told = judged(cases, unreadable);
+        assert_eq!(told, (verdict.to_owned(), reason), "{what}");
+    }
+    let lacking = r#""case lacks witnesses ['restored']""#;
+    let declared = "the case's lane receipt is uncredited and the lane killed its case as \
+                    declared: case lacks witnesses ['restored']";
+    let read = [
+        (
+            "the declared kill of a case whose summary the lane read",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "case",
+            "episode": "e1", "profile": "fis-read", "role": "owner"},
+            "end": {"kind": "exit", "status": -9}, "summary": []}]"#,
+        ),
+        (
+            "a kill the lane could not record, of such a case",
+            r#"[{"id": "case", "exit": -9, "killed": {"unrecorded": "no room"},
+            "end": {"kind": "exit", "status": -9}, "summary": []}]"#,
+        ),
+        (
+            "a kill with no observer log, of such a case",
+            r#"[{"id": "case", "exit": -9, "killed": null, "end": null, "summary": []}]"#,
+        ),
+    ];
+    for (what, cases) in read {
+        let told = judged(cases, lacking);
+        assert_eq!(
+            told,
+            ("INCONCLUSIVE".to_owned(), declared.to_owned()),
+            "{what}"
+        );
+    }
+}
+
+/// A receipt whose `cases` hold an entry the lane does not write is unreadable, and the verdict
+/// is INCONCLUSIVE: an entry that is no object and a summary line that is no text, and then the
+/// entries whose fields say other than the lane writes them. An exit of -6 beside an exit event
+/// of status 101, an object as the summary whose one key is a failed summary line, and an exit
+/// that is the negative of no signal each stand in an entry with no other fault, and the exit
+/// of -6 beside the status 101 stands once more behind an entry with a failed summary line. So
+/// do the other shapes the lane does not write: a summary that is a text, which holds a failed
+/// line, ahead of an entry with a failed line and behind one; an exit above 255; and an exit
+/// event with no exit. A
+/// controller that scans for a failed line or a negative exit ahead of these reads calls each
+/// of the first four and the text summaries DISPROVEN, and one that passes the other two
+/// shapes gives another reason; the control, an exit of -6 beside an exit event of the same
+/// status, is DISPROVEN by signal 6 in the case of the declared kill. A receipt that claims
+/// credit is held to the same reads ahead of the judge: with an exit event of status 101
+/// beside an exit of 0, or an exit of 256, in an entry that is a passing case otherwise, under
+/// a supervisor that exited 0 and a judge that would credit, the verdict is INCONCLUSIVE with
+/// no call of the judge and no digest of a credit. A controller that holds only an uncredited
+/// receipt to these reads gives both HELD.
 #[test]
 fn a_lane_receipt_with_malformed_cases_is_inconclusive_and_still_written() {
-    for cases in ["[null]", r#"[{"id": "case", "summary": [7]}]"#] {
+    for cases in [
+        "[null]",
+        r#"[{"id": "case", "summary": [7]}]"#,
+        r#"[{"id": "case", "exit": -6, "end": {"kind": "exit", "status": 101}}]"#,
+        r#"[{"id": "case", "exit": 101, "summary": {"test result: FAILED. 0 passed": 1}}]"#,
+        r#"[{"id": "case", "exit": -99999999999999999999999}]"#,
+        r#"[{"id": "first", "exit": 101, "summary": ["test result: FAILED. 0 passed"]},
+        {"id": "case", "exit": -6, "end": {"kind": "exit", "status": 101}}]"#,
+        r#"[{"id": "case", "exit": 101, "summary": "test result: FAILED. 0 passed"},
+        {"id": "last", "exit": 101, "summary": ["test result: FAILED. 0 passed"]}]"#,
+        r#"[{"id": "first", "exit": 101, "summary": ["test result: FAILED. 0 passed"]},
+        {"id": "case", "exit": 101, "summary": "test result: FAILED. 0 passed"}]"#,
+        r#"[{"id": "case", "exit": 256, "summary": []}]"#,
+        r#"[{"id": "case", "end": {"kind": "exit"}, "summary": []}]"#,
+    ] {
         let close = |closing: &mut Closing| {
             closing.credited = "false";
             closing.cases = Some(cases);
@@ -458,6 +789,31 @@ fn a_lane_receipt_with_malformed_cases_is_inconclusive_and_still_written() {
             told.ended.failure(),
             "the case wrote no readable lane receipt"
         );
+        told.receipt_recorded();
+        told.uncredited(0);
+    }
+    for cases in [
+        r#"[{"id": "case", "exit": 0, "end": {"kind": "exit", "status": 101},
+        "summary": ["test result: ok. 1 passed; 0 failed"]}]"#,
+        r#"[{"id": "case", "exit": 256, "summary": ["test result: ok. 1 passed; 0 failed"]}]"#,
+    ] {
+        let close = |closing: &mut Closing| closing.cases = Some(cases);
+        let lane = LanePlan::default();
+        let told = told(
+            "end-malformed-credited",
+            LATENCY,
+            &[],
+            Plan::default(),
+            lane,
+            close,
+            credit(),
+        );
+        assert_eq!(told.ended.verdict(), "INCONCLUSIVE", "{cases}");
+        assert_eq!(
+            told.ended.failure(),
+            "the case wrote no readable lane receipt"
+        );
+        assert_eq!(told.ended.exit(), Some(whole(0)), "{cases}");
         told.receipt_recorded();
         told.uncredited(0);
     }

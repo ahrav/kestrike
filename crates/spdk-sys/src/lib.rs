@@ -62,7 +62,7 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for seven of the nine patches of
+//! The build checks the install for seven of the ten patches of
 //! `native/patches`, using `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
@@ -91,6 +91,16 @@
 //! statistics reads and `0009-ena-reset-before-freeing-admin-queues.patch`
 //! on its failed probe, and refuses no install for either:
 //! [`ENA_STATISTICS_MARKED`] and [`ENA_PROBE_MARKED`] state what it found.
+//! The build checks the linked ENA driver archive for the mark of
+//! `0010-ena-keep-queues-of-a-failed-start.patch` and accepts the install
+//! regardless of the result. [`ENA_START_MARKED`] records whether the
+//! archive contains the mark.
+//!
+//! It reads nothing for `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`
+//! and refuses no install for it. The shim reaches the setter that patch
+//! adds to the EAL through a weak reference, so an install without the
+//! patch links, and [`spdk_sys_page_hold_set`] answers `-ENOSYS` there. The
+//! main crate's start refuses on that answer on a host with no IOMMU.
 //!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
 //! `COMMIT_PATCHES` when all seven patch checks pass.
@@ -322,6 +332,26 @@ mod bindings {
 
 pub use bindings::*;
 
+use core::ffi::{c_int, c_void};
+
+/// `spdk/nvme.h` defines the corresponding C typedef.
+#[allow(non_camel_case_types)]
+pub type spdk_nvme_req_reset_sgl_cb =
+    Option<unsafe extern "C" fn(cb_arg: *mut core::ffi::c_void, offset: u32)>;
+
+/// `spdk/nvme.h` defines the corresponding C typedef.
+#[allow(non_camel_case_types)]
+pub type spdk_nvme_req_next_sge_cb = Option<
+    unsafe extern "C" fn(
+        cb_arg: *mut core::ffi::c_void,
+        address: *mut *mut core::ffi::c_void,
+        length: *mut u32,
+    ) -> core::ffi::c_int,
+>;
+
+/// `spdk/nvme.h` defines the corresponding C enumerator of `spdk_nvme_ctrlr_flags`.
+pub const SPDK_NVME_CTRLR_SGL_SUPPORTED: u64 = 1 << 0;
+
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
@@ -329,6 +359,49 @@ unsafe extern "C" {
     ///
     /// The caller must keep `dev` valid for the duration of the call.
     pub fn spdk_pci_device_is_removed(dev: *mut spdk_pci_device) -> bool;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ns_cmd_writev`.
+    pub fn spdk_nvme_ns_cmd_writev(
+        ns: *mut spdk_nvme_ns,
+        qpair: *mut spdk_nvme_qpair,
+        lba: u64,
+        lba_count: u32,
+        cb_fn: spdk_nvme_cmd_cb,
+        cb_arg: *mut core::ffi::c_void,
+        io_flags: u32,
+        reset_sgl_fn: spdk_nvme_req_reset_sgl_cb,
+        next_sge_fn: spdk_nvme_req_next_sge_cb,
+    ) -> core::ffi::c_int;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_get_flags`.
+    pub fn spdk_nvme_ctrlr_get_flags(ctrlr: *mut spdk_nvme_ctrlr) -> u64;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_get_max_sges`.
+    pub fn spdk_nvme_ctrlr_get_max_sges(ctrlr: *const spdk_nvme_ctrlr) -> u16;
+
+    pub fn rte_thread_register() -> c_int;
+
+    pub fn rte_thread_unregister();
+
+    pub fn spdk_sys_page_hold_set(
+        hold: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_int>,
+        release: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize)>,
+    ) -> c_int;
+
+    /// # Safety
+    ///
+    /// The caller must keep `value` valid for a write for the duration of the call.
+    pub fn spdk_sys_eth_register_read(port_id: u16, offset: u64, value: *mut u32) -> c_int;
+
+    pub fn spdk_sys_eth_register_write(port_id: u16, offset: u64, value: u32) -> c_int;
+
+    pub safe fn spdk_sys_keep_pages() -> c_int;
 }
 
 /// The native build this crate links: the SPDK and bundled DPDK versions
@@ -446,6 +519,12 @@ pub const ENA_PROBE_MARK: &str = env!("SPDK_SYS_ENA_PROBE_MARK");
 /// them, notes nothing.
 pub const ENA_PROBE_MARKED: bool = !env!("SPDK_SYS_ENA_PROBE_MARKED").is_empty();
 
+/// The build checks the linked ENA driver archive for this symbol.
+pub const ENA_START_MARK: &str = env!("SPDK_SYS_ENA_START_MARK");
+
+/// `true` when the build finds [`ENA_START_MARK`] in the linked ENA driver archive.
+pub const ENA_START_MARKED: bool = !env!("SPDK_SYS_ENA_START_MARKED").is_empty();
+
 #[cfg(test)]
 extern crate std;
 
@@ -462,6 +541,11 @@ mod doorbell_tests;
 
 #[cfg(all(test, spdk_sys_ena_probe_marked))]
 mod ena_probe_tests;
+
+#[cfg(all(test, spdk_sys_ena_start_marked))]
+mod ena_start_tests;
+#[cfg(test)]
+mod ena_stop_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;

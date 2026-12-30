@@ -171,7 +171,8 @@ impl EndpointConfig {
             return Err(EndpointConfigError::MissingKind(kind));
         }
         let stride = arena.pool(PoolKind::PacketReceive).buffer_len as usize;
-        let receive = PacketLayout::of(stride).map_or(0, |layout| layout.data_room);
+        let private = PacketLayout::private(PoolKind::PacketReceive);
+        let receive = PacketLayout::of(stride, private).map_or(0, |layout| layout.data_room);
         if receive < FRAME_OVERHEAD + MAX_DATAGRAM {
             return Err(EndpointConfigError::ReceiveRoom { data_room: receive });
         }
@@ -221,6 +222,10 @@ impl<T> ValidEndpointConfig<T> {
     /// Bytes one request table of this configuration costs: what each [`request_table`](Self::request_table) call charges, the one inside [`initialize`](Self::initialize) included.
     pub fn charge(&self) -> usize {
         self.charge
+    }
+
+    pub fn request_slots(&self) -> u32 {
+        self.config.request_slots
     }
 
     /// Allocates a request table of the validated slots, peers and peer share after charging [`charge`](Self::charge) bytes to a copy of `budget`, then writes the copy back.

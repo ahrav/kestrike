@@ -101,7 +101,7 @@ pub(crate) fn packed_in<'a>(
     let mut units = Vec::new();
     while let Some(mut payload) = packer.sealed.pop_front() {
         let lsn = first.lsn + units.len() as u64;
-        name(&mut payload, lsn - command);
+        restate(&mut payload, lsn - command);
         units.push(seal(crc, Block { lsn, ..first }, &payload));
     }
     units
@@ -583,7 +583,7 @@ fn the_sealed_opener_reads_a_slice_of_another_length_than_one_unit_as_unread() {
     );
 }
 
-fn earlier_parts(payload: &[u8]) -> Result<usize, BlockHole> {
+pub(crate) fn earlier_parts(payload: &[u8]) -> Result<usize, BlockHole> {
     let u16_at = |at: usize| u16::from_le_bytes([payload[at], payload[at + 1]]);
     let u64_at = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
     let (total, mut at, mut open) = (usize::from(u16_at(8)), 10, false);
@@ -620,7 +620,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
  {
     use crate::storage::device::BlockWrite::{Atomic, Sealed};
     let crc = Crc32c::detect();
-    let block = block(70);
+    let block = block(300);
     let earlier_damage = |below: bool, passed: bool, behind: Option<u64>, run: u64| {
         below || passed || behind.is_some_and(|apart| apart >= run)
     };
@@ -664,7 +664,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
                 0 => assert_eq!(earlier, Ok(3), "{write:?}: a block of today's form"),
                 _ => {
                     assert_eq!(earlier, Err(BlockHole::Content), "{write:?}, {distance}");
-                    for (kind, run) in [("ebs", 1), ("nvme", 1), ("hdd", 64)] {
+                    for (kind, run) in [("ebs", 1), ("nvme", 1), ("hdd", 256)] {
                         assert!(
                             earlier_damage(false, true, None, run),
                             "{kind}: a hole in a block that passed its identity and crc checks is damage"
@@ -673,7 +673,7 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
                 }
             }
         }
-        for (lsn, stated) in [(70, COMMAND_BLOCKS), (70, 255), (3, 4), (0, 1)] {
+        for (lsn, stated) in [(70, 71), (70, 255), (3, 4), (0, 1)] {
             let mut past = payload.clone();
             past[9] = stated as u8;
             let at = Block { lsn, ..block };
@@ -692,7 +692,124 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
 
 #[test]
 #[should_panic(expected = "a command holds its blocks")]
-fn a_distance_of_64_blocks_is_named_by_no_writer() {
+fn a_distance_of_256_blocks_is_named_by_no_writer() {
     let mut payload = vec![0; room()];
     name(&mut payload, COMMAND_BLOCKS);
+}
+
+#[test]
+#[should_panic(expected = "a decode admits the distance")]
+fn a_distance_of_256_blocks_is_sealed_into_no_block() {
+    let mut payload = vec![0; room()];
+    restate(&mut payload, COMMAND_BLOCKS_READ);
+}
+
+#[test]
+fn a_reader_takes_each_distance_up_to_255_at_an_lsn_that_reaches_it_and_refuses_it_above_the_lsn_in_both_encodings()
+ {
+    use crate::storage::device::BlockWrite::{Atomic, Sealed};
+    assert_eq!(
+        (COMMAND_BLOCKS, COMMAND_BLOCKS_READ),
+        (256, 256),
+        "a writer states 0 to 255 and a reader takes 0 to 255, each value of the distance byte"
+    );
+    let crc = Crc32c::detect();
+    for write in [Atomic, Sealed] {
+        let mut packer = Packer::under(write);
+        for (seq, slot) in (0..).zip([1, 2, 3]) {
+            let (kind, body) = Record::Insert(wide(slot, 8 * slot as u64, 1))
+                .body()
+                .unwrap();
+            push(&mut packer, seq, (kind, &body));
+        }
+        packer.seal();
+        let payload = packer.sealed.pop_front().unwrap();
+        let opened = |lsn: u64, distance: u64| {
+            let mut stated = payload.clone();
+            restate(&mut stated, distance);
+            let at = Block { lsn, ..block(0) };
+            let mut unit = [0; UNIT_LEN];
+            seal_under(crc, write, at, &stated, &mut unit);
+            assert!(
+                verifies(crc, write, at, SESSION, &unit),
+                "{write:?}: the block of LSN {lsn} at distance {distance} passes its identity and crc checks"
+            );
+            let named = command(lsn, &unit);
+            let parts = open(crc, write, at, SESSION, &mut unit, Vec::new());
+            (parts.map(|parts| parts.len()), named)
+        };
+        for distance in 0..COMMAND_BLOCKS_READ {
+            for lsn in [distance, distance + 1, 4 * COMMAND_BLOCKS_READ + 7] {
+                assert_eq!(
+                    opened(lsn, distance),
+                    (Ok(3), lsn - distance),
+                    "{write:?}: distance {distance} at LSN {lsn}"
+                );
+            }
+            for lsn in [0, distance / 2, distance.saturating_sub(1)] {
+                if lsn < distance {
+                    assert_eq!(
+                        opened(lsn, distance).0,
+                        Err(BlockHole::Content),
+                        "{write:?}: distance {distance} names a block below LSN 0 at LSN {lsn}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A pad of `block` under `write` at `distance` from its command's first LSN, with `edit` applied to its payload
+/// ahead of the seal.
+pub(crate) fn pad_unit(
+    write: crate::storage::device::BlockWrite,
+    block: Block,
+    distance: u64,
+    edit: impl FnOnce(&mut [u8]),
+) -> Box<[u8; UNIT_LEN]> {
+    let mut payload = vec![0; room_under(write)];
+    payload[..8].copy_from_slice(&PAD_MARK);
+    restate(&mut payload, distance);
+    edit(&mut payload);
+    let mut unit = Box::new([0xa5; UNIT_LEN]);
+    seal_under(Crc32c::detect(), write, block, &payload, &mut unit);
+    unit
+}
+
+#[test]
+fn a_block_of_no_part_decodes_as_a_pad_under_its_mark_alone_at_each_distance_and_in_both_encodings()
+{
+    use crate::storage::device::BlockWrite::{Atomic, Sealed};
+    let crc = Crc32c::detect();
+    let block = block(70);
+    assert_eq!(PAD_MARK, *b"IMGCKPAD");
+    for write in [Atomic, Sealed] {
+        let read = |unit: &[u8; UNIT_LEN]| {
+            let mut opened = *unit;
+            open(crc, write, block, SESSION, &mut opened, Vec::new()).map(|parts| parts.len())
+        };
+        for distance in [0, 1, 15, 63, 70] {
+            let pad = pad_unit(write, block, distance, |_| {});
+            assert!(verifies(crc, write, block, SESSION, &pad[..]), "{write:?}");
+            assert_eq!(command(block.lsn, &pad[..]), block.lsn - distance);
+            assert_eq!(read(&pad), Ok(0), "{write:?}, distance {distance}");
+        }
+        let content = Err(BlockHole::Content);
+        let unmarked = pad_unit(write, block, 0, |payload| payload[..8].fill(0));
+        assert!(verifies(crc, write, block, SESSION, &unmarked[..]));
+        assert_eq!(read(&unmarked), content, "{write:?}: an empty block");
+        for at in 0..8 {
+            let near = pad_unit(write, block, 0, |payload| payload[at] ^= 1);
+            assert_eq!(read(&near), content, "{write:?}: mark byte {at}");
+        }
+        let last = room_under(write) - 1;
+        for at in [10, 11, 26, last] {
+            let filled = pad_unit(write, block, 0, |payload| payload[at] = 1);
+            assert_eq!(read(&filled), content, "{write:?}: payload byte {at}");
+        }
+        let counted = pad_unit(write, block, 0, |payload| payload[8] = 1);
+        assert_eq!(read(&counted), content, "{write:?}: a count of one");
+        let past = pad_unit(write, block, 71, |_| {});
+        assert_eq!(read(&past), content, "{write:?}: a distance above the LSN");
+    }
 }

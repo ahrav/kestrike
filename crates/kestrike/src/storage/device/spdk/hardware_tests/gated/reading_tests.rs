@@ -4685,6 +4685,42 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
 }
 
+/// `filled_afresh` adds one more completed payload write to the interrupted tenure's record and medium, on the
+/// first two units of the payload that no write of the record settled, and returns the pieces the record then
+/// settles. The tenure's own last fills take units that earlier removals gave back, so a record cut behind one of
+/// their lines still compares those units under the earlier write.
+fn filled_afresh(setup: &Setup, rig: &mut Sim<'_>, settled: &[Judged]) -> Vec<Judged> {
+    let path = setup.state.join(WRITES);
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<Value> = (text.lines())
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let number = lines.iter().filter_map(|line| line["write"].as_u64()).max();
+    let number = number.expect("the tenure's writes") + 1;
+    let two_units = |line: &&Value| line["len"] == 2 * PIECE && line["write"].is_u64();
+    let mut line = (lines.iter().rfind(two_units))
+        .expect("a write of two units")
+        .clone();
+    let len = 2 * PIECE as u64;
+    let payload = ({ recorded_layout(setup).units } * UNIT).next_multiple_of(len);
+    let taken = |start: u64| {
+        (settled.iter()).any(|piece| piece.start < start + len && start < piece.start + UNIT)
+    };
+    let start = (payload..rig.bytes)
+        .step_by(len as usize)
+        .find(|start| !taken(*start))
+        .expect("two units that no write settled");
+    let bytes = [piece(0x5c), piece(0x5d)].concat();
+    let stated = write(number, start, &bytes);
+    for field in ["write", "start", "sha256"] {
+        line[field] = stated[field].clone();
+    }
+    text.push_str(&format!("{line}\n{}\n", completed(number, true)));
+    std::fs::write(&path, &text).unwrap();
+    rig.media.borrow_mut()[start as usize..][..bytes.len()].copy_from_slice(&bytes);
+    replayed(text.as_bytes()).unwrap().1
+}
+
 /// The control of the completed writes: with one completed write's old bytes put back on the medium, the
 /// reading names that write's first lost piece and the check reads `check:completed-write`. A short read of
 /// a piece the medium holds reads the same. A write that a cut behind its line left open is not judged: with
@@ -4695,6 +4731,7 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let (settled, _) = interrupted(&setup, &mut rig);
+    let settled = filled_afresh(&setup, &mut rig, &settled);
     let (scratch, dir) = (Scratch::new(), setup.state.as_path());
     let host = hosted(&scratch);
     let wrote = |piece: &Judged| piece.settled.as_ref().map(|settled| settled.write);

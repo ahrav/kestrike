@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation-an-ended-ring-keeps-its-capacity",
+  "kind": "contract-change",
+  "changed": "The invariant and the transition of a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation state the bound of an ended ring anew. SuffixLog::exhausted gives a log whose ring ended the higher of the region's J blocks past its start and the capacity it had, where it gave J blocks past its start alone, so an ended ring's reserved end lies at or below its bound. The staged log ends its ring at block 9 with a capacity of 15 and is spent up to block 15, and a PUT there ends ObjectPressure at its PREPARE. The state in which the journal's room alone admitted a PUT past the bound no longer exists, so on a withdrawn volume, which is not asked for the bound, the PREPARE waits for the journal's room and ends ObjectPressure at the end of its run wait, where it ended Closed at once. The other states of the record stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation"
+  }
+}

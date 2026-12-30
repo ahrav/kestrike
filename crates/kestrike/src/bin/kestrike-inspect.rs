@@ -5,7 +5,8 @@
 //! kestrike-inspect clock-writer --pid <n> [--segment <path>]
 //! kestrike-inspect formats listed <file>
 //! kestrike-inspect formats compare <listed file> <printed file>
-//! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
+//! kestrike-inspect bind-record --state-dir <dir> --address <pci> --volume <id> [--eni <id>]
+//! kestrike-inspect bind-record --state-dir <dir> --address <pci> --eni <id>
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
@@ -19,7 +20,8 @@
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
-//! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor.
+//! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor,
+//! and each ended owner whose start's files stand.
 //! `formats` reads files of the sets `format-set` prints, as the `formats` module states its two words.
 //! The image scan is the default after the version check and first-argument command dispatch.
 //!
@@ -985,8 +987,7 @@ mod bind_words {
     };
 
     const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
-    const RECORD: &str =
-        "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
+    const RECORD: &str = "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone";
 
     pub(super) fn refused(word: &str, sentence: &str) -> ExitCode {
         let _ = writeln!(io::stderr(), "kestrike-inspect: {word}: {sentence}");
@@ -1110,15 +1111,13 @@ mod bind_words {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {RECORD}")),
         };
-        let (Some(dir), Some(volume), Some(address)) = (dir, volume, address) else {
-            return refused(format!(
-                "--state-dir, --volume and --address are required; {RECORD}"
-            ));
+        let (Some(dir), Some(address)) = (dir, address) else {
+            return refused(format!("--state-dir and --address are required; {RECORD}"));
         };
-        let words = text("--volume", &volume).and_then(|volume| {
-            let address = text("--address", &address)?;
+        let words = text("--address", &address).and_then(|address| {
+            let volume = volume.as_ref().map(|volume| text("--volume", volume));
             let eni = eni.as_ref().map(|eni| text("--eni", eni)).transpose()?;
-            Ok((volume, address, eni))
+            Ok((volume.transpose()?, address, eni))
         });
         let asked = words.and_then(|(volume, address, eni)| {
             Asked::new(PathBuf::from(dir), volume, address, eni).map_err(str::to_owned)
@@ -1265,7 +1264,7 @@ mod plan_word {
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
-  for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+  for a sizing the plan admits, five lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the sizing
@@ -1295,13 +1294,17 @@ mod plan_word {
             budgets,
             placed_bytes,
             rest,
+            journal,
             ..
         } = *sizing;
+        let journal = journal.map(|(kind, blocks)| format!(" {kind}_blocks_a_second={blocks}"));
         format!(
             "layout units={units} slots={slots} slot_units={slot_units} entries={entries} delta_blocks={delta_blocks}\n\
              engine charge_bytes={engine_charge} budget_bytes={engine_budget}\n\
              budgets start_bytes={allowance} headroom_bytes={headroom} sum_bytes={budgets}\n\
-             rest objects={rest} placed_bytes={placed_bytes}\n"
+             rest objects={rest} placed_bytes={placed_bytes}\n\
+             journal{}\n",
+            journal.concat()
         )
     }
 
@@ -1350,33 +1353,39 @@ mod owners_word {
     use std::path::PathBuf;
     use std::process::ExitCode;
 
-    use kestrike::bind::{DEVICE_LOCKS, OwnerBudgets, Running};
+    use kestrike::bind::{Counted, DEVICE_LOCKS, OwnerBudgets};
 
     use super::bind_words::{options, refused};
     use super::format_words::put;
 
     const OWNERS: &str = "give owners [--locks <dir>]
   reads the host's table of owner budgets in <dir>, /run/kestrike-bind without --locks, under the table's lock, as a start of an owner does; run it as the owners' user
-  prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; then one line owners, with count and sum_bytes
-  an entry whose owner ended is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, and none is made
+  prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; one line for each ended owner whose start's files stand: ended, with the same keys, its name followed by where the files stand, and a processor that a start reads as free; then one line owners, with count and sum_bytes of the running owners and ended and ended_bytes of the ended ones, whose bytes a start counts for the node of their processor
+  an entry whose owner ended with no file standing is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, and none is made
   exit 0: the lines are printed
   exit 1: the table does not read
   exit 2: an argument, or an answer that cannot be written";
 
-    fn listed(running: &[Running]) -> String {
+    fn listed(counted: &[Counted]) -> String {
         let mut text = String::new();
-        let mut sum = 0_u128;
-        for owner in running {
+        let (mut running, mut ended) = ((0_usize, 0_u128), (0_usize, 0_u128));
+        for owner in counted {
             let processor = owner.processor.map(|processor| processor.to_string());
             let processor = processor.unwrap_or_else(|| "unknown".to_owned());
             let (bytes, name) = (owner.bytes, &owner.name);
+            let (word, tally) = match owner.ended {
+                true => ("ended", &mut ended),
+                false => ("owner", &mut running),
+            };
             text.push_str(&format!(
-                "owner bytes={bytes} processor={processor} name={name}\n"
+                "{word} bytes={bytes} processor={processor} name={name}\n"
             ));
-            sum += u128::from(bytes);
+            *tally = (tally.0 + 1, tally.1 + u128::from(bytes));
         }
-        let count = running.len();
-        text.push_str(&format!("owners count={count} sum_bytes={sum}\n"));
+        let ((count, sum), (gone, held)) = (running, ended);
+        text.push_str(&format!(
+            "owners count={count} sum_bytes={sum} ended={gone} ended_bytes={held}\n"
+        ));
         text
     }
 
@@ -1389,8 +1398,8 @@ mod owners_word {
             Err(message) => return refused("owners", &format!("{message}; {OWNERS}")),
         };
         let locks = locks.map_or_else(|| PathBuf::from(DEVICE_LOCKS), PathBuf::from);
-        match OwnerBudgets::running(&locks) {
-            Ok(running) => put("owners", &listed(&running), 0),
+        match OwnerBudgets::counted(&locks) {
+            Ok(counted) => put("owners", &listed(&counted), 0),
             Err(unread) => {
                 let _ = writeln!(io::stderr(), "kestrike-inspect: owners: {unread}");
                 ExitCode::from(1)

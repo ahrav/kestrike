@@ -579,6 +579,9 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
                 .0;
         let (read, opened) = opened.map_err(|refused| Cut::new(format!("suffix {refused:?}")))?;
         self.record = Some(*read.value());
+        // The tenure's store takes no step behind the opening, so the volume counts every durable block of the
+        // log as certified: a replaced slot returns once the block of its record is written.
+        self.volume.certify_to(u64::MAX);
         match opened {
             true => Ok(()),
             false => Err(Cut::new("suffix: the log reads not open")),

@@ -10,16 +10,18 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::capture::CaptureEntry;
+use super::checkpoint::{Checkpoint, Counted, encode_counted};
 use super::delta::*;
 use super::delta_replay::*;
 use super::delta_tests::{
-    SESSION, block, packed, packed_as, packed_at, packed_in, packed_sectored, push, remove, shard,
-    wide,
+    SESSION, block, packed, packed_as, packed_at, packed_in, packed_sectored, push, remove,
+    renamed, shard, wide,
 };
 use super::load_guard::{LoadCause, LoadLimits};
 use super::unwritten_tests::{armed, hole as unwritten_hole, led_unit, seed};
 use crate::failover::records::{Layout, Suffix};
 use crate::index::Key;
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::{Crc32c, HeaderMismatch};
 use crate::storage::seeded::SplitMix64;
@@ -3981,12 +3983,21 @@ fn one_command(session: u64, records: &[(u64, Record)]) -> Medium {
 }
 
 #[test]
-fn this_build_s_writer_carries_one_suffix_block_a_command_on_every_kind_and_a_command_holds_at_most_64()
- {
+fn ebs_and_nvme_carry_16_suffix_blocks_a_command_with_no_wait_and_hdd_256_behind_its_wait() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     use crate::storage::device::AttachShape;
-    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, 1]);
-    assert_eq!(COMMAND_BLOCKS, 64);
+    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [16, 16, 256]);
+    assert_eq!(
+        [Ebs, Nvme, Hdd].map(AttachShape::suffix_wait_ns),
+        [0, 0, 215_000_000]
+    );
+    assert_eq!(
+        [Ebs, Nvme, Hdd].map(AttachShape::suffix_gathered),
+        [1, 1, 256],
+        "the blocks a command waits to gather, which the plan's queue over a smaller region and its retired \
+         allowance count"
+    );
+    assert_eq!(COMMAND_BLOCKS, 256);
 }
 
 #[test]
@@ -4575,33 +4586,53 @@ fn an_unread_block_behind_a_tail_hole_inside_the_command_s_length_holds_the_load
     assert_eq!(unread.entries, vec![x, a]);
 }
 
-const COMMAND: u64 = COMMAND_BLOCKS;
+const COMMAND: u64 = 64;
+const LONG: u64 = COMMAND_BLOCKS_READ;
 
 struct Commands {
     layout: Layout,
     base: Vec<CaptureEntry>,
+    blocks: u64,
+    limits: LoadLimits,
 }
 
 impl Commands {
     fn new(region: u64) -> Self {
+        Self::of(COMMAND, region, limits())
+    }
+
+    fn long(region: u64) -> Self {
+        let limits = LoadLimits {
+            slot_count: 1 << 10,
+            ..limits()
+        };
+        Self::of(LONG, region, limits)
+    }
+
+    fn of(blocks: u64, region: u64, limits: LoadLimits) -> Self {
         let layout = Layout {
             units: crate::failover::records::FIRST_SLOT_UNIT + region,
             slots: 0,
             slot_units: 0,
             entries: 0,
         };
-        let base = (0..COMMAND as usize).map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
+        let base = (0..blocks as usize).map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
         Self {
             layout,
             base: base.collect(),
+            blocks,
+            limits,
         }
     }
 
     fn command(&self, first: u64) -> Vec<Box<[u8; UNIT_LEN]>> {
-        let blocks = (0..COMMAND).map(|at| {
-            let record = remove(&self.base[at as usize], Cause::Evict);
-            packed_in(first, block(first + at), [(at, &record)]).remove(0)
-        });
+        self.command_of(first, |at| remove(&self.base[at as usize], Cause::Evict))
+    }
+
+    /// The blocks of one command from LSN `first`: the block at distance `at` holds `record(at)` as sequence `at`.
+    fn command_of(&self, first: u64, record: impl Fn(u64) -> Record) -> Vec<Box<[u8; UNIT_LEN]>> {
+        let blocks = (0..self.blocks)
+            .map(|at| packed_in(first, block(first + at), [(at, &record(at))]).remove(0));
         blocks.collect()
     }
 
@@ -4611,7 +4642,7 @@ impl Commands {
         read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
     ) -> SuffixLoad {
         let reader = (Crc32c::detect(), shard(), SESSION);
-        let bounds = (&self.layout, &limits());
+        let bounds = (&self.layout, &self.limits);
         replay(reader, bounds, self.base.clone(), own.start, &[own], read).unwrap()
     }
 }
@@ -4748,4 +4779,767 @@ fn a_block_lost_in_a_completed_command_is_damage_under_a_later_command_and_the_t
         6 * 2079,
         "each block of each command, three changes, with and without a later command"
     );
+}
+
+type Units<'a> = &'a [Box<[u8; UNIT_LEN]>];
+
+impl Commands {
+    fn landing(
+        &self,
+        first: u64,
+        (blocks, under): (Units, Units),
+        landed: &dyn Fn(u64) -> bool,
+    ) -> SuffixLoad {
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            let at = lsn - first;
+            *unit = match landed(at) {
+                true => *blocks[at as usize],
+                false => *under[at as usize],
+            };
+            true
+        };
+        self.replay(suffix(first, first, first + self.blocks), read)
+    }
+
+    /// A torn [`command`](Self::command) reads as the tail at its lowest missing block: the removals below it apply,
+    /// the entries from that block on stay, and `behind` counts the landed blocks above it. A whole command applies
+    /// every removal.
+    fn reads_torn(&self, first: u64, landed: &dyn Fn(u64) -> bool, load: &SuffixLoad, row: &str) {
+        let base = &self.base;
+        assert!(load.report.damage.is_empty() && load.installable(), "{row}");
+        assert!(load.report.dropped.is_empty(), "{row}");
+        let Some(hole) = (0..self.blocks).find(|&at| !landed(at)) else {
+            assert!(
+                load.report.tails.is_empty() && load.report.behind.is_empty(),
+                "{row}"
+            );
+            assert_eq!(load.report.excluded, ids(base), "{row}");
+            assert_eq!(load.entries, Vec::new(), "{row}");
+            return;
+        };
+        let behind = (hole + 1..self.blocks).filter(|&at| landed(at)).count() as u64;
+        assert_eq!(lsns(&load.report.tails), [first + hole], "{row}");
+        assert_eq!(load.report.excluded, ids(&base[..hole as usize]), "{row}");
+        assert_eq!(load.entries, base[hole as usize..], "{row}");
+        let counted: Vec<(u64, u64)> = (behind > 0)
+            .then_some((first + hole, behind))
+            .into_iter()
+            .collect();
+        assert_eq!(load.report.behind, counted, "{row}");
+    }
+}
+
+fn zeros(blocks: u64) -> Vec<Box<[u8; UNIT_LEN]>> {
+    vec![Box::new([0; UNIT_LEN]); blocks as usize]
+}
+
+const EDGES: [u64; 11] = [0, 1, 63, 64, 65, 127, 128, 191, 192, 254, 255];
+
+#[test]
+fn a_command_of_256_blocks_reads_whole_and_reads_as_the_tail_at_its_lowest_missing_block_under_each_loss_and_tear()
+ {
+    let commands = Commands::long(1 << 10);
+    let (blocks, under) = (commands.command(0), zeros(LONG));
+    let mut replays = 0;
+    let mut reads = |landed: &dyn Fn(u64) -> bool, row: String| {
+        let load = commands.landing(0, (&blocks, &under), landed);
+        commands.reads_torn(0, landed, &load, &row);
+        replays += 1;
+    };
+    reads(&|_| true, "the command landed whole".to_owned());
+    for lost in 0..LONG {
+        reads(&|at| at != lost, format!("block {lost} alone is missing"));
+    }
+    for (place, &one) in EDGES.iter().enumerate() {
+        for &other in &EDGES[place + 1..] {
+            let landed = |at: u64| at != one && at != other;
+            reads(&landed, format!("blocks {one} and {other} are missing"));
+        }
+    }
+    for quarters in 0..16u64 {
+        for torn in 0..4u64 {
+            for kept in [0, 1, 31, 63] {
+                let landed = |at: u64| {
+                    let quarter = at / COMMAND;
+                    quarters >> quarter & 1 == 1 && (quarter != torn || at % COMMAND < kept)
+                };
+                let row = format!(
+                    "the quarters {quarters:#06b} landed, quarter {torn} torn behind {kept} blocks"
+                );
+                reads(&landed, row);
+            }
+        }
+    }
+    for seed in 0..256 {
+        let mut draw = SplitMix64::new(seed);
+        let words: [u64; 4] = std::array::from_fn(|_| draw.next_u64() | draw.next_u64());
+        let whole = draw.below(LONG);
+        let landed = |at: u64| at < whole || words[(at / 64) as usize] >> (at % 64) & 1 == 1;
+        let row = format!("seed {seed}: {whole} blocks whole, then the blocks of {words:x?}");
+        reads(&landed, row);
+    }
+    assert_eq!(
+        replays,
+        1 + 256 + 55 + 256 + 256,
+        "whole, each single block, each pair of 11 places, each set of quarters with one torn, 256 seeded sets"
+    );
+}
+
+#[test]
+fn four_parts_of_64_blocks_that_land_in_each_of_their_24_orders_read_alike_behind_a_crash_after_each_landing()
+ {
+    let commands = Commands::long(1 << 10);
+    let (blocks, under) = (commands.command(0), zeros(LONG));
+    let places = || (0..4u64).flat_map(|a| (0..4u64).map(move |b| (a, b)));
+    let orders: Vec<[u64; 4]> = places()
+        .flat_map(|(a, b)| places().map(move |(c, d)| [a, b, c, d]))
+        .filter(|order| order.iter().fold(0, |set, part| set | 1 << part) == 15)
+        .collect();
+    assert_eq!(orders.len(), 24);
+    let mut sets = std::collections::BTreeSet::new();
+    for order in &orders {
+        for crash in 0..=4 {
+            let set = order[..crash]
+                .iter()
+                .fold(0u64, |set, part| set | 1 << part);
+            sets.insert(set);
+            let landed = |at: u64| set >> (at / COMMAND) & 1 == 1;
+            let load = commands.landing(0, (&blocks, &under), &landed);
+            let row =
+                format!("the parts land in the order {order:?}, the crash behind {crash} of them");
+            commands.reads_torn(0, &landed, &load, &row);
+        }
+    }
+    assert_eq!(
+        sets.len(),
+        16,
+        "the crashes leave each set of the four parts"
+    );
+}
+
+#[test]
+fn an_insert_an_eviction_and_an_invalidation_in_a_landed_part_behind_a_missing_part_name_no_change()
+{
+    let commands = Commands::long(1 << 10);
+    let base = &commands.base;
+    let fresh = owner(300, &[(2400, 1)]);
+    let (insert, evict, invalidate) = (2 * COMMAND, 2 * COMMAND + 1, 2 * COMMAND + 2);
+    let record = |at: u64| match at {
+        at if at == insert => Record::Insert(fresh.clone()),
+        at if at == invalidate => remove(&base[at as usize], Cause::Invalidate),
+        at => remove(&base[at as usize], Cause::Evict),
+    };
+    let (blocks, under) = (commands.command_of(0, record), zeros(LONG));
+    let (x, v) = (&base[evict as usize], &base[invalidate as usize]);
+    for last in [false, true] {
+        let landed = |at: u64| match at / COMMAND {
+            0 | 2 => true,
+            3 => last,
+            _ => false,
+        };
+        let load = commands.landing(0, (&blocks, &under), &landed);
+        let row =
+            format!("the second part is missing and the third landed; the fourth landed: {last}");
+        assert_eq!(lsns(&load.report.tails), [COMMAND], "{row}");
+        assert!(load.report.damage.is_empty() && load.installable(), "{row}");
+        assert_eq!(
+            load.report.excluded,
+            ids(&base[..COMMAND as usize]),
+            "the eviction of X and the invalidation of V behind the hole name no removal, {row}"
+        );
+        assert!(
+            load.report.dropped.is_empty(),
+            "the insert behind the hole is no dropped insert, {row}"
+        );
+        assert_eq!(load.entries, base[COMMAND as usize..], "{row}");
+        assert!(
+            load.entries.contains(x) && load.entries.contains(v),
+            "{row}"
+        );
+        assert!(!load.entries.contains(&fresh), "{row}");
+        let behind = COMMAND * (1 + u64::from(last));
+        assert_eq!(load.report.behind, [(COMMAND, behind)], "{row}");
+    }
+    let whole = commands.landing(0, (&blocks, &under), &|_| true);
+    let mut removed = ids(&base[..insert as usize]);
+    removed.extend(ids(&base[insert as usize + 1..]));
+    assert_eq!(
+        whole.report.excluded, removed,
+        "the command landed whole: its eviction of X and its invalidation of V apply"
+    );
+    assert_eq!(whole.entries, vec![base[insert as usize].clone(), fresh]);
+    assert!(whole.report.tails.is_empty() && whole.installable());
+}
+
+#[test]
+fn a_hole_in_a_command_of_256_blocks_is_damage_below_the_certified_end_and_under_a_block_of_the_next_command()
+ {
+    let commands = Commands::long(1 << 10);
+    let base = &commands.base;
+    let blocks = commands.command(0);
+    let bystander = owner(300, &[(2400, 1)]);
+    let gone = remove(&bystander, Cause::Evict);
+    let next: Vec<Box<[u8; UNIT_LEN]>> = (LONG..LONG + 2)
+        .map(|lsn| packed_in(LONG, block(lsn), [(lsn, &gone)]).remove(0))
+        .collect();
+    for lost in 0..LONG {
+        for stands in 0..4u64 {
+            let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+                let later = lsn.checked_sub(LONG);
+                *unit = match later {
+                    _ if lsn == lost => [0; UNIT_LEN],
+                    None => *blocks[lsn as usize],
+                    Some(at) if stands >> at & 1 == 1 => *next[at as usize],
+                    Some(_) => [0; UNIT_LEN],
+                };
+                true
+            };
+            let load = commands.replay(suffix(0, 0, LONG + 2), read);
+            let row = format!("block {lost} lost, the next command's blocks {stands:#04b} stand");
+            let ahead = ids(&base[..lost as usize]);
+            if stands == 0 {
+                assert_eq!(lsns(&load.report.tails), [lost], "{row}");
+                assert!(load.report.damage.is_empty() && load.installable(), "{row}");
+                assert_eq!(load.report.excluded, ahead, "{row}");
+                continue;
+            }
+            assert_eq!(lsns(&load.report.damage), [lost], "{row}");
+            assert!(load.report.tails.is_empty() && !load.installable(), "{row}");
+            let mut excluded = ahead;
+            excluded.extend(ids(&base[lost as usize + 1..]));
+            excluded.extend(vec![identity_of(&bystander); stands.count_ones() as usize]);
+            assert_eq!(load.report.excluded, excluded, "{row}");
+        }
+    }
+    for lost in EDGES {
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = match lsn == lost {
+                true => [0; UNIT_LEN],
+                false => *blocks[lsn as usize],
+            };
+            true
+        };
+        let below = commands.replay(suffix(0, lost + 1, LONG), read);
+        assert_eq!(
+            lsns(&below.report.damage),
+            [lost],
+            "the certified end lies above the hole"
+        );
+        assert!(below.report.tails.is_empty() && !below.installable());
+        let at_the_end = commands.replay(suffix(0, lost, LONG), read);
+        assert_eq!(
+            lsns(&at_the_end.report.tails),
+            [lost],
+            "the certified end is the hole"
+        );
+        assert!(at_the_end.installable());
+    }
+}
+
+#[test]
+fn a_block_of_a_command_of_256_blocks_that_cannot_be_read_stands_unread_and_holds_the_load_at_the_hole_and_behind_it()
+ {
+    let commands = Commands::long(1 << 10);
+    let base = &commands.base;
+    let blocks = commands.command(0);
+    for failed in EDGES {
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = *blocks[lsn as usize];
+            lsn != failed
+        };
+        let load = commands.replay(suffix(0, 0, LONG), read);
+        let row = format!("every block landed and the read of block {failed} fails");
+        assert_eq!(load.report.unread, [failed], "{row}");
+        assert_eq!(
+            (load.report.missed, load.report.first_missed),
+            (1, Some(failed)),
+            "{row}"
+        );
+        assert!(
+            !load.installable(),
+            "a block that cannot be read holds the load, {row}"
+        );
+        assert!(load.report.damage.is_empty(), "{row}");
+        assert_eq!(load.report.excluded, ids(&base[..failed as usize]), "{row}");
+    }
+    for failed in [2 * COMMAND, 3 * COMMAND - 1, 3 * COMMAND, LONG - 1] {
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = match lsn / COMMAND {
+                1 => [0; UNIT_LEN],
+                _ => *blocks[lsn as usize],
+            };
+            lsn != failed
+        };
+        let load = commands.replay(suffix(0, 0, LONG), read);
+        let row = format!("the second part never landed and the read of block {failed} fails");
+        assert_eq!(lsns(&load.report.tails), [COMMAND], "{row}");
+        assert_eq!(load.report.unread, [failed], "{row}");
+        assert!(
+            !load.installable(),
+            "a block behind the hole that cannot be read holds the load, {row}"
+        );
+        assert_eq!(load.report.behind, [(COMMAND, 2 * COMMAND - 1)], "{row}");
+        assert_eq!(
+            load.report.excluded,
+            ids(&base[..COMMAND as usize]),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn the_257th_block_of_a_run_names_a_later_command_under_each_distance_its_byte_states() {
+    let commands = Commands::long(1 << 10);
+    let gone = remove(&owner(300, &[(2400, 1)]), Cause::Evict);
+    let landed = |stood: u64, unit: &[u8; UNIT_LEN], end: u64| {
+        let read = |lsn: u64, read: &mut [u8; UNIT_LEN]| {
+            *read = match lsn == stood {
+                true => *unit,
+                false => [0; UNIT_LEN],
+            };
+            true
+        };
+        commands.replay(suffix(0, 0, end), read)
+    };
+    for distance in 0..LONG {
+        let last = packed_in(LONG - distance, block(LONG), [(LONG, &gone)]).remove(0);
+        let load = landed(LONG, &last, LONG + 1);
+        let row = format!("block 256 of a run from LSN 0 states the distance {distance}");
+        assert_eq!(lsns(&load.report.damage), [0], "{row}");
+        assert!(load.report.tails.is_empty() && !load.installable(), "{row}");
+    }
+    let last = packed_in(0, block(LONG - 1), [(LONG - 1, &gone)]).remove(0);
+    let load = landed(LONG - 1, &last, LONG);
+    assert_eq!(
+        lsns(&load.report.tails),
+        [0],
+        "block 255 names the command of the hole at the distance 255"
+    );
+    assert_eq!(load.report.behind, [(0, 1)]);
+    assert!(load.report.damage.is_empty() && load.installable());
+}
+
+#[test]
+fn a_command_of_256_blocks_reads_alike_in_a_turned_lap_and_the_next_lap_s_first_block_makes_its_hole_damage()
+ {
+    const J: u64 = 2 * LONG;
+    let commands = Commands::long(J);
+    let (blocks, under) = (commands.command(J), commands.command(0));
+    for seed in 0..64 {
+        let mut draw = SplitMix64::new(seed);
+        let words: [u64; 4] = std::array::from_fn(|_| draw.next_u64() | draw.next_u64());
+        let quarters = draw.below(16);
+        let whole = draw.below(LONG);
+        let landed = |at: u64| match seed % 2 {
+            0 => quarters >> (at / COMMAND) & 1 == 1,
+            _ => at < whole || words[(at / 64) as usize] >> (at % 64) & 1 == 1,
+        };
+        let load = commands.landing(J, (&blocks, &under), &landed);
+        let row = format!("seed {seed}: a command from LSN {J} over the blocks of the lap before");
+        commands.reads_torn(J, &landed, &load, &row);
+    }
+
+    let first = J - LONG;
+    let last = commands.command(first);
+    let gone = remove(&owner(300, &[(2400, 1)]), Cause::Evict);
+    let next = packed_in(J, block(J), [(LONG, &gone)]).remove(0);
+    for lost in EDGES {
+        for followed in [true, false] {
+            let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+                *unit = match lsn {
+                    lsn if lsn == first + lost => [0; UNIT_LEN],
+                    J if followed => *next,
+                    J => *under[0],
+                    lsn => *last[(lsn - first) as usize],
+                };
+                true
+            };
+            let load = commands.replay(suffix(first, first, J + 1), read);
+            let row = format!(
+                "block {lost} of the lap's last command lost, the next lap's first block {followed}"
+            );
+            let (damage, tails) = match followed {
+                true => (vec![first + lost], vec![]),
+                false => (vec![], vec![first + lost]),
+            };
+            assert_eq!(lsns(&load.report.damage), damage, "{row}");
+            assert_eq!(lsns(&load.report.tails), tails, "{row}");
+            assert_eq!(load.installable(), !followed, "{row}");
+        }
+    }
+
+    let hole = J - 2;
+    for (distance, damaged) in [
+        (3, true),
+        (4, true),
+        (5, false),
+        (10, false),
+        (63, false),
+        (64, false),
+        (255, false),
+    ] {
+        let behind = packed_in(J + 3 - distance, block(J + 3), [(LONG, &gone)]).remove(0);
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = match lsn {
+                lsn if lsn == J + 3 => *behind,
+                lsn if lsn >= hole => [0; UNIT_LEN],
+                lsn => *last[(lsn - first) as usize],
+            };
+            true
+        };
+        let load = commands.replay(suffix(first, first, J + 4), read);
+        let row = format!(
+            "a hole at LSN {hole} and block {} behind it, which names LSN {}",
+            J + 3,
+            J + 3 - distance
+        );
+        assert_eq!(
+            !load.report.damage.is_empty(),
+            damaged,
+            "a block classes the hole by the start it names, in either lap: {row}"
+        );
+        assert_eq!(load.installable(), !damaged, "{row}");
+        let (damage, tails) = match damaged {
+            true => (vec![hole], vec![]),
+            false => (vec![], vec![hole]),
+        };
+        assert_eq!(
+            (lsns(&load.report.damage), lsns(&load.report.tails)),
+            (damage, tails),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn a_part_of_a_failed_command_of_256_blocks_behind_a_shorter_retry_leaves_the_next_command_s_hole_the_tail()
+ {
+    let commands = Commands::long(1 << 10);
+    let base = &commands.base;
+    let long = commands.command(0);
+    let from = |start: u64| -> Vec<Box<[u8; UNIT_LEN]>> {
+        (start..start + COMMAND)
+            .map(|lsn| renamed(block(lsn), start, &long[lsn as usize][..]))
+            .collect()
+    };
+    let (next, later) = (from(COMMAND), from(2 * COMMAND));
+    let (long, next, later) = (&long, &next, &later);
+    let medium = |hole: Option<u64>, late: bool| {
+        move |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = match lsn / COMMAND {
+                _ if hole == Some(lsn) => [0; UNIT_LEN],
+                0 => *long[lsn as usize],
+                1 => *next[(lsn - COMMAND) as usize],
+                2 if late => *long[lsn as usize],
+                2 => *later[(lsn - 2 * COMMAND) as usize],
+                _ => [0; UNIT_LEN],
+            };
+            true
+        }
+    };
+    for hole in [COMMAND, COMMAND + 6, 2 * COMMAND - 1] {
+        let load = commands.replay(suffix(0, 0, LONG), medium(Some(hole), true));
+        let row = format!(
+            "the failed command's third part stands behind the retry of 64 blocks and the next command, torn at {hole}"
+        );
+        assert_eq!(lsns(&load.report.tails), [hole], "{row}");
+        assert!(load.report.damage.is_empty() && load.installable(), "{row}");
+        assert_eq!(load.report.excluded, ids(&base[..hole as usize]), "{row}");
+        assert_eq!(load.entries, base[hole as usize..], "{row}");
+        let behind = 2 * COMMAND - 1 - hole + COMMAND;
+        assert_eq!(load.report.behind, [(hole, behind)], "{row}");
+
+        let control = commands.replay(suffix(0, 0, LONG), medium(Some(hole), false));
+        assert_eq!(
+            lsns(&control.report.damage),
+            [hole],
+            "blocks of a command that started at LSN 128 stand behind the hole at {hole}"
+        );
+        assert!(control.report.tails.is_empty() && !control.installable());
+    }
+    let whole = commands.replay(suffix(0, 0, LONG), medium(None, true));
+    assert_eq!(
+        lsns(&whole.report.tails),
+        [3 * COMMAND],
+        "the next command landed whole"
+    );
+    assert_eq!(
+        whole.report.excluded,
+        ids(&base[..3 * COMMAND as usize]),
+        "the failed command's part holds the records of its LSNs, which apply in LSN order"
+    );
+    assert!(whole.report.behind.is_empty() && whole.installable());
+}
+
+#[test]
+fn a_successor_reads_a_torn_command_of_256_blocks_as_its_tail_and_the_start_behind_it_reads_below_the_certified_end()
+ {
+    let (first, second) = (SESSION - 2, SESSION);
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    let x = of(first, owner(0, &[(2, 1)]));
+    let w = of(first, owner(1, &[(4, 1)]));
+    let record = |at: u64| match at {
+        0 => Record::Insert(w.clone()),
+        at if at == 2 * COMMAND => remove(&x, Cause::Evict),
+        at => remove(
+            &of(first, owner(8 + at as usize, &[(64 + 8 * at, 1)])),
+            Cause::Evict,
+        ),
+    };
+    let mut medium = Medium::default();
+    for at in (0..COMMAND).chain(2 * COMMAND..3 * COMMAND) {
+        let block = Block {
+            session: first,
+            ..block(at)
+        };
+        medium.write(at, packed_in(0, block, [(at, &record(at))]));
+    }
+    let a = Suffix {
+        session: first,
+        ..suffix(0, 0, LONG)
+    };
+    let base = std::slice::from_ref(&x);
+    let at_b = medium.replay_all(base, &[a], |_| true);
+    assert_eq!(
+        at_b.entries,
+        vec![x.clone(), w.clone()],
+        "the successor keeps X, whose removal stands in the landed part behind the missing one"
+    );
+    assert!(at_b.installable() && !at_b.report.excluded.contains(&identity_of(&x)));
+    assert_eq!(
+        (lsns(&at_b.report.tails), &at_b.report.behind),
+        (vec![COMMAND], &vec![(COMMAND, COMMAND)])
+    );
+
+    let read = Suffix {
+        certified: COMMAND,
+        ..a
+    };
+    let mut x2 = of(second, owner(2, &[(6, 1)]));
+    (x2.key, x2.version) = (x.key, x.version + 1);
+    let replaced = Record::Replace {
+        old: identity_of(&x),
+        cause: Cause::Evict,
+        new: x2.clone(),
+    };
+    let at = |lsn: u64| Block {
+        session: second,
+        ..block(lsn)
+    };
+    medium.write(LONG, packed_at(at(LONG), [(0, &replaced)]));
+    let gone = remove(&x2, Cause::Evict);
+    medium.write(LONG + 1, packed_at(at(LONG + 1), [(1, &gone)]));
+    let b = Suffix {
+        session: second,
+        ..suffix(LONG, LONG + 2, LONG + 2)
+    };
+    let mut issued = Vec::new();
+    let at_c = medium.replay_all(base, &[read, b], |lsn| {
+        issued.push(lsn);
+        true
+    });
+    assert_eq!(
+        at_c.entries,
+        vec![w],
+        "the third start reads the successor's records, which name X"
+    );
+    assert!(at_c.installable());
+    let expected: Vec<u64> = (0..COMMAND).chain([LONG, LONG + 1]).collect();
+    assert_eq!(
+        issued, expected,
+        "the third start reads the first suffix below its certified end, ahead of the landed part"
+    );
+}
+
+fn padded(lsn: u64, command: u64) -> Vec<Box<[u8; UNIT_LEN]>> {
+    use super::delta_tests::pad_unit;
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    vec![pad_unit(atomic, block(lsn), lsn - command, |_| {})]
+}
+
+#[test]
+fn a_pad_adds_no_record_and_the_records_on_both_sides_of_it_apply_and_an_empty_block_with_no_mark_is_damage()
+ {
+    use super::delta_tests::pad_unit;
+    let x = owner(9, &[(72, 1)]);
+    let [a, b, c] = [0, 1, 2].map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
+    let base = [x.clone()];
+    let own = [suffix(0, 0, 70)];
+    let mut medium = Medium::default();
+    medium.write(0, packed_in(0, block(0), [(0, &Record::Insert(a.clone()))]));
+    medium.write(1, padded(1, 0));
+    medium.write(2, packed_in(2, block(2), [(1, &Record::Insert(b.clone()))]));
+    medium.write(3, padded(3, 2));
+    medium.write(4, padded(4, 2));
+    medium.write(5, packed_in(5, block(5), [(2, &Record::Insert(c.clone()))]));
+    let load = medium.replay_all(&base, &own, |_| true);
+    assert_eq!(
+        load.entries,
+        [x.clone(), a.clone(), b.clone(), c.clone()],
+        "the records of blocks 0, 2 and 5, in order, and none of a pad"
+    );
+    assert_eq!(lsns(&load.report.tails), [6]);
+    assert!(load.report.damage.is_empty() && load.installable());
+    assert!(load.report.excluded.is_empty() && load.report.dropped.is_empty());
+    assert!(load.report.behind.is_empty());
+
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let unmarked = pad_unit(atomic, block(1), 1, |payload| payload[..8].fill(0));
+    medium.write(1, vec![unmarked]);
+    let load = medium.replay_all(&base, &own, |_| true);
+    assert_eq!(
+        lsns(&load.report.damage),
+        [1],
+        "an empty block with no mark"
+    );
+    assert!(load.report.tails.is_empty() && !load.installable());
+    assert_eq!(load.entries, [x, a]);
+    assert_eq!(load.report.dropped, ids(&[b, c]));
+}
+
+#[test]
+fn a_pad_behind_a_hole_classes_it_as_any_checked_block_does_and_a_pad_inside_an_open_record_is_damage()
+ {
+    let x = owner(9, &[(72, 1)]);
+    let a = owner(0, &[(0, 1)]);
+    let base = [x.clone()];
+    let behind_a_hole = |command: u64| {
+        let mut medium = Medium::default();
+        medium.write(0, packed_in(0, block(0), [(0, &Record::Insert(a.clone()))]));
+        medium.write(2, padded(2, command));
+        medium
+    };
+    let later = behind_a_hole(2).replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+    assert_eq!(
+        lsns(&later.report.damage),
+        [1],
+        "a pad that names a command above the hole shows a completed write of the hole's block"
+    );
+    assert!(later.report.tails.is_empty() && !later.installable());
+    for command in [1, 0] {
+        let own = behind_a_hole(command).replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+        assert_eq!(lsns(&own.report.tails), [1], "command {command}");
+        assert_eq!(own.report.behind, [(1, 1)], "command {command}");
+        assert!(
+            own.report.damage.is_empty() && own.installable(),
+            "{command}"
+        );
+        assert_eq!(own.entries, [x.clone(), a.clone()], "command {command}");
+        let certified = behind_a_hole(command).replay_all(&base, &[suffix(0, 3, 70)], |_| true);
+        assert_eq!(
+            lsns(&certified.report.damage),
+            [1],
+            "below the certified end a pad behind the hole leaves it damage, command {command}"
+        );
+        assert!(!certified.installable());
+    }
+
+    let long = Record::Insert(wide(1, 100, 600));
+    let spanning = packed_in(0, block(0), [(0, &long)]);
+    assert_eq!(spanning.len(), 2, "premise: the insert spans two blocks");
+    let mut medium = Medium::default();
+    medium.write(0, spanning);
+    let whole = medium.replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+    assert!(whole.installable() && whole.entries.len() == 2);
+    medium.write(1, padded(1, 0));
+    let cut = medium.replay_all(&base, &[suffix(0, 0, 70)], |_| true);
+    assert_eq!(
+        lsns(&cut.report.damage),
+        [1],
+        "a pad in the place of a record's second block"
+    );
+    assert!(!cut.installable());
+    assert_eq!(cut.entries, [x]);
+}
+
+/// A block of one REMOVE of `gone` and one record of `kind` with an INSERT body, the last block of a suffix
+/// behind one of an INSERT, at the header version `version`.
+fn beside_a_later_kind(gone: &CaptureEntry, kind: u8, version: u32) -> Medium {
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(wide(0, 0, 1))]));
+    let mut packer = Packer::default();
+    let (code, body) = remove(gone, Cause::Invalidate).body().unwrap();
+    push(&mut packer, 1, (code, &body));
+    let (_, body) = Record::Insert(wide(2, 16, 1)).body().unwrap();
+    push(&mut packer, 2, (kind, &body));
+    packer.seal();
+    let mut unit = seal(
+        Crc32c::detect(),
+        block(1),
+        &packer.sealed.pop_front().unwrap(),
+    );
+    unit[8..12].copy_from_slice(&version.to_le_bytes());
+    medium.units.insert(1, unit);
+    medium
+}
+
+#[test]
+fn a_block_that_holds_a_later_kind_is_damage_at_any_lsn_and_installs_nothing() {
+    let gone = wide(1, 8, 1);
+    for (kind, reads) in [(1, true), (4, false), (5, false), (0, false), (255, false)] {
+        for certified in 0..=2 {
+            let medium = beside_a_later_kind(&gone, kind, 3);
+            let load = medium.replay(std::slice::from_ref(&gone), 0, &[suffix(0, certified, 2)]);
+            assert_eq!(
+                load.installable(),
+                reads,
+                "kind {kind} certified {certified}"
+            );
+            if !reads {
+                let hole = Hole {
+                    lsn: 1,
+                    cause: BlockHole::Content,
+                };
+                assert_eq!(load.report.damage, vec![hole]);
+                assert_eq!(load.report.damage_cause(), Some(LoadCause::Saved));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_block_of_a_later_header_version_at_or_above_the_certified_end_is_the_tail_and_the_rest_installs()
+ {
+    let gone = wide(1, 8, 1);
+    for certified in 0..=2 {
+        let medium = beside_a_later_kind(&gone, 1, 4);
+        let load = medium.replay(std::slice::from_ref(&gone), 0, &[suffix(0, certified, 2)]);
+        assert_eq!(load.installable(), certified < 2, "certified {certified}");
+        if certified < 2 {
+            assert!(load.entries.contains(&gone), "the removed entry is back");
+            assert_eq!(load.report.tails.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_journal_block_and_a_checkpoint_unit_state_record_header_version_3_in_both_encodings() {
+    let crc = Crc32c::detect();
+    let entry = wide(0, 0, 1);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 1,
+    };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let mut packer = Packer::under(write);
+        let (kind, body) = Record::Insert(entry.clone()).body().unwrap();
+        push(&mut packer, 0, (kind, &body));
+        packer.seal();
+        let mut journal = Box::new([0; UNIT_LEN]);
+        let payload = packer.sealed.pop_front().unwrap();
+        seal_under(crc, write, block(0), &payload, &mut journal);
+        let members = std::slice::from_ref(&entry);
+        let counted = (members, Counted::of(members));
+        let mut units =
+            encode_counted((crc, write), checkpoint, counted, 2, &mut Vec::new()).unwrap();
+        units.push(journal);
+        let versions: Vec<[u8; 4]> = (units.iter())
+            .map(|unit| unit[8..12].try_into().unwrap())
+            .collect();
+        assert_eq!(versions, [[3, 0, 0, 0]; 3], "{write:?}");
+    }
 }

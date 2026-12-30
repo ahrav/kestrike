@@ -556,6 +556,8 @@ fn a_range_crossing_the_stripe_fails() {
     assert!(profile.qualifies(range(24 * 512, 12_288)));
     assert!(!profile.qualifies(range(48 * 512, 12_288)));
     assert!(profile.qualifies(range(72 * 512, 12_288)));
+    assert_eq!(profile.off_grain(48 * 512), Some(64 * 512));
+    assert_eq!(profile.off_grain(192 * 512), None);
     let exact = derive(Fields {
         limits: TransferLimits {
             boundary: 32,

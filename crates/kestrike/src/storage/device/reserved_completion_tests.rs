@@ -136,6 +136,10 @@ unsafe impl Disk for Scripted {
             QuiesceStatus::Pending
         }
     }
+
+    fn ring(&mut self) -> u32 {
+        0
+    }
 }
 
 /// One terminal as a test keeps it once its buffer is gone: the token, and the buffer's offset in the arena.

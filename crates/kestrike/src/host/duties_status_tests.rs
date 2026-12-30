@@ -15,15 +15,15 @@ use crate::host::link::{Inbound, Link, Message, Request, Run, Status, decode, en
 use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, read_held, staged, staged_over};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
-use crate::net::{Outcome as Fetched, SessionState};
+use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
 use crate::storage::checkpoint::SuffixDue;
 use crate::storage::device::sim::{Fault, Media};
 use crate::storage::device::{RefusalReason, SubmitRefusal};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{layout, region, shard_store_with};
-use crate::storage::{DeviceStatus, VolumeReport};
+use crate::storage::warm_sim::{layout, object_key, region, shard_store_with};
+use crate::storage::{CacheVersion, DeviceStatus, VolumeReport};
 
 type LinkedDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
@@ -558,10 +558,12 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
         let control = stage.rounds.control.clone();
         let sent = Cell::new(None);
         let held = Cell::new(None::<(Status, u64)>);
-        let fetched = Cell::new(false);
+        let fetched = Cell::new(None::<u64>);
+        let round = Cell::new(0);
         let answered = Cell::new(None::<(Status, VolumeReport)>);
         let (served, _) = stage.serve_until(
-            |rounds, _, stop| {
+            |rounds, turn, stop| {
+                round.set(turn);
                 if held.get().is_none() {
                     let mut id = sent.get();
                     read_held(rounds, &mut id);
@@ -569,10 +571,12 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                     return;
                 }
                 rounds.frozen.set(false);
-                if !fetched.get() {
+                if fetched.get().is_none() {
                     let id = sent.get().expect("the GET was sent");
                     let outcome = rounds.fetched(id, &mut Vec::new());
-                    fetched.set(outcome == Some(Fetched::Complete));
+                    if outcome == Some(Fetched::Complete) {
+                        fetched.set(Some(turn));
+                    }
                 }
                 if answered.get().is_some() {
                     stop.store(true, Ordering::Release);
@@ -583,11 +587,13 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                 let Some(status) = link.status.take() else {
                     return exit;
                 };
+                let acked = (fetched.get())
+                    .is_some_and(|at| round.get() >= at + crate::net::owner_tests::RECEIPT_TURNS);
                 if held.get().is_none() {
                     if sent.get().is_some() && control.pending() > 0 {
                         held.set(Some((status, outstanding(&owner.volume_report()))));
                     }
-                } else if fetched.get() && answered.get().is_none() {
+                } else if acked && answered.get().is_none() {
                     answered.set(Some((status, owner.volume_report())));
                 }
                 exit
@@ -602,9 +608,7 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
             commands + 1,
             "the payload and metadata commands at the device and the one GET"
         );
-        let (answered, report) = answered
-            .get()
-            .expect("a status after the client's COMPLETE");
+        let (answered, report) = answered.get().expect("a status behind the GET's final ACK");
         assert_eq!(answered.completions, 1, "the one GET, answered once");
         assert!(report.reads_done > 0, "the GET's read ended: {report:?}");
         assert_eq!(
@@ -638,7 +642,7 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
             |rounds, _, stop| {
                 if !sent.replace(true) {
                     rounds.inject_toward_owner(&versioned(3));
-                    rounds.inject_toward_owner(&versioned(5));
+                    rounds.inject_toward_owner(&versioned(6));
                     rounds.inject_toward_owner(&[0; 192]);
                 }
                 if counted.get().is_some() {
@@ -667,22 +671,24 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
 fn count_bytes(status: &Status) -> [u8; 25] {
     let mut bytes = vec![0; crate::host::link::STATUS_LEN];
     let len = encode_status(status, &mut bytes).unwrap();
-    bytes[len - 33..len - 8].try_into().unwrap()
+    bytes[len - 71..len - 46].try_into().unwrap()
 }
 
 /// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's
-/// outcomes and the first status published after the last answer.
+/// outcomes, the first status with `entry.is_some()` after all GETs have answers, and the storage eviction count from that status's turn.
 fn got<'w>(
     stage: &mut Stage<'w>,
     duties: &mut LinkedDuties<'w>,
     link: &Link,
     objects: &[u8],
     wait: u64,
-) -> (Vec<Fetched>, Status) {
+) -> (Vec<Fetched>, Status, u64) {
     let began = Cell::new(None::<u64>);
     let sent = Cell::new(None);
     let outcomes = RefCell::new(Vec::new());
     let last = Cell::new(None::<Status>);
+    let evicted = Cell::new(0);
+    let storage = stage.storage;
     let (served, _) = stage.serve_until(
         |rounds, turn, stop| {
             let first = began.get().unwrap_or(turn);
@@ -709,13 +715,14 @@ fn got<'w>(
             let status = link.status.take().filter(|status| status.entry.is_some());
             if outcomes.borrow().len() == objects.len() && last.get().is_none() {
                 last.set(status);
+                evicted.set(storage.maintain_totals().evicted);
             }
             exit
         },
     );
     assert_eq!(served.exit, Exit::Stopped);
     let last = last.get().expect("a status behind the last answer");
-    (outcomes.into_inner(), last)
+    (outcomes.into_inner(), last, evicted.get())
 }
 
 fn each_turn<'w>(stage: &Stage<'w>, link: &'w Link) -> LinkedDuties<'w> {
@@ -730,7 +737,7 @@ fn a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in
     staged(|mut stage| {
         let link = leaked();
         let mut duties = each_turn(&stage, link);
-        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 9, 9], 0);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9, 9], 0);
         assert_eq!(
             outcomes,
             [Fetched::Complete, Fetched::Missing, Fetched::Missing]
@@ -898,12 +905,11 @@ fn a_status_counts_each_evicted_object_and_the_miss_of_its_next_get() {
     staged_over_on(warm_volume(), own_holds(), pressed, |mut stage| {
         let link = leaked();
         let mut duties = each_turn(&stage, link);
-        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 2, 3, 4], 2_000);
+        let (outcomes, status, evicted) = got(&mut stage, &mut duties, link, &[1, 2, 3, 4], 2_000);
         let missing = outcomes.iter().filter(|got| **got == Fetched::Missing);
         let missing = missing.count() as u64;
         let whole = outcomes.iter().filter(|got| **got == Fetched::Complete);
         assert_eq!(missing + whole.count() as u64, 4, "{outcomes:?}");
-        let evicted = stage.storage.maintain_totals().evicted;
         assert!(
             missing > 0 && evicted > 0,
             "premise: the pressure evicted an object the client then asked for: {outcomes:?}"
@@ -929,7 +935,7 @@ fn a_restart_s_status_names_its_own_tenure_and_counts_from_zero() {
     let (first, volume, registry) = staged(|mut stage| {
         let link = leaked();
         let mut duties = each_turn(&stage, link);
-        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 9], 0);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9], 0);
         assert_eq!(outcomes, [Fetched::Complete, Fetched::Missing]);
         let volume = (stage.store.clone(), stage.media.clone());
         (status, volume, stage.registry.clone())
@@ -1650,6 +1656,7 @@ struct Churned {
     open: Open,
     published: u32,
     refused: Vec<crate::storage::FillPublishError>,
+    unreserved: u32,
     captured: u64,
 }
 
@@ -1750,6 +1757,7 @@ fn churned_over_each(
             open: duties.open(),
             published: churn.published,
             refused: churn.refused,
+            unreserved: churn.unreserved,
             captured: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
         }
     })
@@ -2008,6 +2016,96 @@ struct Owing {
     closed: bool,
     published: u64,
     ended: (Open, bool, usize),
+    held: Option<(
+        Option<crate::storage::FillReserveError>,
+        Option<crate::storage::HeldCause>,
+    )>,
+    taken: Option<bool>,
+    waits: Option<(String, u64, Option<u64>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    GetUnderTheHold,
+    GetBehindIt,
+    PutAlone,
+}
+
+fn lines_of(sent: Sent) -> (Vec<String>, String) {
+    let serve = || staged(|mut stage| lines_on(&mut stage, sent));
+    crate::host::serve::tests::inline(serve)
+}
+
+fn lines_on(stage: &mut Stage<'_>, sent: Sent) -> (Vec<String>, String) {
+    let mut duties = linked_duties(stage, leaked());
+    let storage = stage.storage;
+    let open = || storage.with_suffix(|log| log.is_open()) == Ok(true);
+    let (released, mut request, mut left) = (Cell::new(false), None, 8);
+    let (mut prepared, mut published) = (false, false);
+    let mut opened = None;
+    let (served, record) = stage.serve_until(
+        |rounds, turn, stop| {
+            let lines = rounds.lines().len();
+            let mut client = rounds.client.borrow_mut();
+            let active = client.state() == SessionState::Active;
+            match (sent, request) {
+                (Sent::PutAlone, Some(id)) => {
+                    prepared = prepared || client.prepare(id, 0, 0, 60_000).is_ok();
+                    published |= client.put_outcome(id) == Some(UploadOutcome::Published);
+                }
+                (Sent::PutAlone, None) if active => {
+                    let now = turn * ROUND_US;
+                    let put = client.put(object_key(200), CacheVersion(0), now, 30_000_000);
+                    request = put.ok();
+                }
+                (_, None) if active && open() == (sent == Sent::GetBehindIt) => {
+                    drop(client);
+                    request = Some(rounds.get(1));
+                }
+                _ => {}
+            }
+            let (due, ended) = match sent {
+                Sent::GetUnderTheHold => (lines > 0, lines == 2),
+                Sent::GetBehindIt => (true, lines == 2),
+                Sent::PutAlone => (request.is_some(), published),
+            };
+            released.set(due);
+            left -= u32::from(ended);
+            stop.store(left == 0 || turn > 4_000, Ordering::Release);
+        },
+        |owner, now| {
+            let exit = released.get().then(|| duties.turn(owner, now));
+            if opened.is_none() && open() {
+                let (g, a) = owner.authority_report().tenure;
+                opened = Some(format!("fills-open g {} a {} at {now}", g.get(), a.get()));
+            }
+            exit.flatten()
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    assert_eq!(published, sent == Sent::PutAlone);
+    let lines = record.lines().map(str::to_owned).collect();
+    (lines, opened.expect("the log opened"))
+}
+
+#[test]
+fn a_hold_on_the_fills_ends_in_one_line_at_its_turn_ahead_of_a_get_behind_it_and_with_none() {
+    let (lines, opened) = lines_of(Sent::GetUnderTheHold);
+    let [recovery, open] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(recovery.contains(" until-log-opens "), "{recovery}");
+    assert_eq!(*open, opened);
+
+    let (lines, opened) = lines_of(Sent::GetBehindIt);
+    let [open, recovery] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(*open, opened);
+    assert!(recovery.contains(" fills-held 0 none "), "{recovery}");
+
+    let (lines, opened) = lines_of(Sent::PutAlone);
+    assert_eq!(lines, [opened]);
 }
 
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the
@@ -2030,11 +2128,31 @@ fn owed_on(
     let (storage, store) = (stage.storage, stage.store.clone());
     let mut entries = Vec::new();
     let mut closed = false;
+    let (mut held, mut taken, mut waits) = (None, None, None);
     let (served, _) = stage.serve_until(
         |_, _, _| {},
         |owner, now| {
             let exit = duties.turn(owner, now);
             closed |= duties.open_again;
+            let key = object_key(60);
+            let fill = || {
+                let version = CacheVersion(0);
+                crate::storage::owner_fixture::reserve_at(storage, &key, version, 4, 40)
+            };
+            let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
+            if duties.open_again && !open && held.is_none() {
+                held = Some((fill().err(), owner.fills_held().map(|held| held.cause)));
+                let ended = (owner.recovery_report())
+                    .phase(crate::storage::RecoveryPhase::Initialization)
+                    .end;
+                waits = crate::host::serve::fills_wait(owner).map(|wait| {
+                    let units = owner.fills_held().map_or(0, |held| held.units);
+                    (wait.to_string(), units, ended)
+                });
+            }
+            if closed && open && taken.is_none() {
+                taken = Some(fill().is_ok());
+            }
             if let Some(status) = link.status.take() {
                 entries.extend(status.entry);
             }
@@ -2055,6 +2173,9 @@ fn owed_on(
             open,
             shard_record(&store).ancestry.as_slice().len(),
         ),
+        held,
+        taken,
+        waits,
     }
 }
 
@@ -2077,6 +2198,30 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
     let entries = &stuck.entries;
     assert_eq!(stuck.exit, Exit::Stopped, "{refused:?}");
     assert!(stuck.closed, "{refused:?}: the open settled closed");
+    assert_eq!(
+        (stuck.held, stuck.taken),
+        (
+            Some((
+                Some(crate::storage::FillReserveError::Bootstrapping),
+                Some(crate::storage::HeldCause::Tail)
+            )),
+            None
+        ),
+        "{refused:?}: behind an open that settled with the log closed a FILL is refused its reservation"
+    );
+    let (line, units, ended) = stuck
+        .waits
+        .clone()
+        .expect("the held tenure states its hold");
+    let tick = ended.expect("the load ended");
+    assert!(
+        units > 0
+            && line
+                == format!(
+                    "fills: {units} units held until the log opens, since the load ended at tick {tick}"
+                ),
+        "{refused:?}: {line}"
+    );
     assert_eq!(
         fired_on_entries("publication-stuck", entries),
         1,
@@ -2110,6 +2255,11 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
     let entries = &commits.entries;
     assert_eq!(commits.exit, Exit::Stopped, "{refused:?}");
     assert!(commits.closed, "{refused:?}: the open settled closed");
+    assert_eq!(
+        commits.taken,
+        Some(true),
+        "{refused:?}: behind the Publish and the log's open the FILL reserves"
+    );
     assert!(commits.published >= 1, "{refused:?}: the Publish commits");
     assert_eq!(
         commits.ended,
@@ -2146,6 +2296,103 @@ fn a_held_publication_at_a_chain_at_its_cap_gives_the_publication_stuck_row() {
 #[test]
 fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
     a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(Refused::Region);
+}
+
+/// A wire PUT under a tenure whose suffix reservation was refused. The record's required history fills the delta
+/// region, so the open settles with the log closed and the capture owes the Publish that reopens it. Every capture
+/// start is refused, so the Publish stays owed and the owner's entry reads `publication_due` true, the value the
+/// row `publication-stuck` fires on. The log is required and never opened, and the client's PUT of an empty object
+/// waits for the open ahead of its grant: the owner counts one PREPARE that began a wait for journal room and no
+/// reservation refused under a cause of the log, so the PUT reached its PREPARE and was granted nothing, and from
+/// its start to its end the volume submits no payload write, where a granted PUT of an empty object submits the
+/// write of its record's header. The owner answers each PREPARE that comes again with the PUT's AUTHORITY, so the
+/// client's resend count stands and its upload ends `Unknown` at its own deadline.
+#[test]
+fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_publish_is_owed() {
+    use super::capture_tests::policy_bounded;
+    use super::step_tests::NEVER;
+    /// Rounds the upload gets from its start.
+    const ROUNDS: u64 = 4_000;
+    /// The upload's wait. The owner's deadline counts whole milliseconds from the BEGIN, so it follows the client's.
+    const WAIT_US: u64 = 200_500;
+    let volume = refusing_volume(Refused::Region);
+    let serve = || {
+        staged_over(volume, |mut stage| {
+            let link = leaked();
+            let duties = super::step_tests::step_duties(&stage, Some(policy_bounded(NEVER, 1)));
+            let mut duties = duties.linked(linked(link));
+            let storage = stage.storage;
+            // What each turn of the owner shows the client's side: whether the open settled closed with its
+            // Publish owed, the payload writes the volume submitted, the PREPAREs that began a wait for journal
+            // room and the reservations the owner refused under a cause of the log so far, the log's requirement
+            // and opening, and the entry's `publication_due`.
+            let (owed, counts) = (Cell::new(false), Cell::new((0_u64, 0_u64, 0_u64)));
+            let (log, due) = (Cell::new(None), Cell::new(None));
+            // The upload, with whether it is prepared, its first round and the three counts at its start.
+            let mut upload = None;
+            let mut ended = None;
+            let mut waited = None;
+            let (served, _) = stage.serve_until(
+                |rounds, turn, stop| {
+                    let mut client = rounds.client.borrow_mut();
+                    if !owed.get() || client.state() != SessionState::Active {
+                        return;
+                    }
+                    let (id, prepared, from, before) = upload.get_or_insert_with(|| {
+                        let begun =
+                            client.put(object_key(200), CacheVersion(0), turn * ROUND_US, WAIT_US);
+                        let id = begun.expect("premise: the client starts its PUT");
+                        (id, false, turn, counts.get())
+                    });
+                    *prepared = *prepared || client.prepare(*id, 0, 0, 60_000).is_ok();
+                    if let Some(outcome) = client.put_outcome(*id) {
+                        let (writes, waits, causes) = counts.get();
+                        let rose = (writes - before.0, waits - before.1, causes - before.2);
+                        ended = Some((outcome, rose, owed.get(), log.get(), due.get()));
+                        waited = Some(turn - *from);
+                        stop.store(true, Ordering::Release);
+                    }
+                    assert!(turn < *from + ROUNDS, "the client decides its PUT");
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let owes = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);
+                    owed.set(duties.open_again && owes);
+                    let puts = owner.put_report();
+                    counts.set((
+                        owner.volume_report().writes_submitted,
+                        puts.journal_waits,
+                        puts.reserve_refused_history_unready + puts.reserve_refused_history_full,
+                    ));
+                    log.set((storage.with_suffix(|log| (log.required(), log.is_open()))).ok());
+                    let entry = owner.report_entry(now, &duties.observed());
+                    due.set(entry.and_then(|entry| entry.publication_due));
+                    exit
+                },
+            );
+            (served.exit, ended, waited)
+        })
+    };
+    let (exit, ended, waited) = crate::host::serve::tests::inline(serve);
+    assert_eq!(exit, Exit::Stopped);
+    let deadline = WAIT_US.div_ceil(ROUND_US);
+    assert!(
+        waited.is_some_and(|rounds| (deadline..=deadline + 2).contains(&rounds)),
+        "the owner answers each PREPARE that comes again, so the upload ends at its own deadline, {deadline} rounds \
+         from its start; the wrong form leaves them unanswered and the upload ends at the client's resend budget, \
+         63 ms: {waited:?}"
+    );
+    assert_eq!(
+        ended,
+        Some((
+            UploadOutcome::Unknown,
+            (0, 1, 0),
+            true,
+            Some((true, false)),
+            Some(true)
+        )),
+        "the PUT's outcome, its payload writes, its wait for journal room and its refusals under a cause of the log, the owed Publish, the log required and unopened, and the entry's publication_due"
+    );
 }
 
 #[test]
@@ -2439,7 +2686,6 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
  {
     use crate::failover::report::alarm_tests::window_of;
     use crate::failover::rollout::tests::admitted_pairs;
-    use crate::storage::FillPublishError;
     let limit = 2 * window_of("handoff-due") + 4;
     let volume = warm_volume_certified(1);
     let restarted =
@@ -2476,9 +2722,9 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
         "the bound stands: no FILL is acknowledged"
     );
     assert!(
-        !second.refused.is_empty()
-            && (second.refused.iter()).all(|refused| *refused == FillPublishError::History),
-        "the storage refuses each FILL History: {:?}",
+        second.unreserved > 0 && second.refused.is_empty(),
+        "the storage refuses each FILL at its reservation, since the stopped open left the log closed: {} refused there, {:?} at their publication",
+        second.unreserved,
         second.refused
     );
     let (_, _, freed) = standby_wave(roll_flags(second.entries.last().unwrap()));

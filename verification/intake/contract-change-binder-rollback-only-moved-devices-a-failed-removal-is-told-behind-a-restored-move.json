@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-binder-rollback-only-moved-devices-a-failed-removal-is-told-behind-a-restored-move",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record binder-rollback-only-moved-devices. Its clause that a removal failure after a nonempty rollback keeps the original error no longer holds: a bind that restored each device it moved and whose removal of its record then fails answers at its mappings step, as a bind that moved nothing does, and the step's error states the removal's failure and the bind's refusal behind it. The bind used to return the refusal alone there, so a refusal whose line says that no record of this boot stands, as Exchanged does, was printed over a record that still stood. The clause on an empty rollback is unchanged: the removal's own error answers. The record's case bind::fault_tests::a_failed_record_removal_after_rollback_keeps_the_pinned_precedence keeps its name and now asserts the mappings step with the scripted errno's text first and the refused driver step behind it, for each removal step and errno it scripts.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "binder-rollback-only-moved-devices",
+    "reason": "Its invariant states the new contract: a failed removal of the record is the bind's answer behind every rollback, and behind a nonempty one the answer names the refusal as well. The case runs on the bind module's fixture, a file tree and a fake kernel, and no run on a host failed a record's removal."
+  }
+}
