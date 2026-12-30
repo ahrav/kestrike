@@ -2069,6 +2069,10 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 #[test]
 fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
     use super::held_directory::{MOUNTED, PINNED};
+    /// A row of a removal whose file lost its link: whether another writer's mark takes the process's name
+    /// behind the pin, whether the comparison answers two mount IDs at the look that follows, the run's
+    /// script and the answer.
+    type Lost<'a> = (bool, bool, &'a [(RecordStep, Scripted)], &'a str);
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
     let elsewhere = |name: &str| {
         format!(
@@ -2168,10 +2172,9 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         assert_eq!(state.entries(), other.alone(), "lift: {lift}");
 
         // Behind the pin of the look at the process's name the removal's file is unlinked there, and the
-        // removal looks at that name once more. The rows, each with whether another writer's mark takes the
-        // name behind that pin, whether the comparison answers two mount IDs at the look that follows, the
-        // run's script and the answer: the name links nothing; the other writer's mark stands there; that
-        // mark is found on another mount; and the name links nothing and the directory's sync fails.
+        // removal looks at that name once more. The rows: the name links nothing; the other writer's mark
+        // stands there; that mark is found on another mount; and the name links nothing and the directory's
+        // sync fails.
         let displaced = format!(
             "{set_aside}: its name links another file than the one this process laid or read, which stays \
              as it stands"
@@ -2180,7 +2183,7 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
         let unsynced = format!("StorageFull: {MARK}: directory sync: {full}");
         let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
-        let lost: [(bool, bool, &[(RecordStep, Scripted)], &str); 4] = [
+        let lost: [Lost; 4] = [
             (false, false, &[], "ok"),
             (true, false, &[], &displaced),
             (true, true, &[], &apart),
