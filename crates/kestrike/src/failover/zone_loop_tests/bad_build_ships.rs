@@ -76,6 +76,7 @@ struct Spec {
     patience: usize,
     hangs: bool,
     kill: Option<usize>,
+    wakes: bool,
 }
 
 const FORWARD: &[[u16; 2]] = &[[1, 0]];
@@ -107,6 +108,7 @@ fn spec(case: Case, play_b: bool) -> Spec {
         patience: usize::MAX,
         hangs: false,
         kill: None,
+        wakes: false,
     }
 }
 
@@ -140,8 +142,9 @@ struct Went {
     sent_back: Vec<(usize, u64)>,
     early: BTreeMap<u64, (usize, usize, String)>,
     reasons: BTreeMap<(u64, u32), Reason>,
-    pairs: [usize; 3],
-    pairs_first: [Option<usize>; 3],
+    pairs: [usize; 4],
+    pairs_first: [Option<usize>; 4],
+    landed: BTreeSet<u32>,
     abandoned_most: usize,
 }
 
@@ -364,9 +367,9 @@ impl Road {
     }
 }
 
-fn pairs(day: &Day, at: usize, went: &mut Went) {
+fn pairs(day: &Day, at: usize, went: &mut Went) -> bool {
     let Some(gate) = day.cell.zone.gate() else {
-        return;
+        return false;
     };
     let hands: BTreeSet<u64> = gate.unreleased().map(|action| action.host.get()).collect();
     let old: Vec<Action> = gate.abandoned().copied().collect();
@@ -378,7 +381,11 @@ fn pairs(day: &Day, at: usize, went: &mut Went) {
         let admitted = record.owner == action.host && record.attempts == attempts;
         admitted && matches!(stage, Stage::Serving { .. })
     };
-    let mut seen = [false; 3];
+    let mut seen = [false; 4];
+    let struck: BTreeSet<u64> = (went.landed.iter())
+        .filter(|number| !matches!(day.processes[*number].stage, Stage::Serving { .. }))
+        .map(|number| day.cell.shard(*number).owner.get())
+        .collect();
     for record in day.records() {
         let named = record.standby.filter(|named| *named != record.owner);
         let Some(standby) = named else {
@@ -386,6 +393,9 @@ fn pairs(day: &Day, at: usize, went: &mut Went) {
         };
         let sides = [record.owner.get(), standby.get()];
         seen[0] |= sides.iter().all(|side| hands.contains(side));
+        for (mine, other) in [(sides[0], sides[1]), (sides[1], sides[0])] {
+            seen[3] |= struck.contains(&mine) && hands.contains(&other);
+        }
         for (mine, other) in [(sides[0], sides[1]), (sides[1], sides[0])] {
             if !hands.contains(&mine) {
                 continue;
@@ -401,6 +411,7 @@ fn pairs(day: &Day, at: usize, went: &mut Went) {
             went.pairs_first[kind].get_or_insert(at);
         }
     }
+    seen[1]
 }
 
 fn rides(day: &mut Day, spec: Spec, marks: &mut Marks) -> Went {
@@ -409,6 +420,7 @@ fn rides(day: &mut Day, spec: Spec, marks: &mut Marks) -> Went {
     let (mut lost, mut changed, mut filed) = (false, false, false);
     let mut halted: Option<Reason> = None;
     let mut gone: BTreeSet<u32> = BTreeSet::new();
+    let mut woke: Vec<u32> = Vec::new();
     for at in 0..spec.ticks {
         let waits = spec.orders.get(road.next + 1).is_some();
         if road.running && waits && at - road.began >= spec.patience {
@@ -490,7 +502,35 @@ fn rides(day: &mut Day, spec: Spec, marks: &mut Marks) -> Went {
             went.changed_at = Some((at, first, number));
         }
         let read = step(day, marks);
-        pairs(day, at, &mut went);
+        let beside = pairs(day, at, &mut went);
+        let now_us = day.cell.now_us;
+        let hangs = |process: &Process| matches!(process.stage, Stage::Loading { until_us } if until_us > now_us + 1_000_000 * S);
+        if spec.wakes && beside && at >= 5 && woke.is_empty() {
+            let hung = day.processes.iter().filter(|(_, process)| hangs(process));
+            woke = hung.map(|(number, _)| *number).collect();
+            for number in &woke {
+                let process = day.processes.get_mut(number).unwrap();
+                process.bumps = false;
+                process.stage = Stage::Loading { until_us: now_us };
+            }
+            went.said.push(format!(
+                "{at}:the hung owners of {woke:?} end their start at the tenure they left"
+            ));
+        } else if !woke.is_empty() && went.landed.is_empty() {
+            let serves =
+                |number: &&u32| matches!(day.processes[*number].stage, Stage::Serving { .. });
+            let back: Vec<u32> = woke.iter().filter(serves).copied().collect();
+            for number in &back {
+                let record = day.cell.shard(*number);
+                day.leave(*number, record.owner);
+                went.landed.insert(*number);
+            }
+            if !back.is_empty() {
+                went.said.push(format!(
+                    "{at}:the abandoned copies of {back:?} land on owners that serve"
+                ));
+            }
+        }
         went.out.push(unserved(day));
         if spec.f2 && filed {
             let records = day.records();
@@ -1059,7 +1099,7 @@ fn told(name: &str, spec: Spec, nobody: Option<&[usize]>) -> Went {
     );
     println!(
         "SPAIR {name} play={} orders={:?} | both_in_the_wave={} first={:?} | beside_abandoned_out={} first={:?} | \
-         beside_abandoned_serving={} first={:?} | abandoned_most={}",
+         beside_abandoned_serving={} first={:?} | abandoned_most={} | beside_a_landed_copy={} first={:?}",
         if spec.play_b { "B" } else { "A" },
         spec.orders,
         went.pairs[0],
@@ -1069,6 +1109,8 @@ fn told(name: &str, spec: Spec, nobody: Option<&[usize]>) -> Went {
         went.pairs[2],
         went.pairs_first[2],
         went.abandoned_most,
+        went.pairs[3],
+        went.pairs_first[3],
     );
     went
 }
@@ -2024,4 +2066,32 @@ fn ships_p3c_a_forward_wave_whose_restarted_owners_hang_at_their_start_cap_1() {
 #[test]
 fn ships_p3c_a_forward_wave_whose_restarted_owners_hang_at_their_start_cap_3() {
     p3c(3);
+}
+
+#[test]
+fn ships_p5_a_hung_owner_serves_again_at_the_tenure_it_left_and_the_abandoned_copy_lands() {
+    for cap in [1, 3] {
+        for play_b in [false, true] {
+            let case = Case {
+                name: "L-hangs",
+                from: even,
+                cap,
+                ..cases()[0]
+            };
+            let row = Spec {
+                f: true,
+                f2: true,
+                hangs: true,
+                wakes: true,
+                person: Person::Ten,
+                ticks: 900,
+                ..spec(case, play_b)
+            };
+            told(
+                &format!("P5W-cap{cap}-both-colors-hangs-wakes-f2"),
+                row,
+                None,
+            );
+        }
+    }
 }
