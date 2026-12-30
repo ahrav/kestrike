@@ -19,10 +19,9 @@ file and no credential. In bash, a strongly consistent read of the store,
 under the operator file's store-read profile, Region and table, gives the
 table's name, in the reply's consumed capacity, and the item's pk, ver, val
 and wid from one reply, as in the commands below. The commands hold each
-value of the operator file once: replace <profile> in the request, and
-<region> and <table> on the line of their own above it, between the quotes.
-The request and the check of the reply's first field both read the table's
-name from that line. Enter the
+value of the operator file once: replace <region>, <table> and <profile> on
+the line of their own, between the quotes. Both requests and the check of
+each reply's first field read the three values from that line. Enter the
 commands whole, then type or paste the key, as shard#7, on one line where
 they wait. The commands name themselves store_read in the shell they are
 entered in and read one key: for each further key enter store_read there,
@@ -35,17 +34,23 @@ command's key check reads it as written. Behind the key check the commands
 print `pk:` and the key they read, and the decoded record opens with the
 command's `key:` line: compare both with the key you entered. Behind the
 `pk:` line they print `table:` and `region:`, the table's name and the
-Region that the request names. A line of the two that names nothing ends
+Region that the requests name. A value of the three that names nothing ends
 the commands there with `read failed` and no request: an AWS CLI that is
-given an empty Region can ask its profile's own. A key that the
+given an empty Region can ask its profile's own. Behind those two lines the
+commands ask the store for the table's description and print `instance:`
+and the TableId of the table that answered, in lowercase, ahead of the
+item's request. Hold that line to the TableId that the zone's running
+reconciler printed when it opened its table: another TableId is another
+table under that name, as one of another account or Region, and a reply
+behind it, `no item:` among them, shows nothing of the zone's store. A key that the
 store client writes holds no newline, so a listed key that spans lines, like
 any key the command refuses, is no record the reconciler reads: record it as
 listed and escalate it.
 
   store_read() (
     shopt -u nocasematch
-    unset -n LC_ALL pk probe refusal expected reply row ver val fields s region table &&
-    unset -v LC_ALL pk probe refusal expected reply row ver val fields s region table &&
+    unset -n LC_ALL pk probe refusal expected reply row ver val fields s region table profile place &&
+    unset -v LC_ALL pk probe refusal expected reply row ver val fields s region table profile place &&
       export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
@@ -56,11 +61,21 @@ listed and escalate it.
     [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
       printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
     echo "pk: $pk"
-    region='<region>' table='<table>'
+    region='<region>' table='<table>' profile='<profile>'
     echo "table: $table"; echo "region: $region"
-    [ -n "$region" ] && [ -n "$table" ] || { echo 'read failed'; exit 2; }
+    [ -n "$region" ] && [ -n "$table" ] && [ -n "$profile" ] ||
+      { echo 'read failed'; exit 2; }
+    place=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
+        describe-table --profile "$profile" --region "$region" --table-name "$table" \
+        --query 'Table.[TableName, TableId]' --output text && echo .) ||
+      { echo 'place unreadable'; exit 2; }
+    [ "${place%%$'\t'*}" = "$table" ] || { echo 'place unreadable'; exit 2; }
+    place=${place#*$'\t'}
+    row=$'^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\n\\.$'
+    [[ $place =~ $row ]] || { echo 'place unreadable'; exit 2; }
+    place=${place%$'\n'.}; echo "instance: ${place,,}"
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
-        get-item --profile <profile> --region "$region" --table-name "$table" \
+        get-item --profile "$profile" --region "$region" --table-name "$table" \
         --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
         --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
         --output text && echo .) ||
@@ -118,11 +133,15 @@ the command on one byte and reads on only where it exits 1 with the refusal
 of that byte for the key, so a check that the shell could not run prints
 `no decoder` whatever status it gives, behind the first line it wrote: the
 shell's line for a name it does not find, or the loader's line for a shared
-library the host lacks. `read failed` leaves the record
+library the host lacks. `place unreadable` leaves the record unread, and
+no item is asked for: the request for the table's description failed, or
+its reply does not open with the table's name or holds no TableId of 32
+hexadecimal digits in groups of 8, 4, 4, 4 and 12. `read failed` leaves the record
 unread. `no item:` and the key the read asked for is a reading of that
-key as written: the reply holds its consumed capacity under the table's
+key as written, in the table whose TableId the `instance:` line prints:
+the reply holds its consumed capacity under the table's
 name and no item, and the strongly consistent read shows that no item
-stands under the key. `item unreadable` leaves the record unread as well:
+stands under the key there. `item unreadable` leaves the record unread as well:
 the reply does not open with the table's name, as the output for an HTTP
 200 with an empty or a cut body does not, or it is not, behind that name,
 the one line of the key entered, a version, a value and a 16-byte write ID

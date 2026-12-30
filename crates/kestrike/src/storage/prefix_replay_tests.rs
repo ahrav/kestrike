@@ -19,7 +19,7 @@
 //!
 //! # What is compared
 //!
-//! After each step, and at the initial state, every variable of the model but the five of [`LEFT`], and but `possible`
+//! After each step, and at the initial state, every variable of the model but the seven of [`LEFT`], and but `possible`
 //! and `quar` inside an open call:
 //!
 //! - `named`, `namedId` and `ver`: the stored record's slot, capture and version. `committed`: the writes the store
@@ -109,7 +109,8 @@ const RECIPES: [&str; 8] = [
     ),
 ];
 /// The steps of the committed traces that take each action of the model.
-const TAKEN: [(&str, usize); 8] = [
+const TAKEN: [(&str, usize); 9] = [
+    ("drain", 0),
     ("capture", 18),
     ("apply", 14),
     ("succeed", 10),
@@ -121,11 +122,14 @@ const TAKEN: [(&str, usize); 8] = [
 ];
 /// The model's other actions: its start, the frames its actions share, the names a recipe calls four of them by, and
 /// its own step.
-const HELPERS: [&str; 9] = [
+const HELPERS: [&str; 12] = [
     "init",
     "tick",
     "unchangedStore",
     "unchangedHost",
+    "sameUse",
+    "staged",
+    "placed",
     "applyId",
     "succeedId",
     "unresolvedId",
@@ -133,7 +137,15 @@ const HELPERS: [&str; 9] = [
     "step",
 ];
 /// The variables of the model that the replay compares at no state.
-const LEFT: [&str; 5] = ["nextId", "pending", "prior", "priorSubmits", "turn"];
+const LEFT: [&str; 7] = [
+    "loose",
+    "nextId",
+    "pending",
+    "prior",
+    "priorSubmits",
+    "reuses",
+    "turn",
+];
 const MODEL: &[u8] = include_bytes!("../../../../quint/prefix.qnt");
 /// What Quint puts ahead of a variable's name in a trace.
 const PREFIX: &str = "prefixCase::prefix::";

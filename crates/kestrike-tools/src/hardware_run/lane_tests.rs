@@ -679,6 +679,10 @@ fn each_kind_of_observer_error_is_a_recorded_failure_or_an_error_of_the_case() {
         (ObserverError::Node(io()), true),
         (ObserverError::Write(io()), true),
         (
+            ObserverError::Written(Box::new(ObserverError::Lock(io()))),
+            true,
+        ),
+        (
             ObserverError::Interrupted(Interrupted(crate::host_stop::Signal::Terminate)),
             false,
         ),

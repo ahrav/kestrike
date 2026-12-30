@@ -21,6 +21,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::super::entry::{Prepared, RoleHost, cases, object};
+use super::super::held::{Held, held};
 use super::super::kill::tests::{Cue, Group, fifo, kinds, parsed, until, writer};
 use super::super::lane::tests::Place;
 use super::super::options::Options;
@@ -1333,6 +1334,95 @@ fn a_kill_role_s_group_that_outlives_its_sigkill_fails_the_case_and_is_held() {
     );
 }
 
+/// `killed_at_its_point` runs a kill role's case whose leader leaves a member in its group
+/// ahead of its readiness line, with the lane's boot identity at a FIFO: each marker the lane
+/// writes by that identity waits in its read until a second thread writes one. The thread
+/// answers the sentinel's write at the case's start, waits for the marker of the case's group
+/// and then for the kill marker's read, which stands behind the kill's first read of the
+/// group. Where `dead` holds, it sends the leader a SIGKILL of its own ahead of its second
+/// answer and waits for the leader's end, so the lane's read just ahead of its send finds the
+/// leader ended beside the living member.
+fn killed_at_its_point(label: &str, dead: bool) -> Ran {
+    let bench = Bench::new(label, killing(r#"{"witnesses":["READY"]}"#));
+    bench.set("out", "");
+    let then = format!(
+        "/usr/bin/sleep 600 &\necho READY\nread line < '{}/cue'\n",
+        bench.root()
+    );
+    bench.set("then", &then);
+    let boot = bench.at("boot-fifo");
+    fifo(&boot);
+    let line = fs::read(&bench.place.boot).expect("the boot identity reads");
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let lane = execution.lane.as_mut().expect("the bench makes the lane");
+    lane.boot.clone_from(&boot);
+    let place = &bench.place;
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut identity = writer(&boot);
+            identity.write_all(&line).expect("the identity is written");
+            drop(identity);
+            let marked = || {
+                let group = |name: &String| name.strip_suffix(".json")?.parse::<u32>().ok();
+                place.markers().iter().find_map(group)
+            };
+            until("the lane marks the case's group", || marked().is_some());
+            let pid = marked().expect("the group's marker stands");
+            let mut identity = writer(&boot);
+            if dead {
+                let leader = libc::pid_t::try_from(pid).expect("a PID is positive");
+                // SAFETY: `kill` takes no pointer, and this process holds the leader unreaped,
+                // so the PID names the leader.
+                let sent = unsafe { libc::kill(leader, libc::SIGKILL) };
+                assert_eq!(sent, 0, "{}", std::io::Error::last_os_error());
+                until("the leader ends by its signal", || {
+                    held(pid).ok() == Some(Held::Ended(-libc::SIGKILL))
+                });
+            }
+            identity.write_all(&line).expect("the identity is written");
+        });
+        run(&mut execution, &bench)
+    })
+}
+
+/// A kill role is credited only where the lane's read just ahead of its send found the leader
+/// running. The leader of the case
+/// takes a SIGKILL of its own beside a living member of its group, between the kill's first
+/// read of the group and its read just ahead of the send: the lane still kills the group and
+/// appends the `killed` event, which holds the leader's status as `ended`, and the case exits
+/// -9. The role fails, in the words of a case that was not killed at its declared point: that
+/// kill did not end the leader. The control arm, a leader that runs at that read, leaves a
+/// `killed` event with no such member and a credited case. A verdict that takes a `killed`
+/// member beside an exit of -9 for the declared kill credits both arms.
+#[test]
+fn a_kill_role_whose_leader_had_ended_ahead_of_the_lane_s_kill_is_failed() {
+    assert!(!mark(&document(), "kill-ended").is_empty());
+    let ended = |ran: &Ran| match ran.get("killed") {
+        Value::Object(killed) => {
+            assert_eq!(killed.get("kind"), Some(&text("killed")), "{killed:?}");
+            killed.get("ended").cloned()
+        }
+        other => panic!("the kill is recorded, not {other:?}"),
+    };
+    let sigkill = integer(-i64::from(libc::SIGKILL));
+    let running = killed_at_its_point("case-kill-running", false);
+    assert_eq!((running.halt, running.failure.as_deref()), (None, None));
+    assert_eq!(
+        (running.get("exit"), ended(&running)),
+        (sigkill.clone(), None)
+    );
+    let dead = killed_at_its_point("case-kill-ended", true);
+    assert_eq!(
+        (dead.get("exit"), ended(&dead)),
+        (sigkill.clone(), Some(sigkill)),
+        "{:?}",
+        dead.entry
+    );
+    assert_eq!(dead.kinds, ["start", "ready", "killed", "exit"]);
+    dead.failed("the::case was not killed at its declared point; exit -9");
+}
+
 #[test]
 fn an_evidence_path_with_a_trailing_slash_or_dot_names_its_regular_file() {
     each(&["evidence-slash", "evidence-dot"]);
@@ -1670,10 +1760,11 @@ const FAMILIES: [Family; 1] = [Family {
 
 /// The marks of the head's `in_source`, one for each value this file holds in the place of a
 /// recorded one.
-const MARKS: [&str; 8] = [
+const MARKS: [&str; 9] = [
     "after-signal",
     "evidence-closed",
     "integer-bound",
+    "kill-ended",
     "listing-signal",
     "mappings-unchanged",
     "outlived",
