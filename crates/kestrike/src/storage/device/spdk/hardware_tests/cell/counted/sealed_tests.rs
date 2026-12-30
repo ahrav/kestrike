@@ -1,4 +1,6 @@
 super::super::binding::head_form! {
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use super::super::loads::{Answer, Ask, End, Load, Planned, Rows, Sealed, Tenure};
@@ -6,6 +8,7 @@ use super::super::loads_tape::{Road, Round, Section, taken as converted, written
 use super::super::loads_tests::{STORAGE_PRESSURE, answered};
 use super::super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, key_bytes};
 use super::super::owner::Shape;
+use super::super::owner_tests::Scratch;
 use super::super::peer::TTL_MS;
 use super::super::phases::{PHASES, Plan as Phases};
 use super::super::samples::{FILE_LIMIT, Samples};
@@ -322,12 +325,17 @@ fn the_order_takes_its_words_its_spans_and_its_one_count_from_the_workload() {
     );
 }
 
+const VALUE_RULES: &str = "verification/measurement/targets";
+
 #[test]
 fn the_record_of_what_counts_quotes_the_value_rules_and_holds_each_digest() {
-    let rules = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../verification/measurement/targets/value-rules.md"
-    ));
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = |name: &str| {
+        let path = top.join(VALUE_RULES).join(name);
+        let read = std::fs::read_to_string(&path);
+        read.unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
+    let (rules, paired) = (text("value-rules.md"), text("value-rules-paired.md"));
     assert!(rules.contains(VOID) && rules.contains(READING));
     let tape = tape("ebs");
     let read = counted(
@@ -336,7 +344,9 @@ fn the_record_of_what_counts_quotes_the_value_rules_and_holds_each_digest() {
         [617_860, 637_860],
         ("tools", "targets"),
         json!({"program_sha256": "program"}),
+        &top,
     );
+    let read = read.expect("both files of value rules");
     let keys = json!({"tape": 617_860, "above": 20_000, "keys_max": 637_860});
     assert_eq!(read["keys"], keys);
     let digests = [
@@ -350,13 +360,9 @@ fn the_record_of_what_counts_quotes_the_value_rules_and_holds_each_digest() {
         (&read["seed"], &read["seeds"]),
         (&json!(7), &json!([1, 2, 3]))
     );
-    let paired = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../verification/measurement/targets/value-rules-paired.md"
-    ));
     let sha256 = |text: &str| super::super::tools::sha256_of(text.as_bytes());
-    assert_eq!(read["value_rules_sha256"], sha256(rules));
-    assert_eq!(read["value_rules_paired_sha256"], sha256(paired));
+    assert_eq!(read["value_rules_sha256"], sha256(&rules));
+    assert_eq!(read["value_rules_paired_sha256"], sha256(&paired));
     assert_eq!(
         (&read["void"], &read["reading"]),
         (&json!(VOID), &json!(READING))
@@ -922,36 +928,49 @@ fn a_restart_that_outlives_its_first_key_is_no_restart() {
     }
 }
 
-#[test]
-fn the_judge_runs_the_pinned_tools_on_the_samples_under_the_workload_that_the_tape_names() {
-    let scratch = super::super::owner_tests::Scratch::new();
+fn judge_on(scratch: &Scratch, top: &Path) -> Judge {
     let state = scratch.path();
-    let workload = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../verification/measurement/targets/workload-ebs.json"
-    ));
+    let made = include_str!("../fixtures/workload.json");
+    let mut workload: Value = serde_json::from_str(made).expect("the made workload");
+    workload["kind"] = json!("ebs");
+    workload["seeds"] = json!([1, 2, 3, 4, 5]);
     let targets = state.join("targets.json");
-    std::fs::write(state.join("workload.json"), workload).expect("the workload");
+    std::fs::write(state.join("workload.json"), workload.to_string()).expect("the workload");
     std::fs::write(&targets, r#"{"targets": [{"id": "ebs.origin-load"}]}"#).expect("the targets");
-    let line = lines("ebs").remove(1);
-    measure::stand_in(
-        &measure::inputs(state),
-        &format!("[ \"$(cat \"$6\")\" = \"the samples\" ] || exit 7\necho '{line}'"),
-    );
-    let mut words = measure::with_shell(measure::variables(state), &scratch);
+    let mut words = measure::with_shell(measure::variables(state), scratch);
     words.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
-    let named = targets.to_str().expect("a path of text").to_owned();
-    words.insert("KESTRIKE_CELL_TARGETS".to_owned(), named);
+    for (name, path) in [("TARGETS", targets.as_path()), ("TOP", top)] {
+        let path = path.to_str().expect("a path of text").to_owned();
+        words.insert(format!("KESTRIKE_CELL_{name}"), path);
+    }
     let var = |name: &str| words.get(name).map(Into::into);
-    let judge = Judge::of(&var, state, u64::MAX).expect("the judge");
-    assert_eq!(judge.ids, ["ebs.origin-load"]);
+    Judge::of(&var, state, u64::MAX).expect("the judge")
+}
 
-    let digest = super::super::tools::sha256_of(workload);
+#[test]
+fn what_counts_is_read_from_the_run_s_files_and_refused_without_either_file_of_value_rules() {
+    let scratch = Scratch::new();
+    let top = scratch.path().join("checkout");
+    let judge = judge_on(&scratch, &top);
+    let workload = std::fs::read(scratch.path().join("workload.json")).expect("the workload");
+    let digest = super::super::tools::sha256_of(&workload);
     let zeros = "0".repeat(64);
     let text = tape_text("ebs");
     let tape = Tape::parse(&text.replace(&zeros, &digest)).expect("the tape");
-    let counted = judge.counted(tape.header(), &turned(), [84, 84]);
-    let counted = counted.expect("what counts");
+    let read = || judge.counted(tape.header(), &turned(), [84, 84]);
+    let rules = top.join(VALUE_RULES);
+    std::fs::create_dir_all(&rules).expect("the directory of the rules");
+    for (name, text) in [("value-rules.md", "abc"), ("value-rules-paired.md", "")] {
+        let path = rules.join(name);
+        let missing = format!("KESTRIKE_CELL_TOP: {}: NotFound", path.display());
+        assert_eq!(read(), Err(missing));
+        std::fs::write(&path, text).expect("a file of value rules");
+    }
+    let counted = read().expect("what counts");
+    let sha256_of_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let sha256_of_nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    assert_eq!(counted["value_rules_sha256"], sha256_of_abc);
+    assert_eq!(counted["value_rules_paired_sha256"], sha256_of_nothing);
     assert_eq!(counted["workload_sha256"], digest);
     assert_eq!(counted["seeds"], json!([1, 2, 3, 4, 5]));
     let program = counted["build"]["program_sha256"].as_str();
@@ -962,7 +981,20 @@ fn the_judge_runs_the_pinned_tools_on_the_samples_under_the_workload_that_the_ta
         refused,
         Err("the workload file is another one than the tape's".to_owned())
     );
+}
 
+#[test]
+fn the_judge_runs_the_pinned_tools_on_the_samples_under_the_run_s_workload() {
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    let line = lines("ebs").remove(1);
+    let inputs = measure::inputs(state);
+    measure::stand_in(
+        &inputs,
+        &format!("[ \"$(cat \"$6\")\" = \"the samples\" ] || exit 7\necho '{line}'"),
+    );
+    let judge = judge_on(&scratch, &inputs.top);
+    assert_eq!(judge.ids, ["ebs.origin-load"]);
     assert_eq!(judge.lines("the samples"), Ok(vec![line]));
     let failed = judge.lines("other samples");
     assert_eq!(failed, Err("measure-judge exited 7".to_owned()));
