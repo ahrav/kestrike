@@ -1,10 +1,5 @@
-//! The ordering plants' selection rule under each event order, and each
-//! ordering control from a pinned root: the drawn run forms the premise
-//! and is caught, and the same root with the selection that issued the
-//! selected GET given to another event ends with no effect. Both runs
-//! replay from their tapes. The directed cases of the selection rule carry
-//! the reversal of each pair of a premise, and one partition driven step
-//! by step forces each pair both ways through its sessions.
+//! The directed cases of the ordering plants' selection rule reverse each pair in a premise.
+//! One partition driven step by step forces each pair both ways through its sessions.
 //!
 //! The chooser picks each GET's issue, I, and with it the order of two
 //! issues offered together; it picks among CANCELs and among the events
@@ -22,7 +17,7 @@ use crate::sim::turn::{End, Hook, Turn};
 
 use super::super::bundle::FAILURE;
 use super::order::Order;
-use super::tests::{RAISED, checker, drawn_at, driven, fresh, profile_at, published};
+use super::tests::{RAISED, checker, drawn_at, driven, first_root, fresh, profile_at, published};
 use super::{
     APPLIED, CLIENT_POLL, CLIENTS, Checker, Failure, GET, NO_EFFECT, OUTCOME, PROBE, Plant, READ,
     Ran, SOUND, Shape, content, decoded, misread, run, shape,
@@ -729,7 +724,7 @@ fn ending(ran: &Ran) -> (Option<Failure>, bool, End, Terminal, [u64; 3]) {
     )
 }
 
-/// The control of `depth` from `root`. The drawn run forms the premise:
+/// The control of `depth`. The drawn run forms the premise:
 /// the plant acts on a complete read of the hot key the hook saw fall in
 /// the depth's orders, and the run fails under the foreign-bytes rule with
 /// a terminal a sweep credits as a violation. The same root with the
@@ -737,22 +732,20 @@ fn ending(ran: &Ran) -> (Option<Failure>, bool, End, Terminal, [u64; 3]) {
 /// with the control's no-effect ending, which a sweep judges complete and
 /// unsuccessful. The forced selection is on the tape as a decision, so
 /// each run's tape replays to the same ending with no hook.
-///
-/// The roots the three cases name are witnesses drawn under `GENERATOR` 5:
-/// for each depth the first root from 1 upward, of roots 1 to 300, whose
-/// drawn run forms the premise before its owner's first probe, where the
-/// hook follows it, and whose diverted run leaves the plant idle. The
-/// premise is asserted first, by name.
-fn caught_as_drawn_and_idle_once_diverted(depth: u8, root: u64) {
-    let (drawn, witness) = witnessed(depth, root, None);
-    assert!(
-        drawn.acted,
-        "the premise: the depth {depth} plant acts on root {root}'s drawn run"
-    );
-    assert_eq!(
-        drawn.failure,
-        Some(FOREIGN),
-        "the premise: root {root}'s drawn run fails the foreign-bytes rule"
+fn caught_as_drawn_and_idle_once_diverted(depth: u8) {
+    let (root, (drawn, witness)) = first_root(
+        300,
+        "draws a run whose plant acts ahead of the owner's first probe and is idle once diverted",
+        |root| {
+            let (drawn, witness) = witnessed(depth, root, None);
+            if !drawn.acted {
+                return None;
+            }
+            assert_eq!(drawn.failure, Some(FOREIGN), "root {root}");
+            let issue = witness.failed.as_ref()?.issue;
+            let (diverted, _) = witnessed(depth, root, Some(issue));
+            (!diverted.acted).then_some((drawn, witness))
+        },
     );
     assert!(
         matches!(
@@ -822,15 +815,15 @@ fn caught_as_drawn_and_idle_once_diverted(depth: u8, root: u64) {
 
 #[test]
 fn the_depth_1_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
-    caught_as_drawn_and_idle_once_diverted(1, 25);
+    caught_as_drawn_and_idle_once_diverted(1);
 }
 
 #[test]
 fn the_depth_2_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
-    caught_as_drawn_and_idle_once_diverted(2, 34);
+    caught_as_drawn_and_idle_once_diverted(2);
 }
 
 #[test]
 fn the_depth_3_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
-    caught_as_drawn_and_idle_once_diverted(3, 34);
+    caught_as_drawn_and_idle_once_diverted(3);
 }

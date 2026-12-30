@@ -1798,7 +1798,8 @@ const RECEIVE_RESERVE: u32 = 8;
 pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
     let values = shape.values();
     let response = arena.config().pool(PoolKind::ReadResponse).count;
-    let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
+    let held = crate::net::buffers_a_read(values.read_ahead, u32::MAX);
+    let backed = crate::net::read_backed(values.read_ops, response, held);
     let puts = sizing::put_cap(shape);
     let slots = puts.saturating_add(backed);
     let share = |count: u32| count / super::cut::peers();
@@ -2489,6 +2490,7 @@ where
                         };
                         let _ = scope.recovered.set(recovery);
                     }
+                    let refused = || owner.authority_report().refusal.is_some();
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }
@@ -2506,6 +2508,7 @@ where
                             held_invalidations: owner.held_invalidations(),
                             ending: duty_ended.get() || serving.drain.is_some(),
                             stopped: &stopped,
+                            refused: &refused,
                             dir: &scope.dir,
                             publish: &published,
                         }
@@ -2604,6 +2607,7 @@ where
         refusal: class,
         unreceived: _,
         counted: _,
+        passes: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),

@@ -3339,5 +3339,64 @@ fn a_roll_started_behind_a_pause_counts_its_cap_from_its_start() {
     );
 }
 
+#[test]
+fn a_roll_with_no_capture_stops_mutations_only_behind_the_page_of_an_answered_fill() {
+    use crate::net::DrainStage;
+    use crate::storage::owner_fixture::try_reserve_at;
+    use crate::storage::warm_sim::{formed, object_key, storage_changed};
+    let _kind = crate::storage::volume_fixture::OfKind::hold(|facts| {
+        facts.kind = crate::bind::DeviceKind::Nvme;
+    });
+    let make = || {
+        formed(storage_changed(|config| {
+            config.body_cap = 2 * crate::storage::IO_UNIT;
+            config.volume.shared_tails = true;
+            config.volume.kept_tails = 64;
+        }))
+    };
+    let holds = crate::host::recover_tests::own_holds();
+    let volume = warm_volume_certified(0);
+    crate::host::serve::loop_tests::staged_over_on(volume, holds, make, |mut stage| {
+        let deadline = Deadline::new(1 << 50).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline, 0);
+        let (storage, body) = (stage.storage, vec![0x5A_u8; crate::storage::IO_UNIT]);
+        let (mut filling, mut answered, mut raised) = (None, false, false);
+        let (mut held, mut left) = (0_u32, None);
+        let frozen = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |rounds, _, _| rounds.frozen.set(frozen.get()),
+            |owner, now| {
+                set_clock(storage, &[Some(nanos(now))]);
+                if !answered && duties.open() == super::Open::Opened {
+                    if filling.is_none() {
+                        let fill = try_reserve_at(storage, &object_key(9), 0, body.len());
+                        filling = fill.map(|fill| (fill, 0));
+                    }
+                    let done = super::step_tests::fill(owner, storage, &mut filling, (9, &body));
+                    answered = done.is_some_and(|published| published.is_ok());
+                    if answered {
+                        assert!(owner.fills_unrecorded(), "premise: the page is open");
+                        frozen.set(true);
+                    }
+                }
+                if answered && !raised {
+                    raised = Trigger::Early.plant(&mut duties);
+                }
+                let exit = duties.turn(owner, now);
+                if owner.draining() == Some(DrainStage::Fills) && owner.fills_unrecorded() {
+                    held += 1;
+                    frozen.set(held < 20);
+                }
+                if owner.draining() == Some(DrainStage::Mutations) || exit.is_some() {
+                    left.get_or_insert(owner.fills_unrecorded());
+                }
+                exit
+            },
+        );
+        assert_eq!((held >= 20, left), (true, Some(false)), "held {held}");
+        assert_eq!(served.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    });
+}
+
 #[path = "duties_roll_certified_end_tests.rs"]
 mod certified_end_tests;
