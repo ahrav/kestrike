@@ -43,8 +43,7 @@ use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
 mod crowd;
-#[cfg(test)]
-test_module! { mod ended; }
+mod ended;
 #[cfg(test)]
 test_module! { mod full_volume; }
 mod hardware_transport;
@@ -62,6 +61,7 @@ mod questions;
 mod refused_sends;
 mod session_limits;
 mod sessions;
+mod slow_owner;
 #[cfg(test)]
 test_module! { mod waits; }
 
