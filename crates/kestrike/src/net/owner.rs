@@ -2988,8 +2988,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.put.granted_ahead() {
             self.take_granted_ahead(now_us);
         }
-        let company = self.put.take_company(self.volume.uploads_writing());
-        self.volume.expect_company(company);
+        // With no upload live no run waits for company: an upload that ended stays live until its last write has.
+        if self.put.live() != 0 {
+            let company = self.put.take_company(self.volume.uploads_writing());
+            self.volume.expect_company(company);
+        }
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
         self.volume.flush_writes();
         // The refusal mark accumulates across flushes. `fail_refused` handles marked refusals after the turn's final flush and before its send round.
@@ -2999,7 +3002,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let _ = self.volume.take_refusal_saved();
         }
         self.volume.ring();
-        self.put.flush_acks(&mut self.requests, &mut self.serve);
+        if self.put.owes_acks() {
+            self.put.flush_acks(&mut self.requests, &mut self.serve);
+        }
         if self.admission == Admission::Closed {
             if !self.quiesced() {
                 self.quiesce = Some(self.volume.close_for_terminals());
