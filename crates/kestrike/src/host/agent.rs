@@ -20,7 +20,8 @@
 //!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
 //!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
 //!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
-//!   than `Serving`. A withdrawal label `suspend` in the status's entry overrides both conditions, and the next
+//!   than `Serving`. A withdrawal label `suspend` in the entry that [`Agent::own_entry`] returns for the status
+//!   overrides both conditions, and the next
 //!   start's `Starting` status, which carries the exit label `Held`, turns the bit. For refused-start and rerun exit labels, the `Held` phase determines the hold.
 //!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
 //!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
@@ -1749,7 +1750,7 @@ impl Agent {
     }
 
     fn suspended(status: &Status) -> bool {
-        (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend))
+        Self::own_entry(status).is_some_and(|own| own.withdrawal == Some(Withdrawal::Suspend))
     }
 
     fn held_short(status: &Status) -> bool {
@@ -2247,11 +2248,9 @@ impl Agent {
     }
 
     fn holds(status: &Status) -> bool {
-        let suspended =
-            (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend));
         let held = status.phase == Phase::Held
             || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-        held && !suspended
+        held && !Self::suspended(status)
     }
 
     /// Sets the restart grace. `sync` keeps a status
