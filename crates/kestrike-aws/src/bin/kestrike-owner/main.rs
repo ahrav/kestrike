@@ -58,7 +58,8 @@
 //! its newest end and the lines that start's child left in it, and opens no device.
 //! The last four words are the module `exercise`, the commands of the exercise on a lab host pair. `start`
 //! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
-//! status 0, and ends once the supervisor's record shows its newest child serving and that child's process
+//! status 0, and ends once the supervisor's record shows its newest child serving, or waiting at the phase
+//! `Standby` as a host the records name standby or in no role does, and that child's process
 //! runs. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a

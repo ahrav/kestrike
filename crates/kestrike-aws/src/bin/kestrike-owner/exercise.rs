@@ -11,7 +11,9 @@
 //! - `start --config FILE -- BIND-PROGRAM [WORD...]`: it runs the bind command once, prints
 //!   `bind status=N line=...` with the command's status and the first line of its standard output, asks
 //!   the unit to start where that status is 0, and ends at 0 once the supervisor's record shows a child
-//!   that serves (SERVES-MEANS-RUNS).
+//!   that serves (SERVES-MEANS-RUNS), or a newest child that waits: one with no end, whose last `status`
+//!   line is of the phase `Standby` and whose process runs, as on a host the records name standby or in
+//!   no role. It prints the time of that status line as `standby_us`, and that line shows no role.
 //! - `kill --config FILE`: it sends `SIGKILL` to the record's newest child alone, through a descriptor
 //!   held to the process ID, the start tick and the command line that the record states of it, and prints
 //!   the note of the kill, which stands in the state directory's kill file as well. One `kill` runs at a
@@ -151,7 +153,10 @@ unit only behind status 0. It then prints \
 `start volume=V incarnation=N serving_us=T` once the supervisor's record shows no end of its newest \
 child, the last status line written for that child is of the phase Serving, and the process that \
 child's start line names runs at that look. A child whose start line holds no start tick is never taken \
-as one that serves. A start that ends short, or that its \
+as one that serves. Where the newest child has no end, the last status line written for it is of the \
+phase Standby and its process runs, start prints `start volume=V incarnation=N standby_us=T` in that \
+line's place, T being the time of that status line, and ends at 0: the host waits as a standby or in no \
+role, and the line shows no role. A start that ends short, or that its \
 caller ends, can leave the volume bound and the unit started.
 kill prints `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T`: the child it sent \
 SIGKILL, the time of that child's start line in the supervisor's record, and the two readings around the \
@@ -268,6 +273,20 @@ pub(crate) fn serving<'r>(
         return None;
     }
     Some((newest, newest.serving_us?))
+}
+
+/// The child of `runs` that waits, with the time of its last `status` line: the newest one, where the
+/// record shows no end of it, the last `status` line written for it is of the phase `Standby`, the phase
+/// of a host the records name standby or in no role, and `running` reads the process that its `start`
+/// line names as one that runs at this look. The shell writes a `status` line for a change of phase, so
+/// that line's time is the time the child reached the phase.
+fn waiting<'r>(runs: &'r [Run], running: &dyn Fn(&Run) -> bool) -> Option<(&'r Run, u64)> {
+    let newest = runs.last()?;
+    let waits = newest.end.is_none() && newest.phase == Some(Phase::Standby) && running(newest);
+    if !waits {
+        return None;
+    }
+    Some((newest, newest.last_status_us?))
 }
 
 /// What `runs`, the children of a record, show of the restart behind the kill that `note` holds, as the
@@ -460,6 +479,14 @@ impl Exercise<'_> {
                     (run.start.volume.as_str(), run.start.incarnation.get());
                 let report = format!(
                     "start volume={volume} incarnation={incarnation} serving_us={serving_us}"
+                );
+                return self.told("start", report);
+            }
+            if let Some((run, standby_us)) = waiting(&runs, self.running) {
+                let (volume, incarnation) =
+                    (run.start.volume.as_str(), run.start.incarnation.get());
+                let report = format!(
+                    "start volume={volume} incarnation={incarnation} standby_us={standby_us}"
                 );
                 return self.told("start", report);
             }
