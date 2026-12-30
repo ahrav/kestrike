@@ -3844,10 +3844,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!(asked, 1_024);
     page.states(&format!(
         "The second command takes a place of the fills' writes while it is out. A pressed pass asks up to {} \
-         commands of {} bytes a second. Under some 1,000 stated operations a second that is more than the volume \
-         carries, and the pass can hold uploads back: on a simulated volume four uploads of 241,664 bytes at once \
-         kept 0.76 of their rate beside a pass at 500 operations, 0.75 at 1,000, 0.76 at 1,500, 0.91 at 2,000 and \
-         0.97 at 4,000. One run each; no device ran.",
+         commands of {} bytes a second. Under some 2,000 stated operations a second the pass and the uploads \
+         together can ask more than the volume carries, and the pass holds uploads back: on a simulated volume \
+         four uploads of 241,664 bytes at once kept 0.76 of their rate beside a pass at 500 operations, 0.75 at \
+         1,000, 0.76 at 1,500, 0.91 at 2,000 and 0.97 at 4,000. One run each; no device ran.",
         grouped(asked),
         grouped(run * 4_096)
     ));
@@ -3855,8 +3855,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert!(ebs.read_parts > 1 && ebs.side_by_side);
     page.states(
         "so a read's commands take read commands that stand free. On `ebs` a read that finds fewer free than it has \
-         commands waits until it finds them all, the reads that come later wait behind it, and its commands leave one \
-         behind another.",
+         commands waits until it finds them all, the reads that come later wait behind it, and its commands then \
+         leave together, ahead of each of them.",
     );
     let (rate, left) = (2_400_u64, 4_600_u64);
     page.states(&format!(

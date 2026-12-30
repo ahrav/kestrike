@@ -6171,13 +6171,12 @@ of the former file printed, the escalation owner that step names rules
 whether the kept file goes back, since the new line can name a true
 hazard; the kept file goes back only where `sha256sum` of it, read again
 at that time, prints the digest of its running-file record, which covers
-it under the status reader entry. It goes back by the same acts, also
-where the unit is stopped: `install -m 0755` from the kept path, the kept
-unit file, the reload, the restart and the running-file record of the
-run behind it. The executable goes back in the order that the status
-reader entry states, as on an upgrade: `install -m 0755` writes the kept
-copy under the staged name, and the second name of the replaced file, the
-rename and the reads at the path follow, under the unit's lock. Behind a
+it under the status reader entry. It goes back by the same acts and in the
+order that the status reader entry states, also where the unit is stopped:
+under the unit's lock, `install -m 0755` writes the kept copy under the
+staged name, and the second name of the replaced file, the rename and the
+reads at the path follow. The kept unit file, the reload, the restart and
+the running-file record of the run behind it come next. Behind a
 new run that ended ahead of its `status_schema=` line, the entry's
 put-back takes the place of that order. Each second block below is the one
 other order: it installs over a unit that it stopped under the same lock.
