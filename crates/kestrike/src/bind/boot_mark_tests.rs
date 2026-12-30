@@ -1406,7 +1406,9 @@ fn said_with_kind<T>(answer: Result<T, BootMarkRefusal>) -> String {
 /// one read that failed the lay removes the mark it linked by a removal's own steps. Where every
 /// `statx` answer lacks its mount ID, the cleanup's look, which holds the entry to the directory's mount
 /// as the lay's does, fails as the lay's did: the cleanup ends at that look, and the laid mark stands at its
-/// name. Two causes are scripted at two seams that stand in the
+/// name. That mask is set at the lay's directory sync, behind the lock's acquisition: it scripts reads
+/// that fail behind a held lock, and it stands for no kernel that gives no mount ID, on which the lock's
+/// acquisition fails ahead of every lay. Two causes are scripted at two seams that stand in the
 /// held directory: the thread's next comparison of an entry's mount with its directory's fails with an
 /// input/output error, and every `statx` answer on the thread lacks its mount ID. Neither fails one
 /// descriptor's read alone: the first stands in for the whole comparison, and the second fails the
@@ -1435,7 +1437,7 @@ fn said_with_kind<T>(answer: Result<T, BootMarkRefusal>) -> String {
 /// pin, the entry the look pinned is the laid file and that file has no link left at the comparison: the lay
 /// refuses as `Unlinked`, in words that say the laid file has no link left and name no other file, and its
 /// cleanup finds a name that links nothing. A look that holds no link count answers that the mark stands
-/// and fails the row, and so does a lay that tells the two refusals as one, by the words. The row above of
+/// and fails the row, and so does a lay that tells the two refusals as one, by the variant and by the words. The row above of
 /// a file renamed onto the name holds the order of the look's two questions: the laid file has lost its
 /// last link there as well, and the lay answers `Displaced`, since another file stands at the name; a look
 /// that reads the link count first answers `Unlinked` and fails it.
@@ -1574,6 +1576,10 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
     });
     let (laid, reached) = scripted_run(&[], unlinked, || state.lock.lay_boot_mark(BOOT));
     let left = PINNED.take().is_some();
+    assert!(
+        matches!(laid, Err(BootMarkRefusal::Unlinked)),
+        "the refusal's variant: {laid:?}"
+    );
     assert_eq!(
         (said(laid), left),
         (

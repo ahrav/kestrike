@@ -508,10 +508,13 @@ impl OwnerLock {
     /// mount is the mark the lay laid, that mark refuses the boot's later starts once the mount is gone.
     /// Behind every other refusal of the look, as behind the failed directory sync, the lay removes its own
     /// mark where that still stands. That cleanup is a removal, and each of its looks holds the entry it
-    /// reads to the directory's mount as the lay's look does. So where the kernel gives no mount ID the
-    /// cleanup's look fails as the lay's did, and the mark the lay linked stands at its name: on that kernel
-    /// each later admission refuses it at its read, and an admission in a later boot of a kernel that gives
-    /// a mount ID reads it as stale and removes it. Behind a return of the cleanup that failed the entry at
+    /// reads to the directory's mount as the lay's look does. So where the mount of the entry or of the
+    /// directory does not read at the lay's look and at the cleanup's, or reads with no mount ID at both, the
+    /// cleanup's look fails as the lay's did, and the mark the lay linked stands at its name, where it
+    /// refuses the boot's later starts. A kernel that gives no mount ID does not reach that state: the
+    /// lock's acquisition reads the lock file's mount and fails there ([`OwnerLock::acquire`]), ahead of
+    /// every lay, so the state takes reads that fail behind the acquisition. Behind a return of the cleanup
+    /// that failed the entry at
     /// the process's name can be another writer's mark, which the mark's name no longer links.
     pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
         if !formed_boot_id(boot) {
