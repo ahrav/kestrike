@@ -6,7 +6,7 @@
 
 use std::sync::LazyLock;
 
-use super::{EXECUTION_MISMATCH, Error, Summary, parse_summaries, target_of};
+use super::{EXECUTION_MISMATCH, Error, Summary, executable_of, parse_summaries, target_of};
 use crate::json::{self, Integer, Object, Value};
 use crate::text::Text;
 
@@ -612,6 +612,27 @@ fn a_header_names_the_binary_without_a_lower_case_hexadecimal_suffix_or_exe() {
     }
     let failing = parse_row("prefix that fails its pattern");
     assert!(refusal_of(&failing).starts_with(&Text::from(MARKER)));
+}
+
+/// The source ahead of the path holds no blank, so the path starts at the first ` (` behind it, and a
+/// source or a directory with a parenthesis in its name moves neither end.
+#[test]
+fn a_running_line_gives_the_path_behind_its_source_and_no_other_line_gives_one() {
+    for (line, path) in [
+        (
+            "Running unittests src/lib.rs (/one (x)/deps/a-0a1b)",
+            Some("/one (x)/deps/a-0a1b"),
+        ),
+        (
+            "Running (case).rs (deps/a-0a1b.exe)",
+            Some("deps/a-0a1b.exe"),
+        ),
+        ("Running t.rs (case).rs (deps/a)", Some("case).rs (deps/a")),
+        ("Running tests/other suite.rs (deps/a)", None),
+        ("Doc-tests a", None),
+    ] {
+        assert_eq!(executable_of(line), path, "{line:?}");
+    }
 }
 
 #[test]

@@ -47,7 +47,7 @@ pub(super) const DOC_PREFIX: &str = "doc:";
 
 static RUNNING: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"\A{SPACE}*Running (?:unittests )?({NONSPACE}+) \((?:.*/)?([^/()]+?)(?:-[0-9a-f]+)?(?:\.exe)?\){SPACE}*\z"
+        r"\A{SPACE}*Running (?:unittests )?({NONSPACE}+) \(((?:.*/)?([^/()]+?)(?:-[0-9a-f]+)?(?:\.exe)?)\){SPACE}*\z"
     ))
 });
 
@@ -152,7 +152,8 @@ pub struct Summary {
 
 /// `Start` is what [`Summary`] keeps of one `Running` line of the target: the executable's path, and how
 /// many of the target's summary lines, and of the names in each of the three lists, stand ahead of the
-/// line.
+/// line. For a line that opens as one and that [`target_of`] reads no target from, `program` is the
+/// line's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Start {
     program: String,
@@ -171,9 +172,8 @@ struct Cut {
 /// `Section` is one summary line of a target with the cases recorded for the target since its previous
 /// summary line.
 pub(super) struct Section<'a> {
-    /// Whether the target's `Running` line at the section's place stands behind the previous summary line
-    /// and ahead of each case of the section. Where the target has as many such lines as summary lines and
-    /// each section is opened, each is the text of one call.
+    /// Whether one `Running` line of the target, and no more, stands between the previous summary line and
+    /// this one, ahead of each case of the section: the section is then the text of one call.
     pub opened: bool,
     /// The line's passed, failed, ignored and filtered counts.
     pub counts: &'a [Integer; 4],
@@ -187,8 +187,8 @@ impl Summary {
         self.cuts.len()
     }
 
-    /// `programs` returns the executable's path in each `Running` line of the target, one with no summary
-    /// line behind it among them, in the text's order.
+    /// `programs` returns the program of each [`Start`] of the target, one with no summary line behind it
+    /// among them, in the text's order.
     pub(super) fn programs(&self) -> Vec<&str> {
         let programs = self.starts.iter().map(|start| start.program.as_str());
         programs.collect()
@@ -199,8 +199,9 @@ impl Summary {
     pub(super) fn sections(&self) -> Vec<Section<'_>> {
         let mut from = [0; 3];
         let sections = self.cuts.iter().enumerate().map(|(place, cut)| {
-            let start = self.starts.get(place);
-            let opened = start.is_some_and(|start| start.lines == place && start.names == from);
+            let mut starts = self.starts.iter().filter(|start| start.lines == place);
+            let opened = starts.next().is_some_and(|start| start.names == from);
+            let opened = opened && starts.next().is_none();
             let [ok, failed, ignored] = std::mem::replace(&mut from, cut.ends);
             Section {
                 opened,
@@ -373,7 +374,7 @@ pub fn target_of(stripped: &str) -> Option<String> {
     if stripped.starts_with("Running ") {
         return RUNNING
             .captures(stripped)
-            .map(|running| running[2].to_owned());
+            .map(|running| running[3].to_owned());
     }
     if stripped.starts_with("Doc-tests ") {
         return DOC_TESTS
@@ -384,12 +385,10 @@ pub fn target_of(stripped: &str) -> Option<String> {
 }
 
 /// `executable_of` returns the path between the parentheses of a header that [`target_of`] reads as a
-/// `Running` line. The path starts behind the line's first ` (`, since the source ahead of it holds no
-/// space, and can hold that text itself.
+/// `Running` line, and `None` for any other line. The source ahead of the path can hold a parenthesis.
 pub fn executable_of(stripped: &str) -> Option<&str> {
-    stripped
-        .split_once(" (")
-        .and_then(|(_, path)| path.strip_suffix(')'))
+    let running = RUNNING.captures(stripped)?;
+    running.get(2).map(|path| path.as_str())
 }
 
 /// `parse_summaries` returns each target that holds a summary line or a recorded case, in the order of
@@ -547,6 +546,9 @@ impl Parser {
                 self.commit();
                 return self.summary_line(stripped, line);
             }
+            // A line that opens as a `Running` line and that no target is read from leaves its cases to
+            // the target above it, so it counts among that target's starts, by its text.
+            Line::Passed if line.starts_with("Running ") => self.start(line),
             Line::Passed => {}
         }
         Ok(())
@@ -622,7 +624,7 @@ impl Parser {
         &mut self.summaries[at].1
     }
 
-    /// `start` keeps a `Running` line of the current target, which starts `program`.
+    /// `start` keeps a [`Start`] of `program` for the current target.
     fn start(&mut self, program: &str) {
         let held = self.index.get(&self.current);
         let held = held.map(|&at| &self.summaries[at].1);

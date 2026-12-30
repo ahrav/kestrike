@@ -2005,7 +2005,7 @@ fn a_share_that_drops_one_outcome_is_refused_by_the_test_s_name() {
     let ended = case.judged(&planned, &[]);
     assert_eq!(ended.code, 4, "{}", ended.err);
     let judged = report(&planned, &ended.out);
-    let reason = format!("tools: no share holds an outcome of {lost}, a test of share 2 of 3");
+    let reason = format!("tools: no share holds an outcome of '{lost}', a test of share 2 of 3");
     assert_eq!(field(&judged, &["credited"]), &Value::Bool(false));
     assert_eq!(word(field(&judged, &["reason"])), reason);
     let closed = closing(4, [0, 0, 0, 4]);

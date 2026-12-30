@@ -718,7 +718,7 @@ fn a_run_of_tools_in_two_shares_writes_the_report_of_one_whole_run() {
             &halves,
             "kestrike_tools=2",
             2,
-            "--shares names kestrike_tools, a target absent from --list",
+            "--shares names 'kestrike_tools', a target absent from --list",
         ),
     ] {
         let (ended, report, err) = judged("run", output, &["--shares", word]);

@@ -85,6 +85,15 @@ fn record(text: &str) -> Vec<(&'static str, &str)> {
     vec![("noisy-0123456789abcdef.7.outcomes", text)]
 }
 
+/// The program's name is read behind the source's, which can hold a parenthesis.
+#[test]
+fn a_source_named_with_a_parenthesis_leaves_its_program_s_record_to_be_found() {
+    let run = RUN.replace("unittests src/lib.rs (target/debug/deps/", "(case).rs (");
+    assert_ne!(run, RUN);
+    let judged = judged_run(&run, &record(WHOLE), true, false);
+    assert!(judged.is_ok(), "{judged:?}");
+}
+
 /// The text alone loses the outcome of `b`, so the run judge refuses the count. The judge counts `b`
 /// from the record and reports one unread line.
 #[test]
