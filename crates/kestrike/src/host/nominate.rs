@@ -23,6 +23,11 @@
 //! - AHEAD-OF-THE-FIRST-WRITE: the nomination ends by name with nothing written where the shard's record
 //!   holds another active volume than the standby's, where its owner is not the pair's other host
 //!   (PAIR-BY-LOOKUP), and where the volume's record holds a live attach entry of a third host.
+//! - ENROLLS-AS-SIGNED: a standby's own record takes the key of its attach entry only with the incarnation
+//!   its assignment signs (`OwnerLock::persist_standby`), so a standby whose entry asks another one never
+//!   enrolls. The nomination holds the key that entry takes to the incarnation its caller gives, the
+//!   assignment's: ahead of the attach record, where it ends by name with nothing written, and at each
+//!   read of the wait for the pair, where it ends by name behind the attach record alone.
 //! - FENCE-STATED: in the standby's wait the takeover fence's mark of the shard's owner starts a
 //!   takeover, and a takeover's first step refuses until that mark stands. The zone loop writes the mark
 //!   behind a control plane's detach of the owner's instance, and a lab pair has no such loop, so the
@@ -79,11 +84,12 @@ use crate::bind::{HeldDirectory, KEPT_ACT, KeptStaging};
 use crate::failover::attachments::{InstanceId, Peer, Unlisted};
 use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
+use crate::failover::identity::Incarnation;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{
     Binding, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
 };
-use crate::failover::records::{ERA, Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{ERA, Host, ShardRecord, VolumeId, VolumeRecord, attachment_key};
 use crate::failover::report::{
     BuildIdentity, Detector, Gauge, Headroom, HostReport, HostState, Members, SCHEMA, WriterId,
 };
@@ -108,12 +114,14 @@ pub(crate) fn log_entry(name: &[u8]) -> bool {
     super::owner_store::entry_of(name, NOMINATE_LOG)
 }
 
-/// The standby a nomination names: its shard, its volume, host and instance, the lookup of an owner host's
-/// instance, as the standby's configuration lists it, and the owner's bounds.
+/// The standby a nomination names: its shard, its volume, host and instance, the incarnation its
+/// assignment signs, the lookup of an owner host's instance, as the standby's configuration lists it, and
+/// the owner's bounds.
 #[derive(Clone, Copy)]
 pub(crate) struct Standby<'s> {
     pub(crate) shard: Shard,
     pub(crate) holder: Holder,
+    pub(crate) incarnation: Incarnation,
     pub(crate) instance: &'s dyn Fn(Host) -> Option<InstanceId>,
     pub(crate) bounds: &'s Bounds,
 }
@@ -143,6 +151,8 @@ pub(crate) enum Unnominated {
     Volume(VolumeId),
     /// The volume's record holds a live attach entry of a host outside the pair.
     Third(Host),
+    /// The standby's attach entry takes, or holds, a key of another incarnation than its assignment signs.
+    Incarnation,
     /// A read of the volume's record or of the shard's failed.
     Records(StoreError),
     /// The census's refusal of the candidate, or the reservation's store error.
@@ -183,6 +193,9 @@ impl std::fmt::Display for Unnominated {
                 third.get()
             ),
             Self::Fence(refused) => write!(f, "the fence of the former owner: {refused:?}"),
+            Self::Incarnation => f.write_str(
+                "this host's attach entry enrolls under another incarnation than its assignment signs",
+            ),
             Self::Listing => f.write_str("the listing of the volume was not stated"),
             Self::Clock => f.write_str("the boot clock gave no reading"),
             Self::Witness(error) => write!(f, "the witness file: {error}"),
@@ -326,6 +339,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     let Standby {
         shard,
         holder,
+        incarnation,
         instance,
         bounds,
     } = *standby;
@@ -371,6 +385,16 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     if let Some(third) = held.value().events.iter().find(outside) {
         return Err(Unnominated::Third(third.host));
     }
+    // ENROLLS-AS-SIGNED: the key of the standby's attach entry, which the entry `next` numbers where the
+    // host holds no live one.
+    let enrolls = |held: &VolumeRecord| {
+        let key = held.enrollment_key(host);
+        let key = key.or_else(|| attachment_key(held.next));
+        key.map(|key| key.incarnation()) == Some(incarnation)
+    };
+    if !enrolls(held.value()) {
+        return Err(Unnominated::Incarnation);
+    }
     // NO-LISTING: the attach record is written with no listing.
     let binding = Binding {
         instance: holder.instance,
@@ -387,12 +411,11 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     }
     loop {
         let held = reconciler.read::<VolumeRecord>(Key::Volume(volume));
-        if held
-            .map_err(Unnominated::Records)?
-            .value()
-            .enrolled(host)
-            .is_some()
-        {
+        let held = held.map_err(Unnominated::Records)?;
+        if !enrolls(held.value()) {
+            return Err(Unnominated::Incarnation);
+        }
+        if held.value().enrolled(host).is_some() {
             break;
         }
         pause().map_err(Unnominated::Look)?;
@@ -496,7 +519,8 @@ pub(crate) fn session<S: Store>(state: &Path, store: S) -> Result<Client<S, File
 /// and the fence waits for that file's take (`bind::supervise::taken`) or for that expiry.
 /// `instance` is the configuration's lookup of an owner host's instance, `plane` the configured listing of
 /// the volume, which the fence's listings are stated from, and `looks` holds the wait between two looks and
-/// the look at the standby's record, which answers whether its newest child serves.
+/// the look at the standby's record, which answers whether its newest child serves. `holder` comes with the
+/// incarnation the host's assignment signs (ENROLLS-AS-SIGNED).
 ///
 /// # Errors
 ///
@@ -506,7 +530,7 @@ pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
     gate: &StandbyGate,
     state: &Path,
     store: S,
-    holder: &Holder,
+    (holder, incarnation): (&Holder, Incarnation),
     (instance, plane): (&dyn Fn(Host) -> Option<InstanceId>, &mut K),
     bounds: &Bounds,
     looks: (
@@ -528,6 +552,7 @@ pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
     let standby = Standby {
         shard: super::owner_store::shard(),
         holder: *holder,
+        incarnation,
         instance,
         bounds,
     };

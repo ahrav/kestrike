@@ -120,8 +120,10 @@ the state directory's mappings of that instance from the running boot and the vo
 the assignment's. It then opens the configuration's \
 table and reads the shard's record and the volume's. It ends at status 1 by name, with nothing written, \
 where the shard's record holds another active volume than this host's, where its owner is not the other \
-owner host the configuration lists, or where the volume's record holds a live attach entry of a third \
-host. It then nominates its own host for the assignment's volume through the reconciler's own functions: \
+owner host the configuration lists, where the volume's record holds a live attach entry of a third \
+host, or where this host's attach entry enrolls under another incarnation than its assignment signs, \
+which it reads once more behind its attach record. It then nominates its own host for the assignment's \
+volume through the reconciler's own functions: \
 the standby's attach record, the census slot, the designation, and the witness, which it writes as the \
 file `witness` of the state directory. Once this host's owner took that file, or the witness expired, it \
 writes the takeover fence of the owner the shard's record names: the end of that owner's attach entry, \
@@ -310,7 +312,8 @@ impl<S: Store> Nominate<'_, S> {
         );
         let mut plane = config.listing(volume);
         let pair = (&listed as &dyn Fn(_) -> _, &mut plane);
-        let nominated = lab_nominate(&gate, state, store, &holder, pair, &config.bounds, looks);
+        let signed = (&holder, assignment.fields().incarnation);
+        let nominated = lab_nominate(&gate, state, store, signed, pair, &config.bounds, looks);
         let witness = match nominated {
             Ok(witness) => witness,
             // The door's text names the word.

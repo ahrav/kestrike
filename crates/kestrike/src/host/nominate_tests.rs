@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 
 use super::{Beside, Standby, Unnominated, ZONE, nominate};
 use crate::bind::supervise::WITNESS_US;
+use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
@@ -70,11 +71,17 @@ fn listed(host: Host) -> Option<InstanceId> {
 /// A lookup of an owner host's instance, as a nomination takes one.
 type Lookup<'l> = &'l dyn Fn(Host) -> Option<InstanceId>;
 
+/// The incarnation D's assignment signs: 2, as `init` signs on a pair's second owner host, which is the
+/// incarnation of the key the volume's second attach entry gives. D's own record takes no other key
+/// ([`enroll`]), as `OwnerLock::persist_standby` takes none.
+const SIGNED: u32 = 2;
+
 /// The standby D of the cases.
 fn standby(bounds: &Bounds) -> Standby<'_> {
     Standby {
         shard: shard(),
         holder: holder_of(d_host()),
+        incarnation: Incarnation::new(SIGNED).unwrap(),
         instance: &listed,
         bounds,
     }
@@ -85,7 +92,11 @@ fn standby(bounds: &Bounds) -> Standby<'_> {
 fn enroll<S: Store>(over: S, bounds: &Bounds) {
     let gate = StandbyGate::qualified();
     let holder = holder_of(d_host());
-    let persist = |key: ReservationKey| Ok(successor_record(d_host(), key.encode(), 0x5d));
+    let persist = |key: ReservationKey| {
+        let signed = key.incarnation().get() == SIGNED;
+        let record = successor_record(d_host(), key.encode(), 0x5d);
+        signed.then_some(record).ok_or(AdmissionError::Key)
+    };
     let mut own = Client::open(over, MemLog::default()).unwrap();
     enroll_standby(&gate, shard(), &holder, bounds, &mut own, persist)
         .expect("the standby enrolls the pair of its recorded attach");
@@ -301,8 +312,7 @@ fn a_census_refusal_ends_the_nomination_with_its_error_and_no_further_write() {
 /// neither the record's volume nor its entries writes its attach record in the last two rows.
 #[test]
 fn records_that_do_not_show_the_pair_end_the_nomination_ahead_of_its_first_write() {
-    use crate::failover::reconcile::Binding;
-    use crate::failover::records::{ERA, VolumeId};
+    use crate::failover::records::VolumeId;
     use crate::failover::takeover::tests::holder_on;
     let d_alone = |host: Host| (host == d_host()).then(|| instance_of(host));
     let other = VolumeId::new("vol-0fedcba9876543210").expect("a volume ID");
@@ -316,44 +326,17 @@ fn records_that_do_not_show_the_pair_end_the_nomination_ahead_of_its_first_write
     let mut wrong = Vec::new();
     for (row, instance, holder) in rows {
         let store = served();
-        let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
+        let bounds = bounds_of(limits());
         if row == "a third host's live entry" {
-            let rows = [owner_host(), c_host()].map(|host| Peer {
-                host,
-                instance: instance_of(host),
-            });
-            let third = Binding {
-                instance: instance_of(c_host()),
-                unbound: &rows,
-                listing: None,
-                stated: &[],
-            };
-            let mut loop_s = Reconciler::new(client(&store));
-            loop_s
-                .record_standby(&gate, shard(), volume_id(), c_host(), ERA, &bounds, &third)
-                .expect("the attach record of a third host");
+            third_attaches(&store);
         }
         let traced = Recorder::new(&store);
-        let mut reconciler =
-            Reconciler::new(Client::open(traced.clone(), MemLog::default()).unwrap());
         let named = Standby {
             holder,
             instance,
             ..standby(&bounds)
         };
-        let ended = nominate(
-            &gate,
-            &mut reconciler,
-            &named,
-            Beside {
-                now_us: &mut || Some(START_US),
-                pause: &mut || panic!("a nomination that named no pair waits for nothing"),
-                listed: &mut || panic!("a nomination that named no pair states no listing"),
-                witness: &mut |_| panic!("a nomination that named no pair writes no witness"),
-                taken: &mut || panic!("a nomination that named no pair wrote no witness"),
-                serves: &mut || panic!("a nomination that named no pair looks for no service"),
-            },
-        );
+        let ended = short(&named, traced.clone());
         let refused = match (row, &ended) {
             ("another active volume", Err(Unnominated::Volume(active))) => *active == volume_id(),
             ("a third host's live entry", Err(Unnominated::Third(third))) => *third == c_host(),
@@ -367,6 +350,78 @@ fn records_that_do_not_show_the_pair_end_the_nomination_ahead_of_its_first_write
         }
     }
     assert!(wrong.is_empty(), "(row, end, writes): {wrong:#?}");
+}
+
+/// Records host C's attach over `store` through the reconciler, as a zone loop records a third host's.
+fn third_attaches(store: &Shared) {
+    use crate::failover::reconcile::Binding;
+    let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
+    let rows = [owner_host(), c_host()].map(|host| Peer {
+        host,
+        instance: instance_of(host),
+    });
+    let third = Binding {
+        instance: instance_of(c_host()),
+        unbound: &rows,
+        listing: None,
+        stated: &[],
+    };
+    let era = crate::failover::records::ERA;
+    Reconciler::new(client(store))
+        .record_standby(&gate, shard(), volume_id(), c_host(), era, &bounds, &third)
+        .expect("the attach record of a third host");
+}
+
+/// One nomination of `named` over `over` that ends ahead of its first wait: it waits for nothing, states
+/// no listing, writes no witness and looks for no service.
+fn short<S: Store>(named: &Standby<'_>, over: S) -> Result<Option<Revalidated>, Unnominated> {
+    let gate = StandbyGate::qualified();
+    let mut reconciler = Reconciler::new(Client::open(over, MemLog::default()).unwrap());
+    nominate(
+        &gate,
+        &mut reconciler,
+        named,
+        Beside {
+            now_us: &mut || Some(START_US),
+            pause: &mut || panic!("a nomination that ends short waits for nothing"),
+            listed: &mut || panic!("a nomination that ends short states no listing"),
+            witness: &mut |_| panic!("a nomination that ends short writes no witness"),
+            taken: &mut || panic!("a nomination that ends short wrote no witness"),
+            serves: &mut || panic!("a nomination that ends short looks for no service"),
+        },
+    )
+}
+
+/// ENROLLS-AS-SIGNED. A standby whose assignment signs incarnation 1, as an owner's does and as every
+/// host's did before `init` numbered them, would hold the volume's second attach entry, whose key holds
+/// incarnation 2: the nomination ends by name ahead of its first write. Where host C's attach is recorded
+/// behind the nomination's first read of the volume's record, D's entry is the volume's third and its key
+/// holds incarnation 3 where D's assignment signs 2: the nomination writes its attach record, ends by name
+/// at the first read of the wait for the pair and waits for nothing, and D's own record refuses that key
+/// ([`enroll`]). A nomination that read no incarnation waits in both rows for an enrollment that the
+/// standby's own record refuses in every period.
+#[test]
+fn an_attach_entry_under_another_incarnation_than_the_assignment_s_ends_the_nomination_by_name() {
+    let bounds = bounds_of(limits());
+    let store = served();
+    let traced = Recorder::new(&store);
+    let first = Standby {
+        incarnation: Incarnation::new(1).unwrap(),
+        ..standby(&bounds)
+    };
+    let ended = short(&first, traced.clone());
+    assert!(matches!(ended, Err(Unnominated::Incarnation)), "{ended:?}");
+    assert_eq!(writes(&traced), []);
+
+    let store = served();
+    let third = store.clone();
+    let attach = move || third_attaches(&third);
+    let over = hooked(&store, Key::Volume(volume_id()), Point::AfterRead, attach);
+    let ended = short(&standby(&bounds), over);
+    assert!(matches!(ended, Err(Unnominated::Incarnation)), "{ended:?}");
+    let entry = volume_now(&store).attach_key(d_host());
+    assert_eq!(entry.map(|key| key.incarnation().get()), Some(3));
+    assert_eq!(volume_now(&store).enrolled(d_host()), None);
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report
