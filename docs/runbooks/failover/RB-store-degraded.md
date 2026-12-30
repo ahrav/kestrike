@@ -911,7 +911,9 @@ them.
   each start that reads the holds waits. The unit is not shown stopped yet. At the later read of the Action take
   the lock again and give the stop command once more: it exits 0 at once on a unit that the service manager has
   ended meanwhile, and the `held` line follows it as the Action states. Where it does not return inside a second
-  Timeout, the unit is not shown stopped. A unit already exited 3: leave it stopped. A reconciler whose configuration names the table
+  Timeout, the unit is not shown stopped. A run whose append printed neither `written` nor `taken out` keeps the
+  unit's lock past the Timeout, until `{escalation_store}` has read the file's end and says that it is mended.
+  A unit already exited 3: leave it stopped. A reconciler whose configuration names the table
   cannot be shown stopped: the fleet is not shown closed (step R3). The same statement goes for a unit whose
   lock was not taken inside the Timeout, on which this run made no act; for a unit whose `disable` is not shown written out, because its
   `sync` failed or a read behind it did not print `disabled`, where a boot of that host ahead of the reopen

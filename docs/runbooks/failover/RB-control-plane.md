@@ -1975,6 +1975,7 @@
   [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick, from its two
   listings and its count of store reads, before reading a Deviation. No step stops, repairs or
   starts the unit on that delay alone.
+  The restore of a directory file keeps `{directory_lock}` past this Timeout, until the restore's own edit ends.
 - **Deviation:** it exits again with the same status, or two runs in a row, as the Action's rule reads a row,
   end by exit 1, by another status
   outside 2 to 4 and 126 or by a signal, whether or not the two match: stop the unit
@@ -2395,7 +2396,9 @@ directory and the host disagree on, after a key change on one side, or a report 
   this step, and record them beside the `verdicts` reading.
 - **Timeout:** from the edit's end, two report periods for a new refusal to count and three for the acceptance to
   show, since the first accepted report after the key change sets the baseline alone and can come a tick late.
-- **Deviation:** refused again: escalate to `{escalation_security}`.
+- **Deviation:** the report refused again: escalate to `{escalation_security}`. The edit itself refused: take
+  [the repair of a refused edit](README.md#the-repair-of-a-refused-edit) under the same `{directory_lock}`, to that
+  repair's own end.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the previous key at a raised version.
 - **Evidence:** both persons, both version numbers and a SHA-256 of each key, never the key, and
