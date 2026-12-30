@@ -39,8 +39,8 @@
 //! RESUME-BEFORE-WITHDRAWAL: from `Received`, `FillsStopped` and `Sealed` the machine leaves by [`Step::Resume`] or
 //! [`Step::Withdraw`]. A passed deadline resumes `deadline`; a record naming another tenure or leaving no room for
 //! the exit's attempt bumps, and a failed store request, resume `store`; a transfer's record whose standby is not its
-//! target resumes `standby`; a refused or unusable Publish or certify, a transfer whose capture finds no free slot, and a W1 to W4
-//! failure resume `cut`. WITHDRAWN-EXITS-ONLY-TO-CLOSED: from `Withdrawn` the machine leaves only by an exit or one
+//! target resumes `standby`; a refused or unusable Publish or certify, a transfer whose capture finds no free slot, a W1 to W4
+//! failure, a failed write under W7 and a follower whose drain failed under W8 resume `cut`. WITHDRAWN-EXITS-ONLY-TO-CLOSED: from `Withdrawn` the machine leaves only by an exit or one
 //! restart.
 
 use std::num::{NonZeroU32, NonZeroU64};

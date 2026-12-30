@@ -208,7 +208,8 @@
 //!   When it returns `false`, `Deposed` ends the incarnation with the exit from [`super::serve::ended`], or with
 //!   [`Rerun::Withdrawn`] if `ended` returns `None`. A `Retire` verdict parks it with [`Exit::Retire`]. For a
 //!   follower, whose machine requests no flip, the serving loop takes the exit [`super::serve::ended`] names in
-//!   place of that one. The `Deposed`
+//!   place of that one. Over range 0 of a split volume the exit waits until range 1 is out (FLIP-LAST in
+//!   `duties_siblings.rs`). The `Deposed`
 //!   and `Retire` paths perform zero writes (ROLE-BOUND). A `Withdraw` keeps the view running, and under a recorded
 //!   holder of another host while the shard read names this tenure it ends the incarnation with
 //!   [`Rerun::RecordedHolder`].

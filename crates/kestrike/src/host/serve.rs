@@ -1256,7 +1256,8 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// [`Duties::turn_reading`](super::Duties::turn_reading).
 /// `duties` runs on the owner's thread inside the turn, so it does bounded work that never blocks: a
 /// record view enters as the result a store lane already holds. `duties` leaves the close to the teardown and ends
-/// a tenure by returning an exit or through `stop`, except that a planned transfer's duties close the owner in their withdrawal turn; while
+/// a tenure by returning an exit or through `stop`, except that a planned transfer's duties close the owner in their withdrawal turn, as
+/// range 1's of a split volume do where it stands down for range 0; while
 /// the submitted transfer is outstanding the loop polls the closed owner and reads `stop`, so the tenure ends at the
 /// first exit the duties or [`ended`] return, or [`Exit::Stopped`] at a stop request.
 /// `record` is written on the owner's thread too, so the caller passes a sink that never blocks, in its call and
