@@ -55,8 +55,9 @@
   `zones.flags.store` in the last `status.json` (`part.owners_ended` and `part.flags.store`,
   [reading the reconciler status](README.md#reading-the-reconciler-status)), and wait where the count is above 0.
   A document whose flag reads `false` left a shard unread, and its count takes no owner of that shard: its 0
-  admits no restart, so read the count in a document whose flag reads `true`. On this tree the reconciler takes
-  no step of the fence (the item on a stopped unit above), so a restart of its unit makes no takeover later: a
+  admits no restart, so read the count in a document whose flag reads `true`. A start while the store does not
+  answer publishes nothing and exits 1 until it does, where the run that stands publishes on. On this tree the
+  reconciler takes no step of the fence (the item on a stopped unit above), so a restart of its unit makes no takeover later: a
   count that stands there goes by its ticket `owner-attach-ended` ([RB-route-recovery](RB-route-recovery.md)),
   and the restart goes on once that ticket's record holds the count with its `tick`. A restart beside a loss of half
   the hosts of a zone leaves the rest reading `SelfSuspect` until a person acts.
