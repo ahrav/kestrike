@@ -25,8 +25,8 @@ use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_fro
 use super::super::{FillPublishError, FillReserveError, ReceiveError, Storage, WritableFill};
 use super::removed_slot_tests::{free, invalidate, settle};
 use super::warm_sim::{
-    SUFFIX_LIMITS, TenureA, config_changed, formed, index_over, layout, storage_changed,
-    storage_over, storage_with_fills, tenure, tenure_a_with, warm_device,
+    SUFFIX_LIMITS, TenureA, cold, config_changed, formed, index_over, layout, regioned,
+    storage_changed, storage_over, storage_with_fills, tenure, tenure_a_with, warm_device,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Ancestry, Layout, ShardRecord, Suffix};
@@ -1167,6 +1167,61 @@ fn alone_ended<'s, 'a>(
     fill
 }
 
+/// A page that one live object is left on costs that object the unit it takes with no shared page, and its removal
+/// gives the unit back. So a volume full of such pages holds half as many objects as units, and never fewer.
+#[test]
+fn a_volume_of_pages_with_one_live_row_each_holds_an_object_for_every_two_units_and_its_removals_free_all()
+ {
+    const ROWS: u64 = 4;
+    let _region = regioned(512);
+    let (storage, arena) = (sharing(0), arena_with(4, 24));
+    let mut dev = cold(&storage, &arena);
+    dev.volume.certify_to(u64::MAX);
+    let own = Suffix {
+        session: dev.volume.session(),
+        start: 0,
+        certified: 0,
+        end: 512,
+    };
+    let limits = SuffixLimits {
+        uncertified: 512,
+        ..SUFFIX_LIMITS
+    };
+    let open = (limits, &layout());
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true), "premise: the suffix log opens");
+    let (whole, kept) = (free(&storage), 1);
+    assert_eq!(storage.pool().image.reserve_units, kept, "premise");
+    let (mut thin, mut keys) = (Vec::new(), 1..=u8::MAX);
+    while free(&storage) >= kept + 2 {
+        // A claim asks for its page's unit too, also where a page is open.
+        let rows = (free(&storage) - kept).saturating_sub(2).clamp(1, ROWS) as usize;
+        let named: Vec<u8> = keys.by_ref().take(rows).collect();
+        let sent = |&n: &u8| sent(&storage, &mut dev, n);
+        let fills: Vec<_> = named.iter().map(sent).collect();
+        let page = place(&storage, &fills[0]);
+        assert!(fills.iter().all(|fill| place(&storage, fill) == page));
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
+        for fill in fills {
+            assert_eq!(publish(&mut dev, fill), Ok(()));
+        }
+        emptied(&storage, &mut dev, &named[1..]);
+        assert_eq!(holds(&storage, page), 1, "one object is left on the page");
+        thin.push((named[0], page));
+        assert_eq!(whole - free(&storage), 2 * thin.len() as u64);
+    }
+    assert_eq!((whole, thin.len()), (65, 32), "the volume is full");
+    for (left, (n, page)) in (0..thin.len() as u64).rev().zip(thin) {
+        emptied(&storage, &mut dev, &[n]);
+        assert_eq!(
+            (holds(&storage, page), free(&storage)),
+            (0, whole - 2 * left)
+        );
+    }
+    assert_eq!(judged(&storage), Ok(()));
+}
+
 #[test]
 fn a_257th_answered_object_waits_for_its_page_and_a_lone_fill_behind_it_waits_no_longer_than_its_own()
  {
@@ -1562,6 +1617,7 @@ crate::storage::volume_fixture::sealed_too! {
     an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot,
     a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded,
     a_failed_page_takes_its_answered_objects_out_of_the_index,
+    a_volume_of_pages_with_one_live_row_each_holds_an_object_for_every_two_units_and_its_removals_free_all,
     a_257th_answered_object_waits_for_its_page_and_a_lone_fill_behind_it_waits_no_longer_than_its_own,
     each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back,
     an_insert_that_meets_a_busy_mutex_is_tried_again,

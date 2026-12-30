@@ -405,7 +405,10 @@ slot and one byte a unit, for at most 64 units a slot.
   gives its own units back once its removal is certified. The page stays
   taken until every object on it has left that way, and nothing moves an
   object to another page. After many removals a page can hold one object.
-  That object then takes no more units than it takes without the form.
+  That object then takes no more units than it takes without the form. So a
+  full volume whose every page holds one object of 4,096 bytes loses half of
+  its units to such pages, holds as many objects as without the form, and
+  gets each page's unit back with the removal of its last object.
 - **A page whose write failed is held** as each extent of a failed write is
   ([RB-route-device](runbooks/failover/RB-route-device.md), the row
   `holds-refused`). Where the hold set refuses it, its unit stays taken and
