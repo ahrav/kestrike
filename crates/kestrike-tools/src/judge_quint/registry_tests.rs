@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 398] = [
+static CITED: [(&str, &str, &str); 417] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -625,6 +625,101 @@ static CITED: [(&str, &str, &str); 398] = [
         "coverage-fence-and-acknowledgment-model",
         "coverage-mutant-repeat-before-fenced",
         "violation NoAckBeforeAuthoritative",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-follower-serves-under-an-older-leader",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-window-opens-with-no-Report",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-follow-over-a-newer-leader",
+        "violation followsNeverFall",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-under-alone-lets-a-former-generation-follow",
+        "violation followsNeverFall",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-under-alone-shuts-a-new-generation-out",
+        "violation leaderMayFollow",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-two-leaders-of-one-tenure",
+        "violation equalPairIsOwn",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-thread-takes-a-tenure-that-it-did-not-write",
+        "violation tenureTakenOnce",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-transfer-ahead-of-a-follower-s-withdrawal",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-two-hosts-serve-behind-such-a-transfer",
+        "violation oneHostServes",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-range-starts-again-behind-the-exit",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-flip-asked-for-ahead-of-a-follower-s-withdrawal",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-range-read-ahead-of-its-follow",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-transfer-ahead-of-a-follower-s-drain",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-detach-leaves-a-write-open",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-late-attach-lands-a-write",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-late-attach-passes-over-an-INVALIDATE",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-late-attach-with-one-owner",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-late-attach-lands-a-write-with-one-owner",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-follow-with-no-Report",
+        "violation progress",
     ),
     (
         "coverage-fence-and-acknowledgment-model",

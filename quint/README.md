@@ -17086,3 +17086,150 @@ that no caller waits on, and with one entry a held request always has its
 waiter, so the condition is never true in this instance. `oneTerminal` has
 no mutant among the cases, and `deadlineEnabled`, which holds by
 construction, can have none. These are finite checks at the stated bound.
+
+## Followed volume model
+
+[following.qnt](following.qnt) models one shared volume that several owner
+threads serve between two hosts. One shard leads: its record carries the
+volume's registration, its reservation and its tenure. Each other shard has a
+record, a key and a coverage page of its own, and follows the leader by one
+exact-version write that raises its own `E` and names the leader's `E` in a
+member `under`. No code of the tree runs this design. The model stands ahead of
+the change of the shard record that the design needs, and it states the rules
+that such a change has to keep.
+
+The store, the takeover fence, the preempt, the Report and the serving window
+carry the words of [the tenure model](#tenure-model), the fence of a page those
+of [the coverage model](#coverage-model). The stop of one range beside living
+siblings is the subject of [the siblings model](#siblings-model).
+
+The steps are those of a host, of a thread and of the store:
+
+- `mark` is the takeover fence on the owner's host, `attach` a new attach of
+  that host once it neither owns nor holds, `takeover` and `restart` the write
+  of the leading record at the next `E`, `preempt` the preempt with the Report
+  behind it, and `kill` the end of a host's process at any point.
+- `report` is a thread's own passing Report, `read` its read of its shard's
+  record, `follow` its write, with an answer or with none, and `landFollow` the
+  late landing of a write with no answer. A commit refuses every follow that
+  stands on the older record. `load` fences the page and takes what the record
+  names, `lapse` ends a window and `stop` a thread.
+- `leave` is the exit of the leading process for a transfer or for a flip that
+  its host asks for. `transfer` and `flip` are the landings of the write that it
+  sent. A flip lands behind the mark as well.
+- `publish` sends a PUT's write, `land` lands it, `certify` names the object in
+  the record, and `invalidate` is an INVALIDATE of every object so far, which
+  its page's write acknowledges.
+
+A hit is no step. Every state judges each hit that a thread can answer in it,
+with the bytes on its place now, or with bytes that it read ahead of a preempt.
+A thread answers inside its window alone. It acknowledges an INVALIDATE while it
+serves, inside its window or not, as `Owner::cover_open` admits one.
+
+Two reductions make the searches whole:
+
+- Each `E` and each object is relabelled by its rank among those in use, so an
+  instance holds any number of tenures, follows and PUTs.
+- One follower stands for several. A thread's step reads its own shard and the
+  hosts' part of the state alone, and a host's step asks the same of every
+  shard. A history of several shards with the steps of all but one left out is
+  a history of the one, and each rule below speaks of one shard.
+
+| Property | Guarantee |
+|---|---|
+| `removedStaysRemoved` | No thread of either host can answer a hit with an object that an acknowledged INVALIDATE removed. |
+| `hitReadsItsOwnWrite` | A hit that a thread can read from its range now reads the object that the thread holds. In the code the check of a record's header turns other bytes into a miss. |
+| `oneHostServes` | At most one host answers hits of a shard. |
+| `followsNeverFall` | No write of a shard's record lowers its (generation, `under`). |
+| `tenureTakenOnce` | A thread takes a tenure under which no thread fenced the page before it. |
+| `leaderMayFollow` | No shard's record stands above the present leader, so the leader's thread can follow. |
+| `equalPairIsOwn` | A record under the generation and `E` of a running process names that process's host. |
+| `progress` | From every state behind which the environment stops, the shard comes to be served by the leader that the volume's record names. |
+
+The model rests on these premises: an exact-version store; NEW-EXCLUSION, a host
+that does not hold submits nothing; FENCE-EXCLUSION with a settle time longer
+than every serving window, so that the mark closes the host's windows and ends
+its open writes; and the end of a host's own open writes at the disable in its
+restart's connect.
+
+`ENDS` is the switch on END-foreign for each range's queue pair: the ranges
+whose open writes a preempt ends. The design's searches set it to the empty set,
+so none of its roads rests on that premise:
+
+| Road to the next tenure | What ends the displaced thread's window | What ends its open write | Needs a preempt that ends it |
+|---|---|---|---|
+| Takeover, flip behind the mark | The settle time | The detach | No |
+| Planned transfer | Its withdrawal ahead of the exit | Its completion ahead of the exit | No |
+| Flip that the host asks for | Its withdrawal ahead of the exit | Nothing, and it lands on the former volume alone | No |
+| Restart of the host's process | The end of the process | The disable in the connect | No |
+| Restart of one range in place | The end of the thread | Its completion ahead of the next Report | No |
+| A late attach ahead of the preempt | Nothing | The preempt | Yes |
+
+The last road is outside the design and outside FENCE-EXCLUSION: an attach
+request that acts behind the fence's second listing brings the displaced host
+back, and its process goes on. `RELISTS` admits it. A preempt that ends every
+open write keeps the bytes right there, and an acknowledged INVALIDATE can still
+be passed over, with one owner a volume as with a follower. The road closes
+where the displaced process ends on its ended attach ahead of the mark, as an
+owner's poll does (ENDED-GRANTS-NOTHING).
+
+The family [following](../crates/kestrike-tools/src/quint_check/following.rs)
+declares 37 cases. Three searches and the temporal case hold every reachable
+state of their instance:
+
+| Case | Instance | Distinct states |
+|---|---|---|
+| `following-safety` | One follower, `ENDS` empty | 108,903 |
+| `following-leading-shard-safety` | The leading shard alone, `ENDS` empty | 2,419 |
+| `following-late-attach-ended-by-the-preempt` | One follower with a late attach, `hitReadsItsOwnWrite` alone | 303,299 |
+| `following-progress` | One follower, with the step behind which the environment stops | 217,806 |
+
+Thirteen directed runs reach the ends that the rules speak of, and take each
+action of the step together with the controls: a warm takeover, an INVALIDATE by
+the displaced thread between the preempt and the follow, a certify that refuses
+a follow, a follow with no answer that lands under a later thread and under a
+later process, a restart of a range and of the host, a transfer that keeps the
+follower warm and one that does not land, both flips, and a volume that the
+displaced host takes back.
+
+Each control breaks its rule at the last step of its history. The first
+fourteen change the model, the last four the instance:
+
+| Control | Breaks | Its history |
+|---|---|---|
+| `follower-serves-under-an-older-leader` | `removedStaysRemoved` | The heir serves on the tenure it read, and the displaced thread acknowledges an INVALIDATE under the same session. |
+| `window-opens-with-no-Report` | `removedStaysRemoved` | A displaced thread opens its window again behind the preempt and answers behind the heir's INVALIDATE. |
+| `follow-over-a-newer-leader` | `followsNeverFall` | A thread that reported ahead of the mark follows behind the heir's follow. |
+| `under-alone-lets-a-former-generation-follow` | `followsNeverFall` | The same behind a flip, where `under` starts again at 1. |
+| `under-alone-shuts-a-new-generation-out` | `leaderMayFollow` | A flip behind a leader at 2 finds the record at 2 and the new leader at 1. |
+| `two-leaders-of-one-tenure` | `equalPairIsOwn` | A takeover that keeps the leading `E` finds the displaced host's record under its own pair. |
+| `thread-takes-a-tenure-that-it-did-not-write` | `tenureTakenOnce` | A thread whose follow has no answer takes the tenure that its predecessor served under. |
+| `transfer-ahead-of-a-follower-s-withdrawal` | `removedStaysRemoved` | The follower serves on, the heir follows and acknowledges an INVALIDATE. |
+| `two-hosts-serve-behind-such-a-transfer` | `oneHostServes` | The same, one step shorter. |
+| `range-starts-again-behind-the-exit` | `removedStaysRemoved` | A withdrawn range starts again ahead of the transfer's landing. |
+| `flip-asked-for-ahead-of-a-follower-s-withdrawal` | `removedStaysRemoved` | The follower's Reports pass on the former volume while the heir serves the new one. |
+| `range-read-ahead-of-its-follow` | `removedStaysRemoved` | The displaced thread acknowledges an INVALIDATE between the read and the follow. |
+| `transfer-ahead-of-a-follower-s-drain` | `hitReadsItsOwnWrite` | A write left open lands over the heir's object. |
+| `detach-leaves-a-write-open` | `hitReadsItsOwnWrite` | The same behind a takeover, with FENCE-EXCLUSION broken. |
+| `follow-with-no-Report` | `progress` | A displaced thread follows again and again, and each commit refuses the heir's follow. |
+| `late-attach-lands-a-write`, `late-attach-lands-a-write-with-one-owner` | `hitReadsItsOwnWrite` | A write sent behind the late attach lands behind a preempt that ends none. |
+| `late-attach-passes-over-an-INVALIDATE`, `late-attach-with-one-owner` | `removedStaysRemoved` | A window opened behind the late attach outlasts a preempt that ends every write. |
+
+Two larger instances were searched outside the cases, each to its end with no
+violation of `safety`. They hold several shards at once, which the reduction to
+one follower leaves out:
+
+- The leading shard and one follower, `ENDS` empty: 6,680,375 states.
+- Two followers, with a preempt that ends the leading shard's writes alone and
+  one follow of a record with no answer at a time: 68,432,471 states.
+
+LIMITS: a finite instance of a model written by hand, and of no code. It has
+two hosts, one key and one place a shard, one open write a range, one flip and
+at most two follows of a record with no answer at once. It has no clock: a
+window can end at any step, and a view of a record is a thread's stop at any
+step, so the model says nothing of how soon a displaced thread ends. A write of
+the leading record whose answer is lost is that write and a kill. The readers of
+the volume's record, a journal and a checkpoint slot, the drain of a range
+beside living siblings, a third host, a store that returns an older record, the
+time from an admission to the datagram's leaving the host and a client killed on
+a host with no IOMMU are absent.
