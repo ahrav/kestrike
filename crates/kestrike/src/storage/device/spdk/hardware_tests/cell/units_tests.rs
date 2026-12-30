@@ -4169,6 +4169,33 @@ fn the_read_of_a_launch_holds_the_stop_policy_to_its_two_printed_lines() {
     );
 }
 
+/// Whether two reads of a mount namespace's link show one view: both read, and both name one namespace. A read
+/// that failed shows no view, so two failed reads are not one.
+fn one_view(own: std::io::Result<PathBuf>, host: std::io::Result<PathBuf>) -> bool {
+    matches!((own, host), (Ok(own), Ok(host)) if own == host)
+}
+
+/// The stand-in's shell writes its file by the path that the case gives it, in the mount view of the service
+/// manager. The case reads the file in its own view, so the two views must be one: both links read, and both name
+/// one namespace.
+#[test]
+fn a_mount_view_is_one_only_where_both_links_read_and_agree() {
+    let read = |namespace: &str| Ok(PathBuf::from(namespace));
+    let unread = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    let (own, host) = ("mnt:[4026531841]", "mnt:[4026532000]");
+    assert!(one_view(read(own), read(own)), "two reads of one namespace");
+    assert!(!one_view(read(own), read(host)), "two namespaces");
+    assert!(!one_view(read(own), unread()), "the host's link unread");
+    assert!(
+        !one_view(unread(), read(host)),
+        "the case's own link unread"
+    );
+    assert!(
+        !one_view(unread(), unread()),
+        "two failed reads show no view"
+    );
+}
+
 /// The first premise of the case under the service manager that this process does not meet, or `None`.
 fn unmanaged() -> Option<String> {
     if super::commands::own_euid() != 0 {
@@ -4179,6 +4206,10 @@ fn unmanaged() -> Option<String> {
     let host = super::binding::Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
         return Some("the case needs the host's PID namespace".to_owned());
+    }
+    let view = |of: &str| std::fs::read_link(format!("/proc/{of}/ns/mnt"));
+    if !one_view(view("thread-self"), view("1")) {
+        return Some("the case needs the mount view of the host's process 1".to_owned());
     }
     for tool in ["systemd-run", "systemctl"] {
         if let Err(absent) = system_tool(tool) {

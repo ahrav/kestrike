@@ -7185,11 +7185,34 @@ fn a_start_over_an_owner_that_outlived_its_stop_reads_it_as_running_and_launches
     assert_eq!(written.count(), 0, "start wrote a record");
 }
 
-/// `fill` and `check` read no unit. Over an owner that outlived its stop they go by the owner's socket while no
-/// end record stands, and by the end record once the owner wrote one: each then exits 1 ahead of the socket.
+/// `fill` and `check` read no unit. The case first runs the stop that reaches its limit over the cell's own
+/// directory: it fails with the words of a stop at its limit, asks the unit once, releases nothing and writes no
+/// end record. Over that owner the two commands go by the owner's socket while no end record stands, and by the
+/// end record once the owner wrote one: each then exits 1 ahead of the socket.
 #[test]
 fn a_fill_and_a_check_over_an_owner_that_outlived_its_stop_go_by_its_socket_and_its_end_record() {
     let cell = Cell::new(Opened::Warm);
+    let mut units = Outliving(Vec::new());
+    let stop = stopped(
+        &cell.exercise.base,
+        held_id(cell.dir()),
+        &mut units,
+        &mut stepping(30_000_000),
+        |_| panic!("stop released under a live owner"),
+    );
+    let at_its_limit = format!(
+        "the owner of the unit {UNIT} did not end inside stop's limit (systemctl stop {UNIT}: systemctl: \
+         unfinished at the limit): stop sent it no kill, asked no second stop and released nothing"
+    );
+    assert_eq!(stop, Err(at_its_limit));
+    assert_eq!(units.0, [UNIT], "one stop request");
+    let end_at = cell.dir().join(record_name("end", 1));
+    let stood = std::fs::symlink_metadata(&end_at).map(drop);
+    assert_eq!(
+        stood.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "stop wrote an end record"
+    );
     let mut mem = Mem::new();
     mem.pattern = cell.exercise.loaded().unwrap().0;
     assert_eq!(cell.fill(&mut mem), 0, "a fill over the running owner");
@@ -7204,7 +7227,7 @@ fn a_fill_and_a_check_over_an_owner_that_outlived_its_stop_go_by_its_socket_and_
     assert!(mem.asked > asked, "the check asked the owner");
     let (connects, asked) = (cell.connects.get(), mem.asked);
     let end = end_record(&cell.exercise.base, 1, Ended::Failed);
-    std::fs::write(cell.dir().join(record_name("end", 1)), &end).unwrap();
+    state::publish(&cell.held(), &record_name("end", 1), end.as_bytes()).unwrap();
     assert_eq!(cell.fill(&mut mem), 1, "a fill behind the end record");
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!(
