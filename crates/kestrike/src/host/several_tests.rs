@@ -18,7 +18,7 @@ use crate::host::link::Incarnation;
 use crate::host::owner_body::{End, Entry, Held, Kept, Owner, Step, Tenure, body};
 use crate::host::owners::{Ending, Pulse, Start};
 use crate::host::plan::tests::{configured, cpus, shared_by};
-use crate::host::plan::{Plan, Refused};
+use crate::host::plan::{Plan, Refused, SplitVolumes};
 use crate::host::recover_reach_tests::mapped;
 use crate::native::{ArenaRegistration, DeviceLease, Environment, Watchdog, registration_tests};
 use crate::storage::device::assume_supplies;
@@ -116,6 +116,38 @@ fn several_owners_take_the_ranges_road_with_a_plan_a_state_directory_and_an_endp
 fn by_owners(refused: Result<Road, Unplanned>) -> Option<(u8, bool)> {
     let unplanned = refused.err()?;
     Some((unplanned.owner, unplanned.refused.keys == ["owners"]))
+}
+
+#[test]
+fn each_owner_of_a_split_volume_states_its_part_on_a_line_and_the_owners_of_a_drive_state_none() {
+    let volume = entry(DeviceKind::Ebs, "vol-0123456789abcde21");
+    let split = SplitVolumes::admitted();
+    let several = match road(&shared_by(2), cpus(), &volume) {
+        Ok(Road::Ranges(several)) => several,
+        other => panic!("two owners plan the ranges of the volume: {other:?}"),
+    };
+    drop(split);
+    let ranges_of = several
+        .owners()
+        .iter()
+        .map(|planned| planned.range.as_str());
+    assert_eq!(
+        ranges_of.collect::<Vec<_>>(),
+        [
+            "0 of 2 of vol-0123456789abcde21",
+            "1 of 2 of vol-0123456789abcde21"
+        ]
+    );
+    let lines: Vec<String> = several.parts().collect();
+    let starts = [
+        "owner 0: range 0 of 2 of the volume, 2812129837056 bytes from byte 0: unstated operations and unstated ",
+        "owner 1: range 1 of 2 of the volume, 2812129837056 bytes from byte 2812129837056: unstated operations ",
+    ];
+    assert_eq!(lines.len(), starts.len(), "{lines:?}");
+    for (line, start) in lines.iter().zip(starts) {
+        assert!(line.starts_with(start), "{line}");
+    }
+    assert_eq!(ranges(2).parts().count(), 0);
 }
 
 #[test]

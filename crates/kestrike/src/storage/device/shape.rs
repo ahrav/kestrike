@@ -1177,16 +1177,31 @@ impl AttachShape {
         }
     }
 
-    pub(crate) const fn splits(kind: DeviceKind) -> bool {
-        Self::owners_most(kind) > 1
+    /// Whether a range of a device of `kind` has a name of its own ([`Split::name`](crate::failover::identity::Split::name)).
+    /// Each owner of a shared volume names the volume by its ID.
+    pub(crate) const fn names_ranges(kind: DeviceKind) -> bool {
+        matches!(kind, DeviceKind::Nvme)
     }
+
+    /// The parts that `owners` owners of one device of `kind` divide the kind's grants, pass and stated rates into. The
+    /// owners of a shared volume hold one budget together, and each owner of a local drive holds the kind's own.
+    pub(crate) const fn parts(kind: DeviceKind, owners: u8) -> u64 {
+        match kind {
+            DeviceKind::Ebs if owners > 1 => owners as u64,
+            DeviceKind::Ebs | DeviceKind::Nvme | DeviceKind::Hdd => 1,
+        }
+    }
+
+    /// An `io2` controller grants two I/O queue pairs, and each owner takes one.
+    pub(crate) const EBS_OWNERS: u8 = 2;
 
     pub(crate) const NVME_OWNERS: u8 = 8;
 
     pub(crate) const fn owners_most(kind: DeviceKind) -> u8 {
         match kind {
             DeviceKind::Nvme => Self::NVME_OWNERS,
-            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+            DeviceKind::Ebs => Self::EBS_OWNERS,
+            DeviceKind::Hdd => 1,
         }
     }
 

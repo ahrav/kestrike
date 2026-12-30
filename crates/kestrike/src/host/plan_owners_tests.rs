@@ -1,9 +1,9 @@
 use super::tests::{configured, cpus, shared_by};
-use super::{Plan, Refused};
+use super::{Plan, Refused, SplitVolumes};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::identity::Split;
-use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{Layout, ShardRecord, VolumeId, VolumeRecord};
 use crate::host::config::Config;
 use crate::host::recover_reach_tests::mapped;
 use crate::storage::{AttachShape, HostShare, Slice};
@@ -113,7 +113,7 @@ fn owner_k_of_n_plans_range_k_of_n_under_the_range_s_name_at_the_endpoint_plus_k
 #[test]
 fn a_count_above_the_kind_s_most_is_refused_by_the_key_the_kind_and_both_numbers() {
     let most = [
-        (DeviceKind::Ebs, 1u8),
+        (DeviceKind::Ebs, 2u8),
         (DeviceKind::Hdd, 1),
         (DeviceKind::Nvme, 8),
     ];
@@ -121,8 +121,14 @@ fn a_count_above_the_kind_s_most_is_refused_by_the_key_the_kind_and_both_numbers
         assert_eq!(AttachShape::owners_most(kind), most, "{kind}");
         let device = entry(kind, DRIVE);
         let above = shared_by(most + 1);
+        let pairs = match kind {
+            DeviceKind::Ebs => {
+                ": its controller grants 2 I/O queue pairs, and each owner takes one"
+            }
+            DeviceKind::Nvme | DeviceKind::Hdd => "",
+        };
         let words = format!(
-            "{} owners pass the {most} that share one device of kind `{kind}`",
+            "{} owners pass the {most} that share one device of kind `{kind}`{pairs}",
             most + 1
         );
         let refused = Err(by_owners(&words));
@@ -132,6 +138,7 @@ fn a_count_above_the_kind_s_most_is_refused_by_the_key_the_kind_and_both_numbers
             Plan::of_owner(&above, cpus(), Some(&device), 0).map(drop),
         ];
         assert_eq!(plans, [refused.clone(), refused.clone(), refused], "{kind}");
+        let _split = SplitVolumes::admitted();
         for index in 0..most {
             let admitted = Plan::of_owner(&shared_by(most), cpus(), Some(&device), index);
             assert_eq!(
@@ -141,9 +148,6 @@ fn a_count_above_the_kind_s_most_is_refused_by_the_key_the_kind_and_both_numbers
             );
         }
     }
-    let shared = Plan::of_owner(&shared_by(2), cpus(), None, 0).map(drop);
-    let words = "2 owners pass the 1 that share one device of kind `ebs`";
-    assert_eq!(shared, Err(by_owners(words)));
     let range = entry(DeviceKind::Nvme, "vol-0123456789abcd21");
     let ranged = Plan::of_range(&shared_by(9), cpus(), &range).map(drop);
     let words = "9 owners pass the 8 that share one device of kind `nvme`";
@@ -253,4 +257,184 @@ fn the_get_bytes_of_n_owners_are_the_drive_s_7_300_000_over_n() {
             );
         }
     }
+}
+
+const IOPS: u64 = 256_000;
+const BYTES: u64 = 4_194_304_000;
+const VOLUME: &str = "vol-0123456789abcdef0";
+
+fn rated(owners: u8) -> Config {
+    Config {
+        volume_iops: Some(IOPS),
+        volume_bytes_per_sec: Some(BYTES),
+        volume_bytes: 1 << 36,
+        keys_max: 1 << 20,
+        engine_bytes: 1 << 33,
+        ..shared_by(owners)
+    }
+}
+
+fn halves() -> [Plan; 2] {
+    halves_of(VOLUME)
+}
+
+fn halves_of(name: &str) -> [Plan; 2] {
+    let volume = entry(DeviceKind::Ebs, name);
+    let _split = SplitVolumes::admitted();
+    [0, 1].map(|index| {
+        let plan = Plan::of_owner(&rated(2), cpus(), Some(&volume), index);
+        plan.expect("a half of the volume plans")
+    })
+}
+
+#[test]
+fn two_owners_of_an_ebs_volume_plan_its_two_halves_and_together_take_no_more_than_one_owner() {
+    let volume = entry(DeviceKind::Ebs, VOLUME);
+    let one = Plan::of_owner(&rated(1), cpus(), Some(&volume), 0).expect("one owner plans");
+    let layout = Layout {
+        units: 365_152,
+        slots: 4,
+        slot_units: 25_749,
+        entries: 1_055_656,
+    };
+    let memory = (one.backing(), one.budgets());
+    assert_eq!((one.layout(), one.depth()), (layout, 179));
+    assert_eq!(
+        memory,
+        (Ok(144_703_488), 11_680_979_798),
+        "the memory of a volume with one owner"
+    );
+    let two = halves();
+    let length = 2_619 * GIB;
+    let slices = two.each_ref().map(|plan| plan.spdk().slice);
+    let half = |base| Some(Slice { base, length });
+    assert_eq!(slices, [half(0), half(length)]);
+    assert_eq!(two.each_ref().map(|plan| plan.spdk().queue_pairs), [1, 1]);
+    type Take = fn(&Plan) -> u64;
+    let takes: [(&str, Take, u64); 8] = [
+        ("operations", |plan| plan.grant().operations.unwrap(), IOPS),
+        ("bytes", |plan| plan.grant().bytes.unwrap(), BYTES),
+        ("a paced pass", |plan| plan.pass.0, 67_108_864),
+        ("a pressed pass", |plan| plan.pass.1, 524_288_000),
+        ("read buffers", |plan| plan.grant().read_bytes, 64 << 20),
+        ("write buffers", |plan| plan.grant().write_bytes, 24 << 20),
+        ("large PUTs", |plan| u64::from(plan.shaped().puts), 48),
+        (
+            "write commands",
+            |plan| u64::from(plan.shaped().write_commands),
+            48,
+        ),
+    ];
+    for (what, take, whole) in takes {
+        assert_eq!(take(&one), whole, "{what} of one owner");
+        assert_eq!(
+            two.each_ref().map(take),
+            [whole / 2; 2],
+            "{what} of each half"
+        );
+    }
+    let host = |bytes, owners| HostShare {
+        bytes,
+        interval: 1_000_000,
+        owners,
+    };
+    assert_eq!(one.recovery_share(), host(64 << 20, 1));
+    for plan in &two {
+        assert_eq!(plan.recovery_share(), host(64 << 20, 2));
+        assert_eq!(plan.recovery_share().part(0), Some(32 << 20));
+    }
+}
+
+#[test]
+fn a_half_of_256_000_operations_and_4_000_mib_keeps_four_commands_a_large_body() {
+    for (index, plan) in halves().iter().enumerate() {
+        let shaped = plan.shaped();
+        let table = (
+            shaped.shape.read_commands,
+            shaped.shape.metadata_commands,
+            shaped.write_commands,
+            shaped.shape.table_depth,
+        );
+        assert_eq!(table, (64, 1, 24, 91), "half {index}");
+        assert_eq!(shaped.shape.buffer_bytes / shaped.read_buffer_bytes, 4);
+        assert_eq!((shaped.read_buffers, shaped.write_buffers), (512, 48));
+        let part = format!(
+            "range {index} of 2 of the volume, 2812129837056 bytes from byte {}: 128000 operations and \
+             2097152000 bytes a second, a table of 91 commands, 24 large PUTs, 512 read buffers of 65536 \
+             bytes, 48 write buffers of 262144 bytes, and a checkpoint pass of 33554432 to 262144000 bytes \
+             a second",
+            index as u64 * 2_812_129_837_056
+        );
+        assert_eq!(plan.part(), Some(part));
+    }
+}
+
+#[test]
+fn a_volume_whose_id_reads_as_a_range_is_whole_for_one_owner() {
+    const RANGED: &str = "vol-0123456789abcd21";
+    let volume = entry(DeviceKind::Ebs, RANGED);
+    let named = Split::of(RANGED).map(|(_, split)| split);
+    assert_eq!(
+        named,
+        Split::new(2, 1),
+        "premise: the ID reads as range 1 of 2"
+    );
+    let one = Plan::of_owner(&rated(1), cpus(), Some(&volume), 0).expect("one owner plans");
+    assert_eq!(
+        (one.range(), one.spdk().slice, one.part()),
+        (None, None, None)
+    );
+    assert_eq!(vetted(&one, RANGED), Ok(()));
+    for (index, plan) in halves_of(RANGED).iter().enumerate() {
+        assert_eq!(
+            plan.range(),
+            Split::new(2, index as u8),
+            "by the configuration's index"
+        );
+        assert_eq!(
+            vetted(plan, RANGED),
+            Ok(()),
+            "half {index} keeps the volume's name"
+        );
+        assert_eq!(plan.named(RANGED), None);
+    }
+}
+
+#[test]
+fn a_start_refuses_several_owners_of_an_ebs_volume_by_the_key_and_the_reason() {
+    let volume = entry(DeviceKind::Ebs, VOLUME);
+    let held_back = "2 owners on one volume of kind `ebs` are refused: no takeover and no restart reads a \
+                     volume that several owners split, so a start plans the volume for one owner";
+    let past = |owners: u8| {
+        format!(
+            "{owners} owners pass the 2 that share one device of kind `ebs`: its controller grants 2 I/O \
+             queue pairs, and each owner takes one"
+        )
+    };
+    let refusals = |owners: u8| {
+        let config = rated(owners);
+        [
+            Plan::of_owner(&config, cpus(), Some(&volume), 0).map(drop),
+            Plan::starting(&config, cpus(), Some(&volume)).map(drop),
+            Plan::of_owner(&config, cpus(), None, 0).map(drop),
+        ]
+    };
+    assert_eq!(refusals(2), [(); 3].map(|()| Err(by_owners(held_back))));
+    for owners in [3, 4, 8] {
+        assert_eq!(
+            refusals(owners),
+            [(); 3].map(|()| Err(by_owners(&past(owners))))
+        );
+        let _split = SplitVolumes::admitted();
+        assert_eq!(
+            refusals(owners),
+            [(); 3].map(|()| Err(by_owners(&past(owners))))
+        );
+    }
+    drop(halves());
+    assert_eq!(
+        refusals(2)[0],
+        Err(by_owners(held_back)),
+        "the lab's leave ends with its guard"
+    );
 }

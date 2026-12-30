@@ -72,7 +72,15 @@ pub fn road(config: &Config, recovery: CpuSet, mapped: &NvmeBinding) -> Result<R
     for owner in 0..config.owners {
         let unplanned = |refused| Unplanned { owner, refused };
         let plan = Plan::of_owner(config, recovery, Some(mapped), owner).map_err(unplanned)?;
-        let name = plan.range().and_then(|range| range.name(&mapped.volume));
+        let name = plan.range().and_then(|range| match plan.local() {
+            true => range.name(&mapped.volume),
+            false => Some(format!(
+                "{} of {} of {}",
+                range.index(),
+                range.count(),
+                mapped.volume
+            )),
+        });
         let (Some(config), Some(range)) = (config.owner(owner), name) else {
             let refusal = format!("owner {owner} has no configuration or no range of its own");
             return Err(unplanned(Refused {
@@ -190,6 +198,13 @@ impl Cost {
 impl Several {
     pub fn owners(&self) -> &[Planned] {
         &self.owners
+    }
+
+    /// A line for each owner of a split shared volume, which states the owner's part ([`Plan::part`]).
+    pub fn parts(&self) -> impl Iterator<Item = String> {
+        let parts = self.owners.iter().enumerate();
+        parts
+            .filter_map(|(owner, planned)| Some(format!("owner {owner}: {}", planned.plan.part()?)))
     }
 
     pub fn cost(&self) -> Result<Cost, Unfit> {

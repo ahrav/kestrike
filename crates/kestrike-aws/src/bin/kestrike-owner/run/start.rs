@@ -610,6 +610,9 @@ impl Start<'_> {
             cost.passes(),
             cost.processors()
         );
+        for line in several.parts() {
+            let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
         let (mut permitted, standing) = cpus;
         permitted.insert(standing as usize);
         let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();

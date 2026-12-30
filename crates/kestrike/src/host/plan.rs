@@ -19,6 +19,10 @@
 //!   the storage's lease credits and object rights, and the two maintenance watermarks that count requests and
 //!   PUTs. The layout's entries, slots and delta blocks follow the three
 //!   sizing keys and [`SPARE`] alone, so a volume's layout is one at every grant and rate.
+//! - ONE-BUDGET: the owners of one shared volume take equal parts, each rounded down, of the two stated rates, of the
+//!   kind's read and write buffers and of its capture pass, the pass's floor included ([`AttachShape::parts`]), so in
+//!   sum they take no more than the one owner of a whole volume. A range of a shared volume comes from the
+//!   configuration's count and the owner's index, and its volume keeps its own name.
 //! - LOWERED-FROM-THE-PLAN: the plan asks the driver for its table ([`Plan::spdk`]). Where the driver keeps
 //!   fewer commands, the serving start derives the rule again under the driver's answer and starts the owner
 //!   under [`lowered`], the plan's configuration with the request counts of that lower shape. [`lowered`]
@@ -180,7 +184,7 @@ use super::incarnation::{PassShape, Serving};
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{NvmeBinding, identity_reach, share};
+use crate::bind::{DeviceKind, NvmeBinding, identity_reach, share};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::{DRIVE_DIGITS, Split};
 use crate::failover::planned::Deadline;
@@ -383,6 +387,29 @@ fn pass_ns(objects: u64, unit_ns: u64, slot_ns: u64) -> u64 {
     let units = objects.div_ceil(UNIT_ENTRIES).saturating_add(1);
     (units.saturating_mul(unit_ns)).saturating_add(objects.saturating_mul(slot_ns))
 }
+/// What one owner takes of the rates its device is stated and of the kind's capture pass (ONE-BUDGET).
+struct Part {
+    /// The equal parts that the owners of one shared volume divide its budget into, and 1 for every other owner.
+    parts: u64,
+    operations: Option<u64>,
+    bytes: Option<u64>,
+    /// The bytes a second of a paced and of a pressed capture pass.
+    pass: (u64, u64),
+}
+
+impl Part {
+    fn of(kind: DeviceKind, config: &Config) -> Self {
+        let parts = AttachShape::parts(kind, config.owners);
+        let (paced, pressed) = AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec);
+        Self {
+            parts,
+            operations: config.volume_iops.map(|rate| rate / parts),
+            bytes: config.volume_bytes_per_sec.map(|rate| rate / parts),
+            pass: (paced / parts, pressed / parts),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AskedRegion {
     objects: u64,
@@ -395,9 +422,13 @@ impl AskedRegion {
     fn of(config: &Config, mapped: Option<&NvmeBinding>) -> Self {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let objects = config.keys_max;
-        let pressed = unit_ns(AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec).1);
-        let pass_ns = pass_ns(objects, pressed, AttachShape::pass_slot_ns(kind));
-        let rates = (config.volume_iops, config.volume_bytes_per_sec);
+        let part = Part::of(kind, config);
+        let pass_ns = pass_ns(
+            objects,
+            unit_ns(part.pass.1),
+            AttachShape::pass_slot_ns(kind),
+        );
+        let rates = (part.operations, part.bytes);
         Self {
             objects,
             pass_ns,
@@ -569,15 +600,63 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
+/// Whether a start plans several owners on one shared volume. No takeover and no restart reads a shared volume that
+/// several owners split, so `false` holds each such start back.
+const SPLIT_VOLUMES: bool = false;
+
+#[cfg(test)]
+thread_local! {
+    static ADMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn split_volumes() -> bool {
+    #[cfg(test)]
+    if ADMITTED.get() {
+        return true;
+    }
+    SPLIT_VOLUMES
+}
+
+/// The plans of a thread admit several owners on one shared volume while the thread holds a `SplitVolumes`.
+#[cfg(test)]
+pub(crate) struct SplitVolumes(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl SplitVolumes {
+    pub(crate) fn admitted() -> Self {
+        ADMITTED.set(true);
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for SplitVolumes {
+    fn drop(&mut self) {
+        ADMITTED.set(false);
+    }
+}
+
 fn counted(mapped: Option<&NvmeBinding>, owners: u8) -> Result<(), Refused> {
     let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
     let most = AttachShape::owners_most(kind);
-    if owners <= most {
-        return Ok(());
+    if owners > most {
+        let pairs = match kind {
+            DeviceKind::Ebs => {
+                ": its controller grants 2 I/O queue pairs, and each owner takes one"
+            }
+            DeviceKind::Nvme | DeviceKind::Hdd => "",
+        };
+        return Err(refused(&OWNERS)(format!(
+            "{owners} owners pass the {most} that share one device of kind `{kind}`{pairs}"
+        )));
     }
-    Err(refused(&OWNERS)(format!(
-        "{owners} owners pass the {most} that share one device of kind `{kind}`"
-    )))
+    if owners > 1 && kind == DeviceKind::Ebs && !split_volumes() {
+        return Err(refused(&OWNERS)(format!(
+            "{owners} owners on one volume of kind `{kind}` are refused: no takeover and no restart reads a \
+             volume that several owners split, so a start plans the volume for one owner"
+        )));
+    }
+    Ok(())
 }
 
 /// Returns the calling thread's permitted CPUs other than the returned CPU, and that CPU. The returned CPU is the
@@ -1161,9 +1240,12 @@ pub struct Plan {
     tick: TickConfig,
     reach: Reach,
     queue_pairs: u32,
-    /// A whole-drive `DeviceKind::Nvme` plan rejects volume names that identify a `Split`.
+    /// Whether the device's kind names its ranges. A whole-drive `DeviceKind::Nvme` plan rejects volume names that
+    /// identify a `Split`.
     local: bool,
     range: Option<(Split, Slice)>,
+    /// The bytes a second of a paced and of a pressed capture pass.
+    pass: (u64, u64),
     layout: Layout,
     /// The storage's validated configuration, with the maintenance watermarks [`Plan::owner`] holds a storage
     /// to and the node mask the arena is placed on.
@@ -1265,14 +1347,18 @@ impl Plan {
         }
         let range = Split::new(owners, index)
             .zip(mapped)
-            .and_then(|(split, drive)| {
-                let volume = split.name(&drive.volume)?;
-                Some(NvmeBinding {
+            .and_then(|(split, device)| {
+                let volume = match AttachShape::names_ranges(device.kind) {
+                    true => split.name(&device.volume)?,
+                    false => device.volume.clone(),
+                };
+                let entry = NvmeBinding {
                     volume,
-                    ..drive.clone()
-                })
+                    ..device.clone()
+                };
+                Some((split, entry))
             });
-        let Some(range) = range else {
+        let Some((split, range)) = range else {
             return Err(refused(&OWNERS)(format!(
                 "the mapped entry names no drive that splits into {owners} ranges: a drive of several owners \
                  is named `vol-` and {DRIVE_DIGITS} digits, and its count is 2 to {}",
@@ -1280,7 +1366,7 @@ impl Plan {
             )));
         };
         Self::takes_stated(&own, Some(&range))?;
-        Self::of_range(&own, recovery, &range)
+        Self::ranged(&own, recovery, &range, split)
     }
 
     fn whole(config: &Config, mapped: Option<&NvmeBinding>) -> Result<(), Refused> {
@@ -1414,7 +1500,13 @@ impl Plan {
         let most = form.most;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
-        let both = config.volume_iops.is_some() && config.volume_bytes_per_sec.is_some();
+        let Part {
+            parts,
+            operations,
+            bytes: rate,
+            pass,
+        } = Part::of(kind, config);
+        let both = operations.is_some() && rate.is_some();
         let kept = (
             AttachShape::suffix_uncertified(kind),
             AttachShape::suffix_queue_of(kind, both),
@@ -1423,9 +1515,7 @@ impl Plan {
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let owners = mapped.map_or(1, owners_of);
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
-        let asked = mapped.map_or(0, |entry| {
-            AttachShape::body_checkers(entry.kind, config.volume_bytes_per_sec)
-        });
+        let asked = mapped.map_or(0, |entry| AttachShape::body_checkers(entry.kind, rate));
         let (recovery, checks) = checking(recovery, asked);
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
         // bounds the table; a shard of single reach issues none.
@@ -1433,31 +1523,29 @@ impl Plan {
             Reach::Shared => Some(ReportShare::of(config.limits)),
             Reach::Instance | Reach::Attached => None,
         };
+        let granted = HostGrant::planned(kind);
         let grant = HostGrant {
-            operations: config.volume_iops,
-            bytes: config.volume_bytes_per_sec,
+            read_bytes: granted.read_bytes / parts,
+            write_bytes: granted.write_bytes / parts,
+            operations,
+            bytes: rate,
             clients: u16::try_from(config.clients.len()).unwrap_or(u16::MAX),
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
             free_slots,
             owners: u16::from(config.owners),
-            ..HostGrant::planned(kind)
+            ..granted
         };
         let driver = DriverGrant::expected(kind, report);
         let shaped = AttachShape::derive(Some(kind), &driver, CHUNK, &grant)
             .map_err(|refusal| refused(&RATE)(shape_words(&refusal, &driver)))?;
         let shape = shaped.shape;
-        let uploads = uploads(
-            AttachShape::facts(kind).follows,
-            config.volume_iops,
-            config.volume_bytes_per_sec,
-        );
+        let uploads = uploads(AttachShape::facts(kind).follows, operations, rate);
         let requests = Requests::of(&shaped, config.clients.len(), uploads).map_err(|words| {
             let follow = counts_follow(AttachShape::follows_stated_rate(kind));
             refused(&CLIENTS)(format!("{words}; {follow}"))
         })?;
         let walk_slots = AttachShape::walk_slots(kind);
-        let pass = AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec);
         let spread_unit_ns = AttachShape::pass_spread(kind).map_or(0, unit_ns);
         let payload_parts = mapped.map_or(1, |entry| AttachShape::payload_parts(entry.kind));
         let sizing = refused(&SIZING);
@@ -1537,7 +1625,7 @@ impl Plan {
         };
         // A stated rate raises what the plan keeps with no rate stated and never lowers it: a volume keeps its largest
         // bodies' runs in the units it keeps free.
-        let rated = (config.volume_bytes_per_sec).filter(|_| AttachShape::takes_rate(kind));
+        let rated = rate.filter(|_| AttachShape::takes_rate(kind));
         let (rest, kept) = match rated {
             Some(_) => {
                 let stated = of_rate(rated);
@@ -1686,8 +1774,9 @@ impl Plan {
             tick: tick_of(&shaped, AttachShape::expected(kind, CHUNK)),
             reach,
             queue_pairs,
-            local: AttachShape::splits(kind),
+            local: AttachShape::names_ranges(kind),
             range: None,
+            pass,
             layout,
             storage,
             index,
@@ -1741,7 +1830,7 @@ impl Plan {
         recovery: CpuSet,
         mapped: &NvmeBinding,
     ) -> Result<Self, Refused> {
-        let named = Split::of(&mapped.volume).filter(|_| AttachShape::splits(mapped.kind));
+        let named = Split::of(&mapped.volume).filter(|_| AttachShape::names_ranges(mapped.kind));
         let Some((_, split)) = named else {
             return Err(refused(&[])(format!(
                 "the mapped entry of kind {:?} under the name {} is no range of an `nvme` drive: a \
@@ -1749,6 +1838,15 @@ impl Plan {
                 mapped.kind, mapped.volume
             )));
         };
+        Self::ranged(config, recovery, mapped, split)
+    }
+
+    fn ranged(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: &NvmeBinding,
+        split: Split,
+    ) -> Result<Self, Refused> {
         let owners = config.owners;
         counted(Some(mapped), owners)?;
         if split.count() != owners {
@@ -1782,6 +1880,34 @@ impl Plan {
 
     pub fn range(&self) -> Option<Split> {
         self.range.map(|(split, _)| split)
+    }
+
+    /// The drive and the range that `volume` names, on a device whose kind names its ranges.
+    pub(super) fn named<'v>(&self, volume: &'v str) -> Option<(&'v str, Split)> {
+        Split::of(volume).filter(|_| self.local)
+    }
+
+    /// What this plan takes of a shared volume that several owners split, and `None` for every other plan.
+    pub fn part(&self) -> Option<String> {
+        let (split, Slice { base, length }) = self.range.filter(|_| !self.local)?;
+        let stated =
+            |rate: Option<u64>| rate.map_or("unstated".to_owned(), |rate| rate.to_string());
+        let (grant, shaped, (paced, pressed)) = (self.grant, self.shaped, self.pass);
+        Some(format!(
+            "range {} of {} of the volume, {length} bytes from byte {base}: {} operations and {} bytes a second, \
+             a table of {} commands, {} large PUTs, {} read buffers of {} bytes, {} write buffers of {} bytes, \
+             and a checkpoint pass of {paced} to {pressed} bytes a second",
+            split.index(),
+            split.count(),
+            stated(grant.operations),
+            stated(grant.bytes),
+            shaped.shape.table_depth,
+            shaped.puts,
+            shaped.read_buffers,
+            shaped.read_buffer_bytes,
+            shaped.write_buffers,
+            shaped.shape.buffer_bytes
+        ))
     }
 
     pub fn permitted(&self, process: &[u32]) -> Vec<u32> {
@@ -2196,9 +2322,9 @@ impl Plan {
     /// show what each side holds. A changed sizing key or a changed constant of this module is refused where it
     /// moves the plan's layout away from a seeded volume's, and passes where the layout stays equal.
     ///
-    /// `vet` reports mismatches in this order: reach, volume name, layout. A plan of a range requires the volume's
-    /// name to encode the planned range's count and index. For a local whole-drive plan, `vet` rejects a volume
-    /// name that encodes a `Split`.
+    /// `vet` reports mismatches in this order: reach, volume name, layout. A plan of a local drive's range
+    /// requires the volume's name to encode the planned range's count and index. For a local whole-drive plan, `vet`
+    /// rejects a volume name that encodes a `Split`.
     pub(crate) fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
         if shard.reach != self.reach {
             let (recorded, planned) = (shard.reach, self.reach);
@@ -2207,16 +2333,16 @@ impl Plan {
             ));
         }
         let name = volume.volume.as_str();
-        let named = Split::of(name).map(|(_, split)| split);
+        let named = self.named(name).map(|(_, split)| split);
         match (self.range, named) {
-            (Some((split, _)), named) if named != Some(split) => {
+            (Some((split, _)), named) if self.local && named != Some(split) => {
                 return Err(format!(
                     "the volume {name} is not named as the plan's range {} of {}",
                     split.index(),
                     split.count()
                 ));
             }
-            (None, Some(split)) if self.local => {
+            (None, Some(split)) => {
                 return Err(format!(
                     "the volume {name} is named as range {} of {} of a drive, and the plan is of a whole drive",
                     split.index(),
@@ -2574,7 +2700,7 @@ impl Composes for Next {
 }
 
 fn owners_of(mapped: &NvmeBinding) -> u8 {
-    let named = Split::of(&mapped.volume).filter(|_| AttachShape::splits(mapped.kind));
+    let named = Split::of(&mapped.volume).filter(|_| AttachShape::names_ranges(mapped.kind));
     named.map_or(1, |(_, split)| split.count())
 }
 

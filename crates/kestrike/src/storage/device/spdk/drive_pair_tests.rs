@@ -19,7 +19,6 @@ use crate::storage::{
     ServingAuthority, Volume, parse_extended_report,
 };
 
-/// Parsing `VOLUME` as a range name yields range 1 of 2 from its `21` suffix.
 const VOLUME: &str = "vol-0123456789abcde21";
 const INSTANCE: &str = "i-0123456789abcdef0";
 const REPORT: ReservationCommand = ReservationCommand::Report { not_before: 0 };
