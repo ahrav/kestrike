@@ -783,6 +783,7 @@ impl Start<'_> {
             standing,
             stop: stop.flag(),
             status,
+            words,
             lines: &lines,
         };
         let (end, line) = composed.run(ready);

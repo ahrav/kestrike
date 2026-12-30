@@ -14,6 +14,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::identity::Incarnation;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{Ancestry, ERA, Reach, ShardRecord, VolumeId};
+use crate::failover::report::Ended;
 use crate::failover::report::Phase;
 use crate::host::HostGate;
 use crate::host::config::{Client as Peer, Config};
@@ -412,6 +413,10 @@ pub(crate) fn readying(
 }
 
 pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
+    run_behind(world, None, asks)
+}
+
+fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let several = &world.several;
     let host = world.setup.host();
     let lines: Mutex<Vec<String>> = Mutex::default();
@@ -561,6 +566,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
         };
         let pace = Pace {
             policy: Policy::new(terms, Some(longer)).unwrap(),
+            ended,
             time: &Source::INITIAL,
             now_us: &mut now_us,
             park: &mut park,
@@ -1108,5 +1114,35 @@ fn an_owner_that_waits_behind_the_refused_first_owner_says_so_once_with_that_own
             seen.said
         );
         assert!(!seen.served(1), "{:#?}", seen.said);
+    });
+}
+
+#[test]
+fn two_owners_behind_the_process_s_word_state_it_and_the_next_start_of_one_states_its_own_end() {
+    let name = "two_owners_behind_the_process_s_word_state_it_and_the_next_start_of_one_states_its_own_end";
+    in_a_child(name, || {
+        let world = World::new(20);
+        let asked = Cell::new(false);
+        let seen = run_behind(&world, Some(Ended::Fault), |now| {
+            if now.served(0) > 0 && now.served(1) > 0 && !asked.replace(true) {
+                now.stops(1);
+            }
+            let labelled = |status: &Status| status.ended != Some(Ended::Fault);
+            now.statuses[1].iter().any(labelled)
+        });
+        let labels = |owner: usize| {
+            let mut runs: Vec<(u64, Option<Ended>)> = (seen.statuses[owner].iter())
+                .map(|status| (status.incarnation.get(), status.ended))
+                .collect();
+            runs.dedup();
+            runs.into_iter().map(|(_, ended)| ended).collect::<Vec<_>>()
+        };
+        assert_eq!(labels(0), [Some(Ended::Fault)], "{:#?}", seen.said);
+        assert_eq!(
+            labels(1),
+            [Some(Ended::Fault), Some(Ended::Stopped)],
+            "{:#?}",
+            seen.said
+        );
     });
 }

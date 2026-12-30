@@ -27,8 +27,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{Builder, Scope, ScopedJoinHandle};
 
 use super::agent::RESTART_GRACE_US;
+use super::gone::Gone;
 use super::link::{Incarnation, Status, StatusCell};
-use super::supervise::{Core, Event, Output, Policy, State, Unpublished};
+use super::supervise::{Core, Event, Faulted, Output, Policy, State, Unpublished};
 use super::time_namespace::{Refused, Source};
 use crate::bind::BootMark;
 use crate::failover::report::Ended;
@@ -149,6 +150,7 @@ pub struct Owners<'o, H> {
     /// One entry for each owner, in the order of the drive's ranges.
     pub ranges: &'o [Owned<'o>],
     pub policy: Policy,
+    pub ended: Option<Ended>,
     pub time: &'o Source<'o>,
     /// The process's stop request.
     pub stop: &'o AtomicBool,
@@ -209,6 +211,10 @@ struct Owner<'s, E> {
     wake: Option<u64>,
     running: Option<Running<'s, E>>,
     entry: Option<E>,
+    label: Option<Ended>,
+    word: Option<Ended>,
+    faulted: Faulted,
+    began: u64,
     seen: (u64, u64),
     asked_us: Option<u64>,
     /// The first reading at which every owner below this one had passed.
@@ -224,10 +230,22 @@ struct Owner<'s, E> {
 
 struct StopsAll<'o>(&'o [Owned<'o>]);
 
+fn fault(incarnation: Option<Incarnation>) -> Option<Gone> {
+    Some(Gone {
+        label: Some(Ended::Fault),
+        incarnation,
+    })
+}
+
 impl Drop for StopsAll<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            (self.0.iter()).for_each(|owned| owned.stop.store(true, Ordering::Release));
+            for owned in self.0 {
+                owned.stop.store(true, Ordering::Release);
+                if owned.cell.gone().is_none() {
+                    owned.cell.leave(fault(None));
+                }
+            }
         }
     }
 }
@@ -244,6 +262,7 @@ pub fn run<H: Holding, E: Send>(
         holder,
         ranges,
         policy,
+        ended,
         time,
         stop,
         now_us,
@@ -258,6 +277,10 @@ pub fn run<H: Holding, E: Send>(
             wake: None,
             running: None,
             entry: None,
+            label: None,
+            word: ended,
+            faulted: Faulted::default(),
+            began: 0,
             seen: (0, 0),
             asked_us: None,
             due_us: None,
@@ -365,6 +388,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
         let count = pulse.statuses.load(Ordering::Acquire);
         if let Some(running) = owner.running.as_ref().filter(|_| count != owner.seen.0) {
             owner.seen = (count, now);
+            self.ranges[at].cell.leave(None);
             let (incarnation, served) = (running.incarnation, pulse.served.load(Ordering::Acquire));
             let _ = owner.core.step(Event::Status {
                 incarnation,
@@ -378,6 +402,13 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     .join()
                     .unwrap_or_else(|payload| resume_unwind(payload));
                 owner.entry = ending.entry;
+                let served = pulse.served.load(Ordering::Acquire);
+                let own = (ending.label, ending.planned);
+                owner.faulted = owner.faulted.behind(own, served, false);
+                owner.label = owner.faulted.shown(ending.label);
+                if pulse.statuses.load(Ordering::Acquire) == owner.began {
+                    (self.ranges[at].cell).leave(fault(Some(running.incarnation)));
+                }
                 owner.ends += 1;
                 owner.held |= ending.held;
                 self.lost |= ending.lost;
@@ -456,6 +487,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     ended,
                     unsettled,
                 } => {
+                    let ended = owner.faulted.shown(ended.or(owner.word.take()));
                     let (send, proof) = mpsc::channel();
                     let spawned = self.holder.lend(at).and_then(|seat| {
                         owned.stop.store(false, Ordering::Release);
@@ -485,7 +517,8 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     });
                     match spawned {
                         Some(thread) => {
-                            owner.seen = (pulse.statuses.load(Ordering::Acquire), now);
+                            owner.began = pulse.statuses.load(Ordering::Acquire);
+                            owner.seen = (owner.began, now);
                             owner.asked_us = None;
                             owner.running = Some(Running {
                                 incarnation,
@@ -494,9 +527,11 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                             });
                             None
                         }
-                        None => owner
-                            .keeper
-                            .end(&mut owner.core, incarnation, now, ended, None),
+                        None => {
+                            owned.cell.leave(fault(Some(incarnation)));
+                            let keeper = &mut owner.keeper;
+                            keeper.end(&mut owner.core, incarnation, now, ended, None)
+                        }
                     }
                 }
                 Output::Publish { incarnation } => {
@@ -520,6 +555,14 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                 }
                 Output::Exit => {
                     owner.exited = true;
+                    let closed = matches!(self.over, Some(Over::Closed | Over::Silent(_)));
+                    let out = owner.held || owner.done || self.lost || closed;
+                    let last = owner.core.last();
+                    let own = Gone {
+                        label: owner.label,
+                        incarnation: last,
+                    };
+                    owned.cell.leave(if out { fault(last) } else { Some(own) });
                     None
                 }
             };
