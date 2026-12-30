@@ -519,8 +519,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         (self.capture.as_ref()).is_some_and(|capture| !matches!(capture.pass, Pass::Idle))
     }
 
-    /// The checkpoint that the shard record named where the owner's warm load took it, and `None` for an owner that
-    /// stands behind no warm load.
+    /// The checkpoint that the restart's read of the shard record named, which an owner's warm load is given. A
+    /// caller asks for it behind a warm open alone.
     #[cfg(test)]
     pub(crate) fn loaded_from<'a, D: Disk, T: Datagrams<'a>>(
         &self,
@@ -2158,10 +2158,7 @@ mod held_tests {
                     },
                     |owner, now| {
                         let exit = duties.turn(owner, now);
-                        let read = duties
-                            .read
-                            .as_ref()
-                            .and_then(|read| read.value().checkpoint);
+                        let read = (duties.read.as_ref()).and_then(|it| it.value().checkpoint);
                         let capture = duties.capture.as_mut().unwrap();
                         published.set(capture.published > 0);
                         if HOLDS.get() && capture.pass.point() == Some(at) {
@@ -2181,10 +2178,8 @@ mod held_tests {
                             held.set(held.get() + 1);
                             HOLDS.set(held.get() <= HELD_TURNS);
                         } else if !HOLDS.get() && ended.get().is_none() {
-                            ended.set(Some((
-                                matches!(capture.pass, Pass::Finishing { .. }),
-                                capture.abandoned,
-                            )));
+                            let finishing = matches!(capture.pass, Pass::Finishing { .. });
+                            ended.set(Some((finishing, capture.abandoned)));
                         }
                         exit
                     },

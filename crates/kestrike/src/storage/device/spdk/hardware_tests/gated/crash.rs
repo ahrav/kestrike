@@ -2765,8 +2765,8 @@ fn judged(
     };
     // A record that states a pass shows an armed start, also where its armed record is gone.
     let armed = Armed::read(dir, base, last).and_then(|armed| {
-        let passed = Record::read(dir, base, last).ok().flatten();
-        match armed.is_none() && passed.is_some_and(|record| record.pass.is_some()) {
+        let passed = Record::read(dir, base, last)?.is_some_and(|record| record.pass.is_some());
+        match armed.is_none() && passed {
             true => Err(format!("start {last} states a pass and no armed record")),
             false => Ok(armed),
         }
@@ -3056,7 +3056,7 @@ fn withheld(
             ))
         })
     };
-    let paced = || {
+    let on_pass = || {
         interrupted.iter().find_map(|interrupted| {
             let instant = interrupted.instant().filter(|instant| instant.pass().is_some())?;
             let (start, word) = (interrupted.ordinal, instant.word());
@@ -3068,7 +3068,7 @@ fn withheld(
     };
     doubled
         .or_else(|| unbound(ledger, opens))
-        .or_else(paced)
+        .or_else(on_pass)
         .or_else(|| unreached(latest, reused, stream, ledger))
         .or_else(unrecorded)
         .or_else(short)
@@ -3101,7 +3101,8 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// of another start or of counts that no `reuse` writes is; where an interrupted start
 /// opened under the session of another interrupted start or of another start of `opens`, so that session's
 /// rows and its debt cannot be told apart between them; where a ledger row stands under a session that no
-/// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where
+/// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where an interrupted start was
+/// armed at an instant of the capture pass; where
 /// `unreached` names a reason; where an interrupted session holds ledger rows and its owner left no record, so
 /// what that session owes is unknown; where an interrupted session's rows cannot be placed against its record's
 /// acknowledged acts; and where the count of filled keys among `missed` is another than the report's

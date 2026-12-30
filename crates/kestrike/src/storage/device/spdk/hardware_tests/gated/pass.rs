@@ -1,5 +1,5 @@
 //! The hold of a capture pass, or of its Publish, at an instant of a crash exercise, with what the owner's record
-//! states of that pass, and the record of the checkpoint that a start's recovery loaded.
+//! states of that pass, and the record of the checkpoint that a start's warm load was given.
 //!
 //! Invariants:
 //!
@@ -109,8 +109,8 @@ impl From<NamedCheckpoint> for Named {
 /// The member `pass` of the owner's record, which an owner armed at one of the pass's instants states alone.
 ///
 /// `stage` is null while the pass moves between two of its points, and `unit` stands beside `unit-written` alone:
-/// the stage's units below it are written and read back. Beside an answer the two name the point at the head of the
-/// turn, which the turn can have moved the pass from; a hold's record alone shows that the pass stands there. The
+/// the stage's units below it are written and read back. Beside an answer the two name the point that the last turn
+/// to ask for the hold read, which the pass can have left; a hold's record alone shows that the pass stands there. The
 /// answer to a release that the owner takes states neither. `ahead` is the checkpoint of this tenure that the store
 /// named ahead of the ordered pass, and with no pass ordered the one it names. `published` is the checkpoint that
 /// the ordered pass committed: at `publish-committed` by the read that the lane's store write returned, ahead of
@@ -271,10 +271,10 @@ struct Sent {
 /// sends no act behind one with no acknowledgment, so one stands. `end` is the journal's end at the first reading
 /// from the take on, and `Some(None)` where the record number is not known to have risen: the take appended nothing,
 /// or no reading ahead of it succeeded. Where it rose, the owner appended the removal's record in the call that took
-/// the INVALIDATE, so the record lies below that end. An append for another cause on the take's turn would read as
-/// the removal's. The pattern makes none: no object of it expires inside a cycle, a gated pool holds each of its
-/// keys, and the sender sends nothing behind an unanswered act. A wrong `true` would fail a cycle over a hit that is
-/// right, and would hide no wrong one.
+/// the INVALIDATE, so the record lies below that end. An append for another cause between the last reading ahead of
+/// the take and the take would read as the removal's. The pattern makes none: no object of it expires inside a
+/// cycle, a gated pool holds each of its keys, and the sender sends nothing behind an unanswered act. A wrong `true`
+/// would fail a cycle over a hit that is right, and would hide no wrong one.
 struct Taken {
     act: (u64, u64),
     seq: Option<u64>,
@@ -373,10 +373,10 @@ impl Pass {
 
     /// Gives the order that the owner took its effect behind its `published` answer, so no record of the hold, or
     /// of the pass ahead of its start, stands beside a pass that moved on. Behind an answer that failed no pass
-    /// starts, and a hold stands to the tenure's end.
+    /// starts, and a hold stands to the tenure's end. An end that came first lets no order have an effect.
     pub(super) fn answered(&mut self, published: bool) {
         let mut standing = self.gate.standing();
-        match self.order.take().filter(|_| published) {
+        match self.order.take().filter(|_| published && !standing.ended) {
             Some(Order::Start) => {
                 (standing.step, standing.ahead) = (Step::Ordered, standing.named);
             }

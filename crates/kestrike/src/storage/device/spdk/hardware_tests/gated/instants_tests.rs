@@ -203,6 +203,10 @@ fn a_lane_at_its_instant_unwinds_at_an_earlier_end_and_at_the_drop_of_the_pass_i
             while pass.unrecorded().is_none() {
                 std::thread::yield_now();
             }
+            assert_eq!(pass.stated(0).stage, Some(PassStage::PublishSubmitted));
+            let other = named_first().map(|named| NamedCheckpoint { slot: 0, ..named });
+            assert!(!hook(None, other), "the duties adopted another one");
+            assert_eq!(pass.stated(0).stage, None, "no hold beside an adoption");
         }
         drop(pass);
         let unwound = told.recv_timeout(SPAN);

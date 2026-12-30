@@ -135,10 +135,8 @@ fn run<T: Send>(
     commands: impl FnOnce(&Client<'_>) -> T + Send,
 ) -> (Tenured, T) {
     cycle.started(ordinal, given);
-    let (kill, stop) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-    );
+    let flag = || Arc::new(AtomicBool::new(false));
+    let (kill, stop) = (flag(), flag());
     killable(rig, Arc::clone(&kill), Arc::clone(&stop));
     let park: Box<dyn FnMut()> = Box::new(|| panic!("a hold of the pass parked its owner"));
     let of = (ordinal, KEYS);
@@ -282,6 +280,7 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
                     (record, kept, reused, check(exercise))
                 });
             assert_eq!(second.open, Opened::Warm, "{word}: {second:?}");
+            stops_clean(&second);
             assert_eq!(loaded(&cycle, 2), named, "{word}: what loaded");
             assert_eq!(2 * kept, read, "{word}: every owed fill is a hit");
             assert_eq!(record.pass, None, "{word}: a later start arms none");
@@ -323,7 +322,8 @@ fn the_loaded_record_names_what_the_warm_load_was_given_and_no_later_reading_of_
     let second = move || {
         if BRINGING.get() > 0 && !writes.replace(true) {
             let (mut client, _) = crate::soak::gated_client(&writer.setup.lock).unwrap();
-            let (read, mut next) = (shard_read(&writer.setup), shard_record(&writer.setup));
+            let read = shard_read(&writer.setup);
+            let mut next = *read.value();
             let checkpoint = next.checkpoint.as_mut().unwrap();
             (checkpoint.slot, checkpoint.capture) = (other.slot, other.capture);
             client.replace(&read, next).unwrap();
@@ -394,6 +394,7 @@ fn a_released_pass_publishes_and_no_later_pass_starts_and_an_inline_lane_holds_n
         use std::os::unix::fs::PermissionsExt;
         let rows = [
             (Stage::WalkDone, false, true, 0o600),
+            (Stage::UnitWritten, false, true, 0o600),
             (Stage::UnitsVerified, false, true, 0o600),
             (Stage::PublishSubmitted, true, true, 0o600),
             (Stage::PublishCommitted, true, true, 0o600),
@@ -404,14 +405,9 @@ fn a_released_pass_publishes_and_no_later_pass_starts_and_an_inline_lane_holds_n
             let row = (stage.word(), threaded, mode);
             let commits = mode == 0o600;
             let (cycle, given) = (Cycle::new(), given(stage));
+            let shard = (cycle.setup.state.join(crate::soak::STORE_DIR)).join("shard-1");
             let moded = |mode: u32| {
-                let store = cycle.setup.state.join(crate::soak::STORE_DIR);
-                let mut entries = std::fs::read_dir(store).unwrap().map(Result::unwrap);
-                let shard = |entry: &std::fs::DirEntry| {
-                    entry.file_name().as_encoded_bytes().starts_with(b"shard-")
-                };
-                let shard = entries.find(shard).expect("the shard record's file").path();
-                std::fs::set_permissions(shard, std::fs::Permissions::from_mode(mode)).unwrap();
+                std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(mode)).unwrap();
             };
             let arena = shape().arena(TestPlatform::heap(4096));
             let (mut rig, _) = rig(&arena);
@@ -453,11 +449,15 @@ fn a_released_pass_publishes_and_no_later_pass_starts_and_an_inline_lane_holds_n
 fn a_clean_stop_ends_a_hold_of_the_lane_and_leaves_its_publish_as_the_hold_found_it() {
     let id = "storage::device::spdk::hardware_tests::gated::crash_tests::pass::a_clean_stop_ends_a_hold_of_the_lane_and_leaves_its_publish_as_the_hold_found_it";
     crate::exact_child::run(id, CHILD, || {
-        for stage in [Stage::PublishSubmitted, Stage::PublishCommitted] {
+        for stage in [
+            Stage::WalkDone,
+            Stage::PublishSubmitted,
+            Stage::PublishCommitted,
+        ] {
             let (cycle, given) = (Cycle::new(), given(stage));
             let arena = shape().arena(TestPlatform::heap(4096));
             let (mut rig, _) = rig(&arena);
-            let armed = (1, &given, true);
+            let armed = (1, &given, stage.on_lane());
             let (tenured, held) = run(&cycle, (&mut rig, &mut Doubled::new()), armed, |client| {
                 client.fill(&given);
                 passing(&client.hold())
@@ -552,10 +552,8 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
         assert_eq!(rows, expected, "the acts ahead of the last key's fill");
         let [inside, behind] = flying;
         let flight = inside.in_flight.clone().expect("the wire's flight");
-        assert_eq!(
-            (flight.op.as_str(), flight.key, flight.version),
-            (Op::Invalidate.word(), gone.key, gone.version)
-        );
+        let flight = (flight.op.as_str(), flight.key, flight.version);
+        assert_eq!(flight, (Op::Invalidate.word(), gone.key, gone.version));
         assert_eq!(behind.in_flight, None, "the wire's wait has passed");
         let removal = Removal {
             key: gone.key,
@@ -571,10 +569,11 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
         let mut rig = rebooted(&rig, &fresh);
         let plain = Given::default();
         let next = (2, &plain, false);
-        let (_, answers) = run(&cycle, (&mut rig, &mut doubled), next, |client| {
+        let (second, answers) = run(&cycle, (&mut rig, &mut doubled), next, |client| {
             let mut remote = client.remote();
             [last.key, gone.key].map(|key| client.get(&mut remote, key))
         });
+        stops_clean(&second);
         assert_eq!(loaded(&cycle, 2), passing(&behind).ahead);
         hits(&cycle.acts, (last.key, last.version), &answers[0]);
         assert_eq!(answers[1], Replied::Miss, "a persisted removal");
@@ -619,10 +618,9 @@ fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_p
     assert!(armed.starts_with(rule), "{armed}");
     let refusal =
         "cell-instant.1 states a pass, and start 1 holds no armed record of an instant of the pass";
-    assert!(
-        other.contains(refusal) && lost.contains(refusal),
-        "{other}; {lost}"
-    );
+    for why in [other, lost] {
+        assert!(why.contains(refusal), "{why}");
+    }
 }
 
 #[test]
@@ -630,14 +628,14 @@ fn an_entry_at_the_loaded_record_s_name_keeps_its_bytes_and_refuses_the_open_and
     let cycle = Cycle::new();
     let entry = cycle.dir().join(record_name(Loaded::KIND, 1));
     assert_eq!(Loaded::unwritten(cycle.dir(), 1), Ok(()));
-    std::fs::write(&entry, b"").unwrap();
+    std::fs::write(&entry, b"cut").unwrap();
     let refusal = "an owner of start 1 has run: cell-loaded.1".to_owned();
     assert_eq!(Loaded::unwritten(cycle.dir(), 1), Err(refusal));
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &cycle.setup, Run::of(1));
     assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
-    assert_eq!(std::fs::read(&entry).unwrap(), b"");
+    assert_eq!(std::fs::read(&entry).unwrap(), b"cut");
 }
 
 #[test]
@@ -657,11 +655,8 @@ fn a_hold_of_the_pass_reads_only_with_the_pass_at_its_word_and_a_write_s_hold_st
     };
     let refused = |record: Record, what: &str| {
         let refusal = read(&record).expect_err(what);
-        let texts = [
-            "hold that no hold writes",
-            "pass that no armed owner states",
-        ];
-        let texts = texts.map(|text| format!("cell-instant.1 states a {text}"));
+        let texts = [("hold", "hold writes"), ("pass", "armed owner states")];
+        let texts = texts.map(|(of, by)| format!("cell-instant.1 states a {of} that no {by}"));
         assert!(texts.contains(&refusal), "{what}: {refusal}");
     };
     for stage in Stage::HELD {
@@ -720,9 +715,11 @@ fn a_hold_of_the_pass_reads_only_with_the_pass_at_its_word_and_a_write_s_hold_st
             let answer = answer(change);
             assert_eq!(read(&answer), Ok(Some(answer.clone())), "{change:?}");
         }
-        let mut ranged = whole;
-        ranged.ranges = vec![[4096, 8192]];
-        refused(ranged, "a range");
+        for (ranges, unlisted_rise) in [(vec![[4096, 8192]], 0), (Vec::new(), 1)] {
+            let mut ranged = whole.clone();
+            (ranged.ranges, ranged.unlisted_rise) = (ranges, unlisted_rise);
+            refused(ranged, "a range or a rise");
+        }
     }
     let mut parked = held_record(Instant::PayloadWrite.word(), (1, 0), &[]);
     assert!(!line(&parked).contains("pass\""), "no member of a pass");

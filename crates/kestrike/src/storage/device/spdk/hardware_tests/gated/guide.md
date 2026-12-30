@@ -1635,7 +1635,7 @@ a null `ask`, and it answers each later ask in the same record. The record of an
 
 | Member | Value |
 | --- | --- |
-| `stage` | `idle` or one of the five words, and null while the pass moves between two of them. Beside an answer it names the pass at the head of the turn, so the hold's record alone, with its null `ask`, shows the pass at the instant. |
+| `stage` | `idle` or one of the five words, and null while the pass moves between two of them. Beside an answer it names a point that the pass can have left since, so the hold's record alone, with its null `ask`, shows the pass at the instant. |
 | `unit` | beside `unit-written` alone: the stage's units below this index are written and read back |
 | `ahead` | the checkpoint that the store named ahead of the ordered pass, by its `slot`, `session`, `capture` and `units` |
 | `published` | the checkpoint that the ordered pass committed, null ahead of its commit. At `publish-committed` it is the one that the lane's store write returned. |
@@ -1648,13 +1648,13 @@ show the instant.
 release: at `publish-submitted` its store write is never made, and at `publish-committed` the store names the
 new checkpoint and the duties never adopt it.
 
-**The fill.** `fill` takes the start's word and relays nothing for it: it sends the pattern and waits until
-the owner's record counts every acknowledged act as owed, as it does with no instant. Under
-`KESTRIKE_CELL_LEAVE=mutation` it sends the acts ahead of the fill of the last key, and leaves that fill and
-every act behind it unsent; its line `FILLED` counts the acts it sent. An unset or empty variable has it send
-the whole pattern, and another word exits 2, as `mutation` does beside `streaming`. No other case reads the
-variable. The pattern that a `fill` sends is one round, also where the ledger holds a former round's rows, so the
-leave word counts in that round.
+**The fill.** `fill` takes the start's word and relays nothing for it, so a recipe that waits for its line
+`INSTANT` takes none of the five: it sends the pattern and waits until the owner's record counts every
+acknowledged act as owed, as it does with no instant. Under `KESTRIKE_CELL_LEAVE=mutation` it sends the acts
+ahead of the fill of the last key, and leaves that fill and every act behind it unsent; its line `FILLED` counts
+the acts it sent. An unset or empty variable has it send the whole pattern, and another word exits 2, as
+`mutation` does beside `streaming`. No other case reads the variable. The pattern that a `fill` sends is one
+round, also where the ledger holds a former round's rows.
 
 **The check.** `gated::crash::check` gives no result for a start that stands behind an interruption where one of
 the interrupted starts was armed at one of these words, the last one or an earlier one, unless `check:1` or
@@ -1873,8 +1873,8 @@ On kind `ebs`, `prepare` lays the one record `authority` and reads no zone.
 One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
 `start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
 `KESTRIKE_CELL_INSTANT` that `fill` relays or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
-point of a crash exercise's kill" state; `start` takes the five of "The instants of a capture pass" too, whose
-cycle has no result. A word of a state of the write path exits 2 at `start` and at
+point of a crash exercise's kill" state; `start` takes the five of "The instants of a capture pass" too, which
+states how the check rules such a cycle. A word of a state of the write path exits 2 at `start` and at
 `owner`: those states are read on the network disk alone.
 
 **A start behind a stop.** `stop` gives the disk back to the kernel's driver, which makes the disk's block

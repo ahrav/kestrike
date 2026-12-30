@@ -9,9 +9,9 @@
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the
 //!   volume's report, the command table's count, the owner's count of held INVALIDATEs and the capture mutex's lost
-//!   tries from the owner's report. On the
-//!   turn of an acknowledgment it takes one try of the
-//!   capture mutex for the journal's end. At most once in [`ASK_PERIOD_US`] it reads the state directory for an
+//!   tries from the owner's report. On the turn of an acknowledgment it takes one try of the capture mutex for the
+//!   journal's end, and at an instant of the pass one a turn from an INVALIDATE's start until the owner took it, and
+//!   one read of the ask beside a hold's record. At most once in [`ASK_PERIOD_US`] it reads the state directory for an
 //!   ask, and for an ask it answers it takes one try of the capture mutex, copies the slot facts where its tenure
 //!   stands behind an earlier start, and writes and syncs the record on the owner's thread, inside the turn.
 //! - RECORD-BEFORE-PARK: a hold parks the owner's thread behind its attempt to publish the record of its turn,
@@ -89,6 +89,7 @@ pub(crate) const ASKED: &str = "asked";
 
 /// The instant of a cycle's kill. The two held instants of a write park the owner; the five of a pass hold the pass
 /// or its Publish and leave the owner serving; `Streaming` holds nothing. A record holds an instant as its word.
+/// Where a text of this module says *held instant* and names no pass, it means one of a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) enum Instant {
@@ -976,9 +977,10 @@ impl Record {
     }
 
     /// Whether the member `pass`, where the record holds one, is one that an armed owner of the record's session
-    /// states, as [`Passing::stated_by`] reads it, beside no range and no reuse.
+    /// states, as [`Passing::stated_by`] reads it, beside no range, no rise of the held extents and no reuse.
     fn passing(&self) -> bool {
-        let alone = self.ranges.is_empty() && self.reuse.is_none();
+        let ranged = self.unlisted_rise > 0 || !self.ranges.is_empty();
+        let alone = !ranged && self.reuse.is_none();
         (self.pass).is_none_or(|pass| alone && pass.stated_by(self.session))
     }
 
@@ -1226,7 +1228,8 @@ impl Watch {
     }
 
     /// `pass_held` publishes the hold's record on the first turn on which the pass holds at its armed instant and
-    /// the journal's words are read, and parks nothing. It publishes none on a turn that saw the tenure ending. It
+    /// the journal's words are read, and parks nothing. It publishes none on a turn that saw the tenure ending, nor on
+    /// one whose read of the standing ask failed. It
     /// tries that one publication: behind one that failed, a command that waits for the record ends at its limit.
     fn pass_held(&mut self, turn: &Turn<'_>) -> bool {
         let Some(stage) = self.pass.as_ref().and_then(Pass::unrecorded) else {
@@ -1238,8 +1241,10 @@ impl Watch {
         if turn.ending || (turn.stopped)() {
             return false;
         }
-        let standing = Ask::read(turn.dir, &self.base, self.ordinal);
-        let standing = standing.ok().flatten().map_or(0, |ask| ask.ask);
+        let Ok(standing) = Ask::read(turn.dir, &self.base, self.ordinal) else {
+            return false;
+        };
+        let standing = standing.map_or(0, |ask| ask.ask);
         let published = self.published(turn, Cause::Held(Instant::Pass(stage)), journal);
         if let Some(pass) = &mut self.pass {
             pass.record(published, standing);
