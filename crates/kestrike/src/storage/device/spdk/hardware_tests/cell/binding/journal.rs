@@ -397,7 +397,7 @@ impl Journal {
         use crate::host::plan::JOURNAL_MIN;
         let rounded = MAX_ROOT_UNIT / crate::storage::IO_UNIT as u64 - 1;
         let listed = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
-        let most = listed.map(AttachShape::delta_region).into_iter().max();
+        let most = listed.map(AttachShape::least_region).into_iter().max();
         JOURNAL_MIN + rounded..=most.unwrap_or(JOURNAL_MIN) + rounded
     }
 

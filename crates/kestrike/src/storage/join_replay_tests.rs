@@ -288,8 +288,8 @@ struct Host {
 impl Host {
     /// A store whose record names an empty checkpoint, with the session that the client activated over it, and media that
     /// hold that checkpoint beside an unwritten region.
-    fn seeded(driver: Driver, limits: LoadLimits) -> (Self, Session) {
-        let (_, client, held, session) = suffix::activated(SESSION);
+    fn seeded(driver: Driver, limits: LoadLimits) -> Result<(Self, Session), String> {
+        let (_, client, held, session) = suffix::activated(SESSION)?;
         let layout = suffix::replay_layout();
         let named = held.value().checkpoint;
         let first = named.expect("the seeded record names one");
@@ -309,7 +309,7 @@ impl Host {
             first,
             published: (first, Vec::new()),
         };
-        (host, session)
+        Ok((host, session))
     }
 
     /// The bytes of the layout's prefix.
@@ -793,7 +793,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
         .collect::<Result<_, String>>()?;
     let storage = heap(&suffix::replay_layout());
     let limits = capture::limits(&storage);
-    let (mut host, session) = Host::seeded(driver, limits);
+    let (mut host, session) = Host::seeded(driver, limits)?;
     let buffers = arena_with(4, 9);
     let mut tenure = Some(Tenure::attached(&mut host, &storage, &buffers, session)?);
     let mut before = State::read(&trace, 0).map_err(at(0))?;

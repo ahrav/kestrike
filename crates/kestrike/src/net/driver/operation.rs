@@ -150,7 +150,7 @@ impl Limits {
     }
 }
 
-/// Why a submit was refused. Each number is part of the interface, as an [`Outcome`]'s is; 3 is the stop's and 4 the containment's, which a caller around the driver answers and the driver's own submit never does.
+/// Why a submit was refused, and the cause of a refused rekey, which reads `Busy` by its own rule, for a live request or for another rekey's place, as `Rekeyed` states. Each number is part of the interface, as an [`Outcome`]'s is; 3 is the stop's and 4 the containment's, which a caller around the driver answers and the driver's own submit never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Refusal {
@@ -416,6 +416,12 @@ impl Operation {
         self.buffer.is_some()
     }
 
+    /// Whether the operation's terminal stands, written and taken by no call, for a case's premise.
+    #[cfg(test)]
+    pub(super) fn ended(&self) -> bool {
+        self.terminal.is_some()
+    }
+
     /// Whether the operation still waits for the engine to admit it.
     pub(super) fn waiting(&self) -> bool {
         self.pending() && self.admission.is_none()
@@ -478,7 +484,7 @@ impl Operation {
     pub(super) fn rooms(&self) -> &'static [Room] {
         match self.request {
             Request::Get => &[Room::Receive, Room::Request],
-            Request::Put { .. } => &[Room::Request],
+            Request::Put { .. } => &[Room::Request, Room::Upload],
             Request::Invalidate { .. } => &[],
         }
     }
@@ -1050,7 +1056,13 @@ impl Operation {
                     supplied: 0,
                     starved: false,
                 })
-                .map_err(|cause| refused(cause, Offered::Waits(Room::Request))),
+                .map_err(|cause| {
+                    let room = match client.has_upload_share() {
+                        true => Room::Upload,
+                        false => Room::Request,
+                    };
+                    refused(cause, Offered::Waits(room))
+                }),
             // An invalidate takes no request slot and reserves no receive box, so its wait names no room: the engine left its INVALIDATE unsent.
             Request::Invalidate { low, high } => client
                 .invalidate_under(self.key, low, high)

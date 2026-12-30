@@ -1103,7 +1103,7 @@ fn unverifiable(what: &str) -> Option<String> {
         "text" => {
             "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
              behind a newline in the device name of an IPv4 rule print, or an alternative name \
-             of the interface holds a line feed"
+             of the interface holds a line feed or no word"
         }
         "tables" => {
             "the IPv4 route listings show no route with no encapsulation that lists a table, or \
@@ -1456,6 +1456,15 @@ fn bind_slip(
             record,
         } => other_owner_slip(bdf, state_dir, record, arguments),
         BindError::Eni(error) => eni_slip(error, arguments, classes),
+        BindError::IpVersion(read) => {
+            // The slip of `version`, with the error of this run's read behind its cause.
+            let mut slip = eni_slip(&EniError::Unverifiable("version"), arguments, classes)?;
+            slip.cause = format!(
+                "{}; the tool's read of ip -V ended with: {read}",
+                slip.cause
+            );
+            Some(slip)
+        }
         BindError::Wc(
             WcError::Manifest(_)
             | WcError::ManifestFile { .. }
@@ -1496,7 +1505,11 @@ fn contended(held: &io::Error) -> bool {
 const GIVE: &str = "give that one as --state-dir";
 
 fn marked_slip(refusal: &BootMarkRefusal, arguments: &Arguments) -> Option<Slip> {
-    let dir = escaped_path(&arguments.state_dir);
+    let (dir, refusal) = match refusal {
+        BootMarkRefusal::Above(root, refusal) => (root, &**refusal),
+        refusal => (&arguments.state_dir, refusal),
+    };
+    let dir = escaped_path(dir);
     let judged = match refusal {
         BootMarkRefusal::Aside(_, judged) => judged,
         judged => judged,
@@ -1564,7 +1577,7 @@ fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
             ),
             format!(
                 "give a --state-dir outside {dir}; an owner of a drive bound there takes {dir}/owner.0 \
-                 to {dir}/owner.3"
+                 to {dir}/owner.7"
             ),
         ),
     }
@@ -2671,7 +2684,7 @@ fn paired<P>(place: Option<P>, file: Option<&Path>) -> Result<Option<(P, &Path)>
                 .to_owned(),
         ),
         (None, Some(_)) => Err(
-            "--owner-file goes with a --state-dir owner.<k>, <k> from 0 to 3, directly below the state \
+            "--owner-file goes with a --state-dir owner.<k>, <k> from 0 to 7, directly below the state \
              directory of a bound drive"
                 .to_owned(),
         ),
@@ -7025,6 +7038,20 @@ mod tests {
             bind_lines(&unknown, &eni, None),
             ["kestrike-bind: Eni(Unverifiable(\"other\"))"]
         );
+        // A bind's failed read of the tool's version prints the same first line, and the cause
+        // of `version` with the read's own error behind it.
+        let unread = BindError::IpVersion(io::Error::other("the run of ip -V failed"));
+        let lines = bind_lines(&unread, &eni, None);
+        assert_slip(
+            &lines,
+            "kestrike-bind: Eni(Unverifiable(\"version\"))",
+            &[
+                "its run failed or wrote to its standard error; the tool's read of ip -V ended \
+                 with: the run of ip -V failed",
+            ],
+            &[],
+        );
+        assert_eq!(lines[2], escalate, "a failed read of the version");
         let mut words = std::collections::BTreeSet::new();
         let mut checks = std::collections::BTreeSet::new();
         for file in ["eni.rs", "binder.rs", "listing.rs"] {
@@ -7427,6 +7454,36 @@ mod tests {
                 &remedy,
             );
         }
+        let above = |refusal| {
+            let above = BootMarkRefusal::Above("/run/drive".into(), Box::new(refusal));
+            bind_lines(&BindError::Marked(above), &bind_request(&[]), None)
+        };
+        for (lines, entry, place) in [
+            (
+                above(BootMarkRefusal::Current),
+                "cell-unstopped holds this boot's id",
+                "the owner of the state directory \"/run/drive\" ended in this boot",
+            ),
+            (
+                above(aside()),
+                "cell-unstopped.7.aside holds this boot's id",
+                "the owner of the state directory \"/run/drive\" ended in this boot",
+            ),
+            (
+                above(BootMarkRefusal::Malformed),
+                "cell-unstopped holds no boot's id",
+                "an entry of the state directory \"/run/drive\" at the name of the mark",
+            ),
+        ] {
+            assert!(
+                lines[0].starts_with(&format!("kestrike-bind: Marked: {entry}")),
+                "{lines:#?}"
+            );
+            assert!(
+                lines[1].contains(place),
+                "the directory in which the mark stands: {lines:#?}"
+            );
+        }
         let malformed = BindError::Marked(BootMarkRefusal::Malformed);
         let lines = bind_lines(&malformed, &release_request(&[]), None);
         let first = "kestrike-bind: Marked: cell-unstopped holds no boot's id; reboot the host before \
@@ -7520,7 +7577,7 @@ mod tests {
             &["the state directory lies inside /run/kb", kept],
             &[
                 "give a --state-dir outside /run/kb",
-                "/run/kb/owner.0 to /run/kb/owner.3",
+                "/run/kb/owner.0 to /run/kb/owner.7",
             ],
         );
         let sibling = BindError::OtherOwner {
@@ -7662,6 +7719,7 @@ mod tests {
             BindError::Eni(EniError::Neighbor(_)) => Ok(30),
             BindError::Eni(EniError::Limit(_)) => Ok(31),
             BindError::Eni(EniError::Names(_)) => Ok(51),
+            BindError::IpVersion(_) => Ok(29),
             BindError::Changed => Ok(32),
             BindError::Posture => Ok(33),
             BindError::Group => Ok(34),
@@ -7823,6 +7881,7 @@ mod tests {
         .chain(wc.map(BindError::Wc))
         .chain(mappings.map(BindError::Mappings))
         .chain([
+            BindError::IpVersion(io::ErrorKind::NotFound.into()),
             BindError::EarlierBoot(EarlierBoot::BootId),
             BindError::EarlierRecord(EarlierRecord::Devices),
             BindError::EarlierKept {

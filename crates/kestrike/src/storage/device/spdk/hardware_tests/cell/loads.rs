@@ -36,7 +36,134 @@ const TENTH_NS: u128 = 10_000_000_000;
 
 /// `clock` returns `CLOCK_MONOTONIC` in nanoseconds. The load and its peers read this clock.
 pub(super) fn clock() -> Option<u64> {
+    #[cfg(test)]
+    if let Some(now) = turns::read() {
+        return Some(now);
+    }
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
+}
+
+#[cfg(test)]
+pub(super) mod turns {
+    use std::cell::RefCell;
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    const READS: u32 = 8;
+    const LOOK: Duration = Duration::from_millis(1);
+    const IDLE_NS: u64 = 500_000;
+
+    struct Clock {
+        now: u64,
+        step_ns: u64,
+        idle_until: u64,
+        reads: Vec<Option<u32>>,
+    }
+
+    #[derive(Clone)]
+    struct Turns(Arc<(Mutex<Clock>, Condvar)>);
+
+    impl Turns {
+        fn clock(&self) -> MutexGuard<'_, Clock> {
+            self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        fn seat(&self) -> Seat {
+            let mut clock = self.clock();
+            clock.reads.push(Some(0));
+            Seat {
+                turns: self.clone(),
+                at: clock.reads.len() - 1,
+            }
+        }
+    }
+
+    pub(in super::super) struct Seat {
+        turns: Turns,
+        at: usize,
+    }
+
+    thread_local! {
+        static SEAT: RefCell<Option<Seat>> = const { RefCell::new(None) };
+    }
+
+    impl Seat {
+        fn read(&self) -> u64 {
+            let mut clock = self.turns.clock();
+            let mut now = clock.now;
+            if clock.reads[self.at] >= Some(READS) {
+                let moved = &self.turns.0.1;
+                let waited = moved.wait_timeout_while(clock, LOOK, |clock| clock.now == now);
+                clock = waited.unwrap_or_else(PoisonError::into_inner).0;
+                now = clock.now;
+            }
+            clock.reads[self.at] = clock.reads[self.at].map(|reads| reads + 1);
+            if clock.reads.iter().flatten().all(|reads| *reads > 0) {
+                clock.now += match now.saturating_add(IDLE_NS) <= clock.idle_until {
+                    true => IDLE_NS,
+                    false => clock.step_ns,
+                };
+                clock
+                    .reads
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|reads| *reads = 0);
+                self.turns.0.1.notify_all();
+            }
+            clock.now
+        }
+    }
+
+    impl Drop for Seat {
+        fn drop(&mut self) {
+            self.turns.clock().reads[self.at] = None;
+        }
+    }
+
+    pub(in super::super) struct Begun;
+
+    impl Drop for Begun {
+        fn drop(&mut self) {
+            hold(None);
+        }
+    }
+
+    pub(in super::super) fn begin(step_ns: u64) -> Begun {
+        let clock = Clock {
+            now: 1_000_000_000,
+            step_ns,
+            idle_until: 0,
+            reads: Vec::new(),
+        };
+        hold(Some(
+            Turns(Arc::new((Mutex::new(clock), Condvar::new()))).seat(),
+        ));
+        Begun
+    }
+
+    pub(in super::super) fn another() -> Option<Seat> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.seat()))
+    }
+
+    pub(in super::super) fn hold(seat: Option<Seat>) {
+        SEAT.set(seat);
+    }
+
+    pub(in super::super) fn read() -> Option<u64> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(Seat::read))
+    }
+
+    pub(in super::super) fn now() -> Option<u64> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.clock().now))
+    }
+
+    pub(in super::super) fn idle_until(instant: u64) {
+        SEAT.with_borrow(|seat| {
+            if let Some(seat) = seat {
+                seat.turns.clock().idle_until = instant;
+            }
+        });
+    }
 }
 
 /// The load plans `Op::Get` and `Op::Fill` sends.
@@ -102,6 +229,9 @@ pub(super) struct Answer {
     pub(super) end_kind: End,
     /// The offset in the fill's body of the byte that the peer changed in its laid buffer.
     pub(super) changed: Option<u32>,
+    /// Whether the fill's flagged PREPARE left with its BEGIN.
+    pub(super) with_prepare: bool,
+    pub(super) with_data: bool,
 }
 
 /// `Half` and `NineTenths` hold the stated rate in sends per second.
@@ -834,6 +964,9 @@ pub(super) struct Stated {
     pub(super) written_ahead: u64,
     /// Each entry sums the corresponding [`Answer::ahead`] entry across fills.
     pub(super) ahead: [u64; 3],
+    /// The counted fills whose flagged PREPARE left with their BEGIN.
+    pub(super) with_prepare: u64,
+    pub(super) with_data: BTreeMap<u32, u64>,
     /// The fill whose laid body had one byte changed: its place among the phase's sends, the byte's offset in the body, how the fill ended and whether the peer copied the body again.
     pub(super) changed: Option<(usize, u32, End, bool)>,
     pub(super) unanswered: u64,
@@ -954,6 +1087,8 @@ impl Stated {
             laid: 0,
             written_ahead: 0,
             ahead: [0; 3],
+            with_prepare: 0,
+            with_data: BTreeMap::new(),
             unanswered: 0,
             changed: None,
             unlike: 0,
@@ -1124,6 +1259,10 @@ impl Stated {
             self.fills_offered += u64::from(fill);
             self.begun += u64::from(began);
             self.copied += u64::from(fill && answer.copied);
+            self.with_prepare += u64::from(fill && answer.with_prepare);
+            if fill {
+                *self.with_data.entry(send.body.1).or_default() += u64::from(answer.with_data);
+            }
             self.again[usize::from(fill)] += u64::from(answer.again);
             let ready = if paced { release.unwrap_or(from) } else { from };
             let behind_ns = match began {
@@ -1327,6 +1466,8 @@ impl Stated {
             "sent_again": {"gets": self.again[0], "puts": self.again[1]},
             "frames_written_ahead": self.written_ahead,
             "record_waits": {"fills": record_waits, "from": RECORD_WAITS},
+            "began_with_prepare": self.with_prepare,
+            "began_with_data": self.with_data,
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,
@@ -1810,7 +1951,8 @@ pub(super) struct Waits<'c> {
     pub(super) wait_ns: u64,
 }
 
-const PAUSE: std::time::Duration = std::time::Duration::from_micros(100);
+/// Between two looks for the end of a phase. Each sleep halts a processor of the guest and each end of one wakes it through the host below, so a short one costs every processor of the host.
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 
 impl Waits<'_> {
     fn now(&self) -> Result<u64, String> {

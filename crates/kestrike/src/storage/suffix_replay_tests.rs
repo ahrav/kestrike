@@ -62,8 +62,9 @@
 //!   is held to the part the driver sealed under its LSN; its bytes are read once it is the front or lands. Where the
 //!   model has none pending, the log hands out a block only behind a split record's append. The replay keeps that
 //!   block, and the unit the log hands out for its LSN behind the `seal` must hold the same bytes.
-//! - Each unit of the region: the block that `delta::open` reads there, by its LSN, session and record, or the bytes
-//!   the image was made with where the model holds its empty block.
+//! - Each unit of the region: the block that `delta::open` reads there, by its LSN, session, command and record, or the
+//!   bytes the image was made with where the model holds its empty block. No run here holds a damaged block at a
+//!   compared state, and a flag set on a landed one fails its unit.
 //! - The payload units held for a removal: those whose newest removal's position `reusable` refuses against the
 //!   durable prefix, with no right outstanding and admission open. The driver pairs the unit with the position its
 //!   append returned; no slot is retired, so no slot's stored position is read.
@@ -151,7 +152,7 @@ use super::keyops_replay_tests::altered;
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::checkpoint_tests::canonical;
-use super::recovery::delta::{self, Cause, PART_HEADER, Record, identity_of, room};
+use super::recovery::delta::{self, BlockHole, Cause, PART_HEADER, Record, identity_of, room};
 use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
 use super::recovery::{
@@ -571,6 +572,17 @@ pub(super) fn declared(trace: &Value, i: usize) -> Result<(&str, &str), String> 
 /// sessions stands for the last of them, which no record holds.
 fn session_of(session: u64) -> u64 {
     (SESSION - 2).saturating_add(session)
+}
+
+/// Opens `bytes` with [`delta::open`] as a block of the LSN and session of the model's `block`.
+fn open_as<'a>(block: &Block, bytes: &'a mut [u8]) -> Result<delta::Decoded<'a>, BlockHole> {
+    let expected = delta::Block {
+        shard: shard(),
+        session: session_of(block.session),
+        lsn: block.lsn as u64,
+    };
+    let (crc, atomic) = (Crc32c::detect(), BlockWrite::Atomic);
+    delta::open(crc, atomic, expected, expected.session, bytes, Vec::new())
 }
 
 pub(super) fn replay_layout() -> Layout {
@@ -1097,6 +1109,7 @@ impl Replay {
             match &mut record {
                 Record::Insert(new) | Record::Replace { new, .. } => new.version += 1,
                 Record::Remove { identity, .. } => identity.version += 1,
+                Record::Move(moved) => moved.identity.version += 1,
             }
         }
         if let (Driver::AnotherLastExtent, Record::Insert(new) | Record::Replace { new, .. }) =
@@ -1233,22 +1246,7 @@ impl Replay {
             (true, 0) => (2, &body[..FIRST_PART]),
             (true, _) => (2, &body[FIRST_PART..]),
         };
-        let expected = delta::Block {
-            shard: shard(),
-            session: session_of(block.session),
-            lsn: block.lsn as u64,
-        };
-        let (crc, mut bytes) = (Crc32c::detect(), bytes.to_vec());
-        let atomic = BlockWrite::Atomic;
-        let parts = delta::open(
-            crc,
-            atomic,
-            expected,
-            expected.session,
-            &mut bytes,
-            Vec::new(),
-        );
-        match parts.as_deref() {
+        match open_as(block, &mut bytes.to_vec()).as_deref() {
             Ok([(head, read)]) => {
                 (head.kind, head.seq, head.index, head.count, *read)
                     == (kind, part.seq, part.index, count, body)
@@ -1390,7 +1388,8 @@ impl Replay {
         Ok(())
     }
 
-    /// Compares each unit of the region with the block that the model state `st` holds there.
+    /// Compares each unit of the region with the block that the model state `st` holds there. The unit of a block that
+    /// the model marks damaged fails its payload checksum behind a header of the block's own LSN and session.
     pub(super) fn landed_units(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let first = world.units() - BLOCKS;
         if st.region.len() as u64 != BLOCKS {
@@ -1400,10 +1399,19 @@ impl Replay {
             let unit = world.unit(first + at);
             let agrees = match st.region.get(&at.to_string()) {
                 Some(block) if block.lsn < 0 => {
-                    (block.lsn, block.session, block.recs.is_empty()) == (-1, 0, true)
+                    let sentinel = (block.lsn, block.session, block.damaged, block.command);
+                    sentinel == (-1, 0, false, -1)
+                        && block.recs.is_empty()
                         && unit.iter().all(|&byte| byte == UNWRITTEN)
                 }
-                Some(block) => self.reads(block, unit),
+                Some(block) if block.damaged => {
+                    let hole = open_as(block, &mut unit.to_vec()).err();
+                    self.part(block).is_some() && hole == Some(BlockHole::Chunk)
+                }
+                Some(block) => {
+                    let command = delta::command(block.lsn as u64, unit);
+                    self.reads(block, unit) && command as i64 == block.command
+                }
                 None => false,
             };
             if !agrees {
@@ -1807,7 +1815,10 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
 #[test]
 fn an_altered_suffix_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 64] = [
+    let rows: [(&str, &str, Edit); 65] = [
+        ("tombLost", "state 3: region unit 0", |trace| {
+            region(trace, 3, 0)["damaged"] = true.into();
+        }),
         ("tombLost", "state 0: event", |trace| {
             *var(trace, 0, "ev") = "fill".into();
         }),

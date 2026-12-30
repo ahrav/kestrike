@@ -65,14 +65,9 @@
 //!   asks the device for frames, since asking lets the driver refill its
 //!   ring with arena buffers. A packet the
 //!   receive pool never posted is counted foreign and left with the device's
-//!   pool, untouched. A receive checks every frame's descriptor fields
-//!   first, returning a refused buffer without leasing it, and starts
-//!   fetching each passing frame's first line while the frame stays posted
-//!   by buffer index. It then checks the frames' bytes, so a burst's frame
-//!   lines, which the device wrote, are fetched together. Only a frame whose
-//!   bytes pass becomes a lease in the caller's next slot; a frame refused
-//!   on its bytes returns its buffer to the free stack, and slots past the
-//!   count keep what they held.
+//!   pool, untouched. Only a frame whose descriptor fields and bytes pass
+//!   becomes a lease in the caller's next slot; a refused frame returns its
+//!   buffer to the free stack, and slots past the count keep what they held.
 //! - Cleanup asks the device to return finished transmits within a nonzero
 //!   budget; its numeric result changes no custody, and the returns it causes
 //!   release exactly their own tokens through the ops. A port may return a
@@ -509,8 +504,6 @@ pub struct Burst<'a, P: Port> {
     layout: PacketLayout,
     chains: Box<[*mut sys::rte_mbuf]>,
     rx: Box<[*mut sys::rte_mbuf]>,
-    /// The buffer index of each frame in `rx` whose descriptor passed, kept posted by index between a receive's two passes.
-    posted: Box<[u32]>,
     /// The chain the last uncertain post quarantined, until a proven stop reconciles it; while it is set, the transport is poisoned.
     quarantine: Option<Quarantined>,
     /// What the device's service reported to the hosted order's cleanup half, from that half until the recovery half takes it: one turn's health decision, taken ahead of that turn's cleanup. A reset stays latched beyond that half where it holds the recovery back. While it holds a reset, the transport refuses sends and hands in no frame.
@@ -673,7 +666,6 @@ impl<'a, P: Port> Burst<'a, P> {
             layout,
             chains: iter::repeat_n(ptr::null_mut(), batch).collect(),
             rx: iter::repeat_n(ptr::null_mut(), batch).collect(),
-            posted: iter::repeat_n(0, batch).collect(),
             quarantine: None,
             latched: None,
             watch,
@@ -686,7 +678,7 @@ impl<'a, P: Port> Burst<'a, P> {
 
     /// The heap bytes burst logic over `translations` payload buffers,
     /// `peers` peers and batches of `batch` keeps: the payload translations,
-    /// the routes and the three batch arrays; `None` when they exceed the
+    /// the routes and the two batch arrays; `None` when they exceed the
     /// address space.
     pub(crate) fn charge(translations: usize, peers: usize, batch: usize) -> Option<usize> {
         [
@@ -694,7 +686,6 @@ impl<'a, P: Port> Burst<'a, P> {
             Layout::array::<Route>(peers),
             Layout::array::<*mut sys::rte_mbuf>(batch),
             Layout::array::<*mut sys::rte_mbuf>(batch),
-            Layout::array::<u32>(batch),
         ]
         .into_iter()
         .try_fold(0usize, |total, layout| {
@@ -1362,108 +1353,122 @@ impl<'a, P: Port> Burst<'a, P> {
         let room = into.len().min(meta.len()).min(self.rx.len());
         let got = self.port.rx_burst(&mut self.rx[..room]).min(room);
         self.report.received += got as u64;
-        // Every frame's descriptor is checked first; prefetching passing frames' head lines allows cache misses to overlap across the burst. A passing frame stays posted by index until its frame check, and only an accepted frame reaches a slot.
-        let mut passed = 0;
-        for at in 0..got {
-            let mbuf = self.rx[at];
+        if got == 0 {
+            return Ok(0);
+        }
+        // Hinting every frame's head cache lines before processing lets cache misses overlap across the burst.
+        let (receive, data_room) = (self.receive, pool.layout().data_room);
+        let (carving, landing, gate) = (receive.carving(), pool.landing(), self.wire.gate());
+        let rx = &self.rx[..got];
+        for &mbuf in rx {
             // SAFETY: the port returned this packet, a head the device finished writing.
-            match unsafe { self.check(mbuf, pool) } {
-                Ok(index) => {
-                    self.rx[passed] = mbuf;
-                    self.posted[passed] = index;
-                    passed += 1;
-                }
-                Err(reason) => self.report.dropped[reason as usize] += 1,
-            }
+            let room = unsafe { (*mbuf).buf_addr }.cast::<u8>();
+            hint_head(room.wrapping_add(sys::RTE_PKTMBUF_HEADROOM as usize));
         }
         let mut count = 0;
-        for at in 0..passed {
-            // SAFETY: `check` gave up this posting's handle by index and nothing rebuilt it since.
-            let Some(posted) = (unsafe { self.receive.pool().posting(self.posted[at]) }) else {
-                unreachable!("a passing frame stays posted until its frame check")
-            };
-            // SAFETY: the port returned this packet, and its data length is a plain field the device wrote.
-            let len =
-                usize::from(unsafe { (*self.rx[at]).__bindgen_anon_2.__bindgen_anon_1.data_len });
-            // SAFETY: the device finished writing the buffer, a posting of `pool`'s arena and kind, checked once per call.
-            let mut lease = unsafe { pool.received(posted, len) };
-            match self.wire.accept_frame(lease.bytes()) {
-                Ok((peer, payload)) => {
-                    lease.keep(payload);
-                    into[count] = Some(lease);
-                    meta[count] = Received {
-                        peer: Some(peer),
-                        truncated: false,
-                    };
-                    count += 1;
+        for &mbuf in rx {
+            // SAFETY: the port returned this packet, a head the device finished writing.
+            let reason = if let Some(index) = carving.index_of(mbuf.cast())
+                && let Some(len) = unsafe { plain_len(&*mbuf, data_room) }
+            {
+                // SAFETY: the port returned the buffer after the device finished writing it, and `plain_len` ensures `len <= data_room`.
+                match unsafe { landing.bytes(index, len) }.map(|frame| gate.accept(frame)) {
+                    Some(Ok((peer, payload))) => {
+                        let slot = &mut into[count];
+                        *slot = None;
+                        // SAFETY: `bytes` found the buffer posted by index, and that posting still stands.
+                        *slot = Some(unsafe { landing.lease(index, payload) });
+                        meta[count] = Received {
+                            peer: Some(peer),
+                            truncated: false,
+                        };
+                        count += 1;
+                        continue;
+                    }
+                    Some(Err(reason)) => {
+                        // SAFETY: the port returned the buffer after the device finished writing it.
+                        unsafe { landing.refuse(index) };
+                        reason
+                    }
+                    None => Refused::Foreign,
                 }
-                Err(reason) => self.report.dropped[reason as usize] += 1,
-            }
+            } else {
+                // SAFETY: the port returned this packet after the device finished writing its whole chain.
+                unsafe { refused_head(receive, mbuf, data_room) }
+            };
+            self.report.dropped[reason as usize] += 1;
         }
         Ok(count)
     }
+}
 
-    /// The descriptor check hints the frame's head and returns the buffer's posted index on success; on failure, it returns every segment this pool posted and the reason.
-    ///
-    /// # Safety
-    ///
-    /// The device finished writing `mbuf` and its chain and returned them.
-    unsafe fn check(
-        &self,
-        mbuf: *mut sys::rte_mbuf,
-        pool: &PacketPool<'a>,
-    ) -> Result<u32, Refused> {
-        // SAFETY: the caller's contract.
-        let Some(posted) = (unsafe { self.receive.received(mbuf.cast()) }) else {
-            // SAFETY: the caller's contract; segments this pool posted return, any other is counted and left.
-            unsafe { self.drop_chain((*mbuf).next) };
-            return Err(Refused::Foreign);
-        };
-        // SAFETY: the caller's contract; the fields are plain integers and pointers in the mbuf header the device returned.
-        let (meta, headroom, next, room) = unsafe {
-            (
-                rx_meta(&*mbuf),
-                (*mbuf).__bindgen_anon_1.__bindgen_anon_1.data_off,
-                (*mbuf).next,
-                (*mbuf).buf_addr.cast::<u8>(),
-            )
-        };
-        let len = usize::from(meta.data_len);
-        let refused = if meta.nb_segs != 1 || !next.is_null() {
-            Err(Refused::Segments)
-        } else if headroom != sys::RTE_PKTMBUF_HEADROOM as u16 {
-            Err(Refused::Headroom)
-        } else if len > pool.layout().data_room {
-            Err(Refused::Length)
-        } else {
-            Wire::accept_descriptor(&meta, len)
-        };
-        if let Err(reason) = refused {
-            // SAFETY: the device finished writing the head and returned it; the rest of the chain returns to its free stack.
-            unsafe {
-                posted.unpost();
-                self.drop_chain(next);
-            }
-            return Err(reason);
-        }
-        hint_head(room.wrapping_add(usize::from(headroom)));
-        Ok(posted.into_index())
+/// # Safety
+///
+/// The device finished writing `head`.
+#[inline(always)]
+unsafe fn plain_len(head: &sys::rte_mbuf, data_room: usize) -> Option<usize> {
+    // SAFETY: the device finished writing `head`, whose fields read here are plain integers.
+    let (meta, headroom) = unsafe {
+        (
+            rx_meta(head),
+            head.__bindgen_anon_1.__bindgen_anon_1.data_off,
+        )
+    };
+    let differs = Wire::descriptor_differs(&meta)
+        | u64::from(headroom ^ sys::RTE_PKTMBUF_HEADROOM as u16)
+        | head.next.addr() as u64;
+    let len = usize::from(meta.data_len);
+    (differs == 0 && len >= FRAME_OVERHEAD && len <= data_room).then_some(len)
+}
+
+/// # Safety
+///
+/// The device finished writing `mbuf` and its chain and returned them.
+#[cold]
+#[inline(never)]
+unsafe fn refused_head(receive: &OpsState, mbuf: *mut sys::rte_mbuf, data_room: usize) -> Refused {
+    // SAFETY: the device returned `mbuf`, whose fields read here are plain integers and pointers.
+    let (meta, headroom, next) = unsafe {
+        (
+            rx_meta(&*mbuf),
+            (*mbuf).__bindgen_anon_1.__bindgen_anon_1.data_off,
+            (*mbuf).next,
+        )
+    };
+    // SAFETY: the device finished writing `mbuf` and returned it from a receive burst.
+    let Some(posted) = (unsafe { receive.received(mbuf.cast()) }) else {
+        unsafe { drop_chain(receive, next) };
+        return Refused::Foreign;
+    };
+    let len = usize::from(meta.data_len);
+    let reason = if meta.nb_segs != 1 || !next.is_null() {
+        Refused::Segments
+    } else if headroom != sys::RTE_PKTMBUF_HEADROOM as u16 {
+        Refused::Headroom
+    } else if len > data_room {
+        Refused::Length
+    } else {
+        Wire::refused_descriptor(&meta, len)
+    };
+    // SAFETY: the device finished writing and returned the entire chain; `receive.received` confirmed that this pool posted the head.
+    unsafe {
+        posted.unpost();
+        drop_chain(receive, next);
     }
+    reason
+}
 
-    /// Returns every segment of a received chain to its free stack.
-    ///
-    /// # Safety
-    ///
-    /// As for [`check`](Self::check).
-    unsafe fn drop_chain(&self, head: *mut sys::rte_mbuf) {
-        let mut at = head;
-        while !at.is_null() {
-            // SAFETY: the caller's contract.
-            let next = unsafe { (*at).next };
-            // SAFETY: the device returned the segment.
-            unsafe { self.receive.give_back(at.cast()) };
-            at = next;
-        }
+/// # Safety
+///
+/// The device finished writing every segment of the chain at `head` and returned it.
+unsafe fn drop_chain(receive: &OpsState, head: *mut sys::rte_mbuf) {
+    let mut at = head;
+    while !at.is_null() {
+        // SAFETY: the device returned the segment, whose `next` is a plain pointer.
+        let next = unsafe { (*at).next };
+        // SAFETY: the device finished writing the segment and returned it.
+        unsafe { receive.give_back(at.cast()) };
+        at = next;
     }
 }
 

@@ -90,27 +90,30 @@ fn driven(rig: &mut Sim<'_>) -> (u32, u32) {
 /// every shape: over tables from 1 to 40 slots, and from 1 to 20 metadata commands, the cell's
 /// `Values::maintenance` equals `AttachShape::maintenance` of the same members. So a cell and a planned owner
 /// of one shape hold one maintenance pool. A function that counted the funded read windows, one read length
-/// over the buffer, would give 16 where the cell holds 8 at its own table of 8 and buffers of 16,384 bytes.
+/// over the buffer, would give 16 where the cell holds 8 at its own table of 8 and buffers of 16,384 bytes. The
+/// start form, whose crate holds no attach shape, holds the cell's count of 8 alone.
 #[test]
 fn the_cell_s_maintenance_rule_and_the_attach_shape_s_function_give_one_count_for_every_shape() {
-    for (table_depth, metadata_commands) in
-        (1..=40).flat_map(|depth| (1..=20).map(move |m| (depth, m)))
-    {
-        let cell = Values {
-            table_depth,
-            metadata_commands,
-            ..Values::absent(2)
-        };
-        let shape = crate::storage::AttachShape {
-            read_ops: cell.read_ops,
-            read_commands: cell.read_commands,
-            read_ahead: cell.read_ahead,
-            buffer_bytes: cell.buffer_bytes,
-            table_depth: cell.table_depth,
-            metadata_commands: cell.metadata_commands,
-            write_join: cell.write_join,
-        };
-        assert_eq!(cell.maintenance(), shape.maintenance(), "{cell:?}");
+    super::binding::head_form! {
+        for (table_depth, metadata_commands) in
+            (1..=40).flat_map(|depth| (1..=20).map(move |m| (depth, m)))
+        {
+            let cell = Values {
+                table_depth,
+                metadata_commands,
+                ..Values::absent(2)
+            };
+            let shape = crate::storage::AttachShape {
+                read_ops: cell.read_ops,
+                read_commands: cell.read_commands,
+                read_ahead: cell.read_ahead,
+                buffer_bytes: cell.buffer_bytes,
+                table_depth: cell.table_depth,
+                metadata_commands: cell.metadata_commands,
+                write_join: cell.write_join,
+            };
+            assert_eq!(cell.maintenance(), shape.maintenance(), "{cell:?}");
+        }
     }
     assert_eq!(Values::absent(2).maintenance(), 8);
 }
@@ -192,6 +195,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         gets: None,
         packets: None,
         kept_tails: false,
+        kept_bytes: crate::storage::KeptBytes::NONE,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
     for warm in [false, true] {
@@ -680,25 +684,37 @@ fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_a
     }
 }
 
+/// A record's `best_fit` and `hold_full` parse and plan, each by itself, in both forms: a switch that the record states false or leaves out reads false in its values, and its json leaves a false switch out and writes a true one. The plan's volume config holds each switch as the record's values give it, and the record of the kind `ebs` states both, in the head form alone: the start commit's config holds neither switch and its crate no attach shape.
 #[test]
 fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_states_both() {
     let absent = plan().shape;
-    let plain = with(&absent, DEFAULT);
     let fit = member(DEFAULT, "best_fit", "true");
-    let stated = with(&absent, &member(&fit, "hold_full", "true"));
+    // A record's text, then its `best_fit` and its `hold_full`. The two differ in three rows, so a switch that took the other's value fails there.
+    let rows = [
+        (DEFAULT.to_owned(), false, false),
+        (member(&fit, "hold_full", "true"), true, true),
+        (fit.clone(), true, false),
+        (member(DEFAULT, "hold_full", "true"), false, true),
+        (member(&fit, "hold_full", "false"), true, false),
+    ];
     let json = |shape: &Shape| shape.record.as_ref().map(Record::json).unwrap();
-    for (shape, set) in [(&plain, false), (&stated, true)] {
+    let shown = |set: bool| set.then_some(&serde_json::Value::Bool(true));
+    for (text, best_fit, hold_full) in rows {
+        let shape = with(&absent, &text);
         let values = shape.values();
-        assert_eq!((values.best_fit, values.hold_full), (set, set));
-        let (_, validated, _) = shape.plan(false).unwrap();
-        let volume = validated.volume();
-        assert_eq!((volume.best_fit, volume.hold_full), (set, set));
-        let record = json(shape);
-        let shown = set.then_some(&serde_json::Value::Bool(true));
-        assert_eq!(
-            (record.get("best_fit"), record.get("hold_full")),
-            (shown, shown)
-        );
+        assert_eq!(values.best_fit, best_fit, "{text}");
+        assert_eq!(values.hold_full, hold_full, "{text}");
+        let planned = shape.plan(false);
+        assert!(planned.is_ok(), "{:?}", planned.as_ref().err());
+        super::binding::head_form! {
+            let (_, validated, _) = planned.unwrap();
+            let volume = validated.volume();
+            assert_eq!(volume.best_fit, best_fit, "{text}");
+            assert_eq!(volume.hold_full, hold_full, "{text}");
+        }
+        let record = json(&shape);
+        assert_eq!(record.get("best_fit"), shown(best_fit), "{text}");
+        assert_eq!(record.get("hold_full"), shown(hold_full), "{text}");
     }
     let number = Record::parse(member(DEFAULT, "best_fit", "1").as_bytes()).err();
     let why = "best_fit: is not a boolean";
@@ -706,14 +722,16 @@ fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_st
         number.as_ref().is_some_and(|text| text.ends_with(why)),
         "{number:?}"
     );
-    let rows = [
-        ("ebs", (true, true)),
-        ("hdd", (false, false)),
-        ("nvme", (true, false)),
-    ];
-    for (kind, row) in rows {
-        let values = Record::selected(kind, None).unwrap().expect(kind).values();
-        assert_eq!((values.best_fit, values.hold_full), row, "{kind}");
+    super::binding::head_form! {
+        let rows = [
+            ("ebs", (true, true)),
+            ("hdd", (false, false)),
+            ("nvme", (true, false)),
+        ];
+        for (kind, row) in rows {
+            let values = Record::selected(kind, None).unwrap().expect(kind).values();
+            assert_eq!((values.best_fit, values.hold_full), row, "{kind}");
+        }
     }
 }
 
@@ -1273,9 +1291,13 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_source_of_its_clea
     assert!(built.guard().unwrap().is_some());
     let bare = |ops: usize| charge_of(&with(&built, &record(ops)), None);
     let envelope = charge_of(&built, Some(1)) - charge_of(&built, None);
-    let each = (bare(2000) - bare(1000)) / 1000;
+    // The slot sets charge whole words of 64 bits. Sample whole words and keep the
+    // fractional bytes per operation until the final division, before probing adjacent counts.
+    const STEP: usize = 1024;
+    let base = bare(STEP);
+    let growth = bare(2 * STEP) - base;
     let band_middle = ENGINE_BUDGET - envelope / 2;
-    let mut ops = 1000 + (band_middle - bare(1000)) / each;
+    let mut ops = STEP + (band_middle - base) * STEP / growth;
     while bare(ops) > band_middle {
         ops -= 1;
     }

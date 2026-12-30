@@ -63,6 +63,7 @@ use super::clock::{self, Provider, Source};
 use super::endings;
 use super::ops::{Memory, Wire};
 use super::relay::Relayed;
+use super::replayed::Replayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
 use super::successor::{Stated, Taking};
 use crate::bind::FreshRecords;
@@ -112,7 +113,7 @@ use crate::storage::{
     SpdkAttachError, Storage,
 };
 
-const START_FORM: u64 = 2;
+const START_FORM: u64 = 3;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
@@ -769,6 +770,12 @@ struct Scope<'d> {
     restart_played: AtomicBool,
     /// Each successful connect replaces `queue`, so subsequent start records report the latest driver's queue grant.
     queue: Mutex<Value>,
+    /// The time ceiling of the tenure's capture policy, in nanoseconds of the turn clock.
+    ceiling_ns: u64,
+    /// What the first serving turn read of the recovery of a restart that opened warm, and null for every other
+    /// accepted open: the entries that its load installed, those that its conversion omitted, and the suffix records
+    /// that the recovery read whole ([`Replayed`]).
+    recovered: OnceLock<Value>,
 }
 
 impl Scope<'_> {
@@ -839,6 +846,8 @@ impl Scope<'_> {
             "seed": self.pattern.0,
             "keys": self.pattern.1,
             "queue": *queue,
+            "ceiling_ns": self.ceiling_ns,
+            "recovery": self.recovered.get(),
         });
         drop(queue);
         let name = self.start_name();
@@ -1190,6 +1199,8 @@ where
         read: OnceLock::new(),
         restart_played: AtomicBool::new(false),
         queue: Mutex::new(Value::Null),
+        ceiling_ns: gated.ceiling_ns,
+        recovered: OnceLock::new(),
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
@@ -1907,6 +1918,7 @@ where
     // sequence's own checks'.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
     let restarting = Cell::new(None::<Reach>);
+    let replayed = Rc::<Replayed>::default();
     let vet =
         |client: &mut Client<_, _>, read: Role, volume: &VolumeRecord, record: &ShardRecord| {
             VETTING.with(|hook| {
@@ -1915,6 +1927,9 @@ where
                 }
             });
             restarting.set(matches!(read, Role::Restart).then_some(record.reach));
+            if matches!(read, Role::Restart) {
+                replayed.begun(&volume.layout);
+            }
             let outdated = match (read, sized_as_owner) {
                 // `vet` requires owner sizing only for `Fresh` and `Restart` reads.
                 (Role::Standby { .. } | Role::Unnamed, _) => None,
@@ -1973,7 +1988,11 @@ where
                 *scope.queue.lock().unwrap_or_else(PoisonError::into_inner) =
                     stated["queue"].clone();
                 let capped = inside.borrow_mut().wrap(capped, pair);
-                Ok((Relayed::tapped(capped, tap), pair, attacher))
+                Ok((
+                    Relayed::tapped(capped, tap, Rc::clone(&replayed)),
+                    pair,
+                    attacher,
+                ))
             }
             Err(refused) => {
                 let stop = match (refused.unproven, refused.stop) {
@@ -2426,6 +2445,29 @@ where
                         return Some(Exit::Fault(why.clone()));
                     }
                     let (open, fresh, session) = accepted.get()?;
+                    if scope.recovered.get().is_none() {
+                        let recovery = match (open, restarting.get()) {
+                            (Opened::Warm, Some(_)) => {
+                                let loaded = crate::host::serve::tests::loaded_record(owner);
+                                let loaded = loaded.zip(owner.warm_layout());
+                                let seal = super::super::cell::binding::seal(storage);
+                                let counted = (loaded.zip(seal)).and_then(|(loaded, seal)| {
+                                    replayed.counted((&loaded.0, &loaded.1), seal)
+                                });
+                                let Some(counted) = counted else {
+                                    return Some(Exit::Fault("replayed records".to_owned()));
+                                };
+                                let warm = owner.recovery_report().warm;
+                                let (installed, omitted) = (warm.installed, warm.omitted);
+                                json!({"installed": installed, "omitted": omitted, "replayed": counted})
+                            }
+                            _ => {
+                                replayed.ended();
+                                Value::Null
+                            }
+                        };
+                        let _ = scope.recovered.set(recovery);
+                    }
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }
@@ -2535,6 +2577,7 @@ where
         client,
         refusal: class,
         unreceived: _,
+        counted: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),

@@ -543,7 +543,7 @@
   {"case": "a_committed_host_change_counts_its_debt_hold_from_the_running_reconcilers_start",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"row": "Revision"}],
-   "equals": "100"},
+   "equals": "101"},
   {"case": "a_committed_host_change_counts_its_documents_only_under_the_invocation_recorded_at_the_first",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"section": "## The capacity proof of step 4"}, {"after": " 9. has headroom in a fresh report"}],
@@ -571,7 +571,7 @@
   {"case": "the_committed_capacity_proof_bars_no_host_for_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"row": "Revision"}],
-   "equals": "100"},
+   "equals": "101"},
   {"case": "the_committed_capacity_proof_bars_no_host_for_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"section": "## The capacity proof of step 4"}, {"after": " 5. holds no device-failure hold"}, {"before": " 6. has role room"}],
@@ -865,7 +865,7 @@
           "Then hand the shard off by step 2 and repeat this step, as behind the supervisor's stop.",
           "Where no entry of the shard reads `serving` behind the start, make the first two reads again: where the host's latest `event:` line reads another kind than `attach`, the loop's fence came first, the restart parks with no entry in a report, and the standby's takeover is the way.",
           "An owner's restart that reads nobody holding behind the start parks, with no code that opens the shard: follow [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding).",
-          "Where one of the three reads fails, leave the instance stopped. The loop reads the stopped host lost once its stop has stood for the dwell and its reports are silent, and the shard's recovery is the takeover of the standby its record names or, where it names none, of a fresh host (`need-fresh`, behind `StandbyGate` on this tree).",
+          "Where one of the three reads fails, leave the instance stopped. The loop reads the stopped host lost once its stop has stood for the dwell and its reports are silent, and the shard's recovery is the takeover of the standby its record names or, where it names none or one that reads lost, of a fresh host (`need-fresh`, behind `StandbyGate` on this tree).",
           "Escalate to `{escalation_owner}` with the shard record and the volume record, and with the old host's last accepted report: only an entry for the shard that read `completed` and `serving` at the record's tenure shows that this host held the reservation. Repeat this step once no record names the old host owner.",
           "A shard of single reach on the stopped instance goes by [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance)."],
    "out": ["unheld exit", "step U2", "do not retire the host. Undo the stop", "the record states shared reach, leave the instance stopped"],
@@ -926,5 +926,10 @@
   {"case": "a_committed_host_change_retires_the_host_its_drain_named_and_a_lost_host_by_its_ended_instance",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"step": "4", "field": "Deviation"}],
-   "in": ["step 1 left it `draining`, so its retirement takes `--retire <host>` and no `--lost`"]}
+   "in": ["step 1 left it `draining`, so its retirement takes `--retire <host>` and no `--lost`"]},
+  {"case": "a_committed_host_change_retires_the_host_its_drain_named_and_a_lost_host_by_its_ended_instance",
+   "document": "docs/runbooks/failover/RB-host-replacement.md",
+   "region": [{"row": "Applies to / excludes"}],
+   "count": {"with hosts lost across partitions and `holds.zone_host` true, one shard can still name a standby lost earlier while another keeps its lost owner and shows `SelfSuspect` for its surviving standby": 1},
+   "out": ["its standbys take over"]}
 ]}
