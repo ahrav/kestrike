@@ -428,6 +428,53 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
     }
 }
 
+/// The wrapper states the completion of a write of which the device took only a prefix of the parts as
+/// `{"unsent": true}` with `ok` false, and the record's reader takes that line. Over a device that carries
+/// one unit a part and refuses a write's second part, a write of two units is taken at its submit, its one
+/// completion states [`DeviceStatus::Unsent`], and the record's last line states that completion. The
+/// record replays to that line: the write failed, the profile does not qualify two units, and its two
+/// pieces, which no completed write stands under, are counted as unjudged.
+#[test]
+fn a_write_whose_second_part_the_device_refuses_is_stated_unsent_and_its_record_replays() {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        ..
+    } = wrapped(config_for(31));
+    control.set_part(UNIT as u32);
+    control.refuse_part(
+        1,
+        SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            code: None,
+        },
+    );
+    let arena = arena();
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    buffer.bytes_mut()[..2 * IO_UNIT].fill(0x5a);
+    let memory = buffer.range(2 * UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the case's pick.
+    let submitted = unsafe { held.submit_write(token(1), units(9, 2), memory) };
+    assert_eq!(submitted, Ok(()), "the device took the first part");
+    control.tick(64);
+    let mut picked = Vec::with_capacity(4);
+    held.pick_completions(&mut CompletionSink::new(&mut picked, 4));
+    let unsent = Completion {
+        token: token(1),
+        status: DeviceStatus::Unsent,
+    };
+    assert_eq!(picked, [unsent], "the write's one completion");
+    let lines = kept.durable();
+    let stated = json!({ "completed": 0, "status": { "unsent": true }, "ok": false });
+    assert_eq!(lines.last(), Some(&stated), "{lines:?}");
+    let mut record = header().line().into_bytes();
+    record.extend_from_slice(&kept.bytes.borrow());
+    let replayed = super::reading::replayed(&record);
+    let read = replayed.map(|(_, settled, unjudged)| (settled.len(), unjudged));
+    assert_eq!(read, Ok((0, 2)), "the record reads to its last line");
+}
+
 #[test]
 fn a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_kind() {
     use crate::bind::DeviceKind;

@@ -59,7 +59,8 @@ With an instant, the cycle's first tenure writes cell-writes in the state direct
 where the tenure arms a hold, a line of the regions that hold was armed by, a
 line behind each driver's attach that states the attach's facts and the persistence profile the cache
 derives from them, a
-synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
+synced line ahead of each write it passes to the device and of each write completion it hands to the cache,
+which states the device's status as {\"nvme\": n}, {\"kernel\": n} or {\"unsent\": true}, a
 line ahead of each read of the cache's that starts in the root area and a line behind each write the device
 refused. The gated attach makes no read of its own ahead of the cache, so each such read has a line. A
 cell-writes of another run, cycle or instant, one that opens with no header and one that states a start whose
@@ -76,7 +77,8 @@ owner's driver ahead of the cache, a road that gives no read on a cell while tha
 medium gate, and writes cell-reading. The gated check then prints a passing result of the
 cell's check with ok false and check:reading where that reading does not stand whole, and with
 check:completed-write where a piece read short or with other bytes, but for a failure that is the held
-unit's alone, which reads check:held-unit.
+unit's alone, which reads check:held-unit. A cell-writes that states, ahead of a kept hold's line, a write
+that the hold's state names is no record of a hold and reads check:reading, whatever that write's terminal.
 With an instant the cycle's first tenure also holds the first write that the instant names: it reads the
 write's range through its driver, keeps the write of a -write state from the device or withholds the
 completion of a -landed state's, appends the hold's line to cell-writes, makes the mark cell-trip-pending

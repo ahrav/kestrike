@@ -1620,20 +1620,28 @@ struct Behind {
 /// ([`Writes::regioned`]), did not take the write of `held`, its start and its length, as the first its
 /// state names. `ahead` holds,
 /// in the record's order, which is the order of the submits, the range of each write stated ahead of
-/// the held one with a completion's line. Only such a write is one a driver took for sure: a refused
+/// the held one that the rule is asked of, and whether a completion's line states it. Only a write with
+/// such a line, whole or failed, a completion that states `unsent` among the failed, is one a driver took
+/// for sure: a refused
 /// write reached no device and counts for nothing ([`Hold::passed`]), and a write's line alone does not
 /// show that a driver took it.
 ///
-/// The rule is the wrapper's own. A hold armed by the record's regions is given each of those writes in
-/// its order, as the wrapper's hold is given each write a driver took: where it would have taken one
+/// The rule is the wrapper's own. A hold armed by the record's regions is given the writes of `ahead` in
+/// their order: where it would have taken one
 /// ([`Hold::takes`]), that write was the one the state names, or the state's first was ahead of it,
-/// and the hold of a later write is refuted; the write then counts as the wrapper counts it
-/// ([`Hold::passed`]). So an activation record's write and a first root slot's are the first of their
+/// and the hold of a later write is refuted. A write with a completion's line then counts as the wrapper
+/// counts it ([`Hold::passed`]), and no other write does. So an activation record's write and a first root slot's are the first of their
 /// shape; a segment's is the tenure's first payload write; a header's is the first payload write that
 /// starts below the payload write before it; and a suffix block's is the first write of one unit in
-/// the delta region behind a payload write. A write's line with no terminal counts for nothing here,
-/// so the writes given are a part, in their order, of the writes a driver took, and each of those
-/// rules, which a write ahead of the held one in that part meets, was met by it among them all.
+/// the delta region behind a payload write. A write with no completion's line moves nothing here,
+/// so the writes counted are a part, in their order, of the writes a driver took, and each of those
+/// rules, which a write ahead of the held one meets among that part, was met by it among them all.
+///
+/// Which writes the rule is asked of is the reader's to state. A replay gives a hold of a `-write` state
+/// of the nine every write stated ahead of it, whatever its terminal: the wrapper asks its hold at a
+/// write's submit, ahead of the write's line, and keeps the write the hold names, so a write the hold would
+/// have taken has no line ahead of the hold's, whether a completion's line, a refusal's line or no terminal
+/// would follow it. It gives every other hold the writes with a completion's line alone.
 ///
 /// The held write is itself held to the regions first: a write that lies elsewhere than its state names
 /// its write under them ([`placed`]) is none a hold armed by those regions takes, whatever stands
@@ -1649,7 +1657,7 @@ struct Behind {
 pub(crate) fn refuted(
     of: &Header,
     (delta, payload): (u64, u64),
-    ahead: &[(u64, u32)],
+    ahead: &[((u64, u32), bool)],
     held: (u64, u32),
 ) -> bool {
     let instant = of.instant;
@@ -1657,15 +1665,18 @@ pub(crate) fn refuted(
         return true;
     }
     if instant == Instant::RootSlotLanded {
-        let slots = (ahead.iter()).filter(|range| shaped(instant, **range) && range.1 == held.1);
-        let mut starts = slots.map(|(start, _)| *start);
+        let completed = (ahead.iter()).filter_map(|(range, completed)| completed.then_some(*range));
+        let slots = completed.filter(|range| shaped(instant, *range) && range.1 == held.1);
+        let mut starts = slots.map(|(start, _)| start);
         let first = starts.next();
         return first.is_some_and(|first| first == held.0 || starts.any(|start| start != first));
     }
     let mut hold = Hold::replaying(of, (delta, payload), None);
-    ahead.iter().enumerate().any(|(number, range)| {
+    ahead.iter().enumerate().any(|(number, (range, took))| {
         let named = hold.takes(*range);
-        hold.passed(number as u64, *range);
+        if *took {
+            hold.passed(number as u64, *range);
+        }
         named
     })
 }

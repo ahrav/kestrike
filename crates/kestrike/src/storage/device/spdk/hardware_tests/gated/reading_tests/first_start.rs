@@ -308,6 +308,11 @@ type Wrong<'w> = (&'static str, &'w str, Option<Vec<u8>>, Option<&'w [u8]>);
 
 /// The row of the proof's table whose writes record the proof still takes.
 const INSIDE: &str = "a read's line that ends at the exercise's last byte";
+/// The rows of the proof's table whose writes record states, ahead of the held line, a write of another
+/// shape than the state's that the device failed: with a failed `nvme` status, and with the status of a
+/// write of which it took only a prefix of the parts. The proof takes each.
+const FAILED_AHEAD: &str = "a write of another shape that failed with an nvme status";
+const UNSENT_AHEAD: &str = "a write of another shape whose completion states unsent";
 
 const STATES: [Instant; 2] = [Instant::RootSlotWrite, Instant::ActivationWrite];
 const REFUSED: (i32, Option<(bool, String)>) = (2, None);
@@ -409,7 +414,8 @@ fn without_its_trip_record_the_cut_cycle_keeps_the_refusal_for_a_missing_pattern
 
 /// The proof with one thing wrong at a time, each over the records that pass before it and behind it: a
 /// writes record with a read's line past the exercise's bytes, where one whose read ends at their last byte
-/// is still taken and judged; a writes record of another cycle; a start record at the writer's ordinal that is not the one the header
+/// is still taken and judged, and so is one that states, ahead of the held line, a write of another shape
+/// than the state's with a failed completion, of an `nvme` status or of the status `unsent`; a writes record of another cycle; a start record at the writer's ordinal that is not the one the header
 /// states; no tenure record of the writer; a trip record of another tenure and, where the state admits a
 /// second range, one for another hold than the record's last line; the mark of a pending publish, at its name
 /// and moved aside; an entry at the name of start 1's open, ready or endings record; and a writes record
@@ -469,11 +475,50 @@ fn each_part_of_the_proof_that_fails_keeps_the_refusal() {
                 [&writes[..held], line.as_bytes(), &writes[held..]].concat()
             };
             let (inside, past) = (cut.base.bytes, cut.base.bytes + PIECE as u64);
+            // A write of one unit at unit 16, which is no root slot's shape and not the activation
+            // record's, with its failed completion, ahead of the held line: the record's next write, of
+            // its first attach, with the `qualified` that the profile of that attach's facts gives.
+            let failing = |status: Value| {
+                let text = std::str::from_utf8(&writes[..held]).unwrap();
+                let lines = text.lines().skip(1);
+                let lines: Vec<Value> = lines
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                let attach = lines.iter().find(|line| line.get("facts").is_some());
+                let attach = attach.expect("the attach's line");
+                let facts = hold::attested(&attach["facts"]).expect("the attach's facts");
+                let range = DeviceRange::new(16 * UNIT, PIECE as u32).unwrap();
+                let profile = PersistenceProfile::derive(&facts).ok();
+                let qualified = profile.is_some_and(|profile| profile.qualifies(range));
+                let number = lines
+                    .iter()
+                    .filter(|line| line.get("write").is_some())
+                    .count();
+                let stated = json!({
+                    "write": number, "attach": attach["attach"], "start": range.start(), "len": PIECE,
+                    "sha256": [sha256_of(&piece(0x16))], "qualified": qualified,
+                });
+                let ended = json!({ "completed": number, "status": status, "ok": false });
+                let planted = format!("{stated}\n{ended}\n");
+                [&writes[..held], planted.as_bytes(), &writes[held..]].concat()
+            };
             let mut rows: Vec<Wrong<'_>> = vec![
                 (
                     INSIDE,
                     WRITES,
                     Some(reading_to(inside)),
+                    Some(writes.as_slice()),
+                ),
+                (
+                    FAILED_AHEAD,
+                    WRITES,
+                    Some(failing(json!({ "nvme": 2 }))),
+                    Some(writes.as_slice()),
+                ),
+                (
+                    UNSENT_AHEAD,
+                    WRITES,
+                    Some(failing(json!({ "unsent": true }))),
                     Some(writes.as_slice()),
                 ),
                 (
@@ -574,7 +619,7 @@ fn each_part_of_the_proof_that_fails_keeps_the_refusal() {
             let expected = match what {
                 "ahead of the rows" | "restored" => passed(),
                 // The proof takes the record, and the reading's report states another record's digest.
-                INSIDE => failed("check:reading"),
+                INSIDE | FAILED_AHEAD | UNSENT_AHEAD => failed("check:reading"),
                 _ => REFUSED,
             };
             assert_eq!(read, expected, "{name}: row {at}: {what}");

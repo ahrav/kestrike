@@ -273,7 +273,9 @@ enum Fate {
     /// it on: the device may have taken the write or not, and the wrapper may not have submitted it.
     Flying,
     Refused,
-    /// A `completed` line, with its `ok`.
+    /// A `completed` line, with its `ok`: false for a status that states no whole transfer of the write's
+    /// length, which the status of a write of which the driver sent only a prefix of the parts
+    /// ([`DeviceStatus::Unsent`]) is at every length.
     Completed(bool),
 }
 
@@ -402,8 +404,8 @@ fn ranged(stated: &serde_json::Map<String, Value>) -> Option<DeviceRange> {
 /// object of the record's table, for a line of the record's arming of another form than
 /// [`armed_by`] takes, for a write out of the tenure's numbering or of a range the device cannot
 /// take, for a refusal by no name of the driver's, for a `completed` line whose status is none of the
-/// device's or whose `ok` is not what that status
-/// states for its write's length, for a `completed` or `refused` line [`fated`] refuses, for a hold's line
+/// device's three forms ([`status_stated`]) or whose `ok` is not what that status
+/// states for its write's length, which is false for an `unsent` status at every length, for a `completed` or `refused` line [`fated`] refuses, for a hold's line
 /// of another form than a hold's ([`parked`]), for an `unheld` line that names no instant, states no
 /// reason or states a range the device cannot take, and for an attach's
 /// line out of the record's numbering of its attaches, whose facts are not of the form
@@ -507,14 +509,24 @@ fn lined(
     None
 }
 
-/// `status_stated` is the device's status that a line states in one of its two forms: `None` for another.
+/// `status_stated` is the device's status that a line states in one of its three forms, each an object of
+/// exactly one member: `nvme` with the status field, `kernel` with the result, or `unsent` with `true`, which
+/// the wrapper states where the device took only a prefix of a write's parts ([`DeviceStatus::Unsent`]).
+/// `None` for another: `unsent` with another value than `true`, and a second member beside any of the three.
 fn status_stated(status: &Value) -> Option<DeviceStatus> {
     let status = status.as_object()?;
-    match (status.get("nvme"), status.get("kernel"), status.len()) {
-        (Some(raw), None, 1) => Some(DeviceStatus::Nvme(u16::try_from(raw.as_u64()?).ok()?)),
-        (None, Some(result), 1) => {
+    let member = |name: &str| status.get(name);
+    match (
+        member("nvme"),
+        member("kernel"),
+        member("unsent"),
+        status.len(),
+    ) {
+        (Some(raw), None, None, 1) => Some(DeviceStatus::Nvme(u16::try_from(raw.as_u64()?).ok()?)),
+        (None, Some(result), None, 1) => {
             Some(DeviceStatus::Kernel(i32::try_from(result.as_i64()?).ok()?))
         }
+        (None, None, Some(Value::Bool(true)), 1) => Some(DeviceStatus::Unsent),
         _ => None,
     }
 }
@@ -652,7 +664,8 @@ impl Unsettled {
 /// opened. It refuses nothing. [`settled`] builds the plan of a whole record from it and refuses the
 /// record whose fold leaves a piece or a unit that no comparison of the plan would hold.
 /// [`stood_under`] reads from it what the writes ahead of a landed hold's write left at the held
-/// pieces, whatever they left elsewhere.
+/// pieces, whatever they left elsewhere. A completion that states `unsent` states a failure: the write's
+/// pieces are opened where the profile does not qualify it, and held to both images where it does.
 fn folded(writes: &[Stated]) -> (BTreeMap<u64, Stood>, BTreeSet<u64>) {
     let mut pieces: BTreeMap<u64, Stood> = BTreeMap::new();
     // The unresolved qualified writes a piece of which a later write replaced or opened.
@@ -1127,8 +1140,10 @@ impl Retained {
 /// another place than the record's first behind its header or under another instant than the header's,
 /// for a record whose last line states a hold and that states no regions its hold was armed by, and
 /// for a record whose last line states a hold behind a
-/// write, stated ahead of the hold's write with its completion, that the hold's state names ahead of it
-/// under those regions ([`preempted`]): the wrapper's hold takes the first write its state names.
+/// write, stated ahead of the hold's write, that the hold's state names ahead of it
+/// under those regions ([`preempted`]), whatever that write's terminal under a `-write` state with no
+/// point and with its completion under every other state: the wrapper's hold takes the first write its
+/// state names.
 pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
@@ -1257,8 +1272,9 @@ pub(crate) fn replay_within(
     // A hold's write is the first its state names, by the regions the record states its hold was armed
     // by. A record of a hold that states no regions gives the rule nothing to hold the hold to, and does
     // not replay. A held write that lies elsewhere than its state names its write under those regions
-    // is none the wrapper's hold would have taken. A write stated ahead of the held one, with its
-    // completion's line, that the state names ahead of it is one the wrapper's hold would have taken.
+    // is none the wrapper's hold would have taken. A write stated ahead of the held one that the state
+    // names ahead of it is one the wrapper's hold would have taken: a `-write` state is asked of every
+    // such write, whatever its terminal, and every other state of those with a completion's line.
     // Either way the record is no history of a tenure's hold, and no trip record beside it is read as
     // one.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
@@ -1280,9 +1296,15 @@ pub(crate) fn replay_within(
                 ));
             }
         } else if preempted(&header, regions, hold, ahead) {
-            let why = match placed(header.instant, regions, (hold.start, hold.len)) {
-                true => "a write stated ahead of it, with its completion, is one the state names",
-                false => "it lies outside the region its state names its write in",
+            let inside = placed(header.instant, regions, (hold.start, hold.len));
+            let why = match (inside, asked_of_each(header.instant)) {
+                (false, _) => "it lies outside the region its state names its write in",
+                (true, true) => {
+                    "a write stated ahead of it, whatever its terminal, is one the state names"
+                }
+                (true, false) => {
+                    "a write stated ahead of it, with its completion, is one the state names"
+                }
             };
             return Err(format!(
                 "{WRITES} states the hold of a write that is not the first its state names: {why}"
@@ -1310,6 +1332,10 @@ pub(crate) fn replay_within(
     })
 }
 
+/// `took` is each write of `writes` that the driver did not refuse, as a point's rule takes it
+/// ([`publications`]): its range, its number, the place of its `completed` line, and whether that line
+/// states a whole transfer. A failed completion, an `unsent` one among them, is not whole, so its block
+/// write is no publication.
 fn took(writes: &[Stated]) -> Vec<Taken> {
     let took = |(number, write): (usize, &Stated)| {
         (!matches!(write.fate, Fate::Refused)).then_some(Taken {
@@ -1387,19 +1413,36 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Beneath> {
     (0..held.digests.len()).map(piece).collect()
 }
 
+/// Whether a hold of the state `instant` is asked of every write stated ahead of its write, whatever that
+/// write's terminal ([`preempted`]): a `-write` state of the nine, which keeps its write. The wrapper asks
+/// its hold at a write's submit, ahead of the write's line and of the driver, and keeps the write the hold
+/// names, so under such a state no line of a write the hold names stands ahead of the hold's line. A
+/// `-landed` state passes its write on behind that write's line, and `checkpoint-write` and
+/// `invalidation-write` are points alone, whose hold [`publications`] judges.
+fn asked_of_each(instant: Instant) -> bool {
+    instant.keeps() && Instant::ALL.contains(&instant)
+}
+
 /// Whether the hold of the write of `hold` is refuted under `regions`, the regions the record states
 /// its hold was armed by ([`refuted`]): the held write lies elsewhere than the state of the record's
 /// tenure, `of`, names its write under them, or a write of `ahead`, the writes the record states ahead
 /// of it, is one that the state names ahead of that write. It is the selection rule of the wrapper's
 /// hold, applied
-/// in the record's order to the writes a driver took for sure. A write the driver refused is none of
-/// them, and neither is a write with no terminal. For a kept hold, whose write has no line,
+/// in the record's order. A write with a `completed` line, whole or failed, an `unsent` completion among
+/// the failed, is one a driver took for sure, and only such a write counts among the writes the rule names
+/// a later one by. Under a `-write` state of the nine ([`asked_of_each`]) the rule is asked of every write
+/// of `ahead`, a refused one and one with no terminal too. Under every other state it is asked of the
+/// completed writes alone: a write the driver refused is none of them, and neither is a write with no
+/// terminal. For a kept hold, whose write has no line,
 /// `ahead` is every write of the record; for a landed one, the writes ahead of the held write's line.
 fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) -> bool {
-    let completed = |write: &&Stated| matches!(write.fate, Fate::Completed(_));
+    let each = asked_of_each(of.instant);
     // `lined` admitted each write's length as a device range's, which fits.
-    let range = |write: &Stated| (write.start, write.len as u32);
-    let ahead: Vec<_> = ahead.iter().filter(completed).map(range).collect();
+    let asked = |write: &Stated| {
+        let completed = matches!(write.fate, Fate::Completed(_));
+        (each || completed).then_some(((write.start, write.len as u32), completed))
+    };
+    let ahead: Vec<_> = ahead.iter().filter_map(asked).collect();
     refuted(of, regions, &ahead, (hold.start, hold.len))
 }
 
