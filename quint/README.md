@@ -9694,6 +9694,33 @@ Abstractions:
   acknowledged, so its flip record counts only a receipt read after the
   fence.
 
+What the model does not say of three steps the reconciler takes:
+
+- A shard's first volume record names its shard from its create and stands
+  below active, and a flip writes the record it displaces where that record
+  stands below active or names another shard (`Reconciler::flip_over`). The
+  model's first volume records name no shard, so `ShardFromRecords` and
+  `RetireUnderNamedShard` speak of first volumes as an earlier build stored
+  them, and no run displaces a named first volume that stands below active.
+- The zone loop withdraws an attempt whose created volume is healthy, named
+  spare or not: where the active volume reads healthy again for the loss
+  run's count of ticks behind the stage's bound (`withdraws` in
+  `failover/zone_loop/replace.rs`), and where an unsealed exit over a record
+  that names a standby ended (`Exit::Ended` in
+  `failover/zone_loop/observe.rs`). It takes a named spare out of the shard
+  record ahead of the retirement (`Reconciler::retire_spare`). The model
+  abandons a created volume only where the control plane reported it lost,
+  ends an abandon over a named spare with nothing written, and keeps a lost
+  volume lost. `retiredIsLost` is false of such a withdrawal: the mutant
+  `abandon-ignores-loss` plants the step the code takes. `advanceIsTerminal`
+  and `namedActiveNotRetired` state what holds of it, and no run of the
+  model takes it.
+- An operator retires or abandons one volume by hand, of any health
+  (`acts::retire` and `acts::abandon` in `failover/acts.rs`). The model's
+  operator releases a hold and runs the typed steps, and its typed
+  retirement takes a volume of the other shard or the shard's own lost first
+  volume alone.
+
 `safety` conjoins thirteen invariants. Ten of them conjoin named statements,
 31 statements in all, and each statement has witnesses that reach the states
 it constrains and mutations that must violate it by name:
@@ -10794,6 +10821,14 @@ an adoption; the units of the zone's loop; and the wait of a new generation,
 whose order against the former owner's last admission the configuration `W` of
 [the overlap model](#former-owner-overlap-model) checks. The label stands in
 the mark, where the model compares it.
+
+What the model does not say of a claim on a live host: a loop's disk list
+never changes, and a loop gives up its created disk only where it sees the
+disk's host lost (`look` with `live` false needs the disk in `down`). The
+code also gives the disk up on a live host, where the disk list omits it on
+a second tick (`ZoneView::dropped`, which `failover/zone_loop/succession.rs`
+reads): S back, V retired and the next attempt, the rows A1 to A3. The guards of A1, A2 and W7 read no
+liveness, and no run shows the statements over that road.
 
 ### Checks
 
@@ -11902,6 +11937,24 @@ Abstractions:
   or, for a release, a volume read that shows no live attach. The witnesses
   name a move by those grounds. That host is the one the write replaces or
   drops, because the write commits only at the version it read.
+
+What the model does not say of two steps the code takes:
+
+- A suspicion never ends: `suspect` adds a host to `suspicions` and no
+  action takes one back, and the root of `standbys-safety` allows one
+  suspicion. So no searched history moves a slot from a host to another and
+  back while all three live. The zone loop ends a slot's failure once its
+  age passes the bound (`Slots::expire` in `failover/zone_loop/slot.rs`) and
+  gives a shard's census slot back to the named standby it suspected
+  before, once that standby waits again and the slot host failed its own
+  clock. `SlotMovesOnlyOnEvidence` and `NewerDesignationStands` are checked
+  without that history.
+- An enrollment of a pair that the volume record already holds makes no
+  volume write (`enrollChecks`). The code writes the volume record again
+  where the standby's stated limits changed, and then writes the shard
+  record back (`enroll_standby` with `VolumeRecord::enroll_stating`). That
+  write adds no pair and raises the volume record's version, which refuses
+  a write that read the earlier version.
 
 The model takes these obligations from its caller as guards, with the
 host role limit (D29) among them:
