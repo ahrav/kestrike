@@ -403,6 +403,14 @@ row to [Rules held twice](#rules-held-twice).
    reader of a regression target in `bash scripts/tool.sh verify-receipts admit` resolves no case id of
    `tools`, so an intake record that names such a test waits for that reader's own change.
 
+A person who meets a tool asks it what it takes, as `bash scripts/tool.sh <tool> -h`, and the launcher
+hands the word to the tool as it stands. The case `first_contact` of the test target `tools` starts
+every name of `NAMES` with `-h` and with `--help` as its one word, in an empty working directory, with
+a `PATH` that holds no program and a standard input that stays open and gives nothing. Each tool ends,
+makes no entry there and prints its usage, on either stream and at the status its own contract gives a
+usage. The case's table `UNANSWERED` names the tools that print none, each with what it does with the
+word, and a new tool adds no row to it.
+
 On Linux with glibc, each process of `tools`, a case that is started again included, arranges two
 things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
 executable:
