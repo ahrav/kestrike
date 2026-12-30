@@ -2389,26 +2389,28 @@ counted so:
   and of one block where either is left out; and nine tenths of the stated
   bytes.
 - On `nvme`, at 4,800 blocks a second.
-- On `hdd`, at one full command of 256 blocks each 215 ms, 1,190 a second.
+- On `hdd`, at 5,818 blocks a second: fills of one unit at the 500 MiB a second
+  of a large `st1` volume, 22 of them to a block.
 
-On `nvme` a new volume also takes the next limit while one pass writes more
-than a quarter of the log that half of the region holds. Each half region of
-log asks one pass, and a pass writes the table once, so on a full drive at its
-own rate the passes take that share from the fills. At 900,000 keys a pass
-writes 90 MB: 67 bytes for each 100 of the log over 65,536 blocks, and 17 over
-262,144. The start's line says which of the two rules asked the region: the
+On `nvme` and on `hdd` a new volume also takes the next limit while one pass
+writes more than a quarter of the log that half of the region holds. Each half
+region of log asks one pass, and a pass writes the table once, so on a full
+drive at its own rate the passes take that share from the fills. At 900,000
+keys a pass writes 90 MB: 67 bytes for each 100 of the log over 65,536 blocks,
+and 17 over 262,144. The bytes that a pass reads back count on a rotating
+volume as well. The start's line says which of the two rules asked the region: the
 volume's block rate, or the writes of one pass.
 
 Two bounds hold a limit above the kind's least. It takes at most a 64th of
 the volume, so 65,536 blocks ask 16 GiB and 262,144 ask 64 GiB. And the volume
 carries the whole of it in 6 s, which is more than a planned restart leaves
 its next start to read: at the stated bytes, at 83,886,080 a second on `ebs`
-where none are stated, and at the pressed share on the other kinds. So 65,536
-blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971. An
-`ebs` volume under 16 GiB keeps the least region whatever rate it states. On a
-simulated volume of 15 GiB that stated 16,000 operations, the passes filled
-that region: in a third of the tenths of a second no PUT was published, and the
-longest waited 1.4 s. Make such a volume 16 GiB or more. On a volume of 64 GiB:
+where none are stated, at the pressed share on `nvme`, and on `hdd` at the 40
+MiB a second that an `st1` volume sustains for each TiB, 500 MiB at the most.
+No share bounds the reads of a start on `hdd`. So 65,536
+blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971, which
+an `st1` volume sustains from 4,370 GiB on. On a volume of 64 GiB, and of
+12,800 GiB in the last row:
 
 | A new volume | Blocks a second | 65,536 blocks from | 262,144 blocks from |
 | --- | --- | --- | --- |
@@ -2417,7 +2419,13 @@ longest waited 1.4 s. Make such a volume 16 GiB or more. On a volume of 64 GiB:
 | `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |
 | `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |
 | `nvme` | 4,800 | 16,384 keys | 335,832 keys |
-| `hdd` | 1,190 | 16,384 keys | none |
+| `hdd` | 5,818 | 16,384 keys | none |
+| `hdd`, 12,800 GiB | 5,818 | 16,384 keys | 335,832 keys |
+
+An `ebs` volume under 16 GiB keeps the least region whatever rate it states.
+On a simulated volume of 15 GiB that stated 16,000 operations, the passes
+filled that region: in a third of the tenths of a second no PUT was published,
+and the longest waited 1.4 s. Make such a volume 16 GiB or more.
 
 The start prints a line with the region and the blocks a second at which two
 passes over `keys_max` objects fill it. It prints the line where the rule asks
@@ -2453,8 +2461,9 @@ drive an owner of 8,500,000 slots was back in service 5.3 s behind a clean
 stop over 154,384 blocks, and one of 15,500,000 slots 8.3 s over 211,499, one
 life each. Each of those starts had two reads out. A start of 12,000,000 keys
 reads 2,272,587,776 bytes behind a full region of 262,147 blocks, 0.6 s at
-that `io2` volume's 4,000,000,000 bytes a second. It reads 1,467,281,408
-behind 65,539 blocks, the longest region of `hdd`: 11.7 s at 125,000,000 bytes
+that `io2` volume's 4,000,000,000 bytes a second and 4.5 s at the 500,000,000
+of a large `st1` volume. It reads 1,467,281,408
+behind 65,539 blocks: 11.7 s at 125,000,000 bytes
 a second and 2.9 s at 500,000,000. Those are times of the reads alone, and no
 such start ran on a rotating disk.
 
@@ -2474,6 +2483,29 @@ the region that a new volume took by one block a command and over the rule's:
 
 A pass begins with half of the region left and is pressed later in a longer
 one, so it takes longer there.
+
+A simulated owner on a rotating disk took fills of one unit flat out, each with
+an eviction. The fills, the journal and the passes shared 549,000,000 bytes a
+second, which carry 134,033 such fills alone. One run each, and no volume ran:
+
+| Objects | Fills a second over 65,539 blocks | Time with no fill | Over 262,147 blocks | Time with no fill |
+| --- | --- | --- | --- | --- |
+| 1,000,000 | 122,028 | none | 127,501 | none |
+| 1,500,000 | 107,441 | 10 in 100 | 126,981 | none |
+| 3,000,000 | 64,888 | 47 in 100 | 124,642 | none |
+| 5,000,000 | 43,574 | 65 in 100 | 120,319 | none |
+| 8,700,000 | 31,950 | 75 in 100 | 95,131 | 21 in 100 |
+
+The longer region costs such an owner a longer start behind a crash. On 12,800
+GiB with objects of 1,024 bytes a start of 8,700,000 keys asks its host for
+8,197,109,951 bytes over 262,147 blocks and for 5,793,050,146 over 65,539. How
+long it takes behind a full region is simulated alone: no rotating volume was
+started so. On a simulated device that gave 500,000,000 bytes a second it took
+7.7 s, and 3.9 s over the shorter region. At 16,000,000 keys it took 9.7 s and
+at 17,000,000 it took 10.3, and the plan keeps the longer region there. Each is
+the median of three runs. The plan knows no limit of the host, since an owner's
+file states no rate for `hdd`: a host that carries 125,000,000 bytes a second
+to its volume reads the 1,073,754,112 bytes of the region in 8.6 s.
 
 A start behind a crash reads at most the whole region. Of 262,147 blocks that
 is 1,073,754,112 bytes in 4,097 commands of 262,144 bytes: 0.3 s where the
@@ -2556,7 +2588,8 @@ record, so a return to that build takes a new volume, which starts cold.
   that zeroes 0.34 s and 0.39 s; at 10 ms a command they take 2.3 s and 2.6 s,
   and 3.4 s and 3.9 s. An `nvme` region of 262,147 blocks is 8,193 commands
   for each reading: the open takes 1.0 s and the start that zeroes 1.5 s at
-  1 ms a command, and 10.3 s and 15.4 s at 10 ms. These are counts of the
+  1 ms a command, and 10.3 s and 15.4 s at 10 ms. On `hdd` it is 4,097: 0.9 s
+  and 1.4 s, and 9.1 s and 13.7 s. These are counts of the
   commands, and a device that carries fewer bytes a second takes longer.
 - **What waits for it.** No wait of a start ends such an open. The
   supervisor gives a start 10 s to its first status, which the incarnation
@@ -2594,7 +2627,7 @@ operations and 4,194,304,000 bytes a second the plan counts:
 
 One owner's thread seals up to 7,300 blocks a second. The plan holds a region
 to that rate, or to the journal's rate of the volume where that is less: 3,300
-on `ebs` with no rate stated, 4,800 on `nvme` and 1,190 on `hdd`. So 262,147
+on `ebs` with no rate stated, 4,800 on `nvme` and 5,818 on `hdd`. So 262,147
 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and
 65,539 blocks up to 3,676,157. Past the count the start's line names both rates
 and says that a PUT can wait until a pass ends.
@@ -3298,9 +3331,10 @@ behind such a write:
   seen on drives, one run each, and no bound.
 
   **What the journal's region of an `hdd` owner carries.** Its region is 65,536
-  blocks too. The units of a pass take 2.98 s for each million objects, pressed
+  blocks too, and 262,144 on a new volume of 4,370 GiB or more from 335,832 keys
+  on. The units of a pass take 2.98 s for each million objects, pressed
   or not, so the millions of objects times the blocks a second stay under
-  11,000. A simulated owner of 1.78 million objects that took 7,895 fills a
+  11,000 over the first and 43,900 over the second. A simulated owner of 1.78 million objects that took 7,895 fills a
   second wrote some 340 blocks a second. The capture ceiling of 60 seconds
   started each of its passes, with 45,000 blocks left, and a pass that slow
   commands stretched to 27 s ended with 35,600 free. No disk was read for these

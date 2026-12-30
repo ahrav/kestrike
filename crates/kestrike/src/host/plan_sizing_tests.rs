@@ -4088,11 +4088,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states("A start reads up to 1,074 MB of it back, 5.4 s at a share of 200 MB a second.");
     page.states(
-        "**What the journal's region of an `hdd` owner carries.** Its region is 65,536 blocks too.",
+        "**What the journal's region of an `hdd` owner carries.** Its region is 65,536 blocks too, and 262,144 on a new \
+         volume of 4,370 GiB or more from 335,832 keys on.",
     );
     page.states(
         "The units of a pass take 2.98 s for each million objects, pressed or not, so the millions of \
-         objects times the blocks a second stay under 11,000.",
+         objects times the blocks a second stay under 11,000 over the first and 43,900 over the second.",
     );
     page.states(
         "A simulated owner of 1.78 million objects that took 7,895 fills a second wrote some 340 blocks a \
@@ -4816,6 +4817,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "An `nvme` region of 262,147 blocks is 8,193 commands for each reading: the open takes 1.0 s and the start \
          that zeroes 1.5 s at 1 ms a command, and 10.3 s and 15.4 s at 10 ms.",
     );
+    let longest = reads(262_147)[0];
+    let waits = [2, 3].map(|times| times * longest.div_ceil(on_disk));
+    assert_eq!((longest, waits), (4_097, [912, 1_368]));
+    page.states("On `hdd` it is 4,097: 0.9 s and 1.4 s, and 9.1 s and 13.7 s.");
     page.states(&format!(
         "While the device answers the bootstrap's commands the owner renews its status each second, for {} s \
          from its start, and the agent reads a process silent {} s behind its last status.",
@@ -4838,13 +4843,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "nine tenths of the stated operations and at most 3,300 commands a second, of 16 blocks each where both \
          rates are stated and of one block where either is left out",
     );
-    page.states("at one full command of 256 blocks each 215 ms, 1,190 a second.");
+    page.states(
+        "On `hdd`, at 5,818 blocks a second: fills of one unit at the 500 MiB a second of a large `st1` volume, 22 of \
+         them to a block.",
+    );
     page.states(
         "A pass is counted at the kind's pressed share, on `ebs` at an eighth of the stated bytes a second where \
          that is more, and at 840 nanoseconds an object beside its units, 4,250 on `nvme`.",
     );
     page.states(
-        "So 65,536 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971.",
+        "So 65,536 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971, which an `st1` volume \
+         sustains from 4,370 GiB on. On a volume of 64 GiB, and of 12,800 GiB in the last row:",
     );
     page.states(
         "On a simulated volume of 15 GiB that stated 16,000 operations, the passes filled that region: in a third \
@@ -4856,22 +4865,39 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "At 900,000 keys a pass writes 90 MB: 67 bytes for each 100 of the log over 65,536 blocks, and 17 over 262,144.",
     );
+    page.states(
+        "On `nvme` and on `hdd` a new volume also takes the next limit while one pass writes more than a quarter of the \
+         log that half of the region holds.",
+    );
     page.states("at 83,886,080 a second on `ebs` where none are stated");
+    page.states(
+        "on `hdd` at the 40 MiB a second that an `st1` volume sustains for each TiB, 500 MiB at the most.",
+    );
     let ebs = DeviceKind::Ebs;
     let rules = [
         (
             ebs,
             (Some(16_000), Some(1_000_000_000)),
+            64,
             Some(97_909),
             Some(391_686),
         ),
-        (ebs, (Some(3_000), Some(125_000_000)), Some(188_238), None),
-        (ebs, (None, None), Some(1_566_915), None),
-        (ebs, (Some(3_000), None), Some(1_915_122), None),
-        (nvme, (None, None), Some(16_384), Some(335_832)),
-        (hdd, (None, None), Some(16_384), None),
+        (
+            ebs,
+            (Some(3_000), Some(125_000_000)),
+            64,
+            Some(188_238),
+            None,
+        ),
+        (ebs, (None, None), 64, Some(1_566_915), None),
+        (ebs, (Some(3_000), None), 64, Some(1_915_122), None),
+        (nvme, (None, None), 64, Some(16_384), Some(335_832)),
+        (hdd, (None, None), 64, Some(16_384), None),
+        (hdd, (None, None), 4_369, Some(16_384), None),
+        (hdd, (None, None), 4_370, Some(16_384), Some(335_832)),
+        (hdd, (None, None), 12_800, Some(16_384), Some(335_832)),
     ];
-    for (kind, (volume_iops, volume_bytes_per_sec), long, longest) in rules {
+    for (kind, (volume_iops, volume_bytes_per_sec), gib, long, longest) in rules {
         let entry = crate::host::recover_reach_tests::mapped(kind);
         let asked = |keys: u64, volume: u64| {
             let config = configured(volume, keys, 1_024, 4 * GIB).unwrap();
@@ -4885,12 +4911,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         };
         for (from, region) in [(long, 65_536), (longest, 262_144)] {
             let from = from.unwrap_or(1 << 32);
-            let found = [from - 1, from].map(|keys| asked(keys, 64 * GIB) >= region);
+            let found = [from - 1, from].map(|keys| asked(keys, gib * GIB) >= region);
             let reached = from < 1 << 32;
             assert_eq!(
                 found,
                 [false, reached],
-                "{kind} {volume_iops:?}: {region} blocks"
+                "{kind} {volume_iops:?} of {gib} GiB: {region} blocks"
             );
         }
     }
@@ -4900,7 +4926,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "| `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |",
         "| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |",
         "| `nvme` | 4,800 | 16,384 keys | 335,832 keys |",
-        "| `hdd` | 1,190 | 16,384 keys | none |",
+        "| `hdd` | 5,818 | 16,384 keys | none |",
+        "| `hdd`, 12,800 GiB | 5,818 | 16,384 keys | 335,832 keys |",
     ] {
         page.states(row);
     }
@@ -4943,12 +4970,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
             sealed(nvme, (None, None)),
             sealed(hdd, (None, None)),
         ],
-        [7_300, 3_300, 4_800, 1_190]
+        [7_300, 3_300, 4_800, 5_818]
     );
     page.states(
         "One owner's thread seals up to 7,300 blocks a second. The plan holds a region to that rate, or to the \
          journal's rate of the volume where that is less: 3,300 on `ebs` with no rate stated, 4,800 on `nvme` and \
-         1,190 on `hdd`. So 262,147 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and \
+         5,818 on `hdd`. So 262,147 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and \
          65,539 blocks up to 3,676,157.",
     );
     page.states(
@@ -4982,13 +5009,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let start = [262_147, 65_539].map(|blocks: u64| read(12_000_000).0 + blocks * unit);
     assert_eq!(
-        [start[0] / 4_000_000, start[1] / 125_000, start[1] / 500_000],
-        [568, 11_738, 2_934]
+        [
+            start[0] / 4_000_000,
+            start[0] / 500_000,
+            start[1] / 125_000,
+            start[1] / 500_000
+        ],
+        [568, 4_545, 11_738, 2_934]
     );
     page.states(&format!(
         "A start of 12,000,000 keys reads {} bytes behind a full region of 262,147 blocks, 0.6 s at that `io2` \
-         volume's 4,000,000,000 bytes a second. It reads {} behind 65,539 blocks, the longest region of `hdd`: 11.7 s \
-         at 125,000,000 bytes a second and 2.9 s at 500,000,000.",
+         volume's 4,000,000,000 bytes a second and 4.5 s at the 500,000,000 of a large `st1` volume. It reads {} \
+         behind 65,539 blocks: 11.7 s at 125,000,000 bytes a second and 2.9 s at 500,000,000.",
         grouped(start[0]),
         grouped(start[1])
     ));
@@ -5005,6 +5037,42 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "its 5,624 reads ended behind 0.4 s at 1 ms a command and 3.5 s at 10 ms. Those are times of the reads alone, \
          one run each, and no device ran. It held 1,215,789,558 bytes at the most of its allowance of 4,725,653,552.",
+    );
+    page.states(
+        "The fills, the journal and the passes shared 549,000,000 bytes a second, which carry 134,033 such fills alone.",
+    );
+    page.states(
+        "| 1,000,000 | 122,028 | none | 127,501 | none | | 1,500,000 | 107,441 | 10 in 100 | 126,981 | none | | \
+         3,000,000 | 64,888 | 47 in 100 | 124,642 | none | | 5,000,000 | 43,574 | 65 in 100 | 120,319 | none | | \
+         8,700,000 | 31,950 | 75 in 100 | 95,131 | 21 in 100 |",
+    );
+    let asked = [262_144, 65_536].map(|most| {
+        let config = configured(12_800 * GIB, 8_700_000, 1_024, 8 * GIB).unwrap();
+        let entry = crate::host::recover_reach_tests::mapped(hdd);
+        let form = super::super::Form { most, top: true };
+        let plan = Plan::regioned(&config, CpuSet::empty(), Some(&entry), form);
+        on_aarch64(plan.expect("the sizing plans").allowance()) as u64
+    });
+    page.states(&format!(
+        "On 12,800 GiB with objects of 1,024 bytes a start of 8,700,000 keys asks its host for {} bytes over 262,147 \
+         blocks and for {} over 65,539.",
+        grouped(asked[0]),
+        grouped(asked[1])
+    ));
+    page.states(
+        "How long it takes behind a full region is simulated alone: no rotating volume was started so. On a simulated \
+         device that gave 500,000,000 bytes a second it took 7.7 s, and 3.9 s over the shorter region. At 16,000,000 \
+         keys it took 9.7 s and at 17,000,000 it took 10.3, and the plan keeps the longer region there. Each is the \
+         median of three runs.",
+    );
+    assert_eq!(
+        (262_147 * unit).div_ceil(12_500_000),
+        86,
+        "tenths of a second"
+    );
+    page.states(
+        "a host that carries 125,000,000 bytes a second to its volume reads the 1,073,754,112 bytes of the region in \
+         8.6 s.",
     );
     page.states("A second restart can find more than that, and at the worst all of the region.");
     let sent = |blocks: u64| (blocks * unit).div_ceil(long);
