@@ -619,7 +619,7 @@
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"step": "3", "field": "Deviation"}],
    "in": ["Then repeat step 2, and verify by step 4 the hosts of the stopped batch that were started, every owner entry of theirs included: those two fields are short of step 4's reads, and step 4's Deviation applies",
-          "so an entry that serves with a withhold or a refusal label, an entry that serves without the warm load, a host that does not run or report, or an origin rate past `{origin_load_budget}` above `{origin_baseline}` keeps the return stopped."],
+          "so an entry that serves with a withhold or a refusal label, an entry that serves without the warm load, a host that does not run or report, an origin rate past `{origin_load_budget}` above `{origin_baseline}`, or a rate that leaves the batch decision \"not established\" keeps the return stopped."],
    "order": ["verify by step 4 the hosts of the stopped batch that were started",
              "Then repeat step 2 once more, right before the start",
              "Then start the hosts of the stopped batch that were not yet started"]},

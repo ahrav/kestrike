@@ -156,11 +156,13 @@ checkpoint. Let that artifact start no more over the volume and start a build at
 has shown that start open warm. The cause
 `Saved` is one the cold fallback drops for
 ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). Where the artifact's
-composition calls the fallback and its conditions hold, the refusing tenure, whose open ends with the reason
+composition calls the fallback, its conditions hold and its one write commits, the refusing tenure, whose open ends with
+the reason
 `LoadRefusal::StaleWrite cause=Saved`, clears the checkpoint, the cut and
 the suffixes from the shard record. Where the next incarnation reaches its bootstrap and opens, it opens cold with an
 empty index: its entry reads
-`open`, with the refusal and the cause of the last drop that its recovery status recorded beside it, `stale-write` and `saved` for this one, or with neither. The record then
+`open`, with the refusal and the cause of the last drop that its recovery status recorded beside it, `stale-write` and
+`saved` for this one, or with neither. The record then
 names no checkpoint for any build, until a tenure publishes a checkpoint of its own: a build at or above the floor that starts behind the clear opens cold as
 well where it opens, so a return to the later build brings back nothing of the warm set, and the index refills from the
 origin. Where no entry is at hand, read the checkpoint of `kestrike-record 'shard#<shard>'`. Where the artifact's composition holds, each of its starts refuses the same way and the shard record
@@ -592,9 +594,11 @@ Ahead of the `Rollback`, compare the source revision of the build that the hosts
   A record whose chain ends at `2^32 - 1` is stored in format 2, 3 or 4 and is no such record: it passes the earlier artifact's limit check.
   The stop on a record header or a clock contract version: where a build of the second list declares writes of a `family=RecordHeader` or `family=ClockContract` version outside the earlier artifact's read range, the procedure ends at step 1 as it does on the stop on the root versions, since a device that the zone retains may hold a cached record, a suffix block or a root's deadlines of that version, which the artifact does not decode.
   The read of the `checkpoint:` lines: where the earlier artifact reads fewer `family=CheckpointUnit` versions than a build of the second list writes, read each shard's record with `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)).
-  The record's own session is its `generation:` times 4,294,967,296 plus twice its `attempts:`, and a `checkpoint:` line that names another session shows a slot that an earlier tenure wrote, whose version no record states: that shard's restart can start the artifact over a slot of a version it does not read, which it reads as a stale write, as the paragraph on the floor above states, with the shard's warm set lost where its cold fallback drops the checkpoint and the start held where a condition of that fallback fails ([RB-wave](RB-wave.md#the-code-at-step-1)).
-  Wait for the owner's next checkpoint, which a serving owner starts at the 60 s time ceiling of its capture policy at the latest, once it is ready; where the owner's captures never publish, go on, and record the shard and that its restart may open cold.
-  A line that names the record's own session shows a slot of the version that the running owner process's build writes. Where that build is not shown, or writes a version outside the artifact's read range, the shard's restart meets the start over an unread version that this paragraph states, and no wait changes it: record the shard as one that may open cold, or restart its owner first on a build that reads that version and writes one that the artifact reads, and wait for its next checkpoint.
+  The record's own session is its `generation:` times 4,294,967,296 plus twice its `attempts:`, and a `checkpoint:` line that names another session shows a slot that an earlier tenure wrote, whose version no record states: that shard's restart can start the artifact over a slot of a version it does not read, which it reads as a stale write, as the paragraph on the floor above states, with the shard's warm set lost where its cold fallback drops the checkpoint and the start held where a condition of that fallback fails or the artifact knows the version as a later one ([RB-wave](RB-wave.md#the-code-at-step-1)).
+  Wait for the owner's next checkpoint, which a serving owner starts at the 60 s time ceiling of its capture policy at
+  the latest, once it is ready; where the owner's captures never publish, go on, and record the shard and that its
+  restart may open cold or hold.
+  A line that names the record's own session shows a slot of the version that the running owner process's build writes. Where that build is not shown, or writes a version outside the artifact's read range, the shard's restart meets the start over an unread version that this paragraph states, and no wait changes it: record the shard as one that may open cold or hold, or restart its owner first on a build that reads that version and writes one that the artifact reads, and wait for its next checkpoint.
   The read ends no rollback: it bars no return from a bad build.
   The gate compares the builds at the two ends of one exit by their declared ranges and holds no restart over a stored form: no record names the version of a checkpoint slot or the build of the process that loaded it.
   `compatible` reads the generation wait as it reads a stored form, since a displaced owner on a single-reach device and its successor are two hosts: the wait that a build's new generation keeps covers the longest serving window that the other build starts an owner with, in both directions.

@@ -243,7 +243,8 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
   is the series' baseline, which fires nothing and is defects of the tenure all the same.
   A count that stands still across two
   readings of one tenure (`entries.tenure`) shows no newly counted read, not a healed volume, and the defects it
-  counted stand; go to step G2. Keep three statements apart in what you write: no slot damage detected, which a null `first_damage` in
+  counted stand; go to step G2. Keep three statements apart in what you write: no slot damage detected, which a null
+  `first_damage` in
   the account of a warm load gives and this count does not; no new counted read failure, which a count of `read-defect`
   that stands still gives for the reads that fail a check, and that of `read-failed` for the commands that the device
   failed; and payloads verified for named keys, which only a complete read of those keys gives, with bytes equal to

@@ -416,8 +416,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   left it. The closing write stands behind the last page fence (`close` in `failover/fresh.rs`), a first acquisition
   makes it as well, and its start took no tenure whether the write committed or not. The next start is the same-host
   restart, which goes on by itself while this host's pair still holds the reservation. Each such try takes one attempt
-  of the generation, of at most 2,147,483,646 (`ATTEMPTS_MAX`), a throttled write reads `unknown` too, so a try can be
-  lost with no other writer, and where the registration goes between two tries the start parks `unheld` and a person
+  of the generation, of at most 2,147,483,646 (`ATTEMPTS_MAX`), and a write that stays throttled past the
+  client's own repeats reads `unknown` too, so a try can be lost with no other writer, and where the registration goes
+  between two tries the start parks `unheld` and a person
   takes [that section of RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Read whom step 2's record names
   owner:
   - the writer, on the same generation and active volume, at the attempt that bump acknowledged or a later
@@ -600,7 +601,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
     `E` above the count the gate reads. Unless a tick of the gate made the reading of condition 6 before that
     bump, this leaves the gate no release of the action: after this procedure go
     to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
-    A warm load refused with a cause the cold fallback covers can be followed by a cold bootstrap ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): where the refusing tenure's clear of the named checkpoint commits, a bootstrap that an incarnation reaches over the cleared record is cold.
+    A warm load refused with a cause the cold fallback covers can be followed by a cold bootstrap
+    ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): where the refusing tenure's clear of
+    the named checkpoint commits, a bootstrap that an incarnation reaches over the cleared record is cold.
   - The record names the writer owner at `E = 0`, which a fresh acquisition's unknown bump or enrollment write
     leaves: no restart follows. On a shard record of single reach the next incarnation runs the single-reach
     fresh acquisition again, with no retirement request: watch the

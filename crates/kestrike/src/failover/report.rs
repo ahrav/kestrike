@@ -1037,7 +1037,7 @@ pub struct Retention {
     pub expired: Option<u64>,
     /// Units the warm bootstrap's allocator holds restored.
     pub held_units: u64,
-    /// Slot units that failed a check, and slot units the device could not read.
+    /// Slot units that failed a check, and slot units the device could not read or whose two reads differ.
     pub failed_units: u32,
     pub unread_units: u32,
     pub disputed_units: Option<u16>,
@@ -1045,9 +1045,9 @@ pub struct Retention {
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
-    /// Suffix inserts behind their suffix's first hole, and the replay's unread markers: the LSNs whose read failed,
-    /// the region end of each suffix recorded longer than its region, and the first LSN a replay that refused its
-    /// limits leaves unread.
+    /// Suffix inserts behind their suffix's first hole, and the replay's unread markers: the LSNs whose read failed
+    /// or whose two reads differ, the region end of each suffix recorded longer than its region, and the first LSN a
+    /// replay that refused its limits leaves unread.
     pub suffix_dropped: u64,
     pub suffix_unread: u64,
     pub suffix_wide: Option<u64>,
@@ -1990,8 +1990,9 @@ impl VolumeEntry {
     /// Whether this is the final entry of a bring-up held on a warm load (HELD-LOAD):
     /// role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, a served count of zero, a
     /// recovery part other than [`Recovery::unknown_bump_hold`], one of the two endings below, and every other field
-    /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
-    /// load's refusal, its cause where the warm report names one and the retention account when the load's stage
+    /// but the ended exit of an earlier run absent or unavailable, so no serving state, flag or duration. An ending
+    /// is metadata `unloadable` with the load's refusal, its cause where the warm report names one and the retention
+    /// account when the load's stage
     /// recorded one, or metadata `collided` or `metadata-failed` with no refusal, no cause, the retention account
     /// and the recovery part of a sequence that ended: its outcome is `completed` or absent, and it names no check,
     /// no next step and no store class ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of
