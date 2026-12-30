@@ -498,7 +498,7 @@ fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_a
                         let _ = parked.send(why.to_owned());
                     })));
                     let failed = Err("volume: a refused attach".to_owned());
-                    super::bound::parks_behind(&failed, park_words());
+                    super::bound::parks_behind(&failed, true, park_words());
                     hold(why)
                 });
                 let held = park.recv_timeout(Duration::from_secs(60));
@@ -881,15 +881,25 @@ fn an_environment_failure_releases_the_arena_before_the_storage_s_first_unmap() 
     }
 }
 
-fn refused_arena(reservations: Option<ReservationLimits>, shape: &AttachShape) -> String {
+fn refused_arena(
+    reservations: Option<ReservationLimits>,
+    kind: DeviceKind,
+    shape: &AttachShape,
+) -> String {
     let (platform, arena_log) = logged_platform(Some(Fail {
         op: Op::MapHuge(crate::storage::HugepageSize::TwoMiB),
         ordinal: 1,
         code: OsCode(libc::ENOMEM),
         region: None,
     }));
-    let error = arena_with(platform, reservations, shape, None)
-        .expect_err("the platform refuses the arena's map");
+    let error = arena_with(
+        platform,
+        reservations,
+        shape.maintenance_pool(kind),
+        shape,
+        None,
+    )
+    .expect_err("the platform refuses the arena's map");
     assert_eq!(
         arena_log
             .calls(Op::MapHuge(crate::storage::HugepageSize::TwoMiB))
@@ -900,13 +910,13 @@ fn refused_arena(reservations: Option<ReservationLimits>, shape: &AttachShape) -
 }
 
 #[test]
-fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_the_act() {
+fn a_soak_arena_refused_its_hugepages_names_six_pages_of_2_mib_on_node_0_and_the_act() {
     assert_eq!(
-        refused_arena(Some(reservation_limits()), &EBS),
+        refused_arena(Some(reservation_limits()), DeviceKind::Ebs, &EBS),
         format!(
-            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+            "arena: the Map of 6 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
              there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); \
-             reserve 4 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
+             reserve 6 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
              raise that limit, and run again",
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         )
@@ -914,18 +924,21 @@ fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_th
 }
 
 #[test]
-fn an_arena_of_the_nvme_kind_s_first_shape_with_no_reservation_pool_asks_for_two_pages_of_2_mib() {
-    let shape = AttachShape::expected(DeviceKind::Nvme, CHUNK);
-    assert_eq!(
-        refused_arena(None, &shape),
-        format!(
-            "arena: the Map of 2 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
-             there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); \
-             reserve 2 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
-             raise that limit, and run again",
-            std::io::Error::from_raw_os_error(libc::ENOMEM)
-        )
-    );
+fn an_arena_with_no_reservation_pool_asks_for_three_pages_of_2_mib_on_nvme_and_eleven_on_hdd() {
+    for (kind, pages) in [(DeviceKind::Nvme, 3), (DeviceKind::Hdd, 11)] {
+        let shape = AttachShape::expected(kind, CHUNK);
+        assert_eq!(
+            refused_arena(None, kind, &shape),
+            format!(
+                "arena: the Map of {pages} hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run \
+                 short there or this process's hugetlb control group is at its reservation limit \
+                 (hugetlb.2MB.rsvd.max); reserve {pages} free 2 MiB pages on node 0 beyond the native \
+                 environment's draw from the same pool, or raise that limit, and run again",
+                std::io::Error::from_raw_os_error(libc::ENOMEM)
+            ),
+            "{kind:?}"
+        );
+    }
 }
 
 /// If `Op::Populate` fails and the platform refuses the rollback unmap, the
@@ -941,8 +954,14 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
         region: None,
     }));
     platform.fail_at(REFUSED_UNMAP);
-    let error = arena_with(platform, Some(reservation_limits()), &EBS, None)
-        .expect_err("the platform refuses the arena's populate");
+    let error = arena_with(
+        platform,
+        Some(reservation_limits()),
+        EBS.maintenance_pool(DeviceKind::Ebs),
+        &EBS,
+        None,
+    )
+    .expect_err("the platform refuses the arena's populate");
     let [(base, len)] = arena_log.mapped()[..] else {
         panic!("premise: the arena made one mapping: {:?}", arena_log.all());
     };
@@ -1290,6 +1309,7 @@ fn sim_arena() -> BufferArena<TestPlatform> {
     arena_with(
         TestPlatform::heap(4096),
         Some(gate_fixture::limits()),
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         None,
     )
@@ -1932,13 +1952,19 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
         for kind in [PoolKind::ReadResponse, PoolKind::ReceiveWrite] {
             assert_eq!(pools.pool(kind).buffer_len, EBS.buffer_bytes, "{kind:?}");
         }
+        let maintenance = pools.pool(PoolKind::Maintenance);
+        assert_eq!(
+            (maintenance.count, maintenance.buffer_len),
+            (16, 262_144),
+            "a buffer of the shape's command length for each of the 16 reads a warm load keeps outstanding"
+        );
         assert_eq!(
             (
                 pools.pool(PoolKind::Reservation).buffer_len,
                 pools.backing_len()
             ),
-            (4096, 8_388_608),
-            "with two reservation buffers of 4 KiB the soak's arena maps four 2 MiB hugepages"
+            (4096, 12_582_912),
+            "with two reservation buffers of 4 KiB the soak's arena maps six 2 MiB hugepages"
         );
     }
 
@@ -1976,7 +2002,7 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
 }
 
 #[test]
-fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_check_admits() {
+fn the_soak_s_arena_maps_six_hugepages_at_every_registrant_count_the_input_check_admits() {
     let env = Environment::detached();
     for (registrants, report, buffer) in [
         (1, 192, 4096),
@@ -1992,22 +2018,58 @@ fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_chec
             report,
             "{registrants}: premise: the Report's bytes"
         );
-        let arena = arena_with(TestPlatform::heap(4096), Some(limits), &EBS, None)
-            .expect("the soak's arena");
+        let arena = arena_with(
+            TestPlatform::heap(4096),
+            Some(limits),
+            EBS.maintenance_pool(DeviceKind::Ebs),
+            &EBS,
+            None,
+        )
+        .expect("the soak's arena");
         let pools = arena.config();
         assert_eq!(
             (
                 pools.pool(PoolKind::Reservation).buffer_len,
                 pools.backing_len()
             ),
-            (buffer, 8_388_608),
+            (buffer, 12_582_912),
             "{registrants} registrants"
         );
-        let registered = registration_tests::registered_within(&env, &arena, 8 << 20)
-            .expect("the arena registers under a memlock limit of 8 MiB");
+        let registered = registration_tests::registered_within(&env, &arena, 12 << 20)
+            .expect("the arena registers under a memlock limit of 12 MiB");
         let _ = registration_tests::undone(registered);
         assert_eq!(release(arena), Ok(()), "{registrants} registrants");
     }
+}
+
+#[test]
+fn a_warm_open_over_the_soak_s_arena_keeps_each_of_its_eight_reads_outstanding_at_once() {
+    use crate::storage::warm_read::{Table, held_open, wide, wide_tenure};
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        None,
+        EBS.maintenance_pool(DeviceKind::Ebs),
+        &EBS,
+        None,
+    )
+    .expect("the soak's arena");
+    let (store, named, suffix, _) = wide_tenure();
+    let storage = wide(|limits| {
+        limits.input_bytes = 16 * 16_384;
+        limits.output_bytes = 24 * limits.input_bytes;
+    });
+    let table = Table {
+        depth: EBS.table_depth,
+        reserving: false,
+        staggered: false,
+    };
+    let open = held_open(storage, (&store, named, suffix), &arena, table);
+    assert_eq!(
+        (open.held, open.peak),
+        (8, 8),
+        "the checkpoint's 11 units take 3 reads and the suffix's 18 blocks 5, each of at most 16,384 bytes, the \
+         device's transfer, and the arena's 16 maintenance buffers hold all 8 at the device at once"
+    );
 }
 
 #[test]
@@ -2038,12 +2100,12 @@ fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_me
         registration_tests::registered_within(&env, &serving, 4 << 20).err(),
         Some(RegistrationStep::Capacity(Capacity::Memlock(Memlock {
             limit: 4 << 20,
-            extent: 8 << 20,
+            extent: 12 << 20,
         }))),
-        "the soak run's arena of 8 MiB is refused under that limit"
+        "the soak run's arena of 12 MiB is refused under that limit"
     );
-    let registered = registration_tests::registered_within(&env, &serving, 8 << 20)
-        .expect("the soak run's arena registers under a memlock limit of 8 MiB");
+    let registered = registration_tests::registered_within(&env, &serving, 12 << 20)
+        .expect("the soak run's arena registers under a memlock limit of 12 MiB");
     let _ = registration_tests::undone(registered);
     assert_eq!(release(serving), Ok(()));
 }
@@ -2682,6 +2744,7 @@ fn serving_arena() -> BufferArena<TestPlatform> {
     arena_with(
         TestPlatform::heap(4096),
         Some(reservation_limits()),
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         None,
     )
@@ -5416,6 +5479,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         let arena = arena_with(
             TestPlatform::heap(4096),
             Some(reservation_limits()),
+            shape.maintenance_pool(self.kind),
             shape,
             None,
         )?;
@@ -5906,8 +5970,14 @@ fn cleanup_refused_between_the_attaches(
     let (platform, log) = logged_platform(storage);
     let storage = soak_storage(&SMALL_BODIES, platform);
     let (platform, _) = logged_platform(arena);
-    let arena =
-        arena_with(platform, Some(reservation_limits()), &EBS, None).expect("the soak's arena");
+    let arena = arena_with(
+        platform,
+        Some(reservation_limits()),
+        EBS.maintenance_pool(DeviceKind::Ebs),
+        &EBS,
+        None,
+    )
+    .expect("the soak's arena");
     let grant = (QUEUE_ENTRIES, 131_072);
     let mut steps = Steps::new(address, &[grant, grant], &log);
     let error = attached_from(&mut steps, (EBS, storage, arena))
@@ -7143,6 +7213,50 @@ impl<'l> Attaching<'l, TestPlatform, crate::storage::device::Scripted> for Singl
     }
 }
 
+/// A 200 ms run under `config` of the shipped attach over the scripted controller that `setup` recorded at `bdf`, a
+/// device of reach `single`: the run's outcome where its stop succeeded, and its receipt.
+fn on_single_reach(
+    setup: &mut crate::bind::authority_tests::Setup,
+    bdf: &'static str,
+    single: crate::failover::records::Reach,
+    config: SoakConfig,
+) -> (Result<Result<Option<SoakFailure>, String>, String>, String) {
+    let host = setup.host().clone();
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (nvme, reach, prepared, claim) =
+        super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
+    assert_eq!(reach, single, "premise: a store of single reach");
+    let claim = claim.expect("premise: the open of a single-reach store takes the claim");
+    let mut steps = SingleReach {
+        shipped: shipped_under(setup, &nvme, (None, claim)),
+        built: Steps::new(bdf, &[], &Log::default()),
+    };
+    let built = super::bound::first_build(&mut steps).expect("the first build");
+    let (mut client, mut written) = (None, Vec::new());
+    let env = Environment::detached();
+    let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
+    let bound = BoundConfig {
+        run: Duration::from_millis(200),
+        ..QUICK_BOUND
+    };
+    let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
+    let outcome = super::bound::attach_and_bump(
+        &env,
+        built,
+        &mut steps,
+        config,
+        (wide, prepared, &mut client, line),
+        &bound,
+        &mut written,
+    )
+    .map(|(outcome, _watchdog, arena)| {
+        assert_eq!(release(arena), Ok(()));
+        outcome
+    });
+    let written = String::from_utf8(written).expect("a receipt of text");
+    (outcome, written)
+}
+
 #[test]
 fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_record_read_opens_the_medium()
  {
@@ -7159,39 +7273,7 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
             ];
             for (row, bdf, single) in rows {
                 let mut setup = recorded_attach(row, Live::Recorded, bdf);
-                let host = setup.host().clone();
-                let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
-                let (nvme, reach, prepared, claim) =
-                    super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
-                assert_eq!(reach, single, "premise: a store of single reach");
-                let claim =
-                    claim.expect("premise: the open of a single-reach store takes the claim");
-                let mut steps = SingleReach {
-                    shipped: shipped_under(&setup, &nvme, (None, claim)),
-                    built: Steps::new(bdf, &[], &Log::default()),
-                };
-                let built = super::bound::first_build(&mut steps).expect("the first build");
-                let (mut client, mut written) = (None, Vec::new());
-                let env = Environment::detached();
-                let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
-                let bound = BoundConfig {
-                    run: Duration::from_millis(200),
-                    ..QUICK_BOUND
-                };
-                let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
-                let outcome = super::bound::attach_and_bump(
-                    &env,
-                    built,
-                    &mut steps,
-                    PATIENT,
-                    (wide, prepared, &mut client, line),
-                    &bound,
-                    &mut written,
-                )
-                .map(|(outcome, _watchdog, arena)| {
-                    assert_eq!(release(arena), Ok(()));
-                    outcome
-                });
+                let (outcome, written) = on_single_reach(&mut setup, bdf, single, PATIENT);
                 assert_eq!(
                     outcome,
                     Ok(Ok(Some(SoakFailure::NeverServing))),
@@ -7203,7 +7285,6 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
                     (1, 1),
                     "{single:?}: the persisted bump"
                 );
-                let written = String::from_utf8(written).expect("a receipt of text");
                 assert_eq!(
                     written.lines().next(),
                     Some("{\"tenure_session\": 4294967298}"),
@@ -7226,6 +7307,53 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
                 );
                 assert!(!scripted_attached(bdf), "{single:?}: the driver detached");
             }
+        },
+    );
+}
+
+#[test]
+fn a_clean_run_on_single_reach_and_a_run_that_failed_leave_a_park_no_word_on_a_registration() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_clean_run_on_single_reach_and_a_run_that_failed_leave_a_park_no_word_on_a_registration",
+        Duration::from_secs(120),
+        || {
+            use crate::failover::records::Reach;
+            use crate::storage::device::connect::ahead_of_a_park;
+            use crate::storage::device::{Live, recorded_attach, scripted_medium};
+            let small = SoakConfig {
+                patience: PATIENT.patience,
+                ..SMALL_BODIES
+            };
+            for (row, bdf, single) in [
+                (1, "0000:5d:12.2", Reach::Instance),
+                (3, "0000:5d:12.3", Reach::Attached),
+            ] {
+                let mut setup = recorded_attach(row, Live::Recorded, bdf);
+                scripted_medium();
+                let (outcome, written) = on_single_reach(&mut setup, bdf, single, small);
+                assert_eq!(
+                    (outcome, ahead_of_a_park(None)),
+                    (
+                        Ok(Ok(None)),
+                        Some(format!(
+                            "kestrike-soak: the soak recorded no failure ahead of this park\n{PARK_ACT}"
+                        ))
+                    ),
+                    "{single:?}: (the outcome, the lines ahead of the stop): {written}"
+                );
+            }
+            assert_eq!(
+                (silent_gate_outcome(PATIENT), ahead_of_a_park(None)),
+                (
+                    Ok(Some(SoakFailure::NeverServing)),
+                    Some(format!(
+                        "kestrike-soak: NeverServing\n\
+                         kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
+                         {PARK_ACT}"
+                    ))
+                ),
+                "a run that failed on a shared reach"
+            );
         },
     );
 }

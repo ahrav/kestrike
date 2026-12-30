@@ -2407,12 +2407,14 @@ Prepare the host once, as root unless a step says otherwise:
 
    The install holds the patch set of one revision, and every archive
    the host builds links it. The archive build checks seven of the
-   patches by the symbols or the code of the install's archives, as the
-   documentation of `crates/spdk-sys` lists, and reads the ENA driver's
-   archive for the marks of the other two, for which it refuses no
-   install. So it links an install built from another text of a patch
-   that passes those checks, or from a set without one of those two,
-   and reports nothing. A start that attaches an ENA port over a driver
+   eleven patches by the symbols or the code of the install's archives,
+   as the documentation of `crates/spdk-sys` lists, and reads one symbol
+   for each of the other four, `0008` to `0011`. Over an install that
+   lacks one of the four, a release build stops and a debug build goes on
+   with one warning. The archive build is a debug build. So it links an
+   install built from another text of a patch that passes those checks and
+   reports nothing, and one built from a set without one of the four with
+   that warning. A start that attaches an ENA port over a driver
    without a mark notes one line for each mark the driver lacks: the
    program `kestrike-client` writes it, and a linked `start` and the C
    interface's start write none of it

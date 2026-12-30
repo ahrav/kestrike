@@ -1,0 +1,280 @@
+//! Starts of an owner whose power cut came `LEFT` blocks before the end of its delta region.
+
+use super::*;
+use crate::storage::test_platform::{LOADS, plant_checkpoint, plant_journal, replayed_live};
+use crate::storage::{WorkBudget, session_at};
+
+const KEYS: u64 = 12_000_000;
+const VOLUME: u64 = 64 << 30;
+const MEMBERS: u64 = 4_096;
+const RECORDS: u64 = 24;
+/// The tenure left the region's last `LEFT` blocks unwritten.
+const LEFT: u64 = 1_000;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Start {
+    outcome: MetadataOutcome,
+    installed: u64,
+    reads: u64,
+    out: u32,
+    reads_away_from_the_last_one_s_end: u64,
+    bytes: u64,
+    loads: u64,
+    slots: Slots,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Slots {
+    at_last_record_ahead_of_cut: u64,
+    at_the_record_before_it: u64,
+    at_first_record_behind_cut: u64,
+}
+
+fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
+    let cut = region - LEFT;
+    let config = Config {
+        keys_max: KEYS,
+        volume_bytes: VOLUME,
+        object_bytes: 1 << 10,
+        engine_bytes: 32 * ENGINE_BYTES,
+        volume_iops: rates.map(|rates| rates.0),
+        volume_bytes_per_sec: rates.map(|rates| rates.1),
+        ..configured()
+    };
+    let plan = planned_on(&config, kind).expect("the sizing plans");
+    let (bytes, arena, layout) = (VOLUME, arena_of(&plan), plan.layout());
+    assert_eq!(delta_blocks(&layout), region, "{kind}");
+    let (transfer, facts) = match kind {
+        DeviceKind::Nvme => (131_072, nvme_facts(bytes)),
+        DeviceKind::Hdd => (262_144, hdd_facts(bytes)),
+        DeviceKind::Ebs => (262_144, facts_for(bytes, 262_144)),
+    };
+    let _assumed = assume_label(kind);
+    let sim = SimConfig {
+        seed: 7,
+        capacity: bytes,
+        queue_depth: plan.spdk().queue_depth,
+        max_transfer: transfer,
+        form: StatusForm::Kernel,
+        mode: Mode::Direct,
+        script: SCRIPT,
+    };
+    let store = media(bytes);
+    let device = || sim_attached(sim, Rc::clone(&store), facts.clone());
+    let [older, formatter, authority] =
+        [2, 3, 4].map(|attempts| ServingAuthority::fixture_under(session_at(1, attempts)));
+    let older = older.session().get();
+    let writer = formatter.session().get();
+    inline(|| {
+        let formatted = plan.storage(TestPlatform::heap(4096)).expect("the storage");
+        let (disk, control) = device();
+        let clock = ScriptedClock::trusted();
+        let mut budget = EngineBudget::new(plan.allowance());
+        let attach = Attached::attach(
+            &formatted,
+            &arena,
+            disk,
+            clock,
+            formatter,
+            plan.depth(),
+            TICK,
+            &mut budget,
+        );
+        let mut volume = attach.map_err(|(error, _)| error).expect("the attach");
+        let (mut asked, mut out) = (false, Vec::with_capacity(16));
+        for round in 0..1_000_000 {
+            match volume.metadata_outcome() {
+                MetadataOutcome::Open => break,
+                MetadataOutcome::Unformatted if !asked => {
+                    volume.format().expect("the format");
+                    asked = true;
+                }
+                _ => {}
+            }
+            control.tick(64);
+            let _ = volume.poll_storage(round, &mut out);
+        }
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    });
+    let platform = TestPlatform::heap(4096);
+    platform.ticks(&[Some(1)]);
+    let mut storage = plan.storage(platform).expect("the storage");
+    let (k0, k1) = HASH_PAIRS[1];
+    storage.install_hasher(KeyHasher::with_key_pair(k0, k1));
+    let session = authority.session();
+    let key = |slot: u64, turn: u64| {
+        let mut key = [0xC7_u8; 32];
+        key[..8].copy_from_slice(&slot.to_le_bytes());
+        key[8..16].copy_from_slice(&turn.to_le_bytes());
+        key
+    };
+    let entry = |slot: u64, turn: u64| CaptureEntry {
+        key: key(slot, turn),
+        allocation: slot << 32 | turn,
+        session: writer,
+        version: turn,
+        deadline_ns: TEST_EARLIEST + 1_800_000_000_000,
+        lifetime_ms: 3_600_000,
+        extents: vec![ExtentLocator::new(slot, 1).unwrap().bits()],
+        ..CaptureEntry::default()
+    };
+    let entries: Vec<CaptureEntry> = (0..MEMBERS).map(|slot| entry(slot, 1)).collect();
+    let checkpoint = Checkpoint {
+        shard: session.shard(),
+        session: writer,
+        capture: 1,
+    };
+    let write = facts.block_write;
+    let units = plant_checkpoint(
+        &mut store.borrow_mut(),
+        &layout,
+        write,
+        checkpoint,
+        &entries,
+    );
+    // Record `n` replaces the entry of slot `n % MEMBERS`. An earlier tenure wrote the blocks from the cut on.
+    let turn = |n: u64| n / MEMBERS + 2;
+    for lsn in 0..region {
+        let led = if lsn < cut { writer } else { older };
+        let change = |n: u64| {
+            let (slot, turn) = (n % MEMBERS, turn(n));
+            (entry(slot, turn - 1), entry(slot, turn))
+        };
+        let changes: Vec<_> = (lsn * RECORDS..(lsn + 1) * RECORDS).map(change).collect();
+        plant_journal(
+            &mut store.borrow_mut(),
+            (&layout, write),
+            (session.shard(), led, lsn),
+            (lsn * RECORDS, &changes),
+        );
+    }
+    let suffix = Suffix {
+        session: writer,
+        start: 0,
+        certified: cut - 100,
+        end: region,
+    };
+    let record = ShardRecord {
+        shard: session.shard(),
+        generation: session.generation(),
+        checkpoint: Some(NamedCheckpoint {
+            slot: 0,
+            session: writer,
+            capture: 1,
+            units,
+        }),
+        ancestry: Ancestry::new(&[suffix]).expect("one suffix"),
+        ..fresh_tests::shard_record(0)
+    };
+    let source = WarmSource::new(&record, layout, session, &fenced(&[])).unwrap();
+    let mut authority = carrying(authority, source);
+    authority.capturing(Some(u64::MAX));
+    let (disk, control) = device();
+    inline(|| {
+        LOADS.set(0);
+        let clock = ScriptedClock::trusted();
+        let mut budget = EngineBudget::new(plan.allowance());
+        let attach = Attached::attach(
+            &storage,
+            &arena,
+            disk,
+            clock,
+            authority,
+            plan.depth(),
+            TICK,
+            &mut budget,
+        );
+        let mut volume = attach.map_err(|(error, _)| error).expect("the attach");
+        let (mut now, mut reads, mut read) = (0_u64, 0_u64, 0_u64);
+        let (mut away, mut end) = (0, 0);
+        let mut out = Vec::with_capacity(16);
+        while volume.readiness().initializing() {
+            assert!(now < 60_000_000, "the load never ended");
+            now += 1;
+            if now % 4 == 0 {
+                control.tick(64);
+            }
+            set_clock(&storage, &[Some(now * 1_000)]);
+            let _ = volume.poll_storage(now, &mut out);
+            for event in control.capture().events {
+                if let Captured::Submitted {
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } = event
+                {
+                    away += u64::from(device.start() != end);
+                    end = device.end();
+                    (reads, read) = (reads + 1, read + u64::from(device.byte_len()));
+                }
+            }
+            control.clear_capture();
+        }
+        let (outcome, loads) = (volume.metadata_outcome(), LOADS.get());
+        let report = volume.recovery_report();
+        let (installed, most) = (report.warm.installed, report.warm_reads_peak);
+        let mut slots = Slots::default();
+        if outcome == MetadataOutcome::Open {
+            replayed_live(&mut volume);
+            let mut reader = storage.register().expect("a reader registers");
+            let mut found = |slot: u64, turn: u64| {
+                let mut work = WorkBudget::new(1_024);
+                u64::from(reader.lookup(&key(slot, turn), 4, &mut work).is_ok())
+            };
+            for slot in 0..MEMBERS {
+                let ahead = (cut * RECORDS).saturating_sub(slot).div_ceil(MEMBERS);
+                let last = 1 + ahead;
+                slots.at_last_record_ahead_of_cut += found(slot, last);
+                slots.at_the_record_before_it += found(slot, last - 1);
+                slots.at_first_record_behind_cut += found(slot, last + 1);
+            }
+        }
+        Start {
+            outcome,
+            installed,
+            reads,
+            out: most,
+            reads_away_from_the_last_one_s_end: away,
+            bytes: read,
+            loads,
+            slots,
+        }
+    })
+}
+
+#[test]
+fn a_start_behind_a_log_cut_at_the_end_of_its_region_takes_each_record_ahead_of_the_cut_and_none_behind()
+ {
+    let _memory = holding_mib(2_200);
+    let stated = Some((256_000, 4_000_000_000));
+    let held = Slots {
+        at_last_record_ahead_of_cut: MEMBERS,
+        ..Slots::default()
+    };
+    for (kind, rates, region, commands) in [
+        (DeviceKind::Ebs, None, 65_539, 1_025),
+        (DeviceKind::Ebs, stated, 262_147, 4_097),
+        (DeviceKind::Nvme, None, 262_147, 8_193),
+        (DeviceKind::Hdd, None, 65_539, 1_025),
+    ] {
+        let start = started(kind, rates, region);
+        let words = format!("{kind} over {region}: {start:?}");
+        assert_eq!(start.outcome, MetadataOutcome::Open, "{words}");
+        assert_eq!(
+            start.reads_away_from_the_last_one_s_end, 3,
+            "the log, the checkpoint and the blocks at the cut once more: {words}"
+        );
+        assert_eq!(
+            (&start.slots, start.installed, start.out),
+            (&held, MEMBERS, 16),
+            "{words}"
+        );
+        assert!(
+            (commands..commands + 64).contains(&start.reads)
+                && start.bytes <= (region + 2 * LEFT + 256) * IO_UNIT as u64
+                && start.loads <= 4 * MEMBERS,
+            "a command for each length of the region, the blocks at the cut once more, and four loads an entry: \
+             {words}"
+        );
+    }
+}

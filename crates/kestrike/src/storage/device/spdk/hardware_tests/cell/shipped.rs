@@ -228,6 +228,7 @@ pub(super) struct Seats {
     pub lines: LaidLines,
     pub changes: bool,
     pub prepares: Prepares,
+    pub ttl_ms: u32,
 }
 
 impl Seats {
@@ -243,6 +244,7 @@ impl Seats {
             lines: LaidLines::Cache,
             changes: false,
             prepares: Prepares::Authority,
+            ttl_ms: super::peer::TTL_MS,
         }
     }
 }
@@ -262,6 +264,23 @@ pub(super) struct Plan {
     shard: u32,
     /// What each listing waits, in milliseconds, and the listing period in microseconds.
     pub(super) listing: (u64, u64),
+}
+
+/// The processors of the checks: `picked`, the product's own choice, or, where the seat's set spans two memory nodes and
+/// that choice lies on the other one, as many of the set's highest processors on the owner's `node`, or all it has there.
+/// The checks read the owner's buffers, which lie on its node; the lane and its helpers may stand apart.
+pub(super) fn near(
+    picked: &[usize],
+    recovery: CpuSet,
+    node: Option<u32>,
+    node_of: impl Fn(usize) -> Option<u32>,
+) -> Vec<usize> {
+    let on = |cpu: &usize| node_of(*cpu) == node;
+    let own: Vec<usize> = recovery.cpus().filter(on).collect();
+    if node.is_none() || own.is_empty() || picked.iter().all(on) {
+        return picked.to_vec();
+    }
+    own[own.len().saturating_sub(picked.len())..].to_vec()
 }
 
 impl Plan {
@@ -353,7 +372,12 @@ impl Plan {
             .map_err(|refused| format!("the product's plan: {refused}"))?;
         let product = match seats.owner {
             Some(_) => {
-                let checks = product.body_check_cpus().to_vec();
+                let node_of = |cpu: usize| {
+                    let cpu = u32::try_from(cpu).ok();
+                    cpu.and_then(super::binding::node_of)
+                };
+                let picked = product.body_check_cpus();
+                let checks = near(picked, seats.recovery, seats.node, node_of);
                 product.seated(seats.recovery, (&checks, None), seats.node)?
             }
             None => product,
@@ -709,7 +733,7 @@ fn stated(
     })
 }
 
-const REFUSALS: [&str; 32] = [
+const REFUSALS: [&str; 33] = [
     "dropped",
     "maintenance_refused",
     "serve_refused_busy",
@@ -735,6 +759,7 @@ const REFUSALS: [&str; 32] = [
     "put_reserve_refused",
     "put_failed_receive",
     "put_failed_publish",
+    "put_record_refused",
     "put_failed_timed_out",
     "put_cancelled",
     "put_failed_other",
@@ -789,6 +814,7 @@ fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         put.reserve_refused,
         put.failed_receive,
         put.failed_publish,
+        put.record_refused,
         put.failed_timed_out,
         put.cancelled,
         put.failed_other,
@@ -1243,6 +1269,18 @@ fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     Ok((HostGate::serving(), StandbyGate::qualified()))
 }
 
+/// The host's answer to whether this lab build was built on it, ahead of the run's first device.
+#[cfg(all(kestrike_lab, not(test)))]
+pub(super) fn built_here() -> Result<(), String> {
+    let asked = crate::host::BuiltHere::ask(&crate::bind::Host::system());
+    asked.map(drop).map_err(|refused| refused.to_string())
+}
+
+#[cfg(not(all(kestrike_lab, not(test))))]
+pub(super) fn built_here() -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(all(kestrike_lab, not(test)))]
 fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     let admitted = local.lock.admitted_binding(local.host, local.metadata);
@@ -1250,7 +1288,8 @@ fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     if assignment.fields().content != crate::failover::assignment::Content::Format {
         return Err("the assignment gives no permission to format".to_owned());
     }
-    let qualification = crate::host::LabQualification::new(&assignment);
+    let here = crate::host::BuiltHere::ask(local.host).map_err(|refused| refused.to_string())?;
+    let qualification = crate::host::LabQualification::new(&assignment, here);
     Ok((
         HostGate::lab(&qualification),
         StandbyGate::lab(&qualification),
@@ -1374,6 +1413,8 @@ where
     } = parts;
     let (gate, standby) = gates(&local)?;
     let (product, mapped) = (plan.product(), plan.mapped());
+    let payload = product.layout().units * crate::storage::IO_UNIT as u64;
+    super::seconds::payload_from(Some(payload));
     let volume = VolumeId::new(&mapped.volume).ok_or("the volume's ID names no record")?;
     let holder = Holder {
         volume,
@@ -1884,6 +1925,7 @@ where
             "laid_lines": seats.lines.word(),
             "changed_byte": seats.changes,
             "large_prepares": seats.prepares.word(),
+            "ttl_s": seats.ttl_ms / 1000,
             "node": seats.node,
         }),
         work,

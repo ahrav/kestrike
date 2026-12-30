@@ -1,3 +1,5 @@
+//! [`SpdkDisk`], the driver over one attached controller: the attach, the submits, the picks and the stop.
+
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_void};
 use std::marker::PhantomData;
@@ -92,7 +94,7 @@ pub(super) const PICKS_PER_REMOVAL_READ: u32 = 64;
 /// `PICKS_BEFORE_REMOVAL_READ` counts the picks with room between successive removal reads.
 const PICKS_BEFORE_REMOVAL_READ: u32 = PICKS_PER_REMOVAL_READ - 1;
 
-/// A long write spans at most `LONG_PARTS` transfers.
+/// A long write or read spans at most `LONG_PARTS` transfers.
 pub(crate) const LONG_PARTS: u32 = 4;
 
 /// Controller addresses a driver in this process attached. SPDK hands a
@@ -418,9 +420,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     slots: Option<Slots>,
     limits: Limits,
     part: u32,
-    pace: super::super::parts::Pace,
-    /// The start of the time that `pace` reads.
-    attached: Instant,
     /// Every read and write lands inside this part of the namespace, and `geometry` answers its length.
     slice: Slice,
     reservation_limits: Option<ReservationLimits>,
@@ -1662,10 +1661,6 @@ fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> (u32, u32) {
         .unwrap_or((limits.transfer, limits.depth))
 }
 
-fn pace_of(kind: DeviceKind, capacity: u64) -> super::super::parts::Pace {
-    super::super::parts::Pace::at(AttachShape::near_full_rate(kind, capacity))
-}
-
 fn asked_entries(kind: DeviceKind) -> Option<u32> {
     let row = AttachShape::queue_entries(kind);
     let parts = AttachShape::part_bytes(kind).and_then(|part| {
@@ -1799,8 +1794,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             slots: Some(configured.slots),
             limits: configured.limits,
             part: configured.part,
-            pace: pace_of(kind, configured.slice.length),
-            attached: Instant::now(),
             slice: configured.slice,
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
             own,
@@ -2207,11 +2200,6 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
         disk
     }
 
-    /// `paced` makes `limit` bytes a second the rate from which on the parts of a write are wide.
-    pub(crate) fn paced(&mut self, limit: u64) {
-        self.pace = super::super::parts::Pace::at(Some(limit));
-    }
-
     /// A scripted driver holding a lease from `registration`.
     pub(crate) fn scripted_leased(
         address: &str,
@@ -2295,8 +2283,6 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             slots: Some(slots),
             limits,
             part: limits.transfer,
-            pace: super::super::parts::Pace::at(None),
-            attached: Instant::now(),
             slice: Slice::whole(limits.capacity),
             reservation_limits: None,
             own: Some(Pair {
@@ -2859,6 +2845,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             let ended = polled.is_ok() && !open(self.staging());
             let failed = ended && self.staging().failed_write;
+            if failed {
+                self.holder.unwritten();
+            }
             if (failed || quiet(&self.holder)) && self.leave(SeatPhase::Quiet) {
                 self.staging().failed_write = failed;
             }
@@ -3170,10 +3159,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             device.start(),
             device.end(),
         );
-        let long = match data {
-            Data::Read => limits.transfer,
-            Data::Write => self.long_bytes(),
-        };
+        let long = self.long_bytes();
         let Some(at) = placed.filter(|_| {
             memory.byte_len() == device.byte_len()
                 && device.byte_len() <= long
@@ -3187,13 +3173,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if !within(registered, memory) {
             return Err(refusal(RefusalReason::InvalidRange, None));
         }
-        let most = match data {
-            _ if device.byte_len() > limits.transfer => limits.transfer,
-            Data::Read => self.part,
-            Data::Write => {
-                let now = self.attached.elapsed().as_nanos() as u64;
-                self.pace.most(now, self.part).min(limits.transfer)
-            }
+        let most = match device.byte_len() > limits.transfer {
+            true => limits.transfer,
+            false => self.part,
         };
         let one = super::super::parts::share(device.byte_len(), most);
         let parts = super::super::parts::count(device.byte_len(), most);
@@ -3250,9 +3232,6 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             (0, Some(first)) => Err(first),
             (taken, refused) => {
                 (self.staging().parts).open(token.raw(), taken, refused.is_some());
-                if data == Data::Write {
-                    self.pace.sent(device.byte_len());
-                }
                 Ok(())
             }
         }
@@ -3812,6 +3791,10 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         self.long_bytes()
     }
 
+    fn long_read(&self) -> u32 {
+        self.long_bytes()
+    }
+
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
         if let Some(event) = self.holder.loss_seen() {
@@ -3936,6 +3919,16 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     /// once the register reads prove it; until then, a removed controller
     /// included, every later call reports `Pending`.
     fn quiesce(&mut self) -> QuiesceStatus {
+        self.quiesced(true)
+    }
+}
+
+impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
+    pub(super) fn disable_shown(&self) -> bool {
+        self.stop.is_some_and(|report| report.proven)
+    }
+
+    pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus {
         if !H::DRIVER {
             return self.drain();
         }
@@ -3953,11 +3946,12 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         if let Some(stall) = self.stall.take() {
             stall();
         }
-        // SAFETY: advances the disable state machine and reads the registers
-        // of the attached controller; the masks come from the native layout.
-        let report = unsafe { Self::disable_step(self.ctrlr) };
-        self.stop = Some(report);
-        if !report.proven {
+        if !self.disable_shown() {
+            // SAFETY: advances the disable state machine and reads the registers
+            // of the attached controller; the masks come from the native layout.
+            self.stop = Some(unsafe { Self::disable_step(self.ctrlr) });
+        }
+        if !self.disable_shown() || !frees {
             return QuiesceStatus::Pending;
         }
         // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.

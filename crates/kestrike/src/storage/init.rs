@@ -756,6 +756,7 @@ pub(crate) fn initialize<P: Platform>(
         rest: Default::default(),
         unlent: Default::default(),
         returns: super::recovery::ReturnWords::default(),
+        returned: super::reserve::ReturnedSlots::new(),
         left: std::sync::Mutex::default(),
         finalize: super::finalize::FinalizeCursor::start(),
     })

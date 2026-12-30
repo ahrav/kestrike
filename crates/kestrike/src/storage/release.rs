@@ -58,7 +58,12 @@
 //! gate and fund the member's return work, and one held object never keeps
 //! a pass from the members after it. While admission is open, a retired
 //! slot that no right or anchor holds and whose position `reusable` refuses
-//! against `Walk::under` joins the waiting set on that visit. The retired
+//! against `Walk::under` joins the waiting set on that visit. A slot that an
+//! eviction retires while the anchor alone holds it joins the set in that
+//! hold: the visit that takes it from the order's head drops the anchor, if
+//! its era lies below the certified era, and judges the count that is left.
+//! Where the anchor or a right remains, the slot is outside the order and
+//! the set, and the walk visits it. The retired
 //! pass's walk probes the bitmap words that hold a retired slot outside the
 //! waiting set and visits those slots. Every retired slot whose position
 //! names a suffix block stands in the order, a list through the slots' own
@@ -173,7 +178,7 @@ use super::pending::{
 use super::prefetch::hint;
 use super::probe::{self, Event, Primitive};
 use super::recovery::{LSN_SHIFT, NO_RECORD, UNSTAGED, epoch_of, reusable};
-use super::reserve::{Returned, return_extent, return_last};
+use super::reserve::{Returned, ReturnedSlots, return_extent, return_last};
 use super::slot::Record;
 use super::tables::{PoolAccess, SlotIndex, SlotState, Tables};
 use super::tail_page::sweep_tail_units;
@@ -311,7 +316,7 @@ pub struct ServiceReport {
     /// took the gate. A call that found neither had no obligation to return,
     /// costs its controls alone and leaves no work behind.
     pub pending: bool,
-    /// Parked residents this call's park pass retired while a volume was attached, which a later retired pass returns once no right remains, and retired slots with no right left that `reusable` refused against `Walk::under`, the waiting set's unvisited slots included. The count is zero once the open volume's metadata halts, so a zero count can leave retired slots in place.
+    /// Parked residents this call's park pass retired while a volume was attached, which a later retired pass returns once no right remains, and retired slots with no right left that `reusable` refused against `Walk::under`. The waiting set's unvisited slots are included, and one that an eviction marked can still hold its anchor. The count is zero once the open volume's metadata halts, so a zero count can leave retired slots in place.
     pub awaiting_journal: usize,
     pub tail_units_left: u64,
 }
@@ -598,8 +603,14 @@ impl<P: Platform> Storage<P> {
             .visit_bound()
             .checked_mul(2)
             .and_then(|bounds| SERVICE_MINIMUM.checked_add(bounds))
-            .and_then(|minimum| minimum.checked_add(self.tail_step()))
+            .and_then(|minimum| minimum.checked_add(self.apart_steps()))
             .expect("validation bounds alloc_search_words, and so the work bound, below this sum's overflow")
+    }
+
+    /// [`service_minimum`](Self::service_minimum) reserves shared-tail work for one page return per pass and one
+    /// sweep step.
+    pub(super) fn apart_steps(&self) -> usize {
+        2 * self.pool.tail_work() + self.tail_step()
     }
 
     fn tail_step(&self) -> usize {
@@ -684,7 +695,10 @@ impl<P: Platform> Storage<P> {
         budget
             .debit_n(WorkKind::Update, SERVICE_CONTROLS - 1)
             .expect("the preflight covered the call controls");
+        let before = budget.remaining();
         let tail_units_left = self.sweep_tails(&mut access, budget);
+        let swept = before - budget.remaining();
+        let apart = self.apart_steps() - swept.min(self.tail_step());
         // A zero `pending_marks` value lets the parked set be skipped: with
         // no park counted, every flagged slot is retired.
         let parked = live.telemetry().pending_marks.load(Ordering::Relaxed);
@@ -779,12 +793,19 @@ impl<P: Platform> Storage<P> {
             owed: !closed && self.returns.unwalked.load(Ordering::Relaxed) >= UNWALKED_CALLS,
             left: false,
             stands: NO_RECORD,
+            returned: &self.returned,
+            apart,
         };
-        let held_back = if passes.parked && parked != 0 {
-            pass_decision(PARKED_PROBE) + live.visit_bound()
+        let (held_back, parks_apart) = if passes.parked && parked != 0 {
+            let page = live.tail_work();
+            (
+                pass_decision(PARKED_PROBE) + live.visit_bound() + page,
+                page,
+            )
         } else {
-            0
+            (0, 0)
         };
+        walk.apart -= parks_apart;
         let (cursor, covered) = if passes.retired && retired != 0 {
             let reached = walk.retired_pass(first, budget, held_back, &mut report);
             let row = match reached.1 {
@@ -796,6 +817,7 @@ impl<P: Platform> Storage<P> {
         } else {
             (first, unwalked(passes.retired))
         };
+        walk.apart += parks_apart;
         let (park_cursor, park_covered) = if passes.parked && parked != 0 {
             walk.park_pass(park_first, budget, &mut report)
         } else {
@@ -1140,6 +1162,8 @@ struct Walk<'w, 't> {
     left: bool,
     /// The position of the order's first slot while the walk goes ahead of the give-back, and [`NO_RECORD`] behind it.
     stands: u64,
+    returned: &'w ReturnedSlots,
+    apart: usize,
 }
 
 /// One pass's funding and what the pass did. `room` is the allowance the
@@ -1202,14 +1226,15 @@ impl<'b> Tally<'b> {
             / SERVICE_PER_SLOT
     }
 
-    /// Commits the `visits` a return counted, which the slot's funding
-    /// covered up to `work`, the slot's return work.
     #[inline(always)]
-    fn fund_return(&mut self, visits: usize, work: usize) {
-        debug_assert!(visits <= work, "a return past its return work");
-        let visits = visits.min(work);
-        self.room -= visits;
+    fn fund_return(&mut self, visits: usize, work: usize, apart: usize) -> usize {
+        debug_assert!(visits <= work + apart, "a return past its return work");
+        let visits = visits.min(work + apart);
+        let taken = visits.saturating_sub(self.room);
+        self.initial += taken;
+        self.room -= visits - taken;
         self.return_visits += visits;
+        taken
     }
 
     /// Adds what the pass did to `report`, counting every visited slot that
@@ -1326,7 +1351,7 @@ impl Walk<'_, '_> {
         }
         match Held::decode(self.tables.held_locator(slot)) {
             Some(Held::Sequence { .. }) => self.bound + SEQUENCE_VISIT,
-            _ => self.bound,
+            _ => self.bound + self.pool.tail_work().saturating_sub(self.apart),
         }
     }
 
@@ -1371,7 +1396,7 @@ impl Walk<'_, '_> {
         held_back: usize,
         report: &mut ServiceReport,
     ) -> (usize, usize) {
-        let mut tally = Tally::new(budget, held_back, pass);
+        let mut tally = Tally::new(budget, held_back + self.apart, pass);
         let records = self.pool.records();
         let count = records.len();
         let mut cohort = PassCohort {
@@ -1555,7 +1580,7 @@ impl Walk<'_, '_> {
                     probe::event(Event::Detached { slot });
                 }
                 tally.reclaimed_bytes += extent.freed as usize * IO_UNIT;
-                tally.fund_return(extent.visits, work);
+                self.apart -= tally.fund_return(extent.visits, work, self.apart);
                 tally.partial += 1;
                 probe::event(Event::ExtentReturn {
                     slot,
@@ -1567,9 +1592,10 @@ impl Walk<'_, '_> {
             }
             self.tables.journal().release(slot);
             let (entries, returned) = service_slot(self.tables, pool, slot, sighted, from);
+            self.returned.push(slot);
             self.released += entries;
             tally.reclaimed_bytes += returned.freed as usize * IO_UNIT;
-            tally.fund_return(returned.visits, work);
+            self.apart -= tally.fund_return(returned.visits, work, self.apart);
             tally.serviced += 1;
             return;
         }
@@ -1766,6 +1792,10 @@ impl PassCohort<'_, '_, '_, '_> {
             // `taken` counts the slots that the waiting set marked: the call's report subtracts it from that set.
             self.walk.taken += usize::from(self.walk.tables.waits(slot));
             self.walk.tables.unorder(slot);
+            // The slots of one block fall due together and lie cold, each in lines of its own.
+            if let Some(next) = self.walk.tables.ordered() {
+                self.walk.tables.hint_return(next);
+            }
             self.room -= SERVICE_PER_SLOT;
             let sighted = self.records[slot].ident.load(Ordering::Acquire);
             (self.tally.room, self.tally.probes) = (self.room, self.probes);
@@ -2163,12 +2193,34 @@ mod tests {
     use super::super::test_platform::{blocked, finalize};
     use super::super::word::{ABANDONED, ANCHORED};
     use super::{
-        Outstanding, PARKED_PROBE, ReturnError, ReturnOutcome, ReturnTransfer, SERVICE_CONTROLS,
-        ServiceError, ServiceReport,
+        Outstanding, PARKED_PROBE, Pass, ReturnError, ReturnOutcome, ReturnTransfer,
+        SERVICE_CONTROLS, ServiceError, ServiceReport, Tally,
     };
 
     const PAGE: usize = 4096;
     const SLOTS: usize = 4;
+
+    #[test]
+    fn a_return_past_the_pass_s_room_takes_the_rest_of_the_steps_apart() {
+        let shown = |visits: usize| {
+            let mut budget = WorkBudget::new(100);
+            let mut tally = Tally::new(&mut budget, 40, Pass::Retired);
+            let taken = tally.fund_return(visits, 60, 40);
+            let (room, slots) = (tally.room, tally.slots());
+            drop(tally);
+            (
+                taken,
+                room,
+                slots,
+                budget.counters().visits,
+                budget.remaining(),
+            )
+        };
+        assert_eq!(shown(20), (0, 40, 0, 20, 80));
+        assert_eq!(shown(60), (0, 0, 0, 60, 40));
+        assert_eq!(shown(75), (15, 0, 0, 75, 25));
+        assert_eq!(shown(100), (40, 0, 0, 100, 0));
+    }
 
     /// One unit per slot plus the one-unit clean reserve.
     fn storage(slot_count: usize) -> Storage<TestPlatform> {
@@ -2511,6 +2563,73 @@ mod tests {
         );
     }
 
+    /// The claim's placement by hand on a pool of 64 slots, all taken but those named here; the window of `KEYED` is
+    /// slots 48 to 51. A claim whose window has no free slot takes the slots in the reverse of their returns by service,
+    /// 23, 9 and 40, where the form that searches behind the window takes 9 first. Slots 5 and 6 wait for block 7: no claim takes
+    /// one ahead of the certified end, and each is taken once service returned it. Slot 49, in the window, goes ahead of
+    /// slot 10, which returned behind it.
+    #[test]
+    fn a_claim_takes_its_window_s_slot_then_the_slot_returned_last_and_none_that_waits_for_its_block()
+     {
+        const SLOTS: usize = 64;
+        const KEYED: u64 = 12 << 60;
+        let storage = storage_with(SLOTS + 8, SLOTS);
+        let live = storage.live_pool().unwrap();
+        let mut held: Vec<_> = (0..SLOTS).map(|_| Some(medium(&storage))).collect();
+        let at = |slot: usize| {
+            (held.iter())
+                .position(|owner| owner.as_ref().unwrap().id().slot_index() == slot)
+                .unwrap()
+        };
+        let places: Vec<usize> = (0..SLOTS).map(at).collect();
+        let mut retire = |slots: &[usize], block: u64| {
+            for (n, &slot) in slots.iter().enumerate() {
+                drop(held[places[slot]].take());
+                let mut access = live.lock().unwrap();
+                let mut tables = access.tables();
+                tables
+                    .journal()
+                    .retire(slot, Some(block << LSN_SHIFT), None);
+                tables.order(slot);
+                access.release();
+                assert_eq!(order_of(&storage).len(), n + 1, "premise");
+            }
+        };
+        let serviced = |certified: u64| {
+            certify_to(&storage, certified);
+            storage.service(&mut maintenance()).unwrap().serviced
+        };
+        let root = storage.live().unwrap().1;
+        let layout = super::super::layout::AllocationLayout::new(
+            Some(8),
+            Some(100),
+            root.metadata_cap,
+            root.body_cap,
+            &storage.record,
+        )
+        .unwrap();
+        let claimed = std::cell::RefCell::new(Vec::new());
+        let claim = || {
+            let owner = storage.reserve_layout(live, layout, Some(KEYED), &mut budget())?;
+            let slot = owner.0.id().slot_index();
+            claimed.borrow_mut().push(owner);
+            Ok(slot)
+        };
+        retire(&[40, 9, 23], 5);
+        assert_eq!(serviced(6), 3);
+        assert_eq!([claim(), claim(), claim()], [Ok(23), Ok(9), Ok(40)]);
+
+        retire(&[5, 6], 7);
+        assert_eq!(serviced(7), 0);
+        assert_eq!(claim(), Err(super::super::ReserveError::ObjectSlotsFull));
+        assert_eq!(serviced(8), 2);
+        assert_eq!([claim(), claim()], [Ok(6), Ok(5)]);
+
+        retire(&[49, 10], 8);
+        assert_eq!(serviced(9), 2);
+        assert_eq!([claim(), claim()], [Ok(49), Ok(10)]);
+    }
+
     /// A lease holds a slot when the call that finds it due takes it from the order, so its return is the walk's.
     /// From then on eight slots fall due ahead of each call of the least allowance, more than such a call gives back,
     /// and every give-back ends on its funds. The slot goes back all the same once its lease ends. The form whose
@@ -2732,6 +2851,33 @@ mod tests {
             (closed.serviced, partition(&storage)),
             (WAITING + 3 - 64, before),
             "{closed:?}"
+        );
+    }
+
+    /// Of five slots in the order the first four fall due together. The return of each asks for the record of the
+    /// slot behind it, the last for that of the slot that still waits.
+    #[test]
+    fn each_return_of_a_run_asks_for_the_record_of_the_slot_behind_it() {
+        use super::super::prefetch::HINT_LOG;
+        let storage = storage_with(8, 6);
+        let slots = waiting_for_blocks(&storage, 0, 5);
+        certify_to(&storage, 4);
+        HINT_LOG.with(|log| log.replace(Some(Vec::new())));
+        let given = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        let log = HINT_LOG.with(std::cell::RefCell::take).unwrap();
+        assert_eq!(
+            (given.serviced, given.awaiting_journal),
+            (4, 1),
+            "{given:?}"
+        );
+        let records = storage.live_pool().unwrap().records();
+        let asked = |slot: usize| {
+            let line = std::ptr::from_ref(&records[slot]).addr();
+            log.iter().filter(|(hint, _)| *hint == line).count()
+        };
+        assert_eq!(
+            slots.iter().map(|&slot| asked(slot)).collect::<Vec<_>>(),
+            [0, 1, 1, 1, 1]
         );
     }
 
@@ -3839,7 +3985,7 @@ mod tests {
             // Two parked probes, one slot bundle and its return's three visits.
             (tally.room, tally.probes) = (tally.room - 2 * PARKED_PROBE, 2);
             tally.room -= super::SERVICE_PER_SLOT;
-            tally.fund_return(3, 10);
+            tally.fund_return(3, 10, 0);
             panic!("a pass unwinds under the gate");
         }));
         assert!(unwound.is_err());

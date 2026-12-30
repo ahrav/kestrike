@@ -80,9 +80,11 @@
 //! The job holds at most one request when
 //! `page_single` is true and at most `page_most` requests otherwise. Requests
 //! the lane refuses wait for a later turn. Each page completion goes to [`Owner::cover_end`], which acknowledges
-//! the write's entries only on its acknowledged commit; an unresolved write with no value of the page from the
-//! store, an unknown outcome or an unavailable re-read, holds every page job for one view period. A page job, and
-//! the end of a throttled page's hold, are due on the turn's sample (TURN-SAMPLE). A coverage
+//! the write's entries only on its acknowledged commit. An unresolved write with no value of the page from the
+//! store, an unknown outcome or an unavailable re-read, holds its own page for a thirty-second of the view period
+//! where another reply of its job answered, and the page's next request reads it; where no
+//! reply of the job answered, it holds every page job for one view period. A page job, and
+//! the end of a waiting page's hold, are due on the turn's sample (TURN-SAMPLE). A coverage
 //! withdrawal ends the incarnation with the exit the authority names, which is [`Exit::Deposed`] for a page fence
 //! of a later activated session, or with [`Rerun::Withdrawn`] while the authority still serves; an authority
 //! already withdrawn that names no exit keeps its post-withdrawal poll.
@@ -157,7 +159,7 @@
 //! - TURN-SAMPLE: each turn hands the duties one sample of the turn clock, the reading the serving loop took at
 //!   the turn's start, and a decision of the kind "due at or behind a time" reads that sample and no other: the
 //!   view (`view_at`), the open's and the settling write (`open_at`), the listing (`listing_at`), the coverage
-//!   page and the hold of a throttled page (`page_at`, `page_until`), the suffix step by its period and by need
+//!   page and the hold of a waiting page (`page_at`, `page_until`), the suffix step by its period and by need
 //!   (`step_at`, `need_at`), the capture's start and pacing, the bound roll's retry, its awaited admission and its
 //!   least age, the stopped-fill roll's least age and the time of its request (`kept_roll_at`),
 //!   and the status period. The sample is the contract of each: where the owner's thread pauses between
@@ -213,7 +215,7 @@ use std::num::NonZeroU64;
 use super::exit::{Exit, Rerun};
 use super::gate::HostGate;
 use super::inputs;
-use super::lane::{Done, Job, Lane, Listing, Plane};
+use super::lane::{Done, Job, Lane, Listing, Monitors, Plane};
 use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, ReservationType};
@@ -235,9 +237,7 @@ use crate::storage::checkpoint::{
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, PageReply, PageRequest, Withdraw,
 };
-use crate::storage::store::{
-    AT_ONCE, Read, Refusal, Store, StoreError, Tally, Version, WatermarkLog,
-};
+use crate::storage::store::{AT_ONCE, Read, Refusal, Store, StoreError, Version, WatermarkLog};
 use crate::storage::{CaptureError, Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
@@ -518,8 +518,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// The listing result of the last poll, unavailable when the poll left a listed record unjudged and found no
     /// foreign or duplicate record.
     enumeration: Enumeration,
-    /// The lane's tally when the tenure open started.
-    baseline: Option<Tally>,
+    /// The lane's monitors when the tenure open started.
+    baseline: Option<Monitors>,
     unobserved: u64,
     paging: bool,
     dropping: bool,
@@ -527,14 +527,17 @@ pub struct Duties<'l, S, L, P: Platform> {
     reclaimed: Option<(Read<VolumeRecord>, Vec<Pair>)>,
     page_next: Vec<PageRequest>,
     page_after: Option<u16>,
-    /// An unresolved reply in the last adopted page job, or a throttled reply in a job whose replies were all
-    /// throttled or unresolved, limits the next page job to one request.
+    /// A page job whose replies were all throttled or unresolved limits the next page job to one request.
     page_single: bool,
     page_at: u64,
-    /// The pages whose last write the store throttled, in reply order.
+    /// The pages whose last request ended throttled, or unresolved beside an answered reply of its job, in reply
+    /// order.
     page_waiting: Vec<u16>,
-    /// `page_until[i]` is the earliest start time of the next write of page `page_waiting[i]`.
+    /// `page_until[i]` is the earliest start time of the next request of page `page_waiting[i]`.
     page_until: Vec<u64>,
+    /// The pages of `page_waiting` whose last request ended unresolved. The next request of each reads the page:
+    /// its write may have committed, so the read value is the basis of the page's next write.
+    page_unsure: Vec<u16>,
     /// `page_quiet` records `owner.held_invalidations()` when a scan from the lowest page yields zero requests
     /// while a throttled page is waiting. [`Duties::cover`] scans again once a hold ends or the held count
     /// differs.
@@ -702,6 +705,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_at: 0,
             page_waiting: Vec::new(),
             page_until: Vec::new(),
+            page_unsure: Vec::new(),
             page_quiet: None,
             page_misses: 0,
             page_most: AT_ONCE,
@@ -924,7 +928,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 true => Open::Viewing,
                 false => Open::Stopped,
             };
-            self.baseline = Some(self.lane.tally());
+            self.baseline = Some(self.lane.standing());
             self.open_from = Some(now);
         }
         if matches!(self.open, Open::Viewing | Open::Confirming | Open::Opening)
@@ -1025,7 +1029,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let page = self.page_waiting[taken];
             taken += 1;
             let waiting = &self.page_waiting[taken..];
-            if let Some(request) = owner.cover_begin_past(page.checked_sub(1), waiting, now)? {
+            let unsure = self.page_unsure.iter().position(|&held| held == page);
+            let begun = match unsure {
+                Some(at) => {
+                    self.page_unsure.swap_remove(at);
+                    owner.cover_reread(page, now)?
+                }
+                None => owner.cover_begin_past(page.checked_sub(1), waiting, now)?,
+            };
+            if let Some(request) = begun {
                 if request.page() == page {
                     self.page_retried.push(page);
                 }
@@ -1295,6 +1307,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.page_retried = retried.iter().copied().filter(waits).collect();
         let (mut throttled, mut answered) = (0_usize, 0_usize);
         let (mut scanned, mut missed) = (0_usize, 0_usize);
+        let unsure = self.page_unsure.len();
         let mut replies = replies.into_iter();
         while let Some(reply) = replies.next() {
             let page = reply.page();
@@ -1305,10 +1318,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     answered += 1;
                     self.page_next.push(request);
                 }
-                Ok(Cover::Unresolved) => {
-                    self.page_at = now.saturating_add(view_us);
-                    self.page_single = true;
-                }
+                Ok(Cover::Unresolved) => self.page_unsure.push(page),
                 Ok(Cover::Throttled) => {
                     throttled += 1;
                     missed += fresh;
@@ -1318,6 +1328,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
                 Ok(Cover::Rebased | Cover::Done) => answered += 1,
                 Err(_) => {
+                    // The job ends at this reply. Where an unresolved reply and no answered one stand ahead of
+                    // it, the job counts as one in which no reply answered.
+                    self.page_single |= answered == 0 && self.page_unsure.len() > unsure;
+                    self.page_unsure.truncate(unsure);
                     for left in replies.as_slice() {
                         owner.cover_evidence(left, now);
                     }
@@ -1332,10 +1346,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if answered > 0 {
             self.page_misses = 0;
-        } else if throttled > 0 {
+            // An answered reply shows that the store answers: each unresolved page of the job waits alone.
+            for at in unsure..self.page_unsure.len() {
+                self.page_waiting.push(self.page_unsure[at]);
+                self.page_until
+                    .push(now.saturating_add(throttle_hold(view_us, 1)));
+            }
+            return None;
+        }
+        if throttled > 0 {
             self.page_misses = self.page_misses.saturating_add(1);
             let hold = throttle_hold(view_us, self.page_misses);
             self.page_at = self.page_at.max(now.saturating_add(hold));
+            self.page_single = true;
+        }
+        if self.page_unsure.len() > unsure {
+            // No reply of the job answered: the next write of each unresolved page keeps its basis.
+            self.page_unsure.truncate(unsure);
+            self.page_at = now.saturating_add(view_us);
             self.page_single = true;
         }
         None
@@ -2332,7 +2360,7 @@ fn cause(trigger: &Trigger) -> Cause {
 mod capture;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use capture::{Ahead, PassAt, Passes, blocks_let_in, publish_ahead_due};
-pub use capture::{CaptureRefusal, NamedVersion, Uncaptured};
+pub use capture::{CaptureRefusal, NamedVersion, PassEnd, Uncaptured, Unpublished};
 #[path = "duties_status.rs"]
 mod status;
 pub use status::{Linked, STATUS_US, StorePace};

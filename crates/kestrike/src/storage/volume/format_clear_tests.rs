@@ -1244,5 +1244,6 @@ fn a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_l
     assert_eq!(loaded_behind_a_held_clear(0, true), dropped);
 }
 
+mod clear_depth;
 mod survey_depth;
 mod survey_misread;

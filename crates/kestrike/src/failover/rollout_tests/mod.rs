@@ -521,6 +521,7 @@ impl World {
                     capped: self.capped.contains(&record.shard),
                     completable: (self.completable.get(&record.shard))
                         .map_or(Some(true), |read| *read),
+                    fencing: false,
                 }
             })
             .collect();

@@ -8,14 +8,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{Scope, ScopedJoinHandle};
 
 use super::loads::{self, Answer, Begins, End, Planned};
-use super::memory::{Far, PEERS, Port, Posted};
+use super::memory::{Far, PEERS, Port, Posted, Watcher};
 use super::ops::{Class, Op};
 use crate::net::{
     Caps, Client, ClientConfig, ClientMemory, ClientRequest, DatagramError, Datagrams,
     EndpointConfig, FRAGMENT_LEN, FRAME_OVERHEAD, FetchConfig, FragmentGeometry, HEADER_LEN,
     KIND_AT, KeyEntry, Kind, Outcome, Outgoing, OwnerConfig, PacketLease, PacketPool, PeerId,
     PrepareRefused, REQUEST_AT, Received, Releases, RequestId, SMALL_FRAGMENTS, SessionState,
-    ShardRoutes, SupplyRefused, UploadConfig, UploadOutcome, sources,
+    ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome, sources,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -31,10 +31,27 @@ pub(crate) struct Wire {
     pub(crate) config: OwnerConfig,
 }
 
+/// Common GET places that each peer leaves free, at most a quarter of its part. A finished get keeps its place until its peer's receipt, so peers that ask every place find none for a moment and the owner refuses a get.
+const SPARE_GETS: u32 = 8;
+
 impl Wire {
+    /// The most requests one peer asks: its own share, and an even part of the gets that the peers hold in common less the spare ones of [`SPARE_GETS`].
+    pub(super) fn requests(&self) -> u32 {
+        let common = self.config.common_gets / PEERS as u32;
+        self.config.peer_requests + common - SPARE_GETS.min(common / 4)
+    }
+
+    /// The wire as the peers of one of several owners on `seats` ask it. One thread that serves both clients gives their receipts by turns, so when it asks anew more ended gets than [`SPARE_GETS`] can still hold their places. Each of its clients then asks its own places alone, and the common ones stay for what still waits for a receipt.
+    pub(super) fn asked_from(mut self, seats: &super::shipped::Seats) -> Self {
+        if seats.watch.clients(seats.form, &seats.peers) > 1 {
+            self.config.common_gets = 0;
+        }
+        self
+    }
+
     /// One session's request slots, then its shares of gets, large PUTs and small PUTs.
     pub(super) fn bounds(&self) -> (u32, [u32; 3]) {
-        let requests = self.config.peer_requests;
+        let requests = self.requests();
         let slots = self.config.caps.slots.min(requests).max(1);
         let puts = &self.config.put;
         let bounds = [
@@ -250,6 +267,8 @@ pub(crate) struct Setup<'e> {
     /// The first thread changes one byte of one laid body in each paced phase.
     pub(crate) changes: bool,
     pub(crate) prepares: Prepares,
+    /// The life that each PREPARE states for its object.
+    pub(crate) ttl_ms: u32,
 }
 
 /// Where the cache lines of a fragment's body stand once a session of `ahead` has written them into a posted buffer.
@@ -348,6 +367,13 @@ impl Watch {
             Self::At(cpu) => Some(cpu),
         }
     }
+
+    /// How many of an owner's clients one thread serves: each has its own where `cpus` name enough beside the watcher's.
+    pub(super) fn clients(self, form: Form, cpus: &[usize]) -> usize {
+        let watcher = self.seat(form, cpus);
+        let left = cpus.iter().filter(|cpu| Some(**cpu) != watcher);
+        if left.count() < PEERS { PEERS } else { 1 }
+    }
 }
 
 const OPENING: u8 = 1;
@@ -358,11 +384,12 @@ const LEAD_NS: u64 = 50_000_000;
 pub(super) const NEAR_NS: u64 = 2_000;
 const WAIT_US: u64 = 10_000_000;
 const INVALIDATE_WAIT_US: u64 = 1_000_000;
-const TTL_MS: u32 = 3_600_000;
+/// How long an object lives that a peer puts, where the run names no life of its own.
+pub(crate) const TTL_MS: u32 = 3_600_000;
 const OPENINGS: u32 = 64;
 const BOXES: u32 = 4096;
 const SOURCES: u32 = 1024;
-const BATCH: u32 = 16;
+pub(super) const BATCH: u32 = 16;
 
 #[derive(Default)]
 struct Mail {
@@ -376,6 +403,8 @@ struct Mail {
 pub(super) struct Shared {
     go: AtomicBool,
     stop: AtomicBool,
+    /// Set once a watching thread of several owners has left this owner's lanes.
+    left: AtomicBool,
     state: AtomicU8,
     most: [AtomicU32; 3],
     mail: Mutex<Mail>,
@@ -391,6 +420,11 @@ impl Shared {
 
     fn mail(&self) -> std::sync::MutexGuard<'_, Mail> {
         self.mail.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(super) fn stops(&self) {
+        self.stop.store(true, Ordering::Release);
     }
 
     pub(super) fn stopped(&self) -> bool {
@@ -435,6 +469,126 @@ impl Shared {
     }
 }
 
+/// A watching thread's clock: the instant of its scene's clock, which this read does not move, else the host's.
+fn watched_clock() -> Option<u64> {
+    #[cfg(test)]
+    if let Some(now) = loads::turns::now() {
+        return Some(now);
+    }
+    loads::clock()
+}
+
+/// The watchers that wait for the one thread on their processor, which owners of this process share.
+pub(super) struct Board {
+    cpu: usize,
+    joined: Mutex<Vec<Joined>>,
+    news: AtomicBool,
+}
+
+struct Joined {
+    watcher: Watcher,
+    shared: Arc<Shared>,
+    /// The turn of a scene's clock that this watcher takes, as a thread of its own would.
+    #[cfg(test)]
+    turns: Option<loads::turns::Seat>,
+}
+
+static BOARDS: Mutex<Vec<Arc<Board>>> = Mutex::new(Vec::new());
+
+/// The longest wait for a shared watching thread to leave an owner's lanes.
+const LEAVES: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl Board {
+    /// Gives `watcher` to the thread on `cpu`, which starts with the first owner that names it.
+    pub(super) fn join(cpu: usize, watcher: Watcher, shared: &Arc<Shared>) -> std::io::Result<()> {
+        let mut boards = BOARDS.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = Joined {
+            watcher,
+            shared: Arc::clone(shared),
+            #[cfg(test)]
+            turns: loads::turns::another(),
+        };
+        if let Some(board) = boards.iter().find(|board| board.cpu == cpu) {
+            board.waiting().push(one);
+            board.news.store(true, Ordering::Release);
+            return Ok(());
+        }
+        let board = Arc::new(Self {
+            cpu,
+            joined: Mutex::new(vec![one]),
+            news: AtomicBool::new(true),
+        });
+        let theirs = Arc::clone(&board);
+        std::thread::Builder::new()
+            .name("cell-watch".to_owned())
+            .spawn(move || theirs.watch())?;
+        boards.push(board);
+        Ok(())
+    }
+
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Vec<Joined>> {
+        self.joined.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Looks at each owner's lanes in turn until every owner has stopped its own.
+    fn watch(self: Arc<Self>) {
+        let seated = seat(Some(self.cpu));
+        let mut held: Vec<Joined> = Vec::new();
+        loop {
+            if self.news.load(Ordering::Acquire) {
+                self.news.store(false, Ordering::Release);
+                held.append(&mut self.waiting());
+                if let Err(failed) = &seated {
+                    for one in &held {
+                        one.shared
+                            .mail()
+                            .failed
+                            .get_or_insert_with(|| failed.clone());
+                    }
+                }
+            }
+            let mut at = 0;
+            while at < held.len() {
+                if held[at].shared.stopped() {
+                    let one = held.swap_remove(at);
+                    drop(one.watcher);
+                    one.shared.left.store(true, Ordering::Release);
+                } else {
+                    let one = &mut held[at];
+                    #[cfg(test)]
+                    loads::turns::hold(one.turns.take());
+                    one.watcher.round(&watched_clock);
+                    #[cfg(test)]
+                    {
+                        loads::turns::read();
+                        one.turns = loads::turns::leave();
+                    }
+                    at += 1;
+                }
+            }
+            if held.is_empty() {
+                let mut boards = BOARDS.lock().unwrap_or_else(PoisonError::into_inner);
+                if self.waiting().is_empty() {
+                    boards.retain(|board| board.cpu != self.cpu);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Whether the shared watching thread left the lanes of the owner of `shared` within `wait`.
+pub(super) fn left(shared: &Shared, wait: std::time::Duration) -> bool {
+    let since = std::time::Instant::now();
+    while !shared.left.load(Ordering::Acquire) {
+        if since.elapsed() > wait {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
+
 pub(crate) struct Peer<'s> {
     threads: Vec<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
     /// The thread of each send of the latest offer.
@@ -442,7 +596,7 @@ pub(crate) struct Peer<'s> {
     /// Each thread's answers that `take` has fetched and not handed on.
     left: [VecDeque<Answer>; PEERS],
     taken: usize,
-    /// The thread that hands the sessions' finished datagrams over. It ends behind theirs.
+    /// The thread that hands the sessions' finished datagrams over. It ends behind theirs. With no handle it is the thread on a processor of its own, which owners of this process may share.
     watcher: Option<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
 }
 
@@ -459,6 +613,7 @@ impl<'s> Peer<'s> {
             lines,
             changes,
             prepares,
+            ttl_ms,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
@@ -467,23 +622,38 @@ impl<'s> Peer<'s> {
             taken: 0,
             watcher: None,
         };
+        let split = watch.clients(form, &cpus);
         if let Some(cpu) = watch.seat(form, &cpus) {
             cpus.retain(|peer| *peer != cpu);
             let watcher = far.watcher(wire.bounds().0);
             let shared = Arc::new(Shared::default());
-            let state = Arc::clone(&shared);
-            let thread = std::thread::Builder::new()
-                .name("cell-watch".to_owned())
-                .spawn_scoped(scope, move || {
-                    if let Err(failed) = seat(Some(cpu)) {
-                        state.mail().failed.get_or_insert(failed);
-                    }
-                    watcher.run(loads::clock, || state.stopped());
-                })?;
-            peer.watcher = Some((shared, Some(thread)));
+            let thread = if matches!(watch, Watch::At(_)) {
+                Board::join(cpu, watcher, &shared)?;
+                None
+            } else {
+                let state = Arc::clone(&shared);
+                #[cfg(test)]
+                let turns = loads::turns::another();
+                let thread = std::thread::Builder::new()
+                    .name("cell-watch".to_owned())
+                    .spawn_scoped(scope, move || {
+                        #[cfg(test)]
+                        loads::turns::hold(turns);
+                        if let Err(failed) = seat(Some(cpu)) {
+                            state.mail().failed.get_or_insert(failed);
+                        }
+                        watcher.run(watched_clock, || {
+                            #[cfg(test)]
+                            loads::turns::read();
+                            state.stopped()
+                        });
+                    })?;
+                Some(thread)
+            };
+            peer.watcher = Some((shared, thread));
         }
         let mut lanes: Vec<_> = far.ports.into_iter().enumerate().collect();
-        let split = if cpus.len() < PEERS { PEERS } else { 1 };
+
         let mut cpus = cpus.into_iter();
         while !lanes.is_empty() {
             let rest = lanes.split_off(split);
@@ -491,19 +661,23 @@ impl<'s> Peer<'s> {
             let shared = Arc::new(Shared::default());
             let state = Arc::clone(&shared);
             let changes = changes && peer.threads.is_empty();
+            #[cfg(test)]
+            let turns = loads::turns::another();
             let thread = std::thread::Builder::new()
                 .name("cell-peer".to_owned())
                 .spawn_scoped(scope, move || {
+                    #[cfg(test)]
+                    loads::turns::hold(turns);
                     let load = (bodies, classes);
                     let ran = match form {
-                        Form::Client => run(theirs, &wire, load, cpu, &state),
+                        Form::Client => run(theirs, &wire, load, (cpu, ttl_ms), &state),
                         _ => super::ahead::run(
                             theirs,
                             &wire,
                             load,
                             (cpu, form, lines),
                             changes,
-                            prepares,
+                            (prepares, ttl_ms),
                             &state,
                         ),
                     };
@@ -533,8 +707,12 @@ impl<'s> Peer<'s> {
         }
         if let Some((shared, thread)) = &mut self.watcher {
             shared.stop.store(true, Ordering::Release);
-            if thread.take().is_some_and(|thread| thread.join().is_err()) {
-                return Err("the watcher's thread panicked".to_owned());
+            let ended = match thread.take() {
+                Some(thread) => thread.join().is_ok(),
+                None => left(shared, LEAVES),
+            };
+            if !ended {
+                return Err("the watcher's thread did not end".to_owned());
             }
         }
         self.failed()
@@ -555,6 +733,9 @@ impl Drop for Peer<'_> {
         for (shared, _) in self.threads.iter().chain(&self.watcher) {
             shared.stop.store(true, Ordering::Release);
         }
+        if let Some((shared, None)) = &self.watcher {
+            let _ = left(shared, LEAVES);
+        }
     }
 }
 
@@ -568,6 +749,9 @@ struct Flight {
     session: usize,
     id: Option<RequestId>,
     wire: u64,
+    /// The clock at the send's begin, and its planned instant where that lay ahead of the begin.
+    begun_us: u64,
+    due_us: u64,
     until_us: u64,
     op: Op,
     kind: usize,
@@ -581,6 +765,10 @@ struct Flight {
     last_data: u64,
     /// The GET frames of a get, or the DATA frames of a fill, that the client handed over.
     frames: u32,
+    /// Where a [`short`] owner refused the get's last request: the clock from which the get asks again.
+    asks_us: Option<u64>,
+    /// The requests by which a get was asked again behind a refusal.
+    asked_again: u32,
     acked: bool,
     instant: u64,
     /// The tapped frames of the send whose clock reading behind their hand-over lay ahead of `instant`.
@@ -672,7 +860,7 @@ impl Phase {
         self.answers[at].is_some_and(|answer| answer.end_kind == End::Unsent)
     }
 
-    /// Starts each send that is due at `until` and finds a place; `now` is the clock's reading. A closed phase keeps the sends' order; in a paced one a send without a place holds back its own kind alone.
+    /// Starts each send that is due at `until` and finds a place; `now` is the clock's reading. A fill that waits for its get's miss holds back no send. A closed phase keeps the order of all others; in a paced one a send without a place holds back its own kind alone.
     pub(super) fn admit(
         &mut self,
         (now, until): (u64, u64),
@@ -684,10 +872,11 @@ impl Phase {
             let (at, planned) = (self.next, self.send(self.next));
             let kind = kind_of(&planned)?;
             match self.stand(at) {
+                Stand::Wait => self.waiting[kind].push_back(at),
                 _ if !self.closed => self.waiting[kind].push_back(at),
                 Stand::Start if start(at, planned, kind) => admitted = true,
                 Stand::Leave => self.answers[at] = Some(UNSENT),
-                Stand::Start | Stand::Wait => break,
+                Stand::Start => break,
             }
             self.next += 1;
         }
@@ -774,7 +963,7 @@ enum Stand {
     Leave,
 }
 
-const UNSENT: Answer = Answer {
+pub(super) const UNSENT: Answer = Answer {
     sent: 0,
     wrote: 0,
     first_data: 0,
@@ -783,6 +972,7 @@ const UNSENT: Answer = Answer {
     copied: false,
     waited: false,
     again: 0,
+    asked_again: 0,
     written_ahead: 0,
     ahead: [0; 3],
     changed: None,
@@ -804,6 +994,17 @@ pub(super) fn seat(cpu: Option<usize>) -> Result<(), String> {
     })
 }
 
+/// Whether a get was refused with `status` for want of what each get gives back at its end: a place, a buffer for its bytes or the record of its read. The product's client ends such a get as `Outcome::Pressure`, behind which its application may ask again.
+pub(super) fn short(status: Status) -> bool {
+    matches!(
+        status,
+        Status::RequestPressure | Status::RetransmissionPressure | Status::ReadOpsPressure
+    )
+}
+
+/// A refused get asks again this long behind its refusal, the client's own interval ahead of a get's resend: what finished gets still hold comes free in the meantime.
+pub(super) const ASK_AGAIN_US: u64 = crate::net::FetchConfig::DEFAULT_RETRY_US;
+
 pub(super) const GETS: usize = 0;
 pub(super) const LARGE: usize = 1;
 pub(super) const SMALL: usize = 2;
@@ -824,7 +1025,7 @@ fn run(
     lanes: Vec<(usize, Port)>,
     wire: &Wire,
     (bodies, classes): (&[u8], &[Class]),
-    cpu: Option<usize>,
+    (cpu, ttl_ms): (Option<usize>, u32),
     shared: &Shared,
 ) -> Result<(), String> {
     seat(cpu)?;
@@ -943,6 +1144,7 @@ fn run(
         bounds,
         bodies,
         classes,
+        ttl_ms,
         flights: Vec::new(),
         wires: HashMap::new(),
         retiring: Vec::new(),
@@ -950,6 +1152,7 @@ fn run(
         openings: 0,
         free: Vec::new(),
         steps: 0,
+        asks_us: u64::MAX,
     };
     while !shared.stop.load(Ordering::Acquire) {
         let now = loads::clock().ok_or("the load's clock gave no reading")?;
@@ -970,6 +1173,7 @@ struct Turn<'m, 'e> {
     bounds: [u32; 3],
     bodies: &'e [u8],
     classes: &'e [Class],
+    ttl_ms: u32,
     flights: Vec<Option<Flight>>,
     free: Vec<usize>,
     /// The flight of each request, by its session, whether it is an INVALIDATE, and the number its frames carry.
@@ -978,6 +1182,8 @@ struct Turn<'m, 'e> {
     phase: Option<Phase>,
     openings: u32,
     steps: u64,
+    /// At most the least [`Flight::asks_us`] among the gets in flight, or `u64::MAX`.
+    asks_us: u64,
 }
 
 impl Turn<'_, '_> {
@@ -989,6 +1195,7 @@ impl Turn<'_, '_> {
             let report = Client::poll(&mut session.client, now_us);
             stirred |= report.received > 0 || report.decided > 0;
         }
+        stirred |= now_us >= self.asks_us;
         self.open(now_us, shared)?;
         self.note();
         let sessions = &mut self.sessions;
@@ -1145,6 +1352,8 @@ impl Turn<'_, '_> {
                 session: at,
                 id,
                 wire,
+                begun_us: now_us,
+                due_us,
                 until_us: now_us.saturating_add(INVALIDATE_WAIT_US),
                 op: planned.op,
                 kind,
@@ -1157,6 +1366,8 @@ impl Turn<'_, '_> {
                 ready: 0,
                 last_data: 0,
                 frames: 0,
+                asks_us: None,
+                asked_again: 0,
                 acked: false,
                 instant: begin.saturating_add(planned.at),
                 written_ahead: 0,
@@ -1200,12 +1411,14 @@ impl Turn<'_, '_> {
                 self.end(phase, slot, End::Stored);
             }
         }
+        self.asks_us = u64::MAX;
         for slot in 0..self.flights.len() {
             let Some(flight) = self.flights[slot].as_mut() else {
                 continue;
             };
             let planned = phase.send(flight.send);
             let bytes = stream(self.bodies, &planned)?;
+            let class = self.classes[usize::from(planned.class)];
             let client = &mut self.sessions[flight.session].client;
             let ended = match (flight.op, flight.id) {
                 (Op::Get, Some(id)) => {
@@ -1214,6 +1427,35 @@ impl Turn<'_, '_> {
                         let (same, _) = loads::alike(planned.compare, bytes, at, lease.bytes());
                         flight.like &= same;
                         flight.got += lease.bytes().len();
+                    }
+                    if flight.asks_us.is_none()
+                        && matches!(client.outcome(id), Some(Outcome::Pressure(status)) if short(status))
+                        && client.retire(id)
+                    {
+                        flight.asks_us = Some(now_us.saturating_add(ASK_AGAIN_US));
+                        self.wires.remove(&(flight.session, false, flight.wire));
+                    }
+                    // The new request keeps the get's instants, so the wait stands in its time.
+                    if let Some(asks_us) = flight.asks_us {
+                        let until = flight.begun_us.saturating_add(WAIT_US);
+                        if now_us >= until {
+                            self.end(phase, slot, End::Unanswered);
+                            continue;
+                        }
+                        let caps = (class.metadata as u32, class.body as u32);
+                        let (due, left) = (flight.due_us, until - now_us);
+                        let mut ask =
+                            || client.get_intended(planned.key, caps.0, caps.1, due, now_us, left);
+                        let id = (now_us >= asks_us).then(&mut ask).and_then(Result::ok);
+                        if let Some((id, wire)) = id.and_then(|id| Some((id, client.get_wire(id)?)))
+                        {
+                            (flight.id, flight.wire, flight.asks_us) = (Some(id), wire, None);
+                            flight.asked_again += 1;
+                            self.wires.insert((flight.session, false, wire), slot);
+                        } else {
+                            self.asks_us = self.asks_us.min(asks_us);
+                        }
+                        continue;
                     }
                     client.outcome(id).map(|outcome| match outcome {
                         Outcome::Complete if flight.like && flight.got == bytes.len() => End::Hit,
@@ -1225,10 +1467,9 @@ impl Turn<'_, '_> {
                     })
                 }
                 (Op::Fill, Some(id)) => {
-                    let class = self.classes[usize::from(planned.class)];
                     if !flight.prepared {
                         let (metadata, body) = (class.metadata as u32, class.body as u32);
-                        match client.prepare(id, metadata, body, TTL_MS) {
+                        match client.prepare(id, metadata, body, self.ttl_ms) {
                             Ok(()) => flight.prepared = true,
                             Err(PrepareRefused::Phase) => {}
                             Err(refused) => {
@@ -1295,8 +1536,9 @@ impl Turn<'_, '_> {
                 waited: false,
                 again: flight.frames.saturating_sub(match flight.op {
                     Op::Fill => flight.supplied,
-                    _ => 1,
+                    _ => 1 + flight.asked_again,
                 }),
+                asked_again: flight.asked_again,
                 written_ahead: flight.written_ahead,
                 ahead: flight.ahead,
                 changed: None,
@@ -1308,6 +1550,7 @@ impl Turn<'_, '_> {
         );
         session.held[flight.kind] -= 1;
         if let Some(id) = flight.id
+            && flight.asks_us.is_none()
             && !session.client.retire(id)
         {
             self.retiring.push((flight.session, id));
@@ -1355,6 +1598,8 @@ impl loads::Peer for Peer<'_> {
             .collect();
         let now = loads::clock().ok_or("the load's clock gave no reading")?;
         let begin = begins(now.saturating_add(LEAD_NS));
+        #[cfg(test)]
+        loads::turns::idle_until(begin);
         let mut mails: Vec<_> = (self.threads.iter())
             .map(|(shared, _)| shared.mail())
             .collect();
