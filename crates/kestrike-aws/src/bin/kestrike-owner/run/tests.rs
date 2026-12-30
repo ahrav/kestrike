@@ -60,7 +60,9 @@ use super::start::{
     Custody, Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on,
     permits_format,
 };
-use super::tenure::{Cycle, Outcome, Parking, Turns, Waited, lane_behind, park, reading, vetted};
+use super::tenure::{
+    Cycle, Outcome, Parking, Turns, Waited, lane_behind, looked, park, quiesced, reading, vetted,
+};
 use crate::lab_tests::{
     SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_table, snapshot,
     spawning, tabled, verified,
@@ -2180,6 +2182,76 @@ fn a_waiting_role_s_first_period_stops_its_controller_ahead_of_its_sleep_and_eac
     assert!(!call(50_000));
     assert_eq!(did.take(), ["sleep"], "an exit's park");
     assert!(!stop.load(Ordering::Acquire));
+}
+
+/// STANDBY-WAITS, the wait's own two acts over a place that holds one handle. The first period takes the
+/// handle out of its place and halts it ahead of its first sleep, and the place is empty behind it; a
+/// later period halts nothing. A halt that returns an error reaches the keep with its cause. Each period
+/// looks once behind its sleep until a look returns an error: that look is the run's last, its line is
+/// printed once, and no later period looks. A wait that left the handle in its place, one that took it
+/// and halted nothing, one that dropped a halt's error, and one that looked again behind a look's error,
+/// which could deliver a witness twice, each fail it.
+#[test]
+fn a_wait_halts_the_handle_it_takes_ahead_of_its_first_sleep_and_looks_no_more_behind_an_error() {
+    let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
+    let (stop, looks) = (AtomicBool::new(false), Cell::new(true));
+    let (place, halts) = (Cell::new(Some("pending")), Cell::new(Ok(())));
+    let (did, kept, err) = (
+        RefCell::new(Vec::new()),
+        RefCell::new(Vec::new()),
+        RefCell::new(Vec::new()),
+    );
+    let delivers = RefCell::new(vec![Ok(true), Err(io::Error::other("unread")), Ok(false)]);
+    let call = || {
+        let waited = Waited {
+            parking: &parking,
+            stop: &stop,
+            parked: &parked,
+        };
+        let halt = |handle: &'static str| {
+            did.borrow_mut().push(handle);
+            halts.replace(Ok(()))
+        };
+        let keep = |cause: &str| kept.borrow_mut().push(cause.to_owned());
+        let deliver = || {
+            did.borrow_mut().push("look");
+            delivers.borrow_mut().pop().expect("a look's answer")
+        };
+        waited.period(
+            50_000,
+            |_| did.borrow_mut().push("sleep"),
+            || quiesced(|| place.take(), halt, keep),
+            || {
+                looked(&looks, deliver, |told| {
+                    err.borrow_mut().push(told.to_string())
+                })
+            },
+        )
+    };
+    assert!(!call());
+    assert_eq!(did.take(), ["pending", "sleep", "look"]);
+    assert_eq!((place.take(), looks.get()), (None, true));
+    assert!(!call());
+    assert_eq!(
+        did.take(),
+        ["sleep", "look"],
+        "the look that returns an error"
+    );
+    assert!(!call());
+    assert_eq!(did.take(), ["sleep"], "no look behind a look's error");
+    let told = "the witness file: unread; this run looks for no further witness";
+    assert_eq!(err.take(), [told]);
+    assert_eq!((looks.get(), kept.take().len()), (false, 0));
+
+    let unproven = "the controller's stop stayed unproven";
+    (parking.set(Parking::Unstopped), place.set(Some("second")));
+    halts.set(Err(unproven.to_owned()));
+    assert!(!call());
+    assert_eq!(did.take(), ["second", "sleep"]);
+    assert_eq!(
+        (place.take(), kept.take()),
+        (None, vec![unproven.to_owned()])
+    );
 }
 
 /// A clock that gives no reading while it holds a suspend, as the boot clock does, and none at all where

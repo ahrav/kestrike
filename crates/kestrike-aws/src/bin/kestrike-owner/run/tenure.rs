@@ -419,6 +419,40 @@ impl Waited<'_> {
     }
 }
 
+/// What a wait's first period does ahead of its sleep (STANDBY-WAITS): `take` gives the handle of the
+/// withheld attach out of its place, and `halt` takes that handle to its proven stop. A place that holds
+/// no handle halts nothing. A halt that returns an error goes to `keep` with its cause, which for a run
+/// keeps the process: the handle is neither dropped nor left in its place unstopped.
+pub(crate) fn quiesced<H>(
+    take: impl FnOnce() -> Option<H>,
+    halt: impl FnOnce(H) -> Result<(), String>,
+    keep: impl FnOnce(&str),
+) {
+    if let Some(pending) = take()
+        && let Err(cause) = halt(pending)
+    {
+        keep(&cause);
+    }
+}
+
+/// One look for a witness behind a period's sleep (STANDBY-WAITS), while `looks` stands: `deliver` looks
+/// once. A look that returned an error is the run's last: `looks` falls, `tell` is given the run's line
+/// of it once, and no later call looks, since a second look could deliver a witness twice.
+pub(crate) fn looked(
+    looks: &Cell<bool>,
+    deliver: impl FnOnce() -> io::Result<bool>,
+    tell: impl FnOnce(std::fmt::Arguments<'_>),
+) {
+    if looks.get()
+        && let Err(error) = deliver()
+    {
+        looks.set(false);
+        tell(format_args!(
+            "the witness file: {error}; this run looks for no further witness"
+        ));
+    }
+}
+
 /// Runs one incarnation over `dataplane` to its one exit and returns the port for the release beside the
 /// outcome: the transport as the incarnation returned it, or the port its stop took and stopped
 /// (ONE-COMPOSITION, STOP-ORDER).
@@ -721,24 +755,15 @@ where
             |bound_us: u64| {
                 // The wait's first call takes the controller no connect took to its proven stop.
                 let quiesce = || {
-                    if let Some(pending) = stage.take()
-                        && let Err(cause) = stage.halt(LabHanded::Pending(pending))
-                    {
-                        hold(&cause);
-                    }
+                    let halt = |pending| stage.halt(LabHanded::Pending(pending));
+                    quiesced(|| stage.take(), halt, |cause| hold(cause));
                 };
                 let look = || {
-                    if looks.get()
-                        && let Err(error) = delivered(lock, &link.inbox)
-                    {
-                        looks.set(false);
-                        said(
-                            err,
-                            format_args!(
-                                "the witness file: {error}; this run looks for no further witness"
-                            ),
-                        );
-                    }
+                    looked(
+                        &looks,
+                        || delivered(lock, &link.inbox),
+                        |told| said(err, told),
+                    )
                 };
                 let waited = Waited {
                     parking: &parking,
