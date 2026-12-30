@@ -57,6 +57,8 @@ pub enum Outcome {
     Contained = 13,
 }
 
+const PIECE: u64 = 8;
+
 /// What an operation asks of the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
@@ -310,11 +312,12 @@ enum Engine {
         manifest: Option<Manifest>,
         filled: usize,
     },
-    /// An upload, with its first `supplied` fragments in source slots, and whether the operation's last step left its next fragment waiting for a source slot.
+    /// `supplied` counts the upload's leading fragments copied into source slots. `starved` records whether the last step had to wait for a source slot for the next fragment. `copying` requests an immediate turn when the last step copied `PIECE` fragments and more remain.
     Put {
         id: RequestId,
         supplied: u32,
         starved: bool,
+        copying: bool,
     },
     /// A sent INVALIDATE: the request field the engine's call returned, the identity of the offer the transport took, and the epoch of the session that sent it. The request field never repeats within the engine's `u64` count of invalidate calls, retries included.
     Invalidate { request: u64, epoch: u64 },
@@ -521,6 +524,9 @@ impl Operation {
         if !self.pending() {
             return (!matches!(self.engine, Engine::Idle)).then_some(now_us);
         }
+        if matches!(self.engine, Engine::Put { copying: true, .. }) {
+            return Some(now_us);
+        }
         Some(self.deadline_us)
     }
 
@@ -609,7 +615,10 @@ impl Operation {
 
     pub(super) fn put_rests(&self, unheard: Option<u64>) -> Option<(RequestId, u64)> {
         let Engine::Put {
-            id, starved: false, ..
+            id,
+            starved: false,
+            copying: false,
+            ..
         } = self.engine
         else {
             return None;
@@ -847,9 +856,10 @@ impl Operation {
                 id,
                 supplied,
                 starved,
+                copying,
             } => {
                 // The wait is the step's own: one an earlier step found says nothing of this one.
-                *starved = false;
+                (*starved, *copying) = (false, false);
                 if let Some(outcome) = client.put_outcome(*id) {
                     return Some(match outcome {
                         UploadOutcome::Published => Ending::replied(Outcome::Published),
@@ -877,7 +887,8 @@ impl Operation {
                 let first = client.put_first(*id)?;
                 let count = FragmentGeometry::cut_fragments(first, total);
                 // One copy a fragment, into a source slot. The engine takes a copy into a free source slot behind the owner's READY, or ahead of it for a fragment sent ahead; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and a later turn offers it again. THE REFUSAL'S KIND IS KEPT: where it is `Slots` or `Prefix`, the turn that made this step names the next one within the interval of this endpoint's client, since the device's return of a slot brings no datagram.
-                while u64::from(*supplied) < count {
+                let end = count.min(u64::from(*supplied) + PIECE);
+                while u64::from(*supplied) < end {
                     let range = FragmentGeometry::cut_fragment(first, *supplied, total);
                     let bytes = &buffer[range.start as usize..range.end as usize];
                     if let Err(refused) = client.supply(*id, *supplied, bytes) {
@@ -887,6 +898,7 @@ impl Operation {
                     }
                     *supplied += 1;
                 }
+                *copying = u64::from(*supplied) == end && end < count;
                 None
             }
             Engine::Invalidate { .. } => None,
@@ -1069,6 +1081,7 @@ impl Operation {
                     id,
                     supplied: 0,
                     starved: false,
+                    copying: false,
                 })
                 .map_err(|cause| {
                     let room = match client.has_upload_share() {
