@@ -643,6 +643,10 @@ hold:
   No alternative name of the ENI holds a line feed: a rule that selects
   by such a name prints over two lines, an index can open the second, and
   a bind beside that name refuses with `text`.
+  Each alternative name of the ENI holds a word: a rule that selects by
+  a name of ASCII whitespace alone, or of no byte, prints no word of it,
+  so the rule's line names no name of the ENI, and a bind beside that
+  name refuses with `text`.
   An IPv6 rule's device name is one string of the JSON listing, and a
   bind compares it whole: a rule whose `iif` or `oif` is a name of the
   ENI refuses with `rules`, with a newline in it or without.
@@ -691,7 +695,8 @@ So a deployment that binds an ENI holds these for the bind tool: the
 network namespace whose devices its `/sys` shows; the ENI's name and the word `if<N>`
 reserved against other devices' names and alternative names, and the
 ENI's interface index kept through a release; IPv4 rule device
-names with no newline and alternative names of the ENI with no line feed; an `ip` that reads its names files from the three
+names with no newline and alternative names of the ENI that each hold
+a word and no line feed; an `ip` that reads its names files from the three
 directories the tool judges, names
 files that stay as the tool judged them, with each recorded name at
 its value through the release; one device
