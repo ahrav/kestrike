@@ -159,6 +159,7 @@ fn configured(attachment: &str) -> Config {
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
         clock: ClockSource::Fixture,
+        store_call_us: 0,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
@@ -687,7 +688,7 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         // The view the call returns reads the directory's record while the client lives: a lane thread of a
         // scope the lock outlives owns the client until the caller's read is done, which the closed channel
         // tells it.
-        let first = lab_client(&mut lock, &nvme).map(|(view, client, _)| {
+        let first = lab_client(&mut lock, &nvme, 0).map(|(view, client, _)| {
             std::thread::scope(|lanes| {
                 let (done, read_done) = std::sync::mpsc::channel::<()>();
                 let lane = lanes.spawn(move || {
@@ -711,7 +712,7 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         // an open that left another entry there is not read or truncated through, and the row fails below.
         let admitted = refusal.is_none() && first.is_ok() && made == Ok(true);
         let reopened = behind_an_open(admitted, &store, &watermark, || {
-            lab_client(&mut lock, &nvme).map(drop)
+            lab_client(&mut lock, &nvme, 0).map(drop)
         });
         drop(lock);
         std::fs::remove_dir_all(&state).expect("the state directory's removal");
@@ -1109,6 +1110,35 @@ fn invoked_with(
     let status = lab.invoked(&words);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
     (status, text(out), text(err))
+}
+
+/// A lab build loads the key `store_call_us` up to the file's own deadline of a store call, here 5,000 us, and a
+/// file without the key asks no pace. A value above that deadline is refused by the key's name, since no call of a
+/// table lasts longer, and so is a text that is no number.
+#[test]
+fn a_lab_build_loads_the_key_store_call_us_up_to_the_file_s_store_deadline() {
+    let (files, state, config) = lab_host("store-paced", None);
+    let text = std::fs::read_to_string(&config).expect("the configuration's text");
+    let loaded = |line: &str| {
+        let path = config.with_file_name("paced.conf");
+        crate::run::tests::private(&path, &format!("{text}{line}"));
+        let loaded = Config::load(&path).map(|config| config.store_call_us);
+        std::fs::remove_file(path).expect("the file's removal");
+        loaded.map_err(|refused| format!("{refused:?}"))
+    };
+    assert_eq!(loaded(""), Ok(0));
+    assert_eq!(loaded("store_call_us=0\n"), Ok(0));
+    assert_eq!(loaded("store_call_us=5000\n"), Ok(5_000));
+    for value in ["5001", "", "x"] {
+        let refused = loaded(&format!("store_call_us={value}\n")).expect_err(value);
+        assert!(
+            refused.contains("Value") && refused.contains("store_call_us"),
+            "{refused}"
+        );
+    }
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
 }
 
 /// `init` in a temporary state directory writes the principal key file, the host key and the assignment, each
@@ -1648,7 +1678,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     };
     let kept = bytes();
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
-    lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061))
+    lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061), 0)
         .map(drop)
         .expect("the store's client");
     std::fs::write(state.join("authority"), b"a local record").expect("the local record");
@@ -1732,7 +1762,7 @@ fn shard(number: u32) -> Shard {
 
 fn seed_records(state: &Path) {
     let mut lock = OwnerLock::acquire(state).expect("the owner lock");
-    let opened = lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061));
+    let opened = lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061), 0);
     let (_, mut client, (own, host, namespace)) = opened.expect("the store's client");
     let generation = |number| ShardGeneration::new(number).expect("a generation");
     let layout = Layout {

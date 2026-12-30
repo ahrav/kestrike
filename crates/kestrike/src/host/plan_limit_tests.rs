@@ -316,16 +316,16 @@ fn an_ebs_volume_that_stands_plans_over_its_own_layout_and_rests_by_the_rate_its
 }
 
 /// 100,000 PUTs a second on an `ebs` volume that states its rates. A removed slot returns once the store acknowledges
-/// a certified end above it. The step is asked at half of the 8,640 slots the storage is told, 43 ms in, and three
-/// calls can pass before it ends. At 30 ms a call those are 13,320 slots of the 19,510 of the mark.
+/// a certified end above it. The step is asked at half of the 8,640 slots the storage is told, 43 ms in, and two calls
+/// pass before it ends. At 40 ms a call those are 12,320 slots of the 19,510 of the mark.
 ///
-/// Half of the rest tells the storage 4,320 slots and leaves a mark of 10,222: a step asked at 2,160 and three calls
-/// pass it, and PUTs wait for a slot.
+/// Half of the rest tells the storage 4,320 slots and leaves a mark of 10,222: a step asked at 2,160 and the two calls
+/// take it whole, no slot is free, and PUTs wait for one.
 #[test]
-fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_30_milliseconds_keeps_a_slot_free()
+fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_40_milliseconds_keeps_a_slot_free()
 {
     LISTING_US.set(Some(300_000));
-    a_load_finds_room(FAST_EBS, (30_000, 50_000));
+    a_load_finds_room(FAST_EBS, (40_000, 50_000));
     assert!(LISTED.get() >= 1, "premise: a listing ends in the load");
 }
 

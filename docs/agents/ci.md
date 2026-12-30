@@ -2390,8 +2390,9 @@ when the step's test selection or the nightly pin changes.
   case-seconds at eight workers, in a run of the family's 541 TLC cases
   four at a time that took 19,521, on a 32-vCPU Graviton4
   (Neoverse V2) host under those builds, beside builds and tests, and with
-  which the restart schedule's six searches stand at 9,827,428 distinct
-  states,
+  which the restart schedule's six searches stood at 9,827,428 distinct
+  states, where the step of a further ask of a throttled bump leaves them at
+  9,841,869,
   the two tenure cases that read the takeover fence from the attach entries,
   which took 389 case-seconds one case at a time at eight workers on that
   host under those builds, beside a build: 383 in the search and 6 in its
@@ -2460,11 +2461,13 @@ when the step's test selection or the nightly pin changes.
   the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
   workers, two cases at a time beside builds, on that host, each of the seven
   safety searches 152 to 185 seconds for 11,093,232 distinct states,
-  the 74 rewrite cases, which took 1,513 case-seconds at eight workers on eight
+  the 114 rewrite cases, of which 74 took 1,513 case-seconds at eight workers on eight
   CPUs, one case at a time beside three such runs on the other CPUs of a 32-vCPU
   share of a Graviton4 host under the same versions,
   `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
-  and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
+  and `rewrite-broad-both-keys-safety` 220 for 13,295,532, and the 40 of a record in
+  two commands and of the hit that asked took 631 there, four cases at a time,
+  `rewrite-two-commands-fill-safety` 130 for 6,232,836,
   the 118 tail cases, which took 4,116 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
@@ -2484,6 +2487,13 @@ when the step's test selection or the nightly pin changes.
   the 96 put, identity and settle cases, which took 726 seconds at eight
   workers on a shared 128-core development host, the two `put-beside-`
   cases, which took 5 seconds each there,
+  the six settle cases of `supersede`, which took 26 case-seconds at eight
+  workers one case at a time on a 32-vCPU share of a Graviton4 host under the
+  same versions,
+  the twelve window cases of a caller that lends its memory, which took 176
+  case-seconds at eight workers one case at a time beside builds on that host
+  under the same versions, `window-safety-lent` 108 seconds for 4,428,726
+  distinct states,
   and the 207 gate, grace, visit, extent, lookup and escrow cases, which took
   707 seconds at eight workers on an 18-core Apple silicon workstation, under
   macOS builds of Node.js v24.22.0 and the pinned JDK version. The runner has
@@ -2937,10 +2947,12 @@ output, so the step reads the run's reports under `evidence/tsan/tsan-run/`
 and the control's under `evidence/tsan/tsan-control/`.
 
 Four things the runtime does at a process's start, at a thread's start and
-at a process's exit change what a test reads, and the tests carry their fit
-to it, with no skip added beside the filters. The entry of 2026-12-24 on
-the cases that ThreadSanitizer's runtime ended, failed or reported on, under
-"Tests" in `docs/DECISIONS.md` gives each reason.
+at a process's exit, and two calls it answers itself, change what a test
+reads, and the tests carry their fit to it, with no skip added beside the
+filters. The entry of 2026-12-24 on
+the cases that ThreadSanitizer's runtime ended, failed or reported on, and
+the entry of 2026-12-30 on the two calls, under
+"Tests" in `docs/DECISIONS.md` give each reason.
 
 - At each thread's start the runtime reads the thread's attributes with
   `pthread_getattr_np` and ends the process where that read fails. A test
@@ -2971,6 +2983,16 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   one-case child started through `crate::exact_child::run` waits up to two
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
+- The runtime's allocator serves `realloc`, and it moves an allocation that
+  shrinks. Under `cfg(kestrike_tsan)`, as under `cfg(kestrike_asan)`,
+  `a_move_releases_the_draining_slots_where_they_stand` of
+  `crates/kestrike/src/storage/cache/coverage/tests.rs` takes the slots'
+  address again behind their release.
+- The runtime answers `mlock` with 0 and locks nothing. Under that cfg
+  `the_linux_platform_locks_this_program_or_names_the_limit_it_read` of
+  `crates/kestrike/src/storage/os/program_tests.rs` requires that the
+  program's own range reads unlocked, and leaves the count of locked bytes
+  unread.
 
 One case reads nothing in the step for a reason that is none of the four:
 the runtime's allocator stands in the C library's place, so `mallinfo2`

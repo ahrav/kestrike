@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 358] = [
+static CITED: [(&str, &str, &str); 385] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2068,6 +2068,16 @@ static CITED: [(&str, &str, &str); 358] = [
     ),
     (
         "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-asking-hit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-asking-hit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
         "rewrite-control-rewrites-past-their-limit",
         "violation RewritesAreFew",
     ),
@@ -2103,12 +2113,77 @@ static CITED: [(&str, &str, &str); 358] = [
     ),
     (
         "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-buffers-back-at-the-first-end",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-back-at-the-first-end",
+        "violation OpenPlaceGoesToNobody",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-of-two-commands-lands-over-a-successor",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-second-submit-refused-behind-the-first",
+        "violation NoCommandIsLeftBehind",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-first-command-s-error-forgotten",
+        "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-unsent-second-command-costs-the-record",
+        "violation UnsentCostsNoRecord",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-first-buffer-back-ahead-of-the-second-read",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-second-piece-unchecked",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-new-hits-read-beside-the-second-read",
+        "violation NoReadStartsBehindTheDecision",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-second-submit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-second-submit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
         "rewrite-control-most-read-object-is-never-written-again",
         "violation progress",
     ),
     (
         "rewrite-of-a-much-read-object-in-place-model",
         "rewrite-control-no-count-ends-the-hold",
+        "violation holdEnds",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrite-outlives-its-second-read",
+        "violation progress",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-deadline-goes-with-the-asking-hit",
         "violation holdEnds",
     ),
     (
@@ -2357,6 +2432,31 @@ static CITED: [(&str, &str, &str); 358] = [
         "violation progress",
     ),
     (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-consult-passes-earlier-record",
+        "violation OneLiveRecordPerVfioDevice",
+    ),
+    (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-consult-by-serial-alone",
+        "violation WritesUnderOwnRecordOnly",
+    ),
+    (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-bind-over-keeps-earlier-mark",
+        "violation RecordBeforeDriverExit",
+    ),
+    (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-rollback-removes-earlier-record",
+        "violation RollbackKeepsEarlierRecord",
+    ),
+    (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-release-passes-standing-device",
+        "violation RecordBeforeDriverExit",
+    ),
+    (
         "b-shell-protocol-ends-every-request",
         "shell-mutant-stop-skips-the-waiters",
         "violation noWaiterAfterStop",
@@ -2365,6 +2465,41 @@ static CITED: [(&str, &str, &str); 358] = [
         "recovery-history-accounting-inductive-model",
         "saturation-mutant-stage-ends-beside-a-step",
         "violation SlotInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-room-over-a-sent-block",
+        "violation LogInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-publish-keeps-the-start",
+        "violation LogInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-stray-keeps-the-ring",
+        "violation LogInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-reserve-ignores-the-flag",
+        "violation SlotInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-write-beside-a-step-skips-the-flag",
+        "violation SlotInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-stray-leaves-the-flag",
+        "violation SlotInductive",
+    ),
+    (
+        "prefix-slot-placement-model",
+        "prefix-mutant-stray-leaves-the-flag",
+        "violation NamedSlotHoldsItsCapture",
     ),
     (
         "recovery-history-accounting-inductive-model",

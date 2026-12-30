@@ -7580,6 +7580,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(Box::new((self, blockers)));
         }
         let (report, puts) = (self.report(), self.put_report());
+        let volume = self.volume_report();
         let idle = BodyCheckers::start(1, &[], &self.ring);
         let idle = idle.expect("the inline checker starts no thread");
         drop(std::mem::replace(&mut self.checks, idle).end());
@@ -7591,6 +7592,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 disk,
                 transport: self.transport,
                 report,
+                volume,
                 puts,
                 tail: Tail::Unread,
             }),
@@ -7892,6 +7894,8 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     /// The caller must stop the transport's device before undoing the native [`ArenaRegistration`](crate::native::ArenaRegistration).
     pub transport: T,
     pub report: OwnerReport,
+    /// The volume's counters behind every poll of the drain.
+    pub volume: crate::storage::VolumeReport,
     /// The PUTs' counters as the owner's last poll left them, behind every terminal its stop took.
     pub puts: super::put::PutReport,
     /// [`Owner::shutdown`] sets `tail` to [`Tail::Unread`].

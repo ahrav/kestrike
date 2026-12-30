@@ -6628,8 +6628,8 @@
     {
       "id": "binder-rollback-only-moved-model",
       "property": "binder-rollback-only-moved-devices; RollbackOnlyMoved",
-      "transition": "the rollback of a refused second capture or driver write in the binder model, for two binders over an NVMe controller and an ENI, one step at a time: the four driver writes that roll back each device, the four network commands, the record's removal and the return, and a kill of either binder between any two steps",
-      "invariant": "in every reachable state of the instance of two binders and two devices, with each binder consulting the other's record and holding its device locks from before the consultation to its return: a binder at a rollback write of a device, or at the rollback's network commands, moved that device; a rollback is at its record's removal or its return only with every device it moved on its kernel driver with the override as found and, when it moved the ENI, the four network values restored; the search is exhaustive at 152,323 distinct states and depth 47; two witnesses reach the states the property reads: a failed bind that moved both devices at its record's removal after its network commands, and a failed bind of both devices that moved the controller alone at its record's removal; a rollback that goes on from the controller to the ENI whenever the bind requested the ENI, a rollback that runs the network commands whatever it moved, a rollback whose bind write leaves the device driverless, a rollback whose last driver write leaves the override, and a rollback that goes from its last driver write to its record's removal, each violate RollbackOnlyMoved; the check holds for the model alone, and the Rust tests of binder-rollback-only-moved-devices check the binder; a kill is a SIGKILL with the kernel up, so completed record, sysfs and network writes stay and every lock and guard closes; power loss, a third owner, a second ENI and the fixture kernel's handling of each write are outside the model",
+      "transition": "the rollback of a refused second capture or driver write in the binder model, for two binders over an NVMe controller and an ENI, one step at a time: the four driver writes that roll back each device, the four network commands, the record's removal, or in its place the write of the earlier record's mark again for a bind over that record, and the return, a kill of either binder between any two steps, a reboot of the host and a function that leaves its address",
+      "invariant": "in every reachable state of the instance of two binders and two addresses, a controller's and an ENI's, at each of which one of two devices stands, with each binder consulting the other's record and holding its device locks from before the consultation to its return: a binder at a rollback write of a device, or at the rollback's network commands, moved that device; a rollback is at its record's removal, at the write of the earlier record's mark again or at its return only with every device it moved on its kernel driver with the override as found and, when it moved the ENI, the four network values restored; the search is exhaustive at 2,292,013 distinct states and depth 61; two witnesses reach the states the property reads: a failed bind that moved both devices at its record's removal after its network commands, and a failed bind of both devices that moved the controller alone at its record's removal; a rollback that goes on from the controller to the ENI whenever the bind requested the ENI, a rollback that runs the network commands whatever it moved, a rollback whose bind write leaves the device driverless, a rollback whose last driver write leaves the override, and a rollback that goes from its last driver write to its record's removal, each violate RollbackOnlyMoved; the check holds for the model alone, and the Rust tests of binder-rollback-only-moved-devices check the binder; a kill is a SIGKILL with the kernel up, so completed record, sysfs and network writes stay and every lock and guard closes; a reboot keeps each completed record write and removal and puts every device on its kernel driver; a function that leaves its address takes its driver state with it, a premise the model takes from the kernel's removal of the function, which no run shows; a function leaves only while no call names its address, and once under one record of this boot; power loss, a third owner, a second ENI, a third device at one address, a device that stands at another address behind a reboot, a record of an older format or of another instance and the fixture kernel's handling of each write are outside the model",
       "job": "quint",
       "tests": [
         "binder-rollback-only-moved",
@@ -6715,9 +6715,9 @@
     },
     {
       "id": "binder-two-owner-record-authority-model",
-      "property": "binder-exclusive-record-authority; RecordBeforeDriverExit; OneLiveRecordPerVfioDevice; ReleaseRestoresOwnRecordOnly",
-      "transition": "the binds and releases of two binders over an NVMe controller and an ENI in the binder model, one step at a time: the owner lock and each device lock, the consultation of the other owner's record, the next hops, the record's write, the second capture and the three driver writes of each device, each group guard, the four driver writes that restore each device, the four network commands, the record's removal, the rollback of a refused second capture or driver write, a second call of a live owner, and a kill of either binder between any two steps",
-      "invariant": "in every reachable state of the instance of two binders and two devices, with each binder consulting the other's record and holding its device locks from before the consultation to its return: a device is off its kernel driver only while a present record names it; a device on vfio-pci is named by exactly one present record; every restore write of a release names a device its own raw record decodes to; the search is exhaustive at 152,323 distinct states and depth 47; the 225-action campaign is a run of the model that keeps the three properties; reach cases show each of the 31 actions and the 14 outcomes; a binder that frees its device locks after its consultation, and a binder that consults no record, each violate OneLiveRecordPerVfioDevice, a record write that leaves the record absent violates RecordBeforeDriverExit, and a release that restores both devices whatever its record names violates ReleaseRestoresOwnRecordOnly; Quint regenerates the two committed traces, which equal their fixtures and replay against two binder processes; a kill is a SIGKILL with the kernel up, so completed record, sysfs and network writes stay and every lock and guard closes; power loss, a third owner, a second ENI and the fixture kernel's handling of each write are outside the model",
+      "property": "binder-exclusive-record-authority; RecordBeforeDriverExit; OneLiveRecordPerVfioDevice; ReleaseRestoresOwnRecordOnly; WritesUnderOwnRecordOnly; RollbackKeepsEarlierRecord",
+      "transition": "the binds and releases of two binders over an NVMe controller and an ENI in the binder model, one step at a time: the owner lock and each device lock, the consultation of the other owner's record, the next hops, the record's write, the second capture and the three driver writes of each device, each group guard, the four driver writes that restore each device, the four network commands, the record's removal, the rollback of a refused second capture or driver write, a second call of a live owner, a kill of either binder between any two steps, a reboot of the host, behind which each record is of an earlier boot and another device may stand at an address, a bind over the binder's own earlier record with the rollback that writes that record's mark again, a function that leaves its address inside a boot, a release that passes the device that left, and the clear of an earlier record",
+      "invariant": "in every reachable state of the instance of two binders and two addresses, a controller's and an ENI's, at each of which one of two devices stands, with each binder consulting the other's record and holding its device locks from before the consultation to its return: a device is off its kernel driver only while a present record of this boot names it, at its address and by its serial, which holds behind each kill, the one between the write over an earlier record and the rollback's write of that record's mark again among them; a device on vfio-pci is named, at its address and by its serial, by exactly one present record of any boot; every restore write of a release names a device its own raw record decodes to; no bind, rollback or release writes a device at an address that the other binder's record of this boot names; a bind over its binder's earlier record returns from a rollback with that record present and of an earlier boot; the search is exhaustive at 2,292,013 distinct states and depth 61; the 225-action campaign is a run of the model that keeps the five properties and takes no reboot, no departure and no bind over an earlier record; reach cases show each of the 34 actions and the 17 outcomes, and three more show a bind and a release beside the other binder's earlier record of an address they name and a bind over the binder's own; a binder that frees its device locks after its consultation, and a binder that consults no record, each violate OneLiveRecordPerVfioDevice, and so does a consultation that passes every earlier record; a record write that leaves the record absent violates RecordBeforeDriverExit, and so do a write over an earlier record that keeps the earlier mark and a release that passes a device which stands at its address; a release that restores both devices whatever its record names violates ReleaseRestoresOwnRecordOnly; a consultation that judges a record of this boot by its serial violates WritesUnderOwnRecordOnly; a rollback that removes the earlier record violates RollbackKeepsEarlierRecord; Quint regenerates the two committed traces, which equal their fixtures and replay against two binder processes; a kill is a SIGKILL with the kernel up, so completed record, sysfs and network writes stay and every lock and guard closes; a reboot keeps each completed record write and removal and puts every device on its kernel driver; a function that leaves its address takes its driver state with it, a premise the model takes from the kernel's removal of the function, which no run shows; a function leaves only while no call names its address, and once under one record of this boot; power loss, a third owner, a second ENI, a third device at one address, a device that stands at another address behind a reboot, a record of an older format or of another instance and the fixture kernel's handling of each write are outside the model",
       "job": "quint",
       "tests": [
         "binder-typecheck",
@@ -6768,7 +6768,16 @@
         "binder-reach-guard-refused",
         "binder-reach-fresh-release-restores",
         "binder-reach-rolled-back",
-        "binder-reach-live-owner-refused"
+        "binder-reach-live-owner-refused",
+        "binder-reach-republish",
+        "binder-reach-reboot",
+        "binder-reach-depart",
+        "binder-reach-clear-refused",
+        "binder-reach-earlier-cleared",
+        "binder-reach-left-passed",
+        "binder-reach-bind-beside-an-earlier-record",
+        "binder-reach-bind-over-an-earlier-record",
+        "binder-reach-release-beside-an-earlier-record"
       ],
       "controls": [
         {
@@ -6786,15 +6795,35 @@
         {
           "test": "binder-mutant-release-ignores-record",
           "violation": "violation ReleaseRestoresOwnRecordOnly"
+        },
+        {
+          "test": "binder-mutant-consult-passes-earlier-record",
+          "violation": "violation OneLiveRecordPerVfioDevice"
+        },
+        {
+          "test": "binder-mutant-consult-by-serial-alone",
+          "violation": "violation WritesUnderOwnRecordOnly"
+        },
+        {
+          "test": "binder-mutant-bind-over-keeps-earlier-mark",
+          "violation": "violation RecordBeforeDriverExit"
+        },
+        {
+          "test": "binder-mutant-rollback-removes-earlier-record",
+          "violation": "violation RollbackKeepsEarlierRecord"
+        },
+        {
+          "test": "binder-mutant-release-passes-standing-device",
+          "violation": "violation RecordBeforeDriverExit"
         }
       ],
-      "reference": "quint/binder.qnt at the constants crates/kestrike-tools/src/quint_check/binder.rs states; the two constant variants and the two text replacements of the model's copy are in crates/kestrike-tools/src/quint_check/binder.rs; quint/README.md states the finite instance and the failure model"
+      "reference": "quint/binder.qnt at the constants crates/kestrike-tools/src/quint_check/binder.rs states; the two constant variants and the seven text replacements of the model's copy are in crates/kestrike-tools/src/quint_check/binder.rs; quint/README.md states the finite instance and the failure model"
     },
     {
       "id": "binder-unlink-only-after-restores-model",
       "property": "binder-release-record-disposition; UnlinkOnlyAfterRestores",
-      "transition": "the release of a record in the binder model, for two binders over an NVMe controller and an ENI, one step at a time: each group guard, the four driver writes that restore each device, the four network commands and the record's removal, and a kill of either binder between any two steps",
-      "invariant": "in every reachable state of the instance of two binders and two devices, with each binder consulting the other's record and holding its device locks from before the consultation to its return: a release is at its record's removal only with every device its raw record names on its kernel driver with the override as found and, when the record names the ENI, the four network values restored; the search is exhaustive at 152,323 distinct states and depth 47; two witnesses reach the state the property reads: a release at its record's removal holding both group guards, and a release of a record of both devices at its record's removal holding no guard; a release whose bind write leaves the device driverless, a release whose last driver write leaves the override, and a release that goes from its last driver write to its record's removal, each violate UnlinkOnlyAfterRestores; the check holds for the model alone, and the Rust tests of binder-release-record-disposition check the binder; a kill is a SIGKILL with the kernel up, so completed record, sysfs and network writes stay and every lock and guard closes; power loss, a third owner, a second ENI and the fixture kernel's handling of each write are outside the model",
+      "transition": "the release of a record in the binder model, for two binders over an NVMe controller and an ENI, one step at a time: each group guard, the four driver writes that restore each device, the four network commands and the record's removal, a kill of either binder between any two steps, a reboot of the host, a function that leaves its address inside a boot, the release that passes it, and the clear of an earlier record",
+      "invariant": "in every reachable state of the instance of two binders and two addresses, a controller's and an ENI's, at each of which one of two devices stands, with each binder consulting the other's record and holding its device locks from before the consultation to its return: a release of a record of this boot is at its record's removal only with the device that stands at each address its raw record names on its kernel driver with the override as found and, when the record names the ENI's address, the four network values restored: the device the release restored, or the device that stands in the place of a function that left, which the release passes with no write; the clear of an earlier record restores nothing and is no state the property reads; the search is exhaustive at 2,292,013 distinct states and depth 61; two witnesses reach the state the property reads: a release at its record's removal holding both group guards, and a release of a record of both devices at its record's removal holding no guard; a release whose bind write leaves the device driverless, a release whose last driver write leaves the override, and a release that goes from its last driver write to its record's removal, each violate UnlinkOnlyAfterRestores; the check holds for the model alone, and the Rust tests of binder-release-record-disposition check the binder; a kill is a SIGKILL with the kernel up, so completed record, sysfs and network writes stay and every lock and guard closes; a reboot keeps each completed record write and removal and puts every device on its kernel driver; a function that leaves its address takes its driver state with it, a premise the model takes from the kernel's removal of the function, which no run shows; a function leaves only while no call names its address, and once under one record of this boot; power loss, a third owner, a second ENI, a third device at one address, a device that stands at another address behind a reboot, a record of an older format or of another instance and the fixture kernel's handling of each write are outside the model",
       "job": "quint",
       "tests": [
         "binder-unlink-only-after-restores",
@@ -13015,12 +13044,13 @@
       "id": "fair-final-liveness-under-named-assumptions",
       "property": "P-N-151",
       "transition": "every behavior of the lifecycle model under the fairness its specification names",
-      "invariant": "under fair client, owner, Tick, Poll and delivery work, an advancing owner clock, an eventually supplying client and eventual device terminals, the upload reaches an outcome, an ended fill and read drain, and a decided upload closes; without deadlines or write faults the upload publishes and learns it; a stalled supplier, an expired result, a retained Unknown and an unproven stop each violate the property credit would otherwise claim",
+      "invariant": "under fair client, owner, Tick, Poll and delivery work, an advancing owner clock, an eventually supplying client and eventual device terminals, the upload reaches an outcome, an ended fill and read drain, and a decided upload closes; without deadlines or write faults the upload publishes and learns it, with a fragment sent ahead of READY as well; a stalled supplier, an expired result, a retained Unknown and an unproven stop each violate the property credit would otherwise claim",
       "job": "tlc",
       "module": "pr",
       "tests": [
         "live-drain",
-        "live-publish"
+        "live-publish",
+        "live-publish-early"
       ],
       "controls": [
         {
@@ -13040,7 +13070,7 @@
           "violation": "Drains"
         }
       ],
-      "reference": "The liveness cases in crates/kestrike-tools/src/tla_check/lifecycle.rs, checked with -lncheck final, no symmetry or constraints, and deadlock checking on with the named Finished and Held stutters; live-drain's Decides and Drains rest on the always-enabled owner deadline under Clock, and live-publish is the deadline-free check"
+      "reference": "The liveness cases in crates/kestrike-tools/src/tla_check/lifecycle.rs, checked with -lncheck final, no symmetry or constraints, and deadlock checking on with the named Finished and Held stutters; live-drain's Decides and Drains rest on the always-enabled owner deadline under Clock, and live-publish and live-publish-early are the deadline-free checks"
     },
     {
       "id": "fallback-decision-equals-its-reference-predicate-verified",
@@ -17476,7 +17506,7 @@
           "violation": "violation ReachableHistoryIntact"
         }
       ],
-      "reference": "quint/joins.qnt module prefixSaturation, instances of quint/prefix.qnt and quint/saturation.qnt, as crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; a passing case covers every joint schedule up to the bound and is no inductive or parameterized proof: saturation-inductive-log and saturation-inductive-slots check finite typed domains and establish no closure for arbitrary slot counts, region sizes or LSNs; the join couples saturation's floor to prefix's shrinking success, the premise saturation's publish takes as given, and leaves saturation's slot part at its initial value; captures carry one entry, and payload, row and journal-block quarantine with barrier-gated reuse and one owner per recovered unit stay with preserve-barrier-gated-reuse-model and suffix OneOwner"
+      "reference": "quint/joins.qnt module prefixSaturation, instances of quint/prefix.qnt and quint/saturation.qnt, as crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; a passing case covers every joint schedule up to the bound and is no inductive or parameterized proof: saturation-inductive-log and saturation-inductive-slots check finite typed domains and establish no closure for arbitrary slot counts, region sizes or LSNs; the join couples saturation's floor to prefix's shrinking success, the premise saturation's publish takes as given, and leaves saturation's slot part at its initial value; the log's ring turns from the tenure's start and the join takes no stray, so it holds a turning log beside prefix's Publishes and no log that a bad end stopped; captures carry one entry, and payload, row and journal-block quarantine with barrier-gated reuse and one owner per recovered unit stay with preserve-barrier-gated-reuse-model and suffix OneOwner"
     },
     {
       "id": "joined-reads-hit-only-on-success",
@@ -23890,8 +23920,8 @@
     {
       "id": "prefix-slot-placement-model",
       "property": "T19; NamedSlotHoldsItsCapture; NamedIsPossible; EntriesBounded; RefusalSubmitsNothing; NoStaleLoad; QuarantineUntilBarrier",
-      "transition": "captures, Confirms after a read of the record, Publish applications, acknowledged successes and the quarantine they fill, unresolved outcomes, stale unit attempts and recovery reads over one tenure's three checkpoint slots in the prefix model",
-      "invariant": "the slot the store names holds the capture its last committed write named and lies in the tenure's possibly-named set, no submitted unit belongs to a capture above NMAX entries, and a refused capture submits no unit, counted by submission; the set shrinks only on an own exact-version success whose version is at least the newest the host knows, with no later own write unresolved, and every slot it drops that a capture wrote enters the quarantine, which no later capture of the tenure places into, while the slot named at the start goes free, so the free scheduler, which offers every stale unit attempt, reaches no landing on a reused slot; a Confirm snapshots the slot and capture the host read; a warm recovery loads the named capture's own units; the slotsExhausted run refuses a third capture once every slot is possibly named, the ceE4 run refuses a fourth capture once three settled captures quarantined both slots they no longer name and recovers warm, and the entriesAboveCap run refuses a capture above the cap, each with no unit submitted; the shrink-frees-slot mutant, which frees the dropped slots, reuses a slot on the ceE4 schedule and an earlier capture's attempt on it breaks NamedSlotHoldsItsCapture, and with a recovery that starts warm whatever the slot holds the same schedule breaks NoStaleLoad; the two shrink mutants, a timeout that frees its slot and the field-scoped Publish and Confirm runs each break a property; PossiblyNamed's removal of a write refused before sending and its retry supersession are checked by the Rust tests of storage::checkpoint, outside the model",
+      "transition": "captures, Confirms after a read of the record, Publish applications, acknowledged successes and the quarantine they fill, unresolved outcomes, stale unit attempts and recovery reads over one tenure's three checkpoint slots in the prefix model; drain, by which the host builds the tenure's set to take a quarantined slot again, a capture's placement into such a slot while the flag stands, and a unit command that ends in another way than a posted success, which clears the flag and leaves an attempt that may still land",
+      "invariant": "the slot the store names holds the capture its last committed write named and lies in the tenure's possibly-named set, no submitted unit belongs to a capture above NMAX entries, and a refused capture submits no unit, counted by submission; the set shrinks only on an own exact-version success whose version is at least the newest the host knows, with no later own write unresolved, and every slot it drops that a capture wrote enters the quarantine, while the slot named at the start goes free; a later capture of the tenure places into a quarantined slot only while the flag stands, which drain sets ahead of the tenure's first write and a unit command's end in another way than a posted success clears; a stale unit attempt is one of a command that ended so, under COMPLETED-LANDS-NO-LATER, which the model assumes, and with the flag down each unit is taken for one; so the free scheduler, which offers every such attempt, reaches no landing on a reused slot; a Confirm snapshots the slot and capture the host read; a warm recovery loads the named capture's own units; the slotsExhausted run refuses a third capture once every slot is possibly named, the ceE4 run refuses a fourth capture once three settled captures quarantined both slots they no longer name and recovers warm, and the entriesAboveCap run refuses a capture above the cap, each with no unit submitted; the reusedBehindSuccess run places the third capture of a draining tenure into the slot that the second capture's success quarantined and recovers warm, and the strayedKeepsTheQuarantine run, whose first capture has a unit command that ended badly, leaves that slot alone; the shrink-frees-slot mutant, which frees the dropped slots whatever the flag reads, reuses a slot on the ceE4 schedule and an earlier capture's attempt on it breaks NamedSlotHoldsItsCapture, and with a recovery that starts warm whatever the slot holds the same schedule breaks NoStaleLoad; the stray-leaves-the-flag mutant, a unit command's bad end that leaves the flag up, lets a draining tenure's third capture take the quarantined slot again, where the first capture's attempt lands; the two shrink mutants, a timeout that frees its slot and the field-scoped Publish and Confirm runs each break a property; PossiblyNamed's removal of a write refused before sending and its retry supersession are checked by the Rust tests of storage::checkpoint, outside the model",
       "job": "quint",
       "tests": [
         "prefix-typecheck",
@@ -23904,13 +23934,17 @@
         "prefix-reach-witnessEntriesRefused",
         "prefix-reach-witnessShrunk",
         "prefix-reach-witnessCaptured",
+        "prefix-reach-witnessReused",
+        "prefix-reach-witnessStrayed",
         "prefix-run-slotsExhausted",
         "prefix-run-entriesAboveCap",
         "prefix-run-cxA2",
         "prefix-run-cxA2f",
         "prefix-run-confirmExact",
         "prefix-run-ceWarm",
-        "prefix-run-ceE4"
+        "prefix-run-ceE4",
+        "prefix-run-reusedBehindSuccess",
+        "prefix-run-strayedKeepsTheQuarantine"
       ],
       "controls": [
         {
@@ -23920,6 +23954,10 @@
         {
           "test": "prefix-mutant-shrink-frees-slot-warm",
           "violation": "violation NoStaleLoad"
+        },
+        {
+          "test": "prefix-mutant-stray-leaves-the-flag",
+          "violation": "violation NamedSlotHoldsItsCapture"
         },
         {
           "test": "prefix-mutant-placement-ignores-named",
@@ -25225,7 +25263,7 @@
       "id": "reads-end-once-and-custody-drains-held",
       "property": "P-N-149",
       "transition": "read Done, PUT ending, source slot release and late device terminals in the lifecycle model",
-      "invariant": "a read gets at most one Done and no chunk after it, chunks hand off only after their verified terminal, a source slot frees only after retention and NIC access both end and an ended upload holds no slot it could send again, an ended fill holds no outstanding write, an unproven stop holds its commands, and a revoked serial's late terminal never ends its successor's write",
+      "invariant": "a read gets at most one Done and no chunk after it, chunks hand off only after their verified terminal, a source slot frees only after retention and NIC access both end and an ended upload holds no slot it could send again, an ended fill holds no outstanding write and no fragment that came ahead of its admission, an unproven stop holds its commands, and a revoked serial's late terminal never ends its successor's write",
       "job": "tlc",
       "module": "pr",
       "tests": [
@@ -25242,7 +25280,12 @@
         "NoLateOldWrite",
         "NoSuccessorPublication",
         "NoLossAfterSubmit",
-        "NoHeldStop"
+        "NoHeldStop",
+        "put-early",
+        "put-early-one-fragment",
+        "put-early-past-the-window",
+        "put-early-revocation",
+        "NoHeldTimeout"
       ],
       "controls": [
         {
@@ -25272,6 +25315,10 @@
         {
           "test": "untyped-read-version",
           "violation": "TypeOK"
+        },
+        {
+          "test": "held-behind-the-end",
+          "violation": "HeldGoesBack"
         }
       ],
       "reference": "tla/Lifecycle.tla at the bounds tla/Lifecycle.cfg and each case's settings state"
@@ -25868,9 +25915,9 @@
     },
     {
       "id": "recovery-history-accounting-inductive-model",
-      "property": "u11-p7-inductive-accounting-conditional-on-end; LogInductive; SlotInductive; StepKeepsReservation; WriteMissesNamed",
-      "transition": "a tenure's suffix record, extension, append, block completion and settled Publish over a delta region of two blocks with a chain cap of two and a queue of one block; slot reservation, unit write, abandonment, Publish recording, sending and abandonment before sending, store commit, settling success and the slot half of a later own chain write's success over three checkpoint slots; a suffix step that takes the set to the store lane, leaves a copy of its reservation and ends acknowledged, refused or unknown; host loss and the successor's takeover; each inductive case starts from every typed state of one part that satisfies that part's invariant and takes one step",
-      "invariant": "from every typed log state satisfying logInv, every step keeps logInv and stays in the typed domain: start, durable prefix, head, reserved end and capacity in order, the capacity within J blocks of the lower of the floor and the start, at most the queue's blocks awaiting durability, the chain within its cap and no append without a recorded suffix; logInv implies that the required history and the tenure each span at most J blocks, so no two of their blocks share a unit; from every typed slot state satisfying slotInv, every step keeps slotInv: at most one named and one reserved slot, the store's slot named or pending in the set, no slot a unit write of the tenure reached free, and every sent Publish the store may still apply pending in the set; slotInv implies the store's slot is never the reserved slot; beside a suffix step no Publish is recorded and unsent, a unit write reads the step's copy, which equals the set's reservation, and the set that returns holds the reservation the copy named at each of the step's three ends; from the initial state at the bound a unit write misses the store's slot, and the chain, queue, reserved-end and slot refusals, a Publish that clears a full chain, an append past the region's first lap, a quarantined slot, a settling success, a takeover with a named slot, a unit write while the store names a slot, a recorded Publish abandoned before sending a later own write's success that ends a Publish in flight and a step that ends unknown behind a unit write under its copy are reached; timing-only release of a quarantined slot, freeing an exposed slot that leaves the set, reserving a possibly named slot, freeing an exposed recorded Publish refused before sending, abandoning a sent Publish whose outcome is unknown, a successor capacity that ignores the floor, an uncapped chain, an uncapped queue, an append past the reserved end, an extension past the capacity, an own write's success that moves the reserved slot out and a stage that ends beside a step each break their part's invariant in one step",
+      "property": "u11-p7-inductive-accounting-conditional-on-end; LogInductive; SlotInductive; StepKeepsReservation; SecondUseIsSettled; WriteMissesNamed",
+      "transition": "a tenure's suffix record, extension, append, block completion and settled Publish over a delta region of two blocks with a chain cap of two and a queue of one block; slot reservation, unit write, abandonment, Publish recording, sending and abandonment before sending, store commit, settling success and the slot half of a later own chain write's success over three checkpoint slots; a suffix step that takes the set to the store lane, leaves a copy of its reservation and ends acknowledged, refused or unknown; the second uses of a tenure whose metadata writes each ended in a posted success: a block's posted success that gives the room over that block, a settled Publish that moves the start of the tenure's recorded suffix to its cut and gives one region past the lower of the cut and the durable end, a reservation of a slot in quarantine and a unit write into it; a metadata write that ends in another way (stray), a journal block or a unit command of the stage on the reserved slot, beside a suffix step as well, which stops the ring with the room it has and ends the second use of slots; host loss and the successor's takeover; each inductive case starts from every typed state of one part that satisfies that part's invariant and takes one step",
+      "invariant": "from every typed log state satisfying logInv, every step keeps logInv and stays in the typed domain: the tenure's first LSN, durable prefix, head, reserved end and capacity in order, the start of the tenure's suffix in the record from that first LSN to the head, the capacity within J blocks of the lower of the floor and the record's start and within J blocks of the lower of the floor and the posted end, which is the durable end while the ring turns and the durable end as the first bad end found it behind one, the ring turning exactly while no write ended badly and the floor then at or below the record's start, at most the queue's blocks awaiting durability, the chain within its cap and no append without a recorded suffix; logInv implies that the required history spans at most J blocks, so no two of its blocks share a unit, and that a block takes the unit of an own block only below the posted end, under COMPLETED-LANDS-NO-LATER, which the model assumes; from every typed slot state satisfying slotInv, every step keeps slotInv: at most one named and one reserved slot, the store's slot named or pending in the set, no slot a unit write of the tenure reached free and every slot in quarantine one that a unit write reached, every sent Publish the store may still apply pending in the set, an attempt able to land only on a slot that a unit write reached, and the slot flag down while one can; slotInv implies the store's slot is never the reserved slot; a slot is reserved a second time, and written a second time, only where no attempt of an earlier unit write can still land on it (SecondUseIsSettled); beside a suffix step no Publish is recorded and unsent, a unit write reads the step's copy, which equals the set's reservation, and the set that returns holds the reservation the copy named at each of the step's three ends; from the initial state at the bound a unit write misses the store's slot, and the chain, queue, reserved-end and slot refusals, a Publish that clears a full chain, an append past the region's first lap, a quarantined slot, a settling success, a takeover with a named slot, a unit write while the store names a slot, a recorded Publish abandoned before sending a later own write's success that ends a Publish in flight, a step that ends unknown behind a unit write under its copy, an append of a turning tenure past its first region, a reservation of a slot that the tenure wrote before and a bad end beside a step whose copy names a slot in its second use are reached; timing-only release of a quarantined slot, freeing an exposed slot that leaves the set, reserving a possibly named slot, freeing an exposed recorded Publish refused before sending, abandoning a sent Publish whose outcome is unknown, a successor capacity that ignores the floor, an uncapped chain, an uncapped queue, an append past the reserved end, an extension past the capacity, an own write's success that moves the reserved slot out, a stage that ends beside a step, a room taken past the head, a Publish that gives the room and leaves the record's start, a bad end that leaves the ring turning, a reservation of a quarantined slot under a cleared flag, a unit write beside a step that reads the copy's flag alone and a unit's bad end that leaves the slot flag each break their part's invariant in one step",
       "job": "quint",
       "tests": [
         "saturation-typecheck",
@@ -25889,7 +25936,10 @@
         "saturation-reach-witnessWriteBesideNamed",
         "saturation-reach-witnessAbandonedPending",
         "saturation-reach-witnessSettledByWrite",
-        "saturation-reach-witnessWriteBesideStep"
+        "saturation-reach-witnessWriteBesideStep",
+        "saturation-reach-witnessSecondLap",
+        "saturation-reach-witnessReservedAgain",
+        "saturation-reach-witnessStrayBesideStep"
       ],
       "controls": [
         {
@@ -25939,9 +25989,33 @@
         {
           "test": "saturation-mutant-stage-ends-beside-a-step",
           "violation": "violation SlotInductive"
+        },
+        {
+          "test": "saturation-mutant-room-over-a-sent-block",
+          "violation": "violation LogInductive"
+        },
+        {
+          "test": "saturation-mutant-publish-keeps-the-start",
+          "violation": "violation LogInductive"
+        },
+        {
+          "test": "saturation-mutant-stray-keeps-the-ring",
+          "violation": "violation LogInductive"
+        },
+        {
+          "test": "saturation-mutant-reserve-ignores-the-flag",
+          "violation": "violation SlotInductive"
+        },
+        {
+          "test": "saturation-mutant-write-beside-a-step-skips-the-flag",
+          "violation": "violation SlotInductive"
+        },
+        {
+          "test": "saturation-mutant-stray-leaves-the-flag",
+          "violation": "violation SlotInductive"
         }
       ],
-      "reference": "quint/saturation.qnt at the constants crates/kestrike-tools/src/quint_check/saturation.rs states: BOUND 8 from the initial state and BOUND 1 for each inductive case and mutant, over LSNs 0 to 5; the inductive cases enumerate one part's typed states with the other part at its initial value, which covers the conjunction because every action reads and writes one part, the takeover's two halves included; the takeover assumes END for its fence, as the preservation model does; the counts abstract the appender, the possibly-named set and the store record, and no refinement maps them to the Rust code, whose bounds the workspace record recovery-history-saturation-witnesses checks; the log part takes a settled Publish's floor rise as given, and the Rust rule settled_floor with its test an_unknown_publish_keeps_the_floor_unsettled checks its coupling to the slot settlement; the log inductive case draws head, durable prefix and reserved end over 0 to 7, every value the model reaches, and checks that a step stays in that typed domain; the recorded reserved end stays within the capacity, min(floor, start) + J, which reserve_suffix enforces by refusing a suffix ending past it over the read record's floor; the acknowledged success of a later own chain write settles the set as PossiblyNamed::succeeded does, with no Publish recorded and unsent, as the Rust client sends each write it records before the next; a Publish is recorded in the set before it is sent, as PossiblyNamed::submit records it, only a recorded unsent Publish may be abandoned, as PossiblyNamed::abandon requires, and the store applies any sent Publish in its in-flight set whatever the owner's set holds, which a commit empties under the exact-version CAS and a settling success requires empty, so the AbandonUnknown defect breaks SlotInductive; the model's left rule frees an unexposed slot that leaves the set where the Rust set quarantines it unless it is the slot named at the tenure's start, which is the more permissive rule"
+      "reference": "quint/saturation.qnt at the constants crates/kestrike-tools/src/quint_check/saturation.rs states: BOUND 8 from the initial state and BOUND 1 for each inductive case and mutant, over LSNs 0 to 5; the inductive cases enumerate one part's typed states with the other part at its initial value, which covers the conjunction because every action reads and writes one part, the two halves of the takeover and of stray included; each start action draws a field from a set that the fields ahead of it bound by a conjunct of the part's invariant; the takeover assumes END for its fence, as the preservation model does; the counts abstract the appender, the possibly-named set and the store record, and no refinement maps them to the Rust code, whose bounds the workspace record recovery-history-saturation-witnesses checks; the log part takes a settled Publish's floor rise as given, and the Rust rule settled_floor with its test an_unknown_publish_keeps_the_floor_unsettled checks its coupling to the slot settlement; the log inductive case draws head, durable prefix and reserved end over 0 to 7, every value the model reaches, and checks that a step stays in that typed domain; the recorded reserved end stays within the capacity, min(floor, start) + J, which reserve_suffix enforces by refusing a suffix ending past it over the read record's floor; the acknowledged success of a later own chain write settles the set as PossiblyNamed::succeeded does, with no Publish recorded and unsent, as the Rust client sends each write it records before the next; a Publish is recorded in the set before it is sent, as PossiblyNamed::submit records it, only a recorded unsent Publish may be abandoned, as PossiblyNamed::abandon requires, and the store applies any sent Publish in its in-flight set whatever the owner's set holds, which a commit empties under the exact-version CAS and a settling success requires empty, so the AbandonUnknown defect breaks SlotInductive; the model's left rule frees an unexposed slot that leaves the set where the Rust set quarantines it unless it is the slot named at the tenure's start, and the Rust set takes a quarantined slot again under the same flag; turns and reuses stand for the one mark that SuffixLog::strayed and PossiblyNamed::stray set, posted for the base of SuffixLog::covered, again for the quarantined member of UnitTerms, and the start's move for raises of checkpoint::publish; the model has no step for the code's retry of a failed unit in a slot's first use, the queue of one block holds no command of several blocks, and the join with the prefix model takes no stray"
     },
     {
       "id": "recovery-history-saturation-witnesses",
@@ -26799,8 +26873,8 @@
     {
       "id": "remote-put-publishes-only-complete-current-bytes",
       "property": "P-N-148",
-      "transition": "remote receipt, write completion, publication and RESULT in the lifecycle model",
-      "invariant": "publication by the PUT's serial needs every fragment credited once, every write range written, no conflicting duplicate, current authority and a volume that is not lost, and carries the bytes the client sent; a differing copy that reaches the owner after its credited copy fails the upload; a client Published needs that publication, a known failure means the serial never published, and a cancel alone fixes no outcome: a cancelled upload may still learn Published from the retained row, and close releases the upload, so a closed client's outcome is final",
+      "transition": "remote receipt, a fragment ahead of READY, the wait for a place, write completion, publication and RESULT in the lifecycle model",
+      "invariant": "publication by the PUT's serial needs every fragment credited once, every write range written, no conflicting duplicate, current authority and a volume that is not lost, and carries the bytes the client sent; a differing copy that reaches the owner after its credited copy fails the upload; toward a session that takes fragments ahead the client prepares with its BEGIN and supplies up to the session's count with no READY, and takes READY or RESULT as the first answer; the owner holds what comes in the wait for the upload's place, counts none of it ahead of the admission, and an INVALIDATE in that wait revokes the fill; a client Published needs that publication, a known failure means the serial never published, and a cancel alone fixes no outcome: a cancelled upload may still learn Published from the retained row, and close releases the upload, so a closed client's outcome is final",
       "job": "tlc",
       "module": "pr",
       "tests": [
@@ -26811,12 +26885,20 @@
         "put-loss-and-stop",
         "put-and-get",
         "put-result-expiry",
+        "put-early",
+        "put-early-one-fragment",
+        "put-early-past-the-window",
+        "put-early-revocation",
         "NoPublication",
         "NoPublication-zero-bytes",
         "NoFullReceiptWithHeldWrite",
         "NoUnknownPublication",
         "NoPublishedAfterCancel",
-        "NoConflict"
+        "NoConflict",
+        "NoResultWithNoReady",
+        "NoHeldAdmitted",
+        "NoHeldRevoked",
+        "NoLateCancel"
       ],
       "controls": [
         {
@@ -26850,6 +26932,14 @@
         {
           "test": "result-after-close",
           "violation": "ClosedIsFinal"
+        },
+        {
+          "test": "credit-ahead-of-admission",
+          "violation": "CreditBehindAdmission"
+        },
+        {
+          "test": "supply-past-the-count",
+          "violation": "SupplyWithinCount"
         }
       ],
       "reference": "tla/Lifecycle.tla at the bounds tla/Lifecycle.cfg and each case's settings state; witnesses are inverted invariants in tla/LifecycleMC.tla"
@@ -27552,9 +27642,9 @@
     },
     {
       "id": "rewrite-of-a-much-read-object-in-place-model",
-      "property": "I1; I4; HitReturnsItsOwnBytes; RewriteChangesNoByte; RewriteNamesNothingAnew; OpenPlaceGoesToNobody; FailedRecordLeaves; FailedPlaceStaysHeld; FailedRecordIsNoSource; SuccessorIsUntouched; DeadlineIsNoEnd; RestartServesWholeOrMisses; ListedObjectLiesWhole; NoHitWaitsForASlot; SlotGoesBack; HitWaitsForOneRewrite; NoReadStartsBehindTheDecision; AuthorityIsReadAgain; RewriteIsAlone; RewritesAreFew; RewriteYieldsToFills; progress; holdEnds",
-      "transition": "the steps of quint/rewrite.qnt over two keys, two places with one copy of each, records of two blocks, and one to three tenures that follow one another on one host: a hit that reads its record block by block, the decision to write the record again at its own place from the buffer of a hit that read and verified it whole, with a slot of the drive's queue in hand, the wait for the open reads of the place, the give-up at any step of that wait, the submit behind a second reading of the owner's state and the record's listing, the landing of each block by itself, a terminal with success, with an error or short, a deadline with no terminal, hits that wait from the decision on and go on or end by their own deadline, an eviction, an INVALIDATE, a fill of either key into a free place, a journal block's durable write, the maintenance call that takes a marked record out, the return of a place, a close, a loss of the authority or of the grant, a reset of the controller or a kill of the process at any step, bytes that another hand puts into a buffer that went back, and a warm or a cold open whose connect ends the open writes",
-      "invariant": "class: a finite check of the model alone, of the whole state graph of each of its instances and not up to a depth. I1, a hit returns only verified bytes of a version that was published for the requested key and that no acknowledged invalidation covers, in its part on verified bytes: every block that a hit hands out is of the object it asked for, whatever part of a rewrite landed (HitReturnsItsOwnBytes), and a hit that was held reads the owner's state and the listing again (AuthorityIsReadAgain). I4, recovery exposes an object only when its bytes and the metadata that identifies them agree, whatever an interrupted write leaves: what a warm open lists is served whole or missed, and no barred version is listed (RestartServesWholeOrMisses). The rewrite: until its terminal or its deadline each block still to land holds the record's own bytes (RewriteChangesNoByte); its submit, each of its ends and its deadline change no entry of the index, the journal, the checkpoint or the store, and issue no identity (RewriteNamesNothingAnew); with no terminal its place is neither free nor another object's, behind an INVALIDATE, an eviction and a loss of the authority as well (OpenPlaceGoesToNobody); behind an error, a short end or a deadline the exact record is marked for the next maintenance call while it is listed, and once it is not, its removal is in the journal (FailedRecordLeaves); from such a terminal on it is no source of another rewrite, since a block of the first write can still land (FailedRecordIsNoSource), the place stays held for the attach behind the terminal (FailedPlaceStaysHeld), and behind a deadline with no terminal the place and the buffer are both held (DeadlineIsNoEnd); its removal takes no other object out (SuccessorIsUntouched); each listed object lies whole on its place, a neighbour of a cut rewrite and the object of a rewrite that a reset cut among them, but for an object whose own rewrite lost its buffer with a block still to land (ListedObjectLiesWhole). The hits: a rewrite is decided with its slot in hand (NoHitWaitsForASlot) and holds none behind a give-up or a terminal (SlotGoesBack); a hit waits for one rewrite (HitWaitsForOneRewrite), and no read starts on the place between the decision and the give-up or the terminal (NoReadStartsBehindTheDecision), so a hit waits for the longest open read or the give-up, whichever ends first, and for one terminal, or behind a deadline for the maintenance call; no read of the place is open beside the write (RewriteIsAlone); the rewrites stay within their limit (RewritesAreFew) and none is decided while a fill waits for a slot (RewriteYieldsToFills). Two temporal properties: under fair reads and submits a decided rewrite goes out or its conditions went, with no help from the count that gives it up (progress), and under a fair give-up, a fair deadline, a fair maintenance call and a fair release no hit waits for ever, also beside a read that never ends (holdEnds). WHAT A CUT LEAVES: on a drive that keeps each block whole, a reset between the landings of two blocks leaves the record whole, since each block holds the old bytes or the same bytes written again, and the next hit serves it. A kill gives the buffer's memory to others while the drive still reads it, so a block that lands behind the kill can hold other bytes; the header's checksum or the comparison of its identity refuses the first block, the block's own checksum a later one, the hit misses and the record is marked and leaves. A block that lands behind an error is refused by the same checks, ahead of the removal and where a cut loses it. On a drive that leaves other bytes in the cut block (torn-any-drive), or in a unit that spans two places (wide-any-drive), every rule but ListedObjectLiesWhole holds, the same checks refuse the blocks, and the wide unit costs the neighbour. Each control changes one place of the model or one premise and ends in the property it names; the control on the most read object is a loop in which overlapping hits keep the place read where new hits wait from the submit on alone. ASSUMPTIONS, which no search establishes: COMPLETED-LANDS-NO-LATER, a write that ended with success lands no later; STOPPED-ENDS-LANDING, the next open's connect ends every open write of the ended tenure, which the control writes-outlive-the-next-connect drops; OPEN-COMMAND-MEMORY, a kill gives an open write's memory to others and a reset does not; DURABLE; a checksum tells two blocks apart; each block of a write lands whole and leaves its neighbours alone, which the two controls on the drive drop. LIMITS: the model is written by hand from the rule and ahead of its code, and no trace ties a step to a function; two objects, two places, at most two hits, and one beside a fill, one rewrite, or two in one search, and one fill at a time; no count of blocks read, no choice of the objects by what a hit reads, no draw that spreads the starts and no figure of wear; a hit's command and its answer are one step, so a hit that ends at its deadline while its read is still at the drive is absent, and the wait for the open reads has to be the wait for their terminals; the ticks of the give-up and the time of a hold are numbers of the code; a deadline marks the record, where a form in which the hit alone ends leaves it listed with no mark; one variable stands for a close, a loss of the authority and a loss of the grant, one of which goes at a time; a second host, a range of a drive that ends with no reset, a loss of the host's power and a read beside the write are absent; a fill ends well or with its tenure; the journal, the checkpoint and the coverage pages are three sets with no damage of their own; the padding behind a record's last piece has no checksum in the code, so a changed byte there is found by no check and served to nobody",
+      "property": "I1; I4; HitReturnsItsOwnBytes; RewriteChangesNoByte; RewriteNamesNothingAnew; OpenPlaceGoesToNobody; FailedRecordLeaves; FailedPlaceStaysHeld; FailedRecordIsNoSource; SuccessorIsUntouched; DeadlineIsNoEnd; RestartServesWholeOrMisses; ListedObjectLiesWhole; NoHitWaitsForASlot; SlotGoesBack; HitWaitsForOneRewrite; NoReadStartsBehindTheDecision; AuthorityIsReadAgain; RewriteIsAlone; RewritesAreFew; RewriteYieldsToFills; NoCommandIsLeftBehind; UnsentCostsNoRecord; progress; holdEnds",
+      "transition": "the steps of quint/rewrite.qnt over two keys, two places with one copy of each, records of two blocks, and one to three tenures that follow one another on one host: a hit that reads its record block by block, the decision to write the record again at its own place from the buffer of a hit that read and verified it whole, with a slot of the drive's queue in hand, the wait for the open reads of the place, the give-up at any step of that wait, the submit behind a second reading of the owner's state and the record's listing, of both blocks in one command or of one block in each of two, the second one cut where the owner's state or the listing went, the first one failed or the driver refused it, the landing of each block by itself, a terminal of each command with success, with an error or short, a deadline with no terminal, the hit that asked for the rewrite, which holds its bytes under it and hands them out behind its end or leaves ahead of that, hits that wait from the decision on and go on or end by their own deadline, an eviction, an INVALIDATE, a fill of either key into a free place, a journal block's durable write, the maintenance call that takes a marked record out, the return of a place, a close, a loss of the authority or of the grant, a reset of the controller or a kill of the process at any step, bytes that another hand puts into a buffer that went back, and a warm or a cold open whose connect ends the open writes",
+      "invariant": "class: a finite check of the model alone, of the whole state graph of each of its instances and not up to a depth. I1, a hit returns only verified bytes of a version that was published for the requested key and that no acknowledged invalidation covers, in its part on verified bytes: every block that a hit hands out is of the object it asked for, whatever part of a rewrite landed (HitReturnsItsOwnBytes), and a hit that was held and the hit that asked for the rewrite both read the owner's state and the listing again (AuthorityIsReadAgain). I4, recovery exposes an object only when its bytes and the metadata that identifies them agree, whatever an interrupted write leaves: what a warm open lists is served whole or missed, and no barred version is listed (RestartServesWholeOrMisses). The rewrite: until its terminal or its deadline each block still to land holds the record's own bytes (RewriteChangesNoByte); its submit, each of its ends and its deadline change no entry of the index, the journal, the checkpoint or the store, and issue no identity (RewriteNamesNothingAnew); with no terminal its place is neither free nor another object's, behind an INVALIDATE, an eviction and a loss of the authority as well (OpenPlaceGoesToNobody); behind an error, a short end or a deadline the exact record is marked for the next maintenance call while it is listed, and once it is not, its removal is in the journal (FailedRecordLeaves); from such a terminal on it is no source of another rewrite, since a block of the first write can still land (FailedRecordIsNoSource), the place stays held for the attach behind the terminal (FailedPlaceStaysHeld), and behind a deadline with no terminal the place and the buffer are both held (DeadlineIsNoEnd); its removal takes no other object out (SuccessorIsUntouched); each listed object lies whole on its place, a neighbour of a cut rewrite and the object of a rewrite that a reset cut among them, but for an object whose own rewrite lost its buffer with a block still to land (ListedObjectLiesWhole). TWO COMMANDS, for a record longer than one: the rewrite is decided at the check of the first piece, new hits wait from there on, and the hit reads the second piece under it, in the commands in which the record was written; where that piece fails its check or the hit leaves, the rewrite is dropped (progress), and elsewhere it holds the buffers of both; both commands have their slot at the decision, so the second one is refused by no queue behind the first (NoCommandIsLeftBehind); the place and both buffers are held until the end of each command; one that fails, or a deadline with one of them open, makes the whole a failed rewrite; and where the owner's state or the listing went between the two submits, or the driver refused it, the second one does not leave, which is no failure: what landed are the record's own bytes, so the record stays listed and is not marked (UnsentCostsNoRecord). The hits: a rewrite is decided with a slot in hand for each command (NoHitWaitsForASlot) and holds none behind a give-up or the last terminal (SlotGoesBack); a hit waits for one rewrite (HitWaitsForOneRewrite), and no read starts on the place between the decision and the give-up or the terminal but for the second piece of the hit that asked (NoReadStartsBehindTheDecision), so a hit waits for the longest open read or the give-up, whichever ends first, and for one terminal, or behind a deadline for the maintenance call; no read of the place is open beside the write (RewriteIsAlone); the rewrites stay within their limit (RewritesAreFew) and none is decided while a fill waits for a slot (RewriteYieldsToFills). Two temporal properties: under fair reads and submits a decided rewrite goes out or its conditions went, with no help from the count that gives it up, and behind its first command the second one leaves or is cut (progress), and under a fair give-up, a fair deadline, a fair maintenance call and a fair release no hit waits for ever, the one that asked among them, also beside a read that never ends (holdEnds). The deadline is the one of the hit that asked and counts also where that hit was cancelled: tied to the hit, a write that the drive never ends holds its place with no end (the control deadline-goes-with-the-asking-hit). WHAT A CUT LEAVES: on a drive that keeps each block whole, a reset between the landings of two blocks leaves the record whole, since each block holds the old bytes or the same bytes written again, and the next hit serves it. A kill gives the buffer's memory to others while the drive still reads it, so a block that lands behind the kill can hold other bytes; the header's checksum or the comparison of its identity refuses the first block, the block's own checksum a later one, the hit misses and the record is marked and leaves. A block that lands behind an error is refused by the same checks, ahead of the removal and where a cut loses it. On a drive that leaves other bytes in the cut block (torn-any-drive), or in a unit that spans two places (wide-any-drive), every rule but ListedObjectLiesWhole holds, the same checks refuse the blocks, and the wide unit costs the neighbour. Each control changes one place of the model or one premise and ends in the property it names; the control on the most read object is a loop in which overlapping hits keep the place read where new hits wait from the submit on alone. ASSUMPTIONS, which no search establishes: COMPLETED-LANDS-NO-LATER, a write that ended with success lands no later; STOPPED-ENDS-LANDING, the next open's connect ends every open write of the ended tenure, which the control writes-outlive-the-next-connect drops; OPEN-COMMAND-MEMORY, a kill gives an open write's memory to others and a reset does not; DURABLE; a checksum tells two blocks apart; each block of a write lands whole and leaves its neighbours alone, which the two controls on the drive drop. LIMITS: the model is written by hand from the rule, no trace ties a step to a function, and the code of a rewrite in two commands lands behind this model; the ranges of the two commands are one block each, so a hit that read the record in other pieces is absent; the hit that asked is followed in the cases that name it alone, and one such hit a place; a record in two commands is searched for one rewrite at a time, and beside a fill in one tenure alone; two objects, two places, at most two hits, and one beside a fill, one rewrite, or two in one search, and one fill at a time; no count of blocks read, no choice of the objects by what a hit reads, no draw that spreads the starts and no figure of wear; a hit's command and its answer are one step, so a hit that ends at its deadline while its read is still at the drive is absent, and the wait for the open reads has to be the wait for their terminals; the ticks of the give-up and the time of a hold are numbers of the code; one variable stands for a close, a loss of the authority and a loss of the grant, one of which goes at a time; a second host, a range of a drive that ends with no reset, a loss of the host's power and a read beside the write are absent; a fill ends well or with its tenure; the journal, the checkpoint and the coverage pages are three sets with no damage of their own; the padding behind a record's last piece has no checksum in the code, so a changed byte there is found by no check and served to nobody",
       "job": "quint",
       "tests": [
         "rewrite-typecheck",
@@ -27567,8 +27657,17 @@
         "rewrite-wide-any-drive",
         "rewrite-broad-third-tenure-safety",
         "rewrite-broad-both-keys-safety",
+        "rewrite-asking-hit-safety",
+        "rewrite-asking-hit-third-tenure-safety",
+        "rewrite-two-commands-safety",
+        "rewrite-two-commands-third-tenure-safety",
+        "rewrite-two-commands-fill-safety",
+        "rewrite-two-commands-torn-any-drive",
+        "rewrite-two-commands-wide-any-drive",
         "rewrite-progress",
         "rewrite-hold-ends",
+        "rewrite-two-commands-progress",
+        "rewrite-two-commands-hold-ends",
         "rewrite-reach-ends-well",
         "rewrite-reach-open-read-ends-first",
         "rewrite-reach-given-up-beside-an-open-read-then-the-held-hit-reads",
@@ -27589,7 +27688,23 @@
         "rewrite-reach-success-behind-the-deadline-beside-a-successor",
         "rewrite-reach-torn-first-block-is-missed",
         "rewrite-reach-torn-second-block-is-missed",
-        "rewrite-reach-unit-across-two-places-costs-the-neighbour"
+        "rewrite-reach-unit-across-two-places-costs-the-neighbour",
+        "rewrite-reach-asking-hit-hands-out-behind-the-terminal",
+        "rewrite-reach-asking-hit-ends-with-no-byte-behind-an-INVALIDATE",
+        "rewrite-reach-asking-hit-cancelled-then-the-deadline-ends-the-hold",
+        "rewrite-reach-two-commands-end-in-the-other-order",
+        "rewrite-reach-one-command-ends-ahead-of-the-other-s-submit",
+        "rewrite-reach-first-command-fails-and-the-second-ends-well",
+        "rewrite-reach-second-command-fails-and-the-first-lands-later",
+        "rewrite-reach-first-command-fails-ahead-of-the-second-s-submit",
+        "rewrite-reach-INVALIDATE-between-the-submits-then-the-place-used-again",
+        "rewrite-reach-authority-lost-between-the-submits",
+        "rewrite-reach-one-command-over-its-deadline",
+        "rewrite-reach-reset-between-the-submits-then-warm",
+        "rewrite-reach-second-command-refused-and-the-record-stays",
+        "rewrite-reach-new-hit-waits-through-the-second-read",
+        "rewrite-reach-second-read-fails-its-check-and-the-rewrite-goes",
+        "rewrite-reach-given-up-ahead-of-the-second-piece"
       ],
       "controls": [
         {
@@ -27721,6 +27836,14 @@
           "violation": "violation AuthorityIsReadAgain"
         },
         {
+          "test": "rewrite-control-asking-hit-asks-no-revocation",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-asking-hit-asks-no-authority",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
           "test": "rewrite-control-rewrites-past-their-limit",
           "violation": "violation RewritesAreFew"
         },
@@ -27749,11 +27872,63 @@
           "violation": "violation ListedObjectLiesWhole"
         },
         {
+          "test": "rewrite-control-buffers-back-at-the-first-end",
+          "violation": "violation RewriteChangesNoByte"
+        },
+        {
+          "test": "rewrite-control-place-back-at-the-first-end",
+          "violation": "violation OpenPlaceGoesToNobody"
+        },
+        {
+          "test": "rewrite-control-place-of-two-commands-lands-over-a-successor",
+          "violation": "violation ListedObjectLiesWhole"
+        },
+        {
+          "test": "rewrite-control-second-submit-refused-behind-the-first",
+          "violation": "violation NoCommandIsLeftBehind"
+        },
+        {
+          "test": "rewrite-control-first-command-s-error-forgotten",
+          "violation": "violation FailedRecordLeaves"
+        },
+        {
+          "test": "rewrite-control-unsent-second-command-costs-the-record",
+          "violation": "violation UnsentCostsNoRecord"
+        },
+        {
+          "test": "rewrite-control-first-buffer-back-ahead-of-the-second-read",
+          "violation": "violation RewriteChangesNoByte"
+        },
+        {
+          "test": "rewrite-control-second-piece-unchecked",
+          "violation": "violation RewriteChangesNoByte"
+        },
+        {
+          "test": "rewrite-control-new-hits-read-beside-the-second-read",
+          "violation": "violation NoReadStartsBehindTheDecision"
+        },
+        {
+          "test": "rewrite-control-second-submit-asks-no-authority",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-second-submit-asks-no-revocation",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
           "test": "rewrite-control-most-read-object-is-never-written-again",
           "violation": "violation progress"
         },
         {
           "test": "rewrite-control-no-count-ends-the-hold",
+          "violation": "violation holdEnds"
+        },
+        {
+          "test": "rewrite-control-rewrite-outlives-its-second-read",
+          "violation": "violation progress"
+        },
+        {
+          "test": "rewrite-control-deadline-goes-with-the-asking-hit",
           "violation": "violation holdEnds"
         }
       ],
@@ -29720,7 +29895,7 @@
         "host::plan::tests::ring::a_tenure_of_single_reach_takes_200_changes_a_second_through_three_regions_of_256_keys",
         "host::plan::tests::ring::a_tenure_of_single_reach_takes_200_changes_a_second_past_one_region_of_1_024_keys",
         "host::plan::tests::ring::a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capacity_counts",
-        "host::plan::tests::ring::an_owner_of_single_reach_that_evicts_through_three_regions_keeps_the_keys_it_published_last"
+        "host::plan::tests::ring::an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_its_regions_and_keeps_the_keys_it_published_last"
       ],
       "controls": [
         {

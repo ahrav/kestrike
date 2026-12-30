@@ -1752,7 +1752,13 @@ of one stretch, the rewrites it gave up and the rewrites it abandoned at a
 hit's deadline (`Volume::read_count`); set the
 bytes against the drive's for drive-writes a day. The owner does not read
 the drive's rated writes, so that rating stands as unknown until a person
-reads it from the vendor. A rewrite goes only while a write slot beyond the
+reads it from the vendor. At 11,200 MB/s of hits, which one 5.6 TB drive gave
+over a volume of 68.7 GB, the shares come to 1,080 GB written an hour for
+bodies of 8 KiB, whose records take three pages, and to 339 for 64 KiB: 4.6
+and 1.4 times the drive a day. Both are reckoned upper bounds and no run: at
+most two rewrites stand at once, and a hit whose rewrite finds no room goes
+on without it. Read `percentage_used` of the drive's own health log ahead of
+a long run and behind it. A rewrite goes only while a write slot beyond the
 fills' next is free and no fill waits, and at most two stand at once. The
 volume's switch turns them on and off (`Volume::rewrite_in_place`). Turning
 them on takes the count's table, two bytes for each entry of the volume and
