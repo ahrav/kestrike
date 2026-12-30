@@ -586,6 +586,14 @@ fn an_abandoned_restart_holds_its_host_in_the_flight_until_its_owner_has_stayed_
         let read = took(&run);
         if name.ends_with("the owner is out") {
             assert!(read.contains(&5), "{name}: {read:?}, {:?}", run.last);
+            let charged = |run: &mut Return| {
+                let flight = run.gate.flight(&run.world.observation());
+                flight.hosts.contains(&host(1)) && !flight.rolls.contains(&host(1))
+            };
+            assert!(!charged(&mut run), "{name}");
+            Shape::Silent.leaves(&mut run.world, shard(1));
+            assert!(charged(&mut run), "{name}, and then the host is silent");
+            Shape::Silent.returns(&mut run.world, shard(1));
             Shape::Starting.returns(&mut run.world, shard(1));
             run.until(6 * BOUND_TICKS);
             assert_eq!(run.last, (State::Done, None), "{name}");
