@@ -2480,16 +2480,27 @@ fn admitted_geometry<'s, P: Platform>(
         metadata_len.unwrap_or_default(),
         body_len.unwrap_or_default(),
     );
+    admits(storage, admitted, lengths)?;
+    Ok(((live, root), geometry, lengths))
+}
+
+/// Whether `admitted` was decided for `lengths` under the storage's record format, the admission is open and the volume's readiness admits a fill.
+#[inline(always)]
+fn admits<P: Platform>(
+    storage: &Storage<P>,
+    admitted: Admitted,
+    lengths: (usize, usize),
+) -> Result<(), FillReserveError> {
     if !admitted.describes(lengths.0, lengths.1, &storage.record) {
         return Err(FillReserveError::Superseded);
     }
     if storage.is_closed() {
         return Err(FillReserveError::Closed);
     }
-    if let Some(refusal) = storage.readiness.fill_refusal() {
-        return Err(refusal.into());
+    match storage.readiness.fill_refusal() {
+        Some(refusal) => Err(refusal.into()),
+        None => Ok(()),
     }
-    Ok(((live, root), geometry, lengths))
 }
 
 /// What [`admitted_geometry`] checked: the live pool and root, the object's geometry and its known lengths.
@@ -2509,9 +2520,7 @@ fn claim<'s, P: Platform>(
     body_len: Option<usize>,
     budget: &mut WorkBudget,
 ) -> Result<ExtentReservation<'s, P>, FillReserveError> {
-    let ((live, root), geometry, _) = admitted_geometry(storage, admitted, metadata_len, body_len)?;
-    // The decision was made for these lengths, and `reserve_storage` sends a decision of several extents to `reserve_sequence`, so this one has one extent.
-    debug_assert_eq!(geometry.extents(), 1);
+    let (live, root) = storage.live().ok_or(FillReserveError::TornDown)?;
     let layout = AllocationLayout::new(
         metadata_len,
         body_len,
@@ -2519,7 +2528,16 @@ fn claim<'s, P: Platform>(
         root.body_cap,
         &storage.record,
     )
-    .map_err(FillReserveError::Layout)?;
+    .map_err(|error| match error {
+        // `reserve_storage` sends a decision of several extents to `reserve_sequence`, so this one describes no lengths that need several.
+        LayoutError::MultipleExtents { .. } => FillReserveError::Superseded,
+        error => FillReserveError::Layout(error),
+    })?;
+    admits(
+        storage,
+        admitted,
+        (layout.metadata_len(), layout.body_len()),
+    )?;
     Ok(storage.reserve_layout(live, layout, Some(fingerprint), budget)?)
 }
 
