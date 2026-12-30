@@ -8,7 +8,7 @@ use crate::storage::lookup::LookupError;
 use crate::storage::owner_fixture::{floor_marks, largest_charge, storage_from_configs};
 use crate::storage::publish_tests::{TRIES, index_config, storage_config};
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{Maintained, VolumeWatermarks};
+use crate::storage::{MaintainReport, Maintained, VolumeWatermarks};
 
 const LARGE: usize = 253_888;
 const BODY: usize = 1_000;
@@ -82,10 +82,123 @@ impl Clock {
     }
 }
 
+#[derive(Default)]
+struct Stages {
+    calls: u64,
+    started: [u64; 5],
+    reclaim_ran: u64,
+    reclaim_done: u64,
+    reclaim_seen: u64,
+    visited: u64,
+    headroom_ran: u64,
+    headroom_done: u64,
+    evicting: u64,
+    evicted: u64,
+    returning: u64,
+    returned_bytes: u64,
+    exhausted: u64,
+    more_work: u64,
+    domains: u64,
+    retired_sum: u64,
+    retired_most: u64,
+    free_least: u64,
+    streak: u64,
+    gap: u64,
+    since_done: u64,
+    between_most: u64,
+}
+
+impl Stages {
+    fn note(&mut self, report: &MaintainReport, clocks: &mut [Clock]) {
+        self.calls += 1;
+        self.started[report.started_in as usize] += 1;
+        self.reclaim_ran += u64::from(report.reclaim.ran);
+        self.reclaim_done += u64::from(report.reclaim.ran && report.reclaim.done);
+        self.reclaim_seen += u64::from(report.reclaim.visited > 0);
+        self.visited += report.reclaim.visited as u64;
+        self.headroom_ran += u64::from(report.headroom.ran);
+        self.headroom_done += u64::from(report.headroom.ran && report.headroom.done);
+        self.evicting += u64::from(report.evicted > 0);
+        self.evicted += report.evicted as u64;
+        self.returning += u64::from(report.reclaimed_bytes > 0);
+        self.returned_bytes += report.reclaimed_bytes as u64;
+        self.exhausted += u64::from(report.budget_exhausted);
+        self.more_work += u64::from(report.more_work);
+        if let Some(domain) = report.domain {
+            self.domains += 1;
+            self.retired_sum += domain.retired_units;
+            self.retired_most = self.retired_most.max(domain.retired_units);
+            self.free_least = if self.domains == 1 {
+                domain.free_units
+            } else {
+                self.free_least.min(domain.free_units)
+            };
+        }
+        if report.reclaim.ran && !report.reclaim.done {
+            self.streak += 1;
+        } else if self.streak > 0 {
+            clocks[0].note(self.streak);
+            self.streak = 0;
+        }
+        self.gap += 1;
+        if report.reclaimed_bytes > 0 {
+            clocks[1].note(self.gap);
+            self.gap = 0;
+        }
+        self.since_done += 1;
+        if report.reclaim.ran && report.reclaim.done {
+            clocks[2].note(self.since_done);
+            self.between_most = self.between_most.max(self.since_done);
+            self.since_done = 0;
+        }
+    }
+
+    fn next(&self) -> Self {
+        Self {
+            streak: self.streak,
+            gap: self.gap,
+            since_done: self.since_done,
+            ..Self::default()
+        }
+    }
+
+    fn line(&self, phase: &str) -> String {
+        format!(
+            "OUTSIDE_SCALE_STAGES phase={phase} calls={} started={:?} reclaim_ran={} \
+             reclaim_done={} reclaim_seen={} visited={} headroom_ran={} headroom_done={} \
+             evicting={} evicted={} returning={} returned_bytes={} exhausted={} more_work={} \
+             domains={} retired_mean={} retired_most={} free_least={} streak_open={} \
+             between_most={} between_open={}",
+            self.calls,
+            self.started,
+            self.reclaim_ran,
+            self.reclaim_done,
+            self.reclaim_seen,
+            self.visited,
+            self.headroom_ran,
+            self.headroom_done,
+            self.evicting,
+            self.evicted,
+            self.returning,
+            self.returned_bytes,
+            self.exhausted,
+            self.more_work,
+            self.domains,
+            self.retired_sum / self.domains.max(1),
+            self.retired_most,
+            self.free_least,
+            self.streak,
+            self.between_most,
+            self.since_done
+        )
+    }
+}
+
 fn pool(
     (keys, units, cap): (usize, usize, usize),
     budget: usize,
     marked: u32,
+    allow: u64,
 ) -> Storage<TestPlatform> {
     let slots = keys + 64;
     let record = if cap > 1_024 { 63 } else { 1 };
@@ -99,7 +212,11 @@ fn pool(
         ..storage_config(slots)
     };
     let largest = largest_charge(&config);
-    let retired = 2 * u64::from(marked) * largest + 1;
+    let retired = if allow > 0 {
+        allow
+    } else {
+        2 * u64::from(marked) * largest + 1
+    };
     config.volume.maintenance = Some(VolumeWatermarks {
         min_free_slots: slots - keys,
         ..floor_marks(&config, marked, retired)
@@ -152,10 +269,12 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
     let (miss_calls, hit_calls, marked) = (number(), number(), number() as u32);
     let times = number() as usize;
     let (span, every, units) = (number(), number(), number() as usize);
+    let mut optional = || -> u64 { parts.next().map_or(0, |part| part.parse().expect("digits")) };
+    let (over, allow) = (optional(), optional());
     let cap = if every > 0 { LARGE } else { 1_024 };
     let units = if units > 0 { units } else { keys };
     let built = Instant::now();
-    let storage = pool((keys, units, cap), budget_gib << 30, marked);
+    let storage = pool((keys, units, cap), budget_gib << 30, marked, allow);
     let marks = storage.domain_report().unwrap();
     let minimum = storage.maintain_minimum();
     let least = times * minimum;
@@ -163,12 +282,18 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
     let work = || WorkBudget::new(funded);
     let mut reader = storage.register().unwrap();
     let mut stream = SplitMix64::new(seed);
-    let mut open = Vec::with_capacity(FILLS);
+    let mut open: Vec<(u64, _, bool)> = Vec::with_capacity(FILLS);
     let names = [
-        "empty", "hit", "miss", "reserve", "complete", "publish", "maintain", "spent",
+        "empty", "hit", "miss", "reserve", "complete", "publish", "maintain", "spent", "replace",
+        "streak", "gap", "between",
     ];
     let mut load: Vec<Clock> = names.iter().map(|_| Clock::new()).collect();
     let mut run: Vec<Clock> = names.iter().map(|_| Clock::new()).collect();
+    let (mut load_stages, mut run_stages) = (Stages::default(), Stages::default());
+    let mut part = Stages::default();
+    let mut part_clocks = [Clock::new(), Clock::new(), Clock::new()];
+    let (mut overwritten, mut vacant, mut parked) = (0_u64, 0_u64, 0_u64);
+    let (mut waited_puts, mut first_refusals) = (0_u64, [0_u64; 4]);
     let (mut first, mut loaded, mut requests, mut hits) = (None::<u64>, 0_u64, 0_u64, 0_u64);
     let (mut refused, mut waits, mut busy, mut owed) = (0_u64, 0_u64, 0_u64, 0_u64);
     let mut turns = 0_u64;
@@ -182,12 +307,17 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
         assert!(request < 4 * keys as u64 + 64 * asked, "the stream ends");
         let loading = first.is_none();
         let clocks = if loading { &mut load } else { &mut run };
+        let stages = if loading {
+            &mut load_stages
+        } else {
+            &mut run_stages
+        };
         let index = if loading {
             request
         } else {
             stream.below(span * keys as u64 / 1_000)
         };
-        if open.iter().any(|(at, _)| *at == index) {
+        if open.iter().any(|(at, ..)| *at == index) {
             busy += 1;
             continue;
         }
@@ -209,7 +339,8 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
         };
         requests += u64::from(!loading);
         hits += u64::from(!loading && hit);
-        if !hit {
+        let overwrites = hit && !loading && over > 0 && stream.below(1_000) < over;
+        if !hit || overwrites {
             let mut waited = 0;
             let claim = loop {
                 let at = Instant::now();
@@ -223,16 +354,31 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
                 match reserved {
                     Ok(claim) => break Some(claim),
                     Err(
-                        ReserveError::PayloadFull
+                        refusal @ (ReserveError::PayloadFull
                         | ReserveError::CleanReserve
                         | ReserveError::RetiredPressure
-                        | ReserveError::ObjectSlotsFull,
+                        | ReserveError::ObjectSlotsFull),
                     ) if waited < 64 => {
+                        if waited == 0 {
+                            waited_puts += 1;
+                            first_refusals[match refusal {
+                                ReserveError::PayloadFull => 0,
+                                ReserveError::CleanReserve => 1,
+                                ReserveError::RetiredPressure => 2,
+                                _ => 3,
+                            }] += 1;
+                        }
                         waited += 1;
                         let at = Instant::now();
                         let maintained = storage.maintain(&mut WorkBudget::new(least));
                         clocks[6].add(at);
-                        assert!(matches!(maintained, Ok(Maintained::Open(_))));
+                        let Ok(Maintained::Open(report)) = &maintained else {
+                            panic!("a waiting call ended {maintained:?}");
+                        };
+                        stages.note(report, &mut clocks[9..12]);
+                        if !loading {
+                            part.note(report, &mut part_clocks);
+                        }
                     }
                     Err(_) => break None,
                 }
@@ -241,25 +387,42 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
             match claim {
                 Some(mut claim) => {
                     claim.mark_written();
-                    open.push((index, claim));
+                    open.push((index, claim, overwrites));
                 }
                 None => refused += 1,
             }
             if open.len() == FILLS {
                 let ended = stream.below(FILLS as u64) as usize;
-                let (index, claim) = open.swap_remove(ended);
+                let (index, claim, replaces) = open.swap_remove(ended);
                 let at = Instant::now();
                 let completed = claim.complete(key_of(index), u64::MAX, &mut work());
                 clocks[4].add(at);
                 let completed = completed.ok().unwrap();
                 let at = Instant::now();
-                let published = completed.publish(TRIES, &mut work());
-                clocks[5].add(at);
-                assert!(published.is_ok(), "a publish of key {index} is refused");
+                if replaces {
+                    let replaced = completed.replace(TRIES, &mut work());
+                    clocks[8].add(at);
+                    let Ok(replaced) = replaced else {
+                        panic!("a replacement of key {index} is refused");
+                    };
+                    match replaced.replaced {
+                        Some((_, crate::storage::RetireOutcome::Recorded)) => overwritten += 1,
+                        Some(_) => parked += 1,
+                        None => vacant += 1,
+                    }
+                } else {
+                    let published = completed.publish(TRIES, &mut work());
+                    clocks[5].add(at);
+                    assert!(published.is_ok(), "a publish of key {index} is refused");
+                }
             }
             loaded += u64::from(loading);
         }
-        owed += if hit { hit_calls } else { miss_calls };
+        owed += if hit && !overwrites {
+            hit_calls
+        } else {
+            miss_calls
+        };
         while owed >= 16 {
             owed -= 16;
             let at = Instant::now();
@@ -269,12 +432,25 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
             let used = (least - allowance.remaining()) as u64;
             clocks[7].note(used);
             turns += 1;
-            if let (false, 1, Ok(Maintained::Open(report))) =
-                (loading, turns % 300_000, &maintained)
-            {
+            let Ok(Maintained::Open(report)) = &maintained else {
+                panic!("a call ended {maintained:?}");
+            };
+            stages.note(report, &mut clocks[9..12]);
+            if !loading {
+                part.note(report, &mut part_clocks);
+            }
+            if !loading && turns % 300_000 == 1 {
                 println!("OUTSIDE_SCALE_REPORT turn={turns} used={used} {report:?}");
             }
-            assert!(matches!(maintained, Ok(Maintained::Open(_))));
+        }
+        if !loading && requests > 0 && requests.is_multiple_of(250_000) && part.calls > 0 {
+            println!(
+                "{} requests={requests} refused={refused} waits={waits} waited_puts={waited_puts} \
+                 overwritten={overwritten}",
+                part.line("part")
+            );
+            part = part.next();
+            part_clocks = [Clock::new(), Clock::new(), Clock::new()];
         }
         if loading && storage.maintain_totals().evicted > 0 {
             first = Some(loaded);
@@ -288,8 +464,9 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
     println!(
         "OUTSIDE_SCALE keys={keys} budget_gib={budget_gib} seed={seed} asked={asked} \
          miss_calls={miss_calls} hit_calls={hit_calls} marked={marked} times={times} span={span} \
-         every={every} units={units} least={least} \
-         funded={funded} \
+         every={every} units={units} over={over} allow={allow} least={least} \
+         funded={funded} overwritten={overwritten} vacant={vacant} parked={parked} \
+         waited_puts={waited_puts} first_refusals={first_refusals:?} \
          low_units={} kept_run={} retired_limit={} first={first:?} requests={requests} hits={hits} \
          busy={busy} refused={refused} waits={waits} evicted={} placed={} members_end={} free_end={} \
          build_s={build_seconds:.1} load_s={load_seconds:.1} run_s={run_seconds:.1} {}",
@@ -302,6 +479,8 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
         full.free_units,
         resident_bytes()
     );
+    println!("{}", load_stages.line("load"));
+    println!("{}", run_stages.line("run"));
     for (name, clock) in names.iter().zip(&load) {
         println!("{} phase=load", clock.line(name));
     }
