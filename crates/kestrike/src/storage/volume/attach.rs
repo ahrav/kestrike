@@ -1081,7 +1081,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let run_units = (maintenance.min(geometry.max_transfer()) as usize / UNIT_LEN).max(1);
         let unit_copy = run_units * UNIT_LEN;
         let row = AttachShape::facts(facts.kind);
-        let (lends_large, pages_out) = (row.lends_large, row.pages_out);
+        let lends_large = row.lends_large;
+        let pages_out = row.pages_out.map(|most| match composed.pages_out {
+            0 => most,
+            asked => asked.min(most),
+        });
         let listed = write_join == 0 || lends_large || pages_out.is_some();
         let lending = (
             composed.fill_records,
