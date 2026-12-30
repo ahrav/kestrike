@@ -1128,8 +1128,10 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
             }
             let (exit, result) = entered.check(Arm::Event, None);
             let left = "a start that left a record of an owner or a stop and no open record";
+            // A record of the recording disk shows a takeover's cycle, which this check refuses wherever it stands.
+            let disk = ["pending", "fence", "overwrite", "readback"].contains(kind);
             match (kind, place) {
-                (kind, 2) if !["tenure", "killed"].contains(kind) => {
+                (kind, place) if disk || (place == 2 && !["tenure", "killed"].contains(kind)) => {
                     assert_eq!(
                         (exit, result),
                         (2, None),

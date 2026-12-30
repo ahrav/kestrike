@@ -367,8 +367,8 @@ owner refuses one that stands. The record names its start by the SHA-256 of that
 a start that entered a tenure under another form, or under none, exits 2 ahead of its launch, whatever became of
 that start's open, and an owner exits 2 ahead of its first custody step. A change of form takes a wipe. An entry
 at that name shows no entered tenure, so no reader of owner records counts it. The cell's own `check` exits 2 over
-a cycle in which a start left that record, with no `RESULT` and no report, and so does this module's `check`, which
-runs it: the crash exercise's `check` judges such a cycle. Four limits:
+a cycle in which a start left that record or one of the recording disk's four, with no `RESULT` and no report, and so
+does this module's `check`, which runs it: the crash exercise's `check` judges such a cycle. Four limits:
 
 - `start` reads the history that stands ahead of its launch. Where another start enters between that read and the
   launch, the owner's own read refuses, and the start has bound the device and launched a unit by then.
@@ -378,7 +378,8 @@ runs it: the crash exercise's `check` judges such a cycle. Four limits:
 - The rule compares the records of one state directory.
 - An absent form record reads as no form. The rule refuses that start where another start's record, or a record of
   the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`), contradicts it. Where no
-  such record stands, a lost form record goes unseen.
+  such record stands, a lost form record goes unseen, there and at both checks, the cell's own and the
+  crash exercise's, which read the same records.
 
 The owner of a start that was given an instant leaves `cell-armed.<start>` with the instant in the same step,
 behind the form's record. An owner that its clock, its form or the owner lock refuses leaves none. Where an
@@ -542,7 +543,8 @@ start of the cycle that entered a tenure must be one of no form: it exits 2 over
 start's own form record is lost and an earlier start's stands. In the arm `event` it exits 2 for `foreign`
 and `refused` as well. `gated::commands::check` exits 2 where the word is set and over a cycle of any form, which it
 looks for behind its choice of the open. None of these exits publishes a report. The cell's own `check`, outside this
-module, exits 2 over a cycle in which a start left the record of a form and publishes nothing. So the report
+module, exits 2 over a cycle in which a start left the record of a form or one of the recording disk's four, and
+publishes nothing. So the report
 `cell-check.<start>` of an armed cycle is the crash exercise's, with its member `takeover`.
 
 The standing rules judge the keys. Behind them, in the arm `event`:

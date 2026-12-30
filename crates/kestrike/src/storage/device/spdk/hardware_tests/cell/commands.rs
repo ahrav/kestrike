@@ -3672,24 +3672,31 @@ pub(crate) fn ledgered(
     Ok((ledger, book, strayed))
 }
 
-/// `formless` is `Ok` where the directory lists no name `cell-takeover.<start>`. A gated owner that enters a start under a
-/// takeover's form leaves that record, and the crash exercise's check judges its cycle. The record counts by its name,
-/// whatever it holds, also above the last start. One listing answers for every start, whose ordinals can lie far apart.
+/// `formless` is `Ok` where the directory lists no record of a takeover's cycle: no `cell-takeover.<start>`, which a gated
+/// owner that enters a start under a takeover's form leaves, and no pending, fence, overwrite or readback record of that
+/// owner's recording disk. A disk's record with no form record beside it is of a takeover's cycle that lost its form's
+/// record, since only a tenure that was given a form leaves one. The crash exercise's check judges such a cycle. A record
+/// counts by its name, whatever it holds, also above the last start. One listing of a kind answers for every start, whose
+/// ordinals can lie far apart. The kinds are written out here because the cell names no item of the gated module, whose
+/// rule on the form states the disk's four too.
 ///
 /// # Errors
 ///
-/// `formless` names the record of the lowest such start and that check, and returns the words of [`ordinals`]' error: the
-/// listing's failure, an entry at such a name that is no regular file, and a name under the prefix with no ordinal.
+/// `formless` names the record of the first kind that stands, by its lowest start, and that check. It returns the words of
+/// [`ordinals`]' error: the listing's failure, an entry at such a name that is no regular file, and a name under the
+/// prefix with no ordinal.
 pub(crate) fn formless(dir: &Path) -> Result<(), String> {
-    let starts = ordinals(dir, "takeover");
-    let starts = starts.map_err(|error| format!("the takeover records: {error}"))?;
-    match starts.into_iter().min() {
-        None => Ok(()),
-        Some(start) => Err(format!(
-            "{} stands: the crash exercise's check judges the cycle of a takeover",
-            record_name("takeover", start)
-        )),
+    for kind in ["takeover", "pending", "fence", "overwrite", "readback"] {
+        let starts = ordinals(dir, kind);
+        let starts = starts.map_err(|error| format!("the {kind} records: {error}"))?;
+        if let Some(start) = starts.into_iter().min() {
+            return Err(format!(
+                "{} stands: the crash exercise's check judges the cycle of a takeover",
+                record_name(kind, start)
+            ));
+        }
     }
+    Ok(())
 }
 
 const CHECK_FORM: u64 = 1;
