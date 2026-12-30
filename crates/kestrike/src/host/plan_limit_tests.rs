@@ -80,6 +80,8 @@ struct Loaded {
     rate: u64,
 }
 
+const STANDING_REGION: u64 = 16_387;
+
 const DRIVE: Loaded = Loaded {
     kind: Some(DeviceKind::Nvme),
     stated: false,
@@ -114,11 +116,17 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
         true => rated(256_000, 4_194_304_000),
         false => unrated(),
     };
-    let plan = match kind {
+    let new = match kind {
         Some(kind) => planned_on(&config, kind),
         None => planned(&config),
     };
-    let plan = plan.expect("the configuration plans");
+    let new = new.expect("the configuration plans").layout();
+    let shorter = Layout {
+        units: new.units - (delta_blocks(&new) - STANDING_REGION) as u32,
+        ..new
+    };
+    let plan = recorded_on(&config, kind, &shorter).expect("the standing volume plans");
+    assert_eq!(delta_blocks(&plan.layout()), STANDING_REGION, "premise");
     let single_reach = kind == Some(DeviceKind::Nvme);
     let volume = match single_reach {
         true => {

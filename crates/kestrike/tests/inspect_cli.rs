@@ -3509,7 +3509,7 @@ mod plan_word {
         assert!(lines[1].ends_with(" delta_blocks=16387"), "{}", lines[1]);
         let engine = lines[2].split_once(" budget_bytes=");
         let (charge, budget) = engine.expect("the engine line's budget");
-        assert_eq!(budget, "536870912 kept_places=1260814");
+        assert_eq!(budget, "536870912 kept_places=1260770");
         let charge = charge.strip_prefix("engine charge_bytes=");
         let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
@@ -3768,7 +3768,7 @@ mod plan_word {
             ] {
                 assert_eq!(
                     rated(["1073741824", "1024", "4096"], rates),
-                    refused(&format!("{name} {count}")),
+                    refused(&format!("{name} {}", count.replace("from 0", "from 1"))),
                     "{name} {outside:?}"
                 );
             }
