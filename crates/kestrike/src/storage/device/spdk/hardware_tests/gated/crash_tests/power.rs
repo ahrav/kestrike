@@ -301,6 +301,19 @@ fn assert_filled(out: &str, acts: u64) {
     assert!(line["session"].is_u64(), "{out}");
 }
 
+/// `out` is the two whole lines of a fill that sent the whole pattern of `acts` acts beside a hold at `word`: the
+/// `INSTANT` line ahead of the `FILLED` line or behind it, each once. The `INSTANT` line is taken off the
+/// output's start or its end alone, so an output that holds it inside the `FILLED` line is refused.
+fn assert_both(out: &str, word: &str, acts: u64) {
+    let instant = format!("\nINSTANT {word}\n");
+    let filled =
+        (out.strip_prefix(instant.as_str())).or_else(|| out.strip_suffix(instant.as_str()));
+    let filled = filled.unwrap_or_else(|| {
+        panic!("INSTANT stands whole ahead of the FILLED line or behind it: {out:?}")
+    });
+    assert_filled(filled, acts);
+}
+
 /// Where the start armed the state and no trip record comes, the fill prints no `INSTANT` line and exits 1 at
 /// the limit of its wait, at each of the six states: the armed word alone gives no line. The connection
 /// acknowledges each act itself, so the owner takes no fill and holds nothing, and the fill's own output takes
@@ -485,7 +498,7 @@ impl<P: FnOnce()> Call for Planting<'_, P> {
         } = self.ended.clone()?;
         Some(Box::new(move || {
             looked.store(true, Ordering::Release);
-            raised_at_the_thread_s_end(&left);
+            at_end(&left);
             match look {
                 Looks::Reads => Ok(gone.load(Ordering::Acquire)),
                 Looks::Fails(why) => Err(why.to_owned()),
@@ -555,29 +568,6 @@ fn planted_to(
     exit
 }
 
-thread_local! {
-    /// The flag that this thread raises as it ends, once a clock or a look of a case lodged one with it.
-    static AT_END: RefCell<Option<AtEnd>> = const { RefCell::new(None) };
-}
-
-/// Raises its flag at its drop.
-struct AtEnd(Arc<AtomicBool>);
-
-impl Drop for AtEnd {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
-/// Lodges `ended` with the calling thread, which raises it as it ends. A clock or a look of a case calls this
-/// on the thread of the fill's watcher: that thread ends behind what the watcher decided, so a call that stays
-/// outstanding until the flag stands is released behind that decision and not behind the watcher's question.
-fn raised_at_the_thread_s_end(ended: &Arc<AtomicBool>) {
-    AT_END.with_borrow_mut(|lodged| {
-        lodged.get_or_insert_with(|| AtEnd(Arc::clone(ended)));
-    });
-}
-
 /// While a call is outstanding the fill takes a hold only inside the end of that call: one limit, 160 s here,
 /// behind the reading of the fill's clock ahead of the request. A confirmed trip record that the watcher first
 /// reads at that end gives no `INSTANT` line, and the fill exits 1 behind the call's error. The same record read
@@ -601,7 +591,7 @@ fn a_fill_prints_no_line_for_a_hold_first_read_at_the_end_of_its_outstanding_cal
             if *fill.get_or_init(|| thread) == thread {
                 return Some(0);
             }
-            raised_at_the_thread_s_end(&ended);
+            at_end(&ended);
             read.store(true, Ordering::Release);
             Some(reading)
         };
@@ -632,6 +622,59 @@ fn a_fill_prints_no_line_for_a_hold_first_read_at_the_end_of_its_outstanding_cal
             "read at {reading}: the call stayed outstanding until the watcher had decided"
         );
     }
+}
+
+/// Each flag that a clock or a look of a case lodges with the watcher's thread is raised as that thread ends, so
+/// a call that stays outstanding until its flag stands is released behind the watcher's decision. One fill here
+/// runs over a clock that stays inside the call's end and lodges its own flag, and over a look that fails and
+/// lodges the look's flag: the fill exits 1 with no line, and both flags stand behind it. A lodging that kept
+/// one flag a thread would leave the look's flag down, and a call that waited on it would fall back to its
+/// bound. [`SPAN`] of the real clock bounds the wait for the two flags, which a thread's end raises behind the
+/// fill's return: the bound is one inside which the right lodging must act, and the wait ends at the flags.
+#[test]
+fn a_clock_and_a_look_of_one_watcher_each_raise_their_flag_as_the_watcher_s_thread_ends() {
+    let at = FILLS[0];
+    let ended = Ended {
+        look: Looks::Fails("the poll of the connection: InvalidInput"),
+        ..Ended::default()
+    };
+    let (looked, left) = (Arc::clone(&ended.looked), Arc::clone(&ended.left));
+    let (asked, timed) = (Arc::clone(&looked), Arc::new(AtomicBool::new(false)));
+    let fill = std::sync::OnceLock::new();
+    let now = || {
+        let thread = std::thread::current().id();
+        if *fill.get_or_init(|| thread) == thread {
+            return Some(0);
+        }
+        at_end(&timed);
+        Some(1)
+    };
+    // The first call stays outstanding until the watcher looked, so the watcher reads the record under that
+    // call's end and asks the clock ahead of its look.
+    let (exit, out) = planted((at, true), (Some(&now), Some(ended)), |(dir, base), _| {
+        let trip = trip_of((dir, base), (1, at.0));
+        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+        let begun = Reading::now();
+        while !asked.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    assert_eq!(exit, 1, "{out}");
+    assert!(!out.contains("INSTANT"), "{out}");
+    assert!(
+        looked.load(Ordering::Acquire),
+        "the watcher looked at the connection's end, behind its reading of the clock"
+    );
+    let raised = || (timed.load(Ordering::Acquire), left.load(Ordering::Acquire));
+    let begun = Reading::now();
+    while raised() != (true, true) && begun.elapsed() < SPAN {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        raised(),
+        (true, true),
+        "the clock's flag and the look's, each raised as the watcher's thread ended"
+    );
 }
 
 /// The observer models a competing fill thread at `RecordStep::DirectorySync`.
@@ -1357,9 +1400,77 @@ fn a_fill_that_sends_its_whole_pattern_beside_a_confirmed_hold_prints_filled_and
         state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
     });
     assert_eq!(exit, 0, "{out}");
-    let instant = "\nINSTANT segment-write\n";
-    assert_eq!(out.matches(instant).count(), 1, "{out}");
-    assert_filled(&out.replacen(instant, "", 1), ACTS as u64);
+    assert_both(&out, "segment-write", ACTS as u64);
+}
+
+/// An output that takes one byte of each write. Behind its first byte it answers every write as interrupted for
+/// [`Short::STUTTER`] of the real clock and takes nothing meanwhile, so its writer retries: a writer that holds
+/// one lock for its whole line retries under it, and one that takes its lock anew for each write leaves the lock
+/// free between two retries. It raises `partly` at its first byte and waits for no writer.
+struct Short<'p> {
+    text: Vec<u8>,
+    partly: &'p AtomicBool,
+    since: Option<Reading>,
+}
+
+impl Short<'_> {
+    const STUTTER: Duration = Duration::from_millis(200);
+}
+
+impl Write for Short<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if (self.since).is_some_and(|since| since.elapsed() < Self::STUTTER) {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let taken = bytes.len().min(1);
+        self.text.extend_from_slice(&bytes[..taken]);
+        if self.since.is_none() {
+            self.since = Some(Reading::now());
+            self.partly.store(true, Ordering::Release);
+        }
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The fill and its watcher each write a whole line under one hold of the output's lock, also over an output
+/// that takes fewer bytes than it is given. The output here takes one byte a write and stutters behind its
+/// first byte, which is the first of the watcher's `INSTANT` line; the fill's first call returns at that byte,
+/// the connection acknowledges the pattern's other acts, and the fill comes to its `FILLED` line while the
+/// `INSTANT` line is partly written. The output is the two whole lines, and the fill exits 0.
+///
+/// A right form passes whatever the scheduling is: the lock is held from a line's first byte to its last, and
+/// the output waits for no writer. A writer that takes the lock anew for each short write frees it between the
+/// retries of the stutter, and the `FILLED` line that begins inside them lands inside the `INSTANT` line.
+#[test]
+fn a_fill_s_two_lines_stand_whole_over_an_output_that_takes_one_byte_a_write() {
+    let at = FILLS[0];
+    let partly = AtomicBool::new(false);
+    let mut out = Short {
+        text: Vec::new(),
+        partly: &partly,
+        since: None,
+    };
+    let look = (None, Some(Ended::default()));
+    let plant = |(dir, base): (&Path, &Base), partly: &AtomicBool| {
+        let trip = trip_of((dir, base), (1, at.0));
+        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+        let begun = Reading::now();
+        while !partly.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let exit = planted_to((at, true), look, (&mut out, &partly), plant);
+    let out = String::from_utf8(out.text).unwrap();
+    assert!(
+        partly.load(Ordering::Acquire),
+        "the watcher's line began while the fill's first call was outstanding: {out:?}"
+    );
+    assert_eq!(exit, 0, "{out:?}");
+    assert_both(&out, "segment-write", ACTS as u64);
 }
 
 /// The fill takes a trip record only as a confirmed one: beside the mark of a pending publish, and beside that

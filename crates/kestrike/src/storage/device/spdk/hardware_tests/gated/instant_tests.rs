@@ -1132,6 +1132,8 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
         || {
             custody::refuse_hugepages();
             let mut cycle = Cycle::new();
+            // The owner refuses the fixture's first class under a segment state, so the cycle lays its reaching workload.
+            cycle.reaching();
             let caller = (own_euid(), (0, &host));
             cycle.started(1);
             let owned = |cycle: &Cycle| {

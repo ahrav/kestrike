@@ -5531,6 +5531,52 @@ fn a_cycle_s_reaching_workload_passes_a_start_s_looks_under_a_segment_state_and_
     }
 }
 
+/// The start judges a segment state on the shape that its sizing returned, which stands under the cut record.
+/// One workload whose first class gives a record of 16,385 bytes passes both looks of a start with no cut
+/// record, at the default buffer of 16,384 bytes, and is refused at the second look under a cut record that
+/// rates a buffer of 262,144 bytes, for each segment state. The sizing passes in all four rows, so the refusal
+/// is the segment bound's, and it names the buffer of the shape under the record. A start that handed its
+/// second look the shape from before the cut record would pass the rows under the record, and its owner would
+/// refuse behind its launch.
+#[test]
+fn a_start_judges_a_segment_state_on_the_shape_that_its_sizing_took_under_the_cut_record() {
+    use super::super::cell::exercise::Exercise;
+    use super::super::cell::tools::sha256_of;
+    use super::instants::Given;
+    const RATED: &str =
+        r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
+    let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let longer = fixture.replace("[4096,", "[16201,");
+    assert_ne!(longer, fixture, "premise: the fixture's first object");
+    let digest = sha256_of(longer.as_bytes());
+    let record = format!(r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{RATED}}}"#);
+    for word in ["segment-write", "segment-landed"] {
+        for cut in [false, true] {
+            let mut cycle = custody::Cycle::new();
+            std::fs::write(cycle.root.join("workload.json"), &longer).unwrap();
+            let instant = "KESTRIKE_CELL_INSTANT".to_owned();
+            cycle.vars.insert(instant, word.to_owned());
+            if cut {
+                std::fs::write(cycle.state.join(super::cut::ARMING), &record).unwrap();
+            }
+            let var = cycle.var();
+            let exercise = Exercise::read(&var).unwrap();
+            let sized = super::commands::ahead_of_launch(&exercise, &digest, &Given::default());
+            let shape =
+                sized.unwrap_or_else(|why| panic!("{word}, a cut record {cut}: the sizing: {why}"));
+            let reached = super::commands::reached(&var, &shape);
+            if !cut {
+                assert_eq!(reached, Ok(()), "{word}: no cut record");
+                continue;
+            }
+            let why = reached.expect_err(word);
+            let bound = "a record of 16385 bytes, and a segment state needs each class's record above the \
+                         buffer's 262144 bytes";
+            assert!(why.contains(bound), "{word}, under the cut record: {why}");
+        }
+    }
+}
+
 #[test]
 fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
     use super::super::cell::tools::sha256_of;
