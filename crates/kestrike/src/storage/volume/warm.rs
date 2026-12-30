@@ -2165,7 +2165,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Adopts one conversion piece; once every piece landed, the marks follow.
-    fn converted(&mut self, converted: Converted) {
+    fn converted(&mut self, mut converted: Converted) {
+        let short = match converted.uncounted {
+            0 => 0,
+            _ => self.storage.tails_short,
+        };
+        if short > 0 && converted.refusal.is_none() {
+            self.recovery.warm_short_of_tails(short);
+            converted.refuse(LoadRefusal::Memory, None);
+        }
         if let Some(refusal) = converted.refusal {
             let (cause, reason) = (converted.cause, converted.reason);
             // The adoption released this job's slot, so the refused output frees on a helper before the pool cancels.
