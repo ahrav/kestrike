@@ -348,9 +348,11 @@ impl WriteCut {
         }
     }
 
-    /// SIDE-BY-SIDE: whether the parts of an extent of `units` units wait in the fill for the record's last byte and then leave one behind another. `whole` states whether the extent is its object's only one.
+    /// SIDE-BY-SIDE: whether the parts of an extent of `units` units wait in the fill for the record's last byte and then leave one behind another. `whole` states whether the extent is its object's only one. A record of more than [`GATHERED`] parts, which is longer than the volume's longest command, keeps none: a fill has places for that many.
     pub(crate) fn gathers(self, units: u32, whole: bool) -> bool {
-        self.gathers && whole && self.lists(units)
+        let len = u64::from(units) * IO_UNIT as u64;
+        let fits = len <= GATHERED as u64 * u64::from(self.part);
+        self.gathers && whole && fits && self.lists(units)
     }
 
     fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {

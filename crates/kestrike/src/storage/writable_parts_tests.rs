@@ -15,20 +15,39 @@ fn parted(
     Storage<TestPlatform>,
     super::super::device::BufferArena<TestPlatform>,
 ) {
+    parted_at(JOIN, part)
+}
+
+/// [`parted`] at a join and write buffers of `join` bytes.
+fn parted_at(
+    join: u32,
+    part: u32,
+) -> (
+    Storage<TestPlatform>,
+    super::super::device::BufferArena<TestPlatform>,
+) {
     let mut config = StorageConfig {
         body_cap: LARGE,
         ..wide_config(8, 512)
     };
-    config.volume.write_join = JOIN;
-    (wide_from(4, &config), pools(72, part, 6))
+    config.volume.write_join = join;
+    (wide_from(4, &config), pools_of(72, part, (6, join)))
 }
 
 /// An arena of `packets` buffers for the bodies' fragments and `writes` receive-write buffers of the join's length.
 fn pools(packets: u32, part: u32, writes: u32) -> super::super::device::BufferArena<TestPlatform> {
+    pools_of(packets, part, (writes, JOIN))
+}
+
+fn pools_of(
+    packets: u32,
+    part: u32,
+    writes: (u32, u32),
+) -> super::super::device::BufferArena<TestPlatform> {
     super::super::volume_fixture::pools_on(
         TestPlatform::heap(4096),
         (packets, part),
-        (writes, JOIN),
+        writes,
         super::super::volume_fixture::maintenance_len(),
     )
 }
@@ -718,6 +737,38 @@ fn a_whole_record_waits_for_a_command_for_each_part_or_for_as_many_as_one_call_c
         assert_eq!(write_ranges(&dev.control), owed);
         settle(&mut dev.volume, &dev.control);
         assert!(fill.is_ready(&dev.volume));
+        fill.abort();
+    }
+}
+
+/// The record of 253,888 bytes is longer than the volume's longest command of 65,536 bytes and has 16 parts, more than a fill gathers. While commands wait for the volume each part leaves as it fills, and the header's part last.
+#[test]
+fn a_record_of_more_parts_than_a_fill_gathers_sends_each_as_it_fills_and_its_header_s_last() {
+    for ahead in [false, true] {
+        let (storage, buffers) = parted_at(PART, PART / 4);
+        let mut dev = Device::granting(&storage, &buffers, (PART, 32));
+        dev.volume.lend_ahead(ahead);
+        let (k, payload) = (key(1), bytes(LARGE, 96));
+        let mut fill = reserve(&storage, &k, 0, LARGE).unwrap();
+        let mut body = Arrivals::of(&dev, &buffers, &fill, &payload);
+        let at = start_of(&storage, &fill);
+        dev.volume.bound_open_writes(3);
+        assert!(dev.volume.presses_parts(), "premise: three writes are free");
+        dev.control.clear_capture();
+        while body.next < 32 {
+            assert_eq!(body.lend(&mut dev, &mut fill), Ok(()), "{}", body.next);
+            let _ = body.check(&mut dev, &mut fill);
+            settle(&mut dev.volume, &dev.control);
+        }
+        let _ = fill.receive(&mut dev.volume, &[], &mut ample_io());
+        settle(&mut dev.volume, &dev.control);
+        let left: Vec<_> = (write_ranges(&dev.control).iter())
+            .map(|&(start, _)| (start - at) / u64::from(PART / 4))
+            .collect();
+        let owed: Vec<u64> = (1..16).chain([0]).collect();
+        assert_eq!(left, owed, "ahead {ahead}");
+        assert!(fill.is_ready(&dev.volume), "ahead {ahead}");
+        assert_eq!(first_difference(&storage, &dev, &fill, k, &payload), None);
         fill.abort();
     }
 }
