@@ -26,6 +26,7 @@ use super::host_form;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::net::OwnerConfig;
+use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::layout::ObjectGeometry;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
@@ -161,6 +162,43 @@ pub(super) struct Stated {
     pub(super) open_writes: Option<u32>,
     /// The commands that the command table holds.
     pub(super) depth: u16,
+}
+
+/// The bounds of the journal that a tenure handed its duties, for the caller's record. The blocks of one journal command are
+/// none of its members, since no tenure hands them over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Journal {
+    /// Where the tenure took them, in the word of the caller's record.
+    pub(super) from: &'static str,
+    /// The nanoseconds that an open block gathers records before the log seals it.
+    pub(super) gathers_ns: u64,
+    /// The nanoseconds that the log's pace can hold an open block back, and `None` on a tree whose log has no pace.
+    pub(super) rest_ns: Option<u64>,
+    /// The age in nanoseconds of a block that is not durable past which the log refuses a record.
+    pub(super) oldest_ns: u64,
+    /// The blocks that may be not durable, the open one among them.
+    pub(super) queue: u64,
+    /// The blocks that may stand above the certified end.
+    pub(super) uncertified: u64,
+    /// The blocks of one reservation of the journal, and those ahead of its end at which the duties ask the next one.
+    pub(super) step: u64,
+    pub(super) margin: u64,
+}
+
+impl Journal {
+    pub(super) fn of(bounds: SuffixBounds, from: &'static str) -> Journal {
+        let limits = bounds.limits;
+        Journal {
+            from,
+            gathers_ns: u64::from(limits.flush_ns),
+            rest_ns: host_form::rest(&bounds),
+            oldest_ns: limits.oldest_ns,
+            queue: limits.queue_blocks as u64,
+            uncertified: limits.uncertified,
+            step: bounds.step,
+            margin: bounds.margin,
+        }
+    }
 }
 
 /// The host's side of a plan: what the owner that the module's tree deploys for the kind gives a shape.

@@ -6,9 +6,9 @@ use super::super::cell::ops::Class;
 use super::super::cell::owner::{CellRig, Shape, cpus_of};
 use super::super::cell::shape::{Planner, Record, Values};
 use super::super::cell::sim::Sim;
-use super::super::gated::owner::WINDOW_US;
+use super::super::gated::owner::{BOUNDS, WINDOW_US};
 use super::host_form;
-use super::sizing::{Asked, Plan, RECORD};
+use super::sizing::{Asked, Journal, Plan, RECORD};
 use super::tenure::{capturing, timed};
 use super::tenure_tests::limits;
 use crate::failover::records::delta_blocks;
@@ -153,9 +153,32 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     let holder = crate::failover::fresh::tests::holder();
     let (_, periods) = timed(limits()).unwrap();
     let (gate, lane) = (HostGate::qualified(), Lane::inline(client, &storage));
-    let duties = capturing(&gate, lane, (holder, periods), (&plan, 0));
+    let duties = capturing(&gate, lane, (holder, periods), (&plan, 0), BOUNDS);
     let captures = duties.map(|duties| duties.captures().refused);
     assert_eq!(captures, Ok(Some(0)), "the duties under the plan's policy");
+}
+
+/// The bounds of the journal that a turn shows are the ones that the tenure handed over, each under its own name. No two
+/// figures here are the same, so a pair of them that changed places fails. The rest is the form's to read, and each form has
+/// a case of it.
+#[test]
+fn the_bounds_that_a_turn_shows_have_each_figure_under_its_own_name() {
+    let mut bounds = BOUNDS;
+    let limits = &mut bounds.limits;
+    (limits.flush_ns, limits.queue_blocks) = (7, 5);
+    (limits.oldest_ns, limits.uncertified) = (19, 11);
+    (bounds.step, bounds.margin) = (13, 17);
+    let shown = Journal {
+        from: "case",
+        gathers_ns: 7,
+        rest_ns: host_form::rest(&bounds),
+        oldest_ns: 19,
+        queue: 5,
+        uncertified: 11,
+        step: 13,
+        margin: 17,
+    };
+    assert_eq!(Journal::of(bounds, "case"), shown);
 }
 
 /// A shape on 64 MiB at a concurrency of 8, whose classes hold the bytes of `sizes`, each its metadata and its body.

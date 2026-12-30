@@ -12,18 +12,19 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use super::super::cell::cap::Capped;
 use super::super::cell::owner::{CellRig, Cut, MARKED, Refused, Shape};
 use super::super::cell::sim::Sim;
-use super::super::gated::owner::{DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
+use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
 use super::sizing::{Plan, RECORD};
 use super::sizing_tests::{hosted, small};
-use super::tenure::{Adapter, OWN, TICKS, tenure, timed};
+use super::tenure::{Adapter, OWN, TICKS, journal, tenure, timed};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT};
 use crate::failover::fresh::tests::{local_record, own};
 use crate::failover::record::{Binding, LocalRecord};
-use crate::failover::records::{ShardRecord, attachment_key};
+use crate::failover::records::{ShardRecord, Suffix, attachment_key};
 use crate::host::Exit;
 use crate::host::fencer::KEEPS_COMMAND;
+use crate::net::ownership::Shard;
 use crate::soak::{FAULT, Fault, STORE_DIR};
 use crate::storage::cache::INTERPOSE_AFTER_ISSUE;
 use crate::storage::device::sim::{SimControl, SimDisk, Unwind};
@@ -31,7 +32,7 @@ use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserv
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::{
-    DeviceStatus, Disk, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, PoolSpec, RefusalReason,
+    Crc32c, DeviceStatus, Disk, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, PoolSpec, RefusalReason,
     ReservationLimits,
 };
 
@@ -1018,4 +1019,52 @@ fn a_tenure_s_volume_has_room_for_no_more_open_writes_than_the_plan_s_bound() {
     assert_eq!(ended, Ok(Exit::Stopped));
     let bound = plan.stated().open_writes.map(|most| most as usize);
     assert_eq!(most, bound, "the largest room of an idle volume");
+}
+
+/// A reading of the journal comes from the storage's own log, and not from the bounds that a tenure hands its duties. The
+/// case opens the log of a plan's storage itself, under another time of gathering and another count of blocks than those, and
+/// reads these two. A log that never opened gives no reading.
+#[test]
+fn a_reading_of_the_journal_is_the_log_s_own_and_not_what_a_tenure_hands_over() {
+    let plan = Plan::new(&shape(), &[24], 24, 8).unwrap();
+    let storage = plan.storage().unwrap();
+    assert_eq!(journal(&storage), None, "a log that never opened");
+    let mut limits = BOUNDS.limits;
+    (limits.flush_ns, limits.queue_blocks) = (7, 5);
+    let suffix = Suffix {
+        session: 1,
+        start: 1,
+        certified: 1,
+        end: 2,
+    };
+    let identity = (Crc32c::detect(), Shard::new(1).unwrap());
+    let opened = storage.with_suffix(|log| log.open(identity, (limits, &plan.layout), suffix, 0));
+    assert_eq!(opened, Ok(true), "premise: the log opens");
+    assert_eq!(journal(&storage), Some((7, 5)));
+}
+
+/// The duties of a tenure open its log under the bounds that each turn shows as handed over. The first call of the watch
+/// stands ahead of the duties' first turn, so the log has not opened there and gives no reading. The first reading that it
+/// gives has the turn's own time of gathering and its count of blocks that may be not durable.
+#[test]
+fn a_tenure_s_log_opens_under_the_bounds_that_its_turns_show() {
+    let setup = owner_setup();
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
+    let (mut serving, mut first, mut open) = (None, None, None);
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+        let since = serving.get_or_insert_with(Instant::now);
+        let (read, handed) = (turn.journal(), turn.handed);
+        first.get_or_insert(read);
+        open = open.or(read.map(|read| (read, (handed.gathers_ns, handed.queue))));
+        let done = open.is_some() || since.elapsed() > WAIT;
+        stop.store(done, Ordering::Release);
+    });
+    assert_eq!(ended, Ok(Exit::Stopped));
+    assert_eq!(first, Some(None), "a log that the duties have not opened");
+    let (read, handed) = open.expect("the duties open the log");
+    assert_eq!(read, handed);
 }

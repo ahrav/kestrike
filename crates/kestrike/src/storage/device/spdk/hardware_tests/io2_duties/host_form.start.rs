@@ -1,4 +1,4 @@
-//! The sixteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The seventeen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -21,6 +21,7 @@ use crate::net::{
     BUFFERS_PER_READ, Datagrams, FragmentGeometry, Keys, Kind, MAX_REQUEST_SLOTS, Owner,
     OwnerConfig, PacketPool, RequestId,
 };
+use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::volume_fixture::TICK;
@@ -256,6 +257,12 @@ pub(super) fn check_threads<'a, D: Disk, T: Datagrams<'a>>(
     None
 }
 
+/// Reads nothing: this tree's log holds no open block back for a pace, and its bounds have no such member.
+pub(super) fn rest(bounds: &SuffixBounds) -> Option<u64> {
+    let _ = bounds;
+    None
+}
+
 /// The network side of the owner. This [`Endpoint`] names no CPU for the checks of a body: the owner makes them on its own
 /// thread, and the plan's `checks` are none.
 pub(super) fn endpoint<'k, 'm, 'a, T>(
@@ -308,6 +315,7 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 mod endpoint_tests {
     use super::super::super::cell::owner::CellRig;
     use super::super::super::cell::sim::Sim;
+    use super::super::super::gated::owner::BOUNDS;
     use super::super::sizing::{Places, Plan, RECORD, Stated};
     use super::super::sizing_tests::{asked, small};
     use crate::net::{MAX_REQUEST_SLOTS, OwnerConfig};
@@ -400,5 +408,12 @@ mod endpoint_tests {
         let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
         let planner = Sim::shaped(&arena, plan.shape()).planner();
         assert_eq!((planner.tick, planner.table_depth), (TICK, 16));
+    }
+
+    /// The bounds that a tenure hands over on this tree state no rest. A form that answered 0 would show a pace of no length
+    /// where the log has none.
+    #[test]
+    fn the_bounds_of_this_tree_s_journal_state_no_rest() {
+        assert_eq!(super::rest(&BOUNDS), None);
     }
 }

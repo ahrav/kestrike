@@ -68,7 +68,7 @@ use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_tick
 use super::super::gated::sizing::INTERVALS;
 use super::client::{Memory, TapeClient};
 use super::host_form;
-use super::sizing::Plan;
+use super::sizing::{Journal, Plan};
 use crate::bind::{FreshRecords, OwnerLock};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
@@ -93,6 +93,7 @@ use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, MAX_DATAGRAM, PacketPool, owner_tests};
 use crate::soak::STORE_DIR;
+use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::page_coverage::page_len;
@@ -100,7 +101,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 use crate::storage::{
     BootClock, Disk, EngineBudget, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, ReservationLimits,
-    ServingClock, SpdkAttachError, contain,
+    ServingClock, SpdkAttachError, Storage, contain,
 };
 
 const REPORT_PERIOD_US: u64 = 100_000;
@@ -169,6 +170,8 @@ pub(super) struct Turn<'t, 'l> {
     pub(super) behind: bool,
     /// The duties' counts of refused and abandoned captures.
     pub(super) captures: Captures,
+    /// The bounds of the journal that the tenure handed its duties.
+    pub(super) handed: Journal,
     /// Set by a watch, in the second call, that asks the duties for a pass over a tenure that changed nothing
     /// ([`host_form::owe`]).
     pub(super) owed: &'t Cell<bool>,
@@ -178,6 +181,7 @@ pub(super) struct Turn<'t, 'l> {
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
     room: &'t dyn Fn() -> Option<usize>,
     checks: &'t dyn Fn() -> Option<usize>,
+    journal: &'t dyn Fn() -> Option<(u64, u64)>,
     stray: &'t dyn Fn(),
 }
 
@@ -196,6 +200,12 @@ impl Turn<'_, '_> {
     /// The threads beside the owner's own that the owner checks bodies on, and none on a tree whose owner has no such thread.
     pub(super) fn check_threads(&self) -> Option<usize> {
         (self.checks)()
+    }
+
+    /// What the tenure's own log stands open under, read from the log as [`journal`] says. The first figure is of the kind of
+    /// `gathers_ns` of [`handed`](Self::handed), and the second of `queue`.
+    pub(super) fn journal(&self) -> Option<(u64, u64)> {
+        (self.journal)()
     }
 
     /// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area
@@ -295,7 +305,16 @@ pub(super) fn timed(limits: ReservationLimits) -> Result<(Bounds, Periods), Cut>
     Ok((bounds, periods))
 }
 
-/// The duties of a serving tenure of `plan` over `lane`, with the plan's capture policy counted from `now_us`.
+/// What the journal log of `storage` stands open under, as far as the log itself gives it back: the nanoseconds that it
+/// gathers records before it seals a block, and then the blocks that it lets be not durable. The answer is `None` ahead of
+/// the log's opening, and where another thread holds the log at this reading.
+pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<(u64, u64)> {
+    let read = storage.with_suffix(|log| Some((log.flush_ns(), log.backlog(|| None)?.limit)));
+    read.ok().flatten()
+}
+
+/// The duties of a serving tenure of `plan` over `lane`, with the plan's capture policy counted from `now_us` and under the
+/// bounds `handed` of the journal.
 ///
 /// # Errors
 ///
@@ -305,6 +324,7 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
     lane: Lane<'l, S, L, TestPlatform>,
     (holder, periods): (Holder, Periods),
     (plan, now_us): (&Plan, u64),
+    handed: SuffixBounds,
 ) -> Result<Duties<'l, S, L, TestPlatform>, String> {
     let policy = plan.policy(now_us)?;
     let records = Records {
@@ -312,7 +332,7 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
         instance: &|_| None,
     };
     let gates = (gate, StandbyGate::qualified());
-    Duties::new(gates, lane, records, None, BOUNDS, periods)
+    Duties::new(gates, lane, records, None, handed, periods)
         .capturing(policy, EngineBudget::unlimited())
         .map_err(|refused| format!("capturing: {:?}", refused.cause))
 }
@@ -491,6 +511,9 @@ where
     checked(rig, adapter, (plan, &local))?;
     let limits = adapter.limits();
     let (bounds, periods) = timed(limits)?;
+    // The one value that the duties take and that each turn shows. No plan gives it: it is the gated owner's of the tree that
+    // the module is built in.
+    let suffix = BOUNDS;
     let (arena, planner) = (rig.arena(), rig.planner());
     let config = plan.host.owner;
     let storage = plan.storage().map_err(Cut::new)?;
@@ -687,7 +710,7 @@ where
             threaded()?;
             let lane = host_form::lane(&gate, threads, client, &storage, storage.recovery.cpus)
                 .map_err(|error| format!("lane: {error:?}"))?;
-            capturing(&gate, lane, (holder, periods), (plan, now))
+            capturing(&gate, lane, (holder, periods), (plan, now), suffix)
         });
         let mut duties = setup.unwrap_or_else(|_| Err("the duties' setup unwound".to_owned()));
         // Set by the hook of each serving turn and cleared by each reading of the loop's clock, so a reading that finds it
@@ -727,11 +750,13 @@ where
                             session,
                             behind,
                             captures: duties.captures(),
+                            handed: Journal::of(suffix, "fixture"),
                             owed: &owed,
                             client: &wire,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                             room: &|| host_form::write_room(owner),
                             checks: &|| host_form::check_threads(owner),
+                            journal: &|| journal(&storage),
                             stray: &|| host_form::stray(&storage),
                         });
                         if behind && owed.get() {

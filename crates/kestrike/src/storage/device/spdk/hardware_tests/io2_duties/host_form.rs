@@ -1,8 +1,8 @@
-//! The sixteen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The seventeen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. Each form holds cases of what it answers on its
-//! own tree. Those here are of the literal answers of `endpoint` and `mismatched`, of what `host` takes from the host's plan
-//! and what it refuses, and of the cut and the road of a fill over that plan. Those of the start form are of the fixture's
-//! endpoint and of what a plan states there.
+//! own tree. Those here are of the literal answers of `endpoint`, `rest` and `mismatched`, of what `host` takes from the
+//! host's plan and what it refuses, and of the cut and the road of a fill over that plan. Those of the start form are of the
+//! fixture's endpoint, of what a plan states there and of the answer of `rest`.
 
 use std::io::Write;
 use std::ops::Range;
@@ -24,6 +24,7 @@ use crate::net::ownership::Shard;
 use crate::net::{
     Datagrams, FragmentGeometry, Keys, Kind, Owner, OwnerConfig, PacketPool, RequestId,
 };
+use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -310,6 +311,12 @@ pub(super) fn check_threads<'a, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
 ) -> Option<usize> {
     Some(owner.body_check_threads())
+}
+
+/// The nanoseconds that the pace of this tree's log can hold an open block back, from the bounds that a tenure hands its
+/// duties. The start commit's bounds have no such member.
+pub(super) fn rest(bounds: &SuffixBounds) -> Option<u64> {
+    Some(u64::from(bounds.limits.rest_ns))
 }
 
 /// The network side of the owner. The start commit's [`Endpoint`] lacks the member `body_check_cpus`, the CPUs that the
@@ -757,6 +764,7 @@ mod lent_tests {
 
 mod literal_tests {
     use super::super::super::cell::ops::Outcome;
+    use super::super::super::gated::owner::BOUNDS;
     use super::super::client::PACKET_LEN;
     use crate::net::owner_tests::{OWNER, packet_arena};
     use crate::net::{Keys, PacketPool};
@@ -775,6 +783,15 @@ mod literal_tests {
         };
         let endpoint = super::endpoint((OWNER, keys), &[11, 5], (), &receive);
         assert_eq!(endpoint.body_check_cpus, [11, 5]);
+    }
+
+    /// The rest is read from the bounds that are handed over. The case gives that member a figure of its own, so a form that
+    /// answers with another member, or with a constant, fails.
+    #[test]
+    fn the_rest_of_an_open_block_is_the_handed_bounds_own() {
+        let mut bounds = BOUNDS;
+        bounds.limits.rest_ns = 23;
+        assert_eq!(super::rest(&bounds), Some(23));
     }
 
     /// This tree's cell names the outcome, and the judge of the samples refuses a file that holds one. The module's other
