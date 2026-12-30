@@ -114,6 +114,22 @@ impl Clocks {
         self.open.is_some()
     }
 
+    /// When `self.open` is `None`, `ahead` returns `Ok(())` immediately. For a shipped provider, `ahead` opens one reader and checks the trust of its first reading.
+    ///
+    /// # Errors
+    ///
+    /// `ahead` propagates the opener's error unchanged. For `Trust::Untrusted(cause)`, it returns `cause` formatted with `Debug`.
+    pub(crate) fn ahead(&self) -> Result<(), String> {
+        let Some(open) = &self.open else {
+            return Ok(());
+        };
+        let mut clock = open(&*self.late)?;
+        match clock.read().trust {
+            crate::storage::Trust::Trusted => Ok(()),
+            crate::storage::Trust::Untrusted(cause) => Err(format!("{cause:?}")),
+        }
+    }
+
     pub(crate) fn draw(&self, opens: usize) -> Result<(), Cut> {
         let mut readers = self.readers.borrow_mut();
         readers.clear();
@@ -195,6 +211,14 @@ impl Clocks {
     pub(crate) fn notes(&self) -> Vec<Note> {
         self.notes.borrow().clone()
     }
+
+    pub(crate) fn contracted(&self, mut storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+        if self.shipped() {
+            storage.clock = binding::CLOCK;
+            storage.platform.ticks(&[(self.ticks)()]);
+        }
+        storage
+    }
 }
 
 pub(crate) struct Clocked<'c, 'r, R> {
@@ -210,6 +234,11 @@ impl<'c, 'r, R> Clocked<'c, 'r, R> {
             clocks,
             now_us: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rig(&mut self) -> &mut R {
+        self.rig
     }
 }
 
@@ -343,12 +372,8 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
         self.rig.refusing(volume);
     }
 
-    fn contracted(&self, mut storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
-        if self.clocks.shipped() {
-            storage.clock = binding::CLOCK;
-            storage.platform.ticks(&[(self.clocks.ticks)()]);
-        }
-        self.rig.contracted(storage)
+    fn contracted(&self, storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+        self.rig.contracted(self.clocks.contracted(storage))
     }
 
     fn try_attach_under<'s>(

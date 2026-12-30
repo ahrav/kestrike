@@ -5622,7 +5622,6 @@
             "host::plan::tests::an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures",
             "host::plan::tests::an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set",
             "host::plan::tests::a_capture_of_this_build_states_in_unit_0_the_parts_of_the_version_its_row_declares_as_written",
-            "host::plan::tests::an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set",
             "host::plan::tests::an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing_than_a_writer_of_version_2",
             "host::plan::tests::an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missing_than_a_writer_that_sets_no_mark",
             "host::plan::tests::an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred",
@@ -5896,12 +5895,29 @@
             "host::ranges::tests::a_failed_read_refuses_the_first_start_and_the_next_start_reads_again",
             "host::ranges::tests::a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_by_name",
             "host::ranges::tests::a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_that_names_it_active",
-            "host::ranges::tests::a_range_names_its_drive_and_the_ranges_of_the_two_other_counts_and_a_whole_drive_its_nine_ranges",
+            "host::ranges::tests::a_range_names_its_drive_and_the_ranges_of_the_six_other_counts_and_a_whole_drive_its_35_ranges",
             "host::ranges::tests::a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read",
             "host::ranges::tests::a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted",
             "host::ranges::tests::the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_layouts",
             "host::recover_reach_tests::a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none",
-            "host::incarnation::tests::a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect"
+            "host::incarnation::tests::a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect",
+            "host::config::tests::the_key_owners_is_a_count_of_1_to_255_and_a_file_without_it_names_one_owner",
+            "host::config::tests::owner_k_of_several_keeps_its_state_under_owner_k_and_answers_at_the_endpoint_plus_k",
+            "host::plan::owners_tests::one_owner_plans_through_the_owner_s_entry_the_whole_plan_of_a_start",
+            "host::plan::owners_tests::owner_k_of_n_plans_range_k_of_n_under_the_range_s_name_at_the_endpoint_plus_k",
+            "host::plan::owners_tests::a_count_above_the_kind_s_most_is_refused_by_the_key_the_kind_and_both_numbers",
+            "host::plan::owners_tests::a_plan_of_a_whole_device_refuses_several_owners_and_a_range_refuses_another_count",
+            "host::plan::owners_tests::the_recovery_share_of_n_owners_is_n_times_the_kind_s_and_each_owner_s_part_is_the_kind_s",
+            "host::owners::tests::one_owner_s_end_leaves_its_sibling_serving_and_its_next_start_waits_for_the_clean_up",
+            "host::owners::tests::the_process_s_stop_ends_the_owners_side_by_side_within_the_longest_teardown",
+            "host::owners::tests::a_served_owner_silent_for_the_restart_grace_is_asked_to_stop_and_the_drive_closes_a_bound_later",
+            "host::owners::tests::an_unwind_of_the_holder_and_an_owner_s_unwind_past_its_frame_each_end_every_owner",
+            "host::owners::tests::an_end_that_leaves_the_table_no_room_ends_the_process_by_plan",
+            "host::owners::tests::control_two_owners_on_one_stop_word_are_read",
+            "host::owners::tests::control_an_owner_that_returns_ahead_of_its_clean_up_is_read",
+            "host::owners::tests::control_an_owner_that_keeps_publishing_is_asked_at_no_grace",
+            "host::owners::tests::a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_tenure_s_proof",
+            "host::ranges::tests::an_owner_of_a_later_range_takes_its_inputs_from_the_constructor_that_states_its_drive_s_head"
           ]
         },
         "inspect_cli": {
@@ -7778,7 +7794,8 @@
             "net::world_tests::replay::tests::a_truncated_bundle_whose_rerun_completes_is_unreducible",
             "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_script_off",
             "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off",
-            "net::takeover_history_tests::a_registered_holder_s_fill_lands_beside_another_host_s_mark_and_fails_behind_its_own"
+            "net::takeover_history_tests::a_registered_holder_s_fill_lands_beside_another_host_s_mark_and_fails_behind_its_own",
+            "net::owners_loop_tests::two_owners_under_the_loop_each_serve_fills_and_hits_and_one_starts_again_beside_the_other"
           ]
         },
         "record_cli": {
@@ -10591,7 +10608,12 @@
             "storage::volume::label_tests::a_range_over_arbitrary_bytes_ends_blank_or_other_device_by_its_drive_s_head_with_no_write",
             "storage::device::spdk::attach_tests::an_attach_holds_a_slice_s_base_to_the_atomic_unit_each_boundary_s_period_and_the_stripe",
             "storage::device::spdk::attach_tests::a_device_whose_profile_does_not_derive_takes_a_slice_at_base_zero_alone",
-            "storage::device::spdk::limits_tests::a_slice_is_held_to_whole_units_then_to_the_capacity_then_to_the_lengths_of_its_base"
+            "storage::device::spdk::limits_tests::a_slice_is_held_to_whole_units_then_to_the_capacity_then_to_the_lengths_of_its_base",
+            "storage::device::spdk::disk::drive::tests::the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_stop",
+            "storage::device::spdk::disk::drive::tests::an_owner_s_end_returns_its_arena_on_the_proof_of_its_own_tenure_beside_a_serving_sibling",
+            "storage::device::spdk::disk::drive::tests::the_holder_names_an_ended_range_s_proof_for_the_tenure_that_left_the_lease",
+            "storage::volume::warm::two_ranges_sim_tests::two_storages_on_one_medium_each_restart_warm_behind_a_cut_and_serve_what_they_acknowledged",
+            "storage::volume::warm::two_ranges_sim_tests::control_a_restart_that_serves_an_object_behind_its_recorded_invalidation_is_read"
           ]
         }
       },

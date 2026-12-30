@@ -67,7 +67,7 @@ impl Drop for LoadPlants {
 }
 
 /// Fails each read of `unit` that the device holds ready at a reading of the turn clock.
-fn failing(unit: u32) -> Reading {
+fn failing(unit: u32) -> Reading<'static> {
     let status = Fault::Status(DeviceStatus::Nvme(0x02 << 1));
     Box::new(move |_, control, _| {
         let ready = control.ready(Stage::Execute);

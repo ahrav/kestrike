@@ -382,6 +382,44 @@ fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
     }
 }
 
+pub(crate) fn waiting_for_its_write(
+    turns: u64,
+    mut each: impl FnMut(&Duties<'_, Shared, MemLog, TestPlatform>, bool),
+) {
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        let (passing, waits) = (Cell::new(false), Cell::new(false));
+        let held = Cell::new(None);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| match held.get() {
+                None if passing.get() => {
+                    let mut commands = rounds.control.held().into_iter();
+                    if let Some(write) =
+                        commands.find(|held| held.operation == crate::storage::Operation::Write)
+                    {
+                        rounds.control.hold(write.token);
+                        held.set(Some((write.token, turn)));
+                        waits.set(true);
+                    }
+                }
+                Some((token, from)) if turn >= from + turns => {
+                    rounds.control.release(token);
+                    waits.set(false);
+                    stop.store(true, Ordering::Release);
+                }
+                _ => {}
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                passing.set(duties.passing());
+                each(&duties, waits.get());
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+    });
+}
+
 pub(crate) fn walks<S, L>(duties: &Duties<'_, S, L, TestPlatform>) -> bool {
     (duties.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Walking { .. }))
 }

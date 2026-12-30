@@ -199,7 +199,7 @@ fn the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_dr
         },
         began,
     );
-    let at = (bdf.as_str(), nvme.pci);
+    let at = (nvme, mappings.marks.nvme);
     let proof = proved(&host, &controller, at, std::thread::sleep, &marks, &boot);
     let proof_took = began.elapsed();
     let kept = std::fs::read(marks.join(UNSTOPPED)).is_ok();
