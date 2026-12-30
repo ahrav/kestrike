@@ -3342,6 +3342,21 @@ modules whose names begin with `readiness_words`, and `readiness_routing`) and t
 module that reads hand rows holds, in one case, the list of the `(case, label)` pairs it reads equal
 to `hand_rows` of its tables.
 
+## The runbook commands case
+
+The case `crates/kestrike-tools/tests/runbook_commands.rs` of the test executable `tools` holds each
+command that a failover runbook names to its program. A code span, or a line of a fenced block, of a
+runbook under `docs/runbooks/failover/` names a command where it starts with a program of this
+repository and a command word; the word must be a text of a match arm on `Some(..)` in the program's
+root source (`src/bin/NAME.rs`, `src/bin/NAME/main.rs`, or `src/main.rs` under the name its manifest
+builds it by). A program whose root hands its command line to a function of its crate's library or
+of another module of its binary is named in the case's list `ELSEWHERE` with each such function, and
+its words are those its root lists and the texts of each function's match arms on a text, or the
+texts its arms give where the list marks the function `Side::Value`. A change that adds a command
+word to a program adds its arm to the root's match on the first argument, or to a function
+`ELSEWHERE` names for it, and a change that names a command in a runbook runs
+`cargo test -p kestrike-tools --test tools -- runbook_commands::`.
+
 ## The tag comparison scan
 
 ```sh
