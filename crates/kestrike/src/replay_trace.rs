@@ -1,8 +1,9 @@
-//! The Quint replays share this loader for the ITF traces that `quint run --mbt` writes, and the
-//! check of the model's `step` declaration. [`fixtures!`] builds each replay's table of embedded
-//! traces, [`plain`] reads each number of a trace as one integer type, [`opened`] checks a trace's
-//! model digest and length ahead of its first state, and [`step_line`] holds a model's text to the
-//! choices that its replay drives. Each replay interprets its own model's steps.
+//! What Quint replays share, each part taken by the replays that need it: the loader for the ITF
+//! traces that `quint run --mbt` writes, and the check of the model's `step` declaration.
+//! [`fixtures!`] builds a replay's table of embedded traces, [`plain`] reads each number of a trace
+//! as one integer type, [`opened`] checks a trace's model digest and length ahead of its first
+//! state, and [`step_line`] holds a model's text to the choices that its replay drives. Each replay
+//! interprets its own model's steps.
 //!
 //! A trace's number is a single-member `#bigint` object whose text parses as the replay's integer
 //! type, or a JSON integer that type represents; [`plain`] refuses every other number as
@@ -126,9 +127,11 @@ pub(crate) fn edited(json: &str, edit: impl FnOnce(&mut Value)) -> String {
 /// drives, to stand in `model` as consecutive whole lines and to be the one `action step` there.
 ///
 /// The count of `action step` ignores whitespace and includes comments, so a copy of `step` in a
-/// block comment counts as a second match beside a live declaration. The count reads no comment as
-/// one: a live declaration whose two words a comment parts is not counted, so a text that holds
-/// such a declaration beside a copy of `step` on a comment's lines of its own passes.
+/// block comment counts as a second match beside a live declaration, and so does an action whose
+/// name begins with `step`. The count reads no comment as one: a live declaration whose two words a
+/// comment parts is not counted, so a text that holds such a declaration beside a copy of `step` on
+/// a comment's lines of its own passes. Nothing here reads the line behind the declaration, where
+/// one could go on.
 ///
 /// # Errors
 ///
@@ -146,9 +149,10 @@ pub(crate) fn step_line(model: &str, step: &str) -> Result<(), &'static str> {
 
 /// `refuses_a_grown_step` is the control of a replay's [`step_line`]. It asserts that `step_line`
 /// refuses each text of `model` whose `step` holds one more choice, the model's own `init` ahead
-/// of its first or behind its last, and each text that keeps `step`, byte for byte, in line
-/// comments or in a block comment above that grown declaration, whatever blanks part the grown
-/// declaration's two words.
+/// of its first or behind its last, and each text that keeps `step` in line comments or, byte for
+/// byte, in a block comment above that grown declaration, whatever blanks part the grown
+/// declaration's two words. Above a grown declaration whose words a comment parts, it asserts the
+/// refusal of the line comments alone, which are no lines of the declaration.
 pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     let model = std::str::from_utf8(model).unwrap();
     let refused = Err("the model's step chooses among other actions than the replay drives");
@@ -156,22 +160,24 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
         model.contains("\n  action init = ") && !step.contains("init"),
         "premise: the model defines `init`, which its step does not choose"
     );
-    for (at, grown) in [("any {", "any {init, "), ("}", ", init}")] {
+    let ends_in_comma = step.trim_end_matches('}').trim_end().ends_with(',');
+    let last = if ends_in_comma { "init}" } else { ", init}" };
+    for (at, grown) in [("any {", "any {init, "), ("}", last)] {
         let grown = step.replacen(at, grown, 1);
         let text = model.replacen(step, &grown, 1);
         assert_ne!(text, model, "premise: the text holds the declaration");
         assert_eq!(step_line(&text, step), refused);
         let lines: Vec<String> = step.lines().map(|line| format!("//{line}")).collect();
-        let block = format!("/*\n{step}\n*/");
-        for kept in [lines.join("\n"), block.clone()] {
-            let text = model.replacen(step, &format!("{kept}\n{grown}"), 1);
-            assert_eq!(step_line(&text, step), refused, "{kept}");
+        let (lines, block) = (lines.join("\n"), format!("/*\n{step}\n*/"));
+        let commented = grown.replacen("action step", "action /**/ step", 1);
+        for (kept, live) in [(&lines, &grown), (&block, &grown), (&lines, &commented)] {
+            let text = model.replacen(step, &format!("{kept}\n{live}"), 1);
+            assert_eq!(step_line(&text, step), refused, "{kept}\n{live}");
         }
         let verdicts = ["  ", "\t", "\n  "].map(|between| {
             let parted = grown.replacen("action step", &format!("action{between}step"), 1);
             assert_ne!(parted, grown, "premise: the grown step names both words");
             let text = model.replacen(step, &format!("{block}\n{parted}"), 1);
-            assert!(text.contains(step), "premise: the declaration stays whole");
             step_line(&text, step)
         });
         assert_eq!(
@@ -181,26 +187,30 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     }
 }
 
-/// `refuses_a_partial_trace` is the control of a replay's length and of its first state, over the
-/// committed trace `json` of the family `family`. It asserts that `replay` refuses the trace cut
-/// ahead of its first state at state 0, with the recorded steps lowered to match and the entry of
-/// that step taken out of a recipe that names one, and refuses the trace for its length before any
-/// state where one state is gone at its end, and where every state is gone beside steps of -1, of
-/// 0, of null and of no member.
+/// `refuses_a_partial_trace` is the control of a replay that opens its trace through [`opened`] and
+/// refuses a first state other than `init`, over the committed trace `json` of the family `family`,
+/// whose states hold the model's record under the name `state`. It asserts that `replay` refuses the
+/// trace cut ahead of its first state at state 0, where the recorded steps are lowered to match and
+/// the entry of that step is taken out of a recipe that names one. It asserts that `replay` refuses
+/// for the length alone the same cut beside the steps as recorded, a trace short of its last state,
+/// and steps of -1, of 0, of null and of no member, each with every state kept, with the first alone
+/// and with none, save the first alone with steps of 0, which is a whole trace.
 pub(crate) fn refuses_a_partial_trace<T: PartialEq + std::fmt::Debug>(
     json: &str,
-    family: &str,
+    (family, state): (&str, &str),
     replay: impl Fn(&str) -> Result<T, String>,
 ) {
+    let states = |trace: &mut Value, edit: &dyn Fn(&mut Vec<Value>)| {
+        edit(trace["states"].as_array_mut().unwrap());
+    };
+    let headless = edited(json, |trace| {
+        states(trace, &|states| drop(states.remove(0)));
+    });
     let mut second = String::new();
-    let cut = edited(json, |trace| {
-        let states = trace["states"].as_array_mut().unwrap();
-        states.remove(0);
-        let steps = states.len() - 1;
-        let mut members = states[0].as_object().unwrap().values();
-        second = (members.find_map(|member| member["ev"]["act"].as_str()))
-            .unwrap()
-            .to_owned();
+    let cut = edited(&headless, |trace| {
+        let first = &trace["states"][0][state]["ev"]["act"];
+        second = first.as_str().unwrap().to_owned();
+        let steps = trace["states"].as_array().unwrap().len() - 1;
         let meta = &mut trace["#meta"][family];
         meta["steps"] = steps.into();
         if let Some(recipe) = meta["recipe"]
@@ -212,20 +222,29 @@ pub(crate) fn refuses_a_partial_trace<T: PartialEq + std::fmt::Debug>(
     });
     let refused = format!("action 0: the trace starts at {second}, not at init");
     assert_eq!(replay(&cut), Err(refused));
-    let short = edited(json, |trace| {
-        trace["states"].as_array_mut().unwrap().pop();
-    });
-    assert_eq!(replay(&short), Err("fixture length".into()));
+    let short = edited(json, |trace| states(trace, &|states| drop(states.pop())));
+    for text in [headless, short] {
+        assert_eq!(replay(&text), Err("fixture length".into()));
+    }
     for steps in [Some((-1).into()), Some(0.into()), Some(Value::Null), None] {
-        let empty = edited(json, |trace| {
-            trace["states"].as_array_mut().unwrap().clear();
-            let meta = trace["#meta"][family].as_object_mut().unwrap();
-            match steps.clone() {
-                Some(steps) => meta.insert("steps".into(), steps),
-                None => meta.remove("steps"),
-            };
-        });
-        assert_eq!(replay(&empty), Err("fixture length".into()), "{steps:?}");
+        for kept in [usize::MAX, 1, 0] {
+            if kept == 1 && steps == Some(0.into()) {
+                continue;
+            }
+            let text = edited(json, |trace| {
+                states(trace, &|states| states.truncate(kept));
+                let meta = trace["#meta"][family].as_object_mut().unwrap();
+                match steps.clone() {
+                    Some(steps) => meta.insert("steps".into(), steps),
+                    None => meta.remove("steps"),
+                };
+            });
+            assert_eq!(
+                replay(&text),
+                Err("fixture length".into()),
+                "steps {steps:?}, states kept: {kept}"
+            );
+        }
     }
 }
 

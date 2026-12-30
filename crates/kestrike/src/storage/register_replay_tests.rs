@@ -104,7 +104,7 @@ fn modelled(model: &Value) -> Result<Held, String> {
 ///
 /// # Panics
 ///
-/// If a number the trace records is missing or is not an integer, a recorded record lies outside the model's, or a step names a record whose handle the replay does not hold.
+/// If a number that the replay reads is missing or is no number, a recorded record lies outside the model's, or a step names a record whose handle the replay does not hold.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let Trace { states, .. } = replay_trace::opened::<i64>(json, MODEL, "register")?;
     let storage = unclaimed_storage(1, RECORDS);
@@ -302,7 +302,7 @@ fn a_perturbed_register_trace_fails_the_replay_at_the_changed_state() {
 /// A trace that starts past `init` is refused at state 0, and one of another length than its steps ahead of any state.
 #[test]
 fn negative_control_a_register_trace_that_is_not_whole_is_refused() {
-    replay_trace::refuses_a_partial_trace(FIXTURES[0].1, "register", |json| {
+    replay_trace::refuses_a_partial_trace(FIXTURES[0].1, ("register", STATE), |json| {
         replay(json, Driver::Faithful)
     });
 }

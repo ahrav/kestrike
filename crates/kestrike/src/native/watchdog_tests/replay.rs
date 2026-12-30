@@ -147,7 +147,7 @@ fn recorded_action(act: &str, ev: &Value) -> String {
 ///
 /// # Panics
 ///
-/// If a number the trace records is missing or is not an integer.
+/// If a number that the replay reads is missing or is no number.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let Trace { states, meta } = replay_trace::opened::<i64>(json, MODEL, "watchdog")?;
     let recipe = meta["recipe"].as_array().ok_or("fixture recipe")?;
@@ -413,9 +413,11 @@ fn negative_control_a_driver_that_drops_a_call_fails_the_replay() {
 /// length than its steps ahead of any state.
 #[test]
 fn negative_control_a_watchdog_trace_that_is_not_whole_is_refused() {
-    replay_trace::refuses_a_partial_trace(fixture("disarm_then_rearm"), "watchdog", |json| {
-        replay(json, Driver::Faithful)
-    });
+    replay_trace::refuses_a_partial_trace(
+        fixture("disarm_then_rearm"),
+        ("watchdog", STATE),
+        |json| replay(json, Driver::Faithful),
+    );
 }
 
 /// A trace that records another outcome or another wait than the model's

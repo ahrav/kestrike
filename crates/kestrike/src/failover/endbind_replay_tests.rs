@@ -25,6 +25,7 @@
 //! | `request` | `read`, `write` | the pending request under [`Arm::Pass`] |
 //! | `unknown` | `commit`, `lost`, `hold` | the pending write under `Arm::Timeout { commit: true }`, `Arm::Timeout { commit: false }` or [`Arm::Hold`] |
 //! | `deliver` | `deliver` | `Shared::release`, whose outcome must equal the step's result |
+//! | `touch` | `touch` | another client's read of the shard record and [`Client::replace`] of it with its own value, which moves its version alone |
 //! | `bind` | `bind` | the driver's own read of the volume record and [`Client::replace`] of it with the entry's kind and instance changed, which `VolumeRecord::succeeds` admits or refuses |
 //!
 //! # Comparison
@@ -630,7 +631,7 @@ fn fixture(name: &str) -> &'static str {
 }
 
 /// Every committed trace replays with each request, each result and the stored volume record equal to the model's
-/// at every state. The directed traces alone reach `init` and every event `act` the five actions of the model's
+/// at every state. The directed traces alone reach `init` and every event `act` the six choices of the model's
 /// `step` record, `request` as `read` and `write` and `unknown` as `commit`, `lost` and `hold`; they end each
 /// operation with every result the committed traces hold for it, the four refusals of an end among them; an end's write
 /// gives an entry its first instance (the binding end) and ends one as it stands; a held write of each operation

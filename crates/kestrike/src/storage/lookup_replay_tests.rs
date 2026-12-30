@@ -122,7 +122,7 @@ fn modelled(model: &Value) -> Result<Held, String> {
 ///
 /// # Panics
 ///
-/// If a number the trace records is missing or is not an integer, a recorded key or object lies outside the model's, a helper's own publication fails, or the storage gives no era report or slot state.
+/// If a number that the replay reads is missing or is no number, a recorded key or object lies outside the model's, a helper's own publication fails, or the storage gives no era report or slot state.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let Trace { states, .. } = replay_trace::opened::<i64>(json, MODEL, "lookup")?;
     let storage = ready(2 * OBJECTS);
@@ -375,7 +375,7 @@ fn a_perturbed_lookup_trace_fails_the_replay_at_the_changed_state() {
 /// A trace that starts past `init` is refused at state 0, and one of another length than its steps ahead of any state.
 #[test]
 fn negative_control_a_lookup_trace_that_is_not_whole_is_refused() {
-    replay_trace::refuses_a_partial_trace(FIXTURES[0].1, "lookup", |json| {
+    replay_trace::refuses_a_partial_trace(FIXTURES[0].1, ("lookup", STATE), |json| {
         replay(json, Driver::Faithful)
     });
 }
