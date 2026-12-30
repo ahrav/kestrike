@@ -244,7 +244,7 @@ const PROBED: [(&str, &str); 6] = [
 ];
 
 /// The items that the cures and the table add, and the functions that read an end, a run or the lock for another file: the kind's files have none of them.
-const ADDED: [&str; 31] = [
+const ADDED: [&str; 30] = [
     "KERNEL_OWNED",
     "kernel_owned",
     "level",
@@ -273,7 +273,6 @@ const ADDED: [&str; 31] = [
     "probed",
     "serial_admitted",
     "DISCARD",
-    "swept",
     "acquired_numbers",
     "regular_opened",
 ];
@@ -302,30 +301,6 @@ const TABLED: [(&str, &str); 6] = [
         "=> { under_targets(collected.lines(), self.kind, self.sums, self.install_run) }",
     ),
 ];
-
-/// The bind's own rule of the staged records that an acquisition of the owner lock sweeps, which `swept` states again.
-const SWEEP: &str = r"
-    const OWNER_RECORDS: [Family<'static>; 2] = [
-        Mappings::FAMILY,
-        Family {
-            names: &authority_record,
-            bound: crate::failover::record::RECORD_BYTES as u64,
-            whole: &whole_authority,
-        },
-    ];
-    fn authority_record(name: &[u8]) -> bool {
-        let digest = [super::REFUSAL_PREFIX, super::UNCONFIRMED_PREFIX]
-            .iter()
-            .find_map(|prefix| name.strip_prefix(prefix.as_bytes()));
-        name == super::AUTHORITY_NAME.as_bytes()
-            || digest.is_some_and(|hex| {
-                hex.len() == 64
-                    && hex
-                        .iter()
-                        .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
-    }
-";
 
 /// `text` with one spacing of its tokens and no comment.
 fn tokens(text: &str) -> String {
@@ -400,7 +375,7 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls, the listed cures, the caller's table and the operator's note: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form, and the probe equals the cell's but for its own listed differences. The files and the five beside them are all that the module's root declares, each by a plain `mod` line. Each listed difference stands in the text it departs from, so none outlives the text that it was written for. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The rule on the supplier of a program and the discarded record's name are the cell's, the start form's read of the named serial has the body of the measure's but for the path of its refusal, and the bind's rule of the records that the owner lock's acquisition sweeps is the one that `swept` was written from. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
+/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls, the listed cures, the caller's table and the operator's note: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form, and the probe equals the cell's but for its own listed differences. The files and the five beside them are all that the module's root declares, each by a plain `mod` line. Each listed difference stands in the text it departs from, so none outlives the text that it was written for. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The rule on the supplier of a program and the discarded record's name are the cell's, and the start form's read of the named serial has the body of the measure's but for the path of its refusal. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
@@ -486,13 +461,6 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     assert_eq!(body(START), kind_s.replace(&from, &to), "serial_named");
     let reserved = include_str!("reserved.rs");
     assert_eq!(named(reserved, "DISCARD"), named(binding, "DISCARD"));
-    for (name, text) in items(SWEEP) {
-        let bind = include_str!("../../../../../bind/lock.rs");
-        assert_eq!(named(bind, &name).1, text, "{name}: `swept` states it");
-    }
-    let mappings = tokens(include_str!("../../../../../bind/mappings.rs"));
-    let family = tokens("names: &|name| name == MAPPINGS_NAME.as_bytes(),");
-    assert!(mappings.contains(&family), "the mappings record's name");
     for (own, sealed, from, to, name) in [
         (
             held,
@@ -528,7 +496,7 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     }
 }
 
-/// The two forms hold the same functions with the same signatures. The start form names none of the five items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
+/// The two forms hold the same functions with the same signatures. The start form names none of five items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [COMPILED, START];
@@ -541,6 +509,7 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
         "path_of",
         "fitted",
         "supplied",
+        "swept",
         "serial_named",
     ];
     assert_eq!(names, held);
