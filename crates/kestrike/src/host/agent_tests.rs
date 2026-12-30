@@ -153,9 +153,9 @@ pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
 
-pub(super) fn refused_alone(counts: [u64; 3]) -> [u64; 3] {
+pub(super) fn refused_alone(counts: [u64; 6]) -> [u64; 6] {
     match REFUSED_ALONE.with(Cell::get) {
-        true => [counts[0], 0, 0],
+        true => [counts[0], 0, 0, 0, 0, 0],
         false => counts,
     }
 }
@@ -10969,6 +10969,8 @@ fn an_unhealthy_heartbeat_leaves_out_a_tenure_whose_last_report_is_older_than_th
     assert_eq!(listed, [4], "the withdrawn tenure's label alone declares");
     assert_eq!(nominated, [volume(1), volume(2), volume(3)]);
 }
+#[path = "agent_last_counts_tests.rs"]
+mod last_counts;
 #[path = "agent_pair_tests.rs"]
 mod pair;
 #[path = "agent_wire_tests.rs"]

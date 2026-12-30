@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 127 |
+| Revision | 128 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -132,6 +132,14 @@
 - After a refused or unknown transfer the owner reads the record from a view issued after the outcome: its own
   tenure restarts once (`restarting-transfer-refused`, `restarting-transfer-unknown`), a later tenure ends it
   `Deposed` (TRANSFER-OFF-POLL in `host/duties_roll.rs`).
+
+**A planned restart of a host goes behind the drain of [step 5](#step-5-drain-a-host).** Once a shard's standby
+nominates in one report, the loop ends the owner's attach (`Zone::fences` in `failover/zone_loop/plan.rs`), and an
+owner that comes back behind that starts nowhere: the shard waits out the takeover fence, 620 s at the default
+configuration, however short the restart was. In a simulation of the zone loop, ten hosts with four shards each
+restarted one after another left a shard without service for 737 to 1,028 s in the mean, and with a handoff of
+each owned shard ahead of its host's restart for 14 s. A standby nominates only where its host runs an agent that
+takes syncs, which no program of this tree starts yet.
 
 ### Step 1: Prove the target
 
@@ -1199,7 +1207,8 @@
   returns the shard to the former owner while that standby stays named, and the step rolls forward on the
   target's service. The gate refuses a handoff beside an unreleased action
   on the same host, target or shard, and one whose present owner's entry does not read serving with nothing
-  withheld and no refusal (`owner-not-serving`; `beside` and `usable` in `failover/rollout/gate.rs`). A second
+  withheld and no refusal, or whose standby is taking the shard over (`owner-not-serving`; `beside`, `usable` and
+  `ShardFact::fencing` in `failover/rollout/gate.rs`). A second
   handoff that the loop counts within 3,600 s of the first, with no served tenure of the target read between
   the two, is the shard's second counted change: the loop then names no standby for the shard's standby need
   and its row reads `MoveBound`, until a survey reads a served tenure or 3,600 s pass behind that handoff,

@@ -9638,5 +9638,153 @@ fn a_byte_written_into_a_lent_packet_s_pad_while_its_command_is_out_is_the_byte_
     }
 }
 
+#[test]
+fn a_fill_that_a_busy_shard_gate_hands_back_bound_takes_no_receive_and_publishes_its_own_bytes() {
+    use super::publication::Kept;
+    let two_commands = BUFFER as usize + 6000;
+    for (len, settled) in [
+        (two_commands, true),
+        (two_commands, false),
+        (1_000, true),
+        (1_000, false),
+    ] {
+        let storage = wide(3, 8);
+        let buffers = arena_with(8, 4);
+        let mut dev = Device::new(&storage, &buffers);
+        let (payload, other) = (bytes(len, 5), bytes(len, 77));
+        let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+        super::volume_fixture::receive_all(
+            &mut fill,
+            &mut dev.volume,
+            &dev.control,
+            &payload,
+            4096,
+        );
+        settle(&mut dev.volume, &dev.control);
+        let locator = locator_of(&storage, &fill);
+        let session = dev.volume.session();
+        let built = record_bytes(&storage, key(1), fill.id(), session, &[], &payload);
+        assert!(
+            extent(&storage, &dev.control, locator) == built,
+            "{len}: premise: the record is on the drive"
+        );
+        let gate = super::owner_fixture::hold_shard(&storage);
+        let mut kept = Kept::Nothing;
+        let busy = fill.publish_keeping(
+            &mut dev.volume,
+            (u64::MAX, None),
+            TRIES,
+            &mut budget(),
+            &mut kept,
+        );
+        drop(gate);
+        assert!(
+            busy.is_err() && kept == Kept::Fill && fill.is_bound(),
+            "{len}: premise: the busy gate hands the fill back bound"
+        );
+        let mut second = reserve(&storage, &key(2), 0, len).unwrap();
+        super::volume_fixture::receive_all(
+            &mut second,
+            &mut dev.volume,
+            &dev.control,
+            &other,
+            4096,
+        );
+        settle(&mut dev.volume, &dev.control);
+        let writes = super::volume_fixture::writes(&dev.control);
+        let answer = fill.receive(&mut dev.volume, &[], &mut ample_io());
+        if settled {
+            settle(&mut dev.volume, &dev.control);
+        }
+        let mut kept = Kept::Nothing;
+        let published = fill.publish_keeping(
+            &mut dev.volume,
+            (u64::MAX, None),
+            TRIES,
+            &mut budget(),
+            &mut kept,
+        );
+        settle(&mut dev.volume, &dev.control);
+        let sent = super::volume_fixture::writes(&dev.control) - writes;
+        let stands = extent(&storage, &dev.control, locator) == built;
+        let read = published.as_ref().ok().map(|lease| {
+            let hit = super::volume_fixture::read_back(&mut dev.volume, &dev.control, lease);
+            if hit.bytes == payload {
+                "its own bytes"
+            } else if !hit.bytes.is_empty() && other.starts_with(&hit.bytes) {
+                "the other upload's bytes"
+            } else {
+                "neither upload's bytes"
+            }
+        });
+        assert_eq!(
+            (answer, sent, stands, read),
+            (Err(ReceiveError::Closed), 0, true, Some("its own bytes")),
+            "{len} bytes, the second try behind the device's turn: {settled}"
+        );
+        drop(published);
+        second.abort();
+    }
+}
+
+#[test]
+fn a_fill_that_a_refused_publication_ended_takes_no_lend_and_sends_no_command() {
+    use super::publication::Kept;
+    let (storage, buffers) = sixteen_chunk_storage();
+    let (mut dev, mut fill, _payload, packets, mut pieces) =
+        sixteen_begun(&storage, &buffers, 36, SIXTEEN.0);
+    let mut kept = Kept::Nothing;
+    let refused = fill.publish_keeping(
+        &mut dev.volume,
+        (u64::MAX, None),
+        TRIES,
+        &mut budget(),
+        &mut kept,
+    );
+    assert!(
+        refused.err() == Some(FillPublishError::Incomplete) && kept == Kept::Nothing,
+        "premise: a fill with one piece of thirty-two refuses its publication and ends"
+    );
+    let writes = super::volume_fixture::writes(&dev.control);
+    let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (
+            offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+            super::volume_fixture::writes(&dev.control) - writes
+        ),
+        (Err((0, ReceiveError::Closed)), 0),
+        "the ended fill's extent takes no command"
+    );
+    drop(packets);
+}
+
+#[test]
+fn a_fill_that_a_refused_publication_ended_counts_no_piece() {
+    use super::publication::Kept;
+    let (storage, buffers) = sixteen_chunk_storage();
+    let (mut dev, mut fill, payload, packets, _pieces) =
+        sixteen_begun(&storage, &buffers, 36, SIXTEEN.0);
+    let first = fill.lends(&dev.volume).unwrap();
+    let mut kept = Kept::Nothing;
+    let refused = fill.publish_keeping(
+        &mut dev.volume,
+        (u64::MAX, None),
+        TRIES,
+        &mut budget(),
+        &mut kept,
+    );
+    assert!(
+        refused.err() == Some(FillPublishError::Incomplete) && kept == Kept::Nothing,
+        "premise: a fill with one piece owed refuses its publication and ends"
+    );
+    let checksum = Crc32c::detect().checksum(&payload[..first]);
+    assert!(
+        !fill.verified(0, checksum),
+        "the ended fill counts no piece"
+    );
+    drop(packets);
+}
+
 #[path = "writable_parts_tests.rs"]
 mod parts;

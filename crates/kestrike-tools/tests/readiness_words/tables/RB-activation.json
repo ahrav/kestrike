@@ -2140,7 +2140,7 @@
    "in": ["The restart starts the file that the unit's `ExecStart=` names as it stands on disk and waits for no reader check",
           "gates an install and holds no start",
           "The same holds for each further start that this step issues, the start behind an exit 2 with the previous file restored and the restart that returns the previous value among them.",
-          "step R1, ahead of the rename over `{config}`, behind `{directory_lock}`, and keep the lock through the rename, the restart and each restore of the previous file.",
+          "step R1, ahead of the rename over `{config}`, behind `{directory_lock}`, and keep the lock through the rename and the restart.",
           "Under the lock and ahead of the rename, read the unit's state and `InvocationID` once more and compare them with the target proof's reply: where they differ, rename nothing, remove the proposed file and stop.",
           "Where the lock is not taken, rename nothing over `{config}`, restart nothing and start nothing, and ahead of the rename remove the proposed file. Where a hold stands by that rule, restore the previous file under the lock where one is owed, restart nothing and start nothing",
           "Ahead of the rename none is owed: remove the proposed file, and `{config}` stays as it was.",

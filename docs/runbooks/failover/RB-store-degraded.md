@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 89 |
+| Revision | 90 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -51,7 +51,7 @@
   publishes once the journal has room for its record, and where none came by its deadline it ends with
   status 5 (`ObjectPressure`) as well, counted under `failed_publish`. The
   tenure ends at the first INVALIDATE it holds: the store denies that INVALIDATE's coverage page write, the
-  denial withdraws the tenure (`Owner::cover_end` in `net/owner.rs`), and the incarnation ends
+  denial withdraws the tenure (`Owner::cover_commit` in `net/owner.rs`), and the incarnation ends
   `Rerun::Withdrawn`. Where that end comes ahead of the tenure's third refused write, `store-refused-rate`
   stays silent. The store denies each rerun's bump as well: the rerun holds with no entry in the host's
   reports, so no row that reads an entry fires for it, and its signals are `producer-missing` and
@@ -303,8 +303,8 @@
       `{escalation_store}` with what was read. This read stops no unit, and a unit that starts again by
       itself still does so. The branches below apply to a unit that no hold holds.
     - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Connect` or `stage: Exchange` in the
-      line: the one call that opens the table at the start ended on the wire, before its first request byte or
-      before a complete reply, which the outage itself gives. The unit starts again by itself; read
+      line: the start asked for the table twice, one call right behind the other, and the second call, which the
+      line names, ended on the wire, before its first request byte or before a complete reply, which the outage itself gives. The unit starts again by itself; read
       `status.json` once a run publishes again, and go on to step 2 where the provider's check of this step
       or the hosts' entries show an outage. Read the line's `step` and `kind` first, whatever the provider's
       check reads. A `step` of `lookup` with the `kind` `WouldBlock` is a lookup that the unit itself refused,
@@ -334,8 +334,9 @@
       check and both readings, and go on to step 2 only where the hosts' entries show an outage. In each case
       of this branch issue no start and stop
       nothing: the unit starts again by itself every 75 s and opens the table once the open's call answers.
-    - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
-      service answered with an error code, or with a table that fails the open checks. Read first the host
+    - Exit 1 with `store table ...: DescribeTable returned ...`, `DescribeTable answered HTTP ...` or
+      `DescribeTable reply is unusable`: the service answered with an error code, with an HTTP status and no
+      code, or with a table that fails the open checks. Read first the host
       that the line names: where it is another than `dynamodb.{region}.amazonaws.com`, escalate to
       `{escalation_owner}` with the line, as the branch above states. A code's name is the
       part behind its last `#`, or the whole code where it holds none. A code whose name reads
@@ -344,7 +345,8 @@
       whose name reads `ExpiredTokenException`, `InvalidSignatureException` or `UnrecognizedClientException` goes
       to `{escalation_owner}` as well, with the line and the time
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
-      every other code, and for a `DescribeTable reply is unusable` line, which holds no code, escalate to
+      every other code, and for a `DescribeTable answered HTTP ...` or a `DescribeTable reply is unusable` line,
+      which hold no code, escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
       hosts where their entries or that check show an outage. Issue no start and stop nothing for a unit that
       ended on such a line. A unit that reads `inactive`
@@ -469,7 +471,7 @@
   or was held with no wire asker; a resend under another session is held as a row of its own, under the same
   limit, where it can be refused `Contended` with no typed reply. One acknowledged page write answers every row
   of its pair while the owner's coverage is open and the write is in flight when its reply is applied
-  (`Owner::cover_end` in `net/owner.rs`). A withdrawal, a close or a spent tenure drops the held rows with no
+  (`Owner::cover_commit` and `Owner::cover_answers` in `net/owner.rs`). A withdrawal, a close or a spent tenure drops the held rows with no
   reply, and a spent tenure refuses each later INVALIDATE with no typed reply (`Owner::refuse_mutations`); the
   caller's own wait and escalation then decide. A resend of a committed pair that matches no row still held is
   answered when the owner takes its frame, with no page write, while the page value that the tenure's
@@ -626,9 +628,10 @@ rebind. On a detected entry step R2 comes at once when the store is shown to hav
 processes, by the observations its precondition lists. One client's `Regression` or `Checkpoint` shows only that
 this client's watermark and one record disagree, which a watermark file from another source also produces (see
 [a lost watermark file](#a-lost-watermark-file)), and so does the reconciler's own watermark behind a run whose
-configuration named another table, which the `opened` lines of its journal show
-([RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)); alone it licenses no stop,
-and step R3 then says that the fleet is not shown closed.
+configuration named another table, which the `opened` lines of its journal show, and behind a way back to a build
+that does not read the record's format
+([RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) reads both); alone it licenses no
+stop, and step R3 then says that the fleet is not shown closed.
 
 The reconciler exits 3 on a withdrawn client, and its unit does not restart on exit 3
 (`RestartPreventExitStatus=2 3 4 126`). No code reopens the fleet over a restored store: the reopen claim has
@@ -651,7 +654,9 @@ them.
 - **Effect:** REVERSIBLE
 - **Precondition:** a restore is planned, or a read shows, as in step 1, that a client whose configuration names
   `{store_table}` withdrew under `Regression`, `Checkpoint` or `Namespace`. A client that withdrew under `Log`
-  alone does not meet it. Where neither holds and a `withdrawn-regression` page opened this section, go to step
+  alone does not meet it, and neither does the reconciler's own client where
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3) read another table,
+  another state path or a record of a later format than the stopped build reads. Where neither holds and a `withdrawn-regression` page opened this section, go to step
   R3.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`, and such a unit on each host that a
@@ -897,8 +902,16 @@ them.
   until the reopen step, across a boot of its host; the rollback that ends the last hold returns the unit to
   its state ahead of the first; a unit whose Rollback was cut can read `enabled` or run under its hold until
   the Retry or reconcile field's rule ends it; each watermark file keeps every mark its service raised.
-- **Timeout:** `TimeoutStopSec` of the unit (300 s).
-- **Deviation:** a unit already exited 3: leave it stopped. A reconciler whose configuration names the table
+- **Timeout:** for the tries at a unit's lock, `TimeoutStopSec` of the unit (300 s) from the first try. For each
+  stop command, `TimeoutStopSec` and one minute from its start: the service manager ends a run that has not
+  ended by itself at `TimeoutStopSec`, and the command exits 0 behind that with the unit `failed`.
+- **Deviation:** a stop command that has not returned at its Timeout: interrupt the command, which leaves the
+  stop job with the service manager, read `systemctl is-active kestrike-reconciler` and the unit's jobs, write no
+  `held` line, release the lock with `exec 8<&-` and leave the unit disabled. This run's `hold` line stands, so
+  each start that reads the holds waits. The unit is not shown stopped yet. At the later read of the Action take
+  the lock again and give the stop command once more: it exits 0 at once on a unit that the service manager has
+  ended meanwhile, and the `held` line follows it as the Action states. Where it does not return inside a second
+  Timeout, the unit is not shown stopped. A unit already exited 3: leave it stopped. A reconciler whose configuration names the table
   cannot be shown stopped: the fleet is not shown closed (step R3). The same statement goes for a unit whose
   lock was not taken inside the Timeout, on which this run made no act; for a unit whose `disable` is not shown written out, because its
   `sync` failed or a read behind it did not print `disabled`, where a boot of that host ahead of the reopen
