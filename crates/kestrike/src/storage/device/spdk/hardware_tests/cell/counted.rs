@@ -1312,7 +1312,8 @@ impl Judge {
         if self.workload_sha256 != header.workload_sha256 {
             return Err("the workload file is another one than the tape's".to_owned());
         }
-        Ok(sealed::counted(header, &self.seeds, keys, digests, build))
+        let top = &self.inputs.top;
+        sealed::counted(header, &self.seeds, keys, digests, build, top)
     }
 
     fn lines(&self, text: &str) -> Result<Vec<String>, String> {
