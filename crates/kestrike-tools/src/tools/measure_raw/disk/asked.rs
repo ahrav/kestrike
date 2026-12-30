@@ -375,8 +375,9 @@ of the first write, since kestrike-bind takes no such serial.
 The bind takes the place of the command's hold. Ahead of fio the command compares the bind's record
 with the marked drive; it reads no counters and no identity around a rung. Behind the last rung it
 releases the drive, waits up to 60 s for its block device, which can carry another name, and holds
-and checks it again. Where it cannot, it exits 1: stands reads bound where the state directory may
-still hold the bind, whatever driver the drive is on, or unheld where no bind is on record any more.
+and checks it again. A look that finds it changed ends that wait. Where it cannot, it exits 1: stands
+reads bound where the state directory may still hold the bind, whatever driver the drive is on, or
+unheld where no bind is on record any more.
 fio is not killed on this road, since a killed process on a host with no IOMMU leaves the drive able
 to write to memory that it no longer owns. No fio starts where --limit-s leaves it less than its 12 s.
 At the run's own bound, at --limit-s and at a signal fio gets one SIGINT and 60 s. If it still runs,
@@ -477,8 +478,10 @@ A drive bound to a user-space driver has no path and is refused as absent.
                  number is below the count of those online and below 1024. The command reads that
                  count from the kernel's list, and fio counts by its own C library
   --limit-s N    seconds of CLOCK_MONOTONIC from the command's start, 1 to 604800, for its waits and
-                 its runs of fio. The making of the record, its first sync and its write stand
-                 outside them, and so do the reads of the drive's facts and the wait for a killed fio
+                 its runs of fio. The command refuses another time namespace than the host's, whose
+                 clock would give the record other instants than those of the commands beside it.
+                 The making of the record, its first sync and its write stand outside the N
+                 seconds, and so do the reads of the drive's facts and the wait for a killed fio
                  to end: a drive that stops answering holds that wait for as long as the kernel's own
                  timeouts take
   --fio PATH     fio 3.32 with its libaio engine, an absolute path to fio itself and to no script or
@@ -584,9 +587,10 @@ does not fit ahead of the end of a queue's part, so a part too short to keep suc
                   rate that still falls by 2 percent a run passes.
                   The record holds the rate of each run. A drive that has not settled 5,400 s behind
                   the first start ends the command with exit 1. The overwrites run 1,800 s at the
-                  least for a point or a condition and 2,550 s for a sweep on one road and
-                  3,300 s on both: a sweep overwrites again for five runs ahead of each road's
-                  climbs of each of its two loads that write. A --limit-s under that is refused
+                  least for a condition, and for a point with its own 12 s or its --seconds behind
+                  them, 2,550 s for a sweep on one road and 3,300 s on both: a sweep overwrites
+                  again for five runs ahead of each road's climbs of each of its two loads that
+                  write. A --limit-s under that is refused
                   ahead of the first write, and so is a command that has fewer seconds left once it
                   holds its drives' locks.
 Reads come first. Ahead of each load that writes, fresh is made again, and under sustained the

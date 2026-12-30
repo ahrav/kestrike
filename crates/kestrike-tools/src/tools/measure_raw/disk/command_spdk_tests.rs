@@ -907,7 +907,10 @@ fn a_drive_that_comes_back_with_another_count_of_queues_is_refused_as_changed() 
     let fewer = "returning='echo 5 > \"$dir/bound$minor/device/queue_count\"'\n";
     cell.write("binder-behavior", fewer);
     let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("four I/O queues for eight");
+    let begun = Instant::now();
+    let refusal = patient(&cell, Word::Point, "spdk", &line);
+    ended_within(begun, 0, 30);
+    let refusal = refusal.expect_err("four I/O queues for eight");
     let cause = "came back changed: 8 I/O queues then, 4 now";
     assert!(refusal.contains(cause), "{refusal}");
     assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("unheld"));
@@ -981,17 +984,17 @@ fn a_returned_drive_of_another_size_or_write_cache_is_not_held_again() {
         (cached, "write_cache: \"write back\""),
         (halved, "of 1073741824 now"),
     ] {
-        let named = (0..5).any(|_| {
-            let cell = seated("measure-raw-changed");
-            cell.write("binder-behavior", behavior);
-            let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-            let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(now);
-            let record = cell.record();
-            assert_eq!(*of(&record, "exit"), Value::Integer(1));
-            assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
-            refusal.contains("came back changed") && refusal.contains(now)
-        });
-        assert!(named, "no refusal names the change: {now}");
+        let cell = seated("measure-raw-changed");
+        cell.write("binder-behavior", behavior);
+        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        let begun = Instant::now();
+        let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err(now);
+        ended_within(begun, 0, 30);
+        let record = cell.record();
+        assert_eq!(*of(&record, "exit"), Value::Integer(1));
+        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
+        let named = refusal.contains("came back changed") && refusal.contains(now);
+        assert!(named, "{refusal}");
     }
 }
 

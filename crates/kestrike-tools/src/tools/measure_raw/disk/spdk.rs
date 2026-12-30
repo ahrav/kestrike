@@ -18,7 +18,7 @@ use super::asked::{MIB, REBOOT, Spdk};
 use super::boot_mark::{self, STATES};
 use super::climb::{ClimbLimits, doubled};
 use super::command::{own_s, stated};
-use super::drive::{Controller, Drive, Host};
+use super::drive::{Away, Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
 use crate::measure::input;
 use crate::measure::sha256;
@@ -766,16 +766,20 @@ impl<'c> Seats<'c> {
             let cutoff = Instant::now() + self.asked.grace;
             let back = until(cutoff, &|| false, || {
                 match drive.retake(self.host, &seat.controller, cutoff) {
-                    Ok(()) => Ok(Some(())),
-                    Err(reason) => {
+                    Ok(()) => Ok(Some(true)),
+                    Err(Away::Absent(reason)) => {
                         absent = reason;
                         Ok(None)
+                    }
+                    Err(Away::Changed(reason)) => {
+                        absent = reason;
+                        Ok(Some(false))
                     }
                 }
             });
             let (serial, state) = (&drive.facts.serial, &seat.state);
             seat.stands = match (back, seat.recorded()) {
-                (Ok(Some(())), _) => Stands::Kernel,
+                (Ok(Some(true)), _) => Stands::Kernel,
                 (_, Ok(false)) => {
                     left.push(format!(
                         "no bind of the drive of serial {serial:?} is on record, and the command \

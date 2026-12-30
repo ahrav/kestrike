@@ -4986,7 +4986,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   Ahead of its condition the command refuses a point of bytes whose part ahead or counted part gives a queue
   under the least region that the workload's requests take, and one whose whole requests in either part differ
   from the bytes asked by over 1 percent.
-- `--start-at-us` holds fio's load of a point until an instant of `CLOCK_MONOTONIC`. A condition that the point
+- `--start-at-us` holds fio's load of a point until an instant of the host's `CLOCK_MONOTONIC`: the three words
+  refuse to run in another time namespace, whose clock can read other instants. A condition that the point
   makes itself begins at once, ahead of that instant. `condition --again` refreshes a standing
   `fresh` or `preconditioned` by one write of the span, for `fresh` behind a new discard. The rest between the two is
   `conditioned_us` of the condition's record to `fio_start_us` of the point's, fio's start as a process. A point
@@ -4999,8 +5000,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks. Under `sustained` the starts of the last five runs of overwrites span five minutes or
   more, and `window_s` states how many seconds. Those overwrites run 1,800 s at the least for a
-  point or a condition, 2,550 s for a sweep on one road and 3,300 s on both: a sweep overwrites again
-  for five runs ahead of each road's climbs of each of its two loads that write. A `--limit-s` under
+  condition, and for a point with its own 12 s or its `--seconds` behind them, 2,550 s for a sweep on one
+  road and 3,300 s on both: a sweep overwrites again for five runs ahead of each road's climbs of each of
+  its two loads that write. A `--limit-s` under
   that is refused ahead of the first write, and so is a command that has fewer seconds left once it
   holds its drives' locks.
 - On the kernel's road the command refuses a drive that another program used while fio ran or
@@ -5174,8 +5176,8 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   kernel's map, which counts from 0, as it stood behind the last release. It is null for a drive that
   did not come back and for one whose map did not read. A drive that comes back from a release with
   another count of I/O queues than its first attachment read is refused as changed, as one of other
-  facts or of another size is. The counters that refuse another program's use of the drive are not
-  read around such a rung.
+  facts or of another size is, and the look that finds it so ends the wait for its return. The counters
+  that refuse another program's use of the drive are not read around such a rung.
 - `drives[].spdk.queue_entries` is the count of entries that the job asks for a queue: 256, or the
   drive's own count where that is fewer. `io_queues` is the count of I/O queues that the kernel held
   for the drive.

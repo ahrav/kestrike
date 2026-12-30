@@ -28,6 +28,7 @@ use crate::measure::input;
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
 use crate::process::{self, INTERRUPT, Interrupted};
+use crate::tools::measure_host::host_timed;
 use crate::tools::measure_judge;
 
 const SECTOR_BYTES: u64 = 512;
@@ -177,7 +178,17 @@ fn runs(jobs: u64) -> Result<(), String> {
     }
 }
 
-fn least_s(host: &Host, word: Word, asked: &Asked) -> Option<u64> {
+/// `timed` returns the seconds of a point's warm-up and of its count, which a point of bytes has not.
+fn timed(point: Point) -> (u64, u64) {
+    match point.length {
+        Some(Length::Seconds { all, burst }) => (burst, all - burst),
+        Some(Length::Bytes { .. }) => (0, 0),
+        None => RUNG_S,
+    }
+}
+
+/// `least_s` returns the least seconds of a command under `sustained` and the acts that take them.
+fn least_s(host: &Host, word: Word, asked: &Asked) -> Option<(u64, &'static str)> {
     let again = Load::CLIMBED.iter().filter(|load| **load != Load::Read);
     let roads = match &asked.spdk {
         Some(spdk) if !spdk.alone => 2,
@@ -188,6 +199,13 @@ fn least_s(host: &Host, word: Word, asked: &Asked) -> Option<u64> {
         Word::Point | Word::Condition => host.overwrites.runs_least,
     };
     let least = (runs as u64).saturating_mul(OVERWRITE_S);
+    let least = match asked.point.map(timed) {
+        None => (least, "the overwrites of sustained"),
+        Some((warm, counted)) => (
+            least.saturating_add(warm + counted),
+            "the overwrites of sustained and the point",
+        ),
+    };
     (asked.condition == Condition::Sustained).then_some(least)
 }
 
@@ -425,10 +443,10 @@ impl Command<'_> {
         };
         let least = least_s(self.host, word, self.asked);
         let left = self.left().as_secs();
-        if let Some(least) = least.filter(|least| left < *least) {
+        if let Some((least, acts)) = least.filter(|(least, _)| left < *least) {
             return Err(format!(
-                "{left} s are left of --limit-s {} behind the drives' locks, and the overwrites \
-                 of sustained run {least} s at the least",
+                "{left} s are left of --limit-s {} behind the drives' locks, and {acts} run {least} \
+                 s at the least",
                 self.asked.limit.as_secs()
             ));
         }
@@ -1235,14 +1253,9 @@ impl Command<'_> {
             log.conditioned_us = Some((self.host.now_us)()?);
         }
         if let Some(point) = self.asked.point {
-            let timed = match point.length {
-                Some(Length::Seconds { all, burst }) => (burst, all - burst),
-                Some(Length::Bytes { .. }) => (0, 0),
-                None => RUNG_S,
-            };
             self.waited(point.start_at_us.unwrap_or(0))?;
             self.spawned_us.set(None);
-            let read = self.rungs_on(self.roads()[0], point, timed, 0);
+            let read = self.rungs_on(self.roads()[0], point, timed(point), 0);
             log.fio_start_us = self.spawned_us.get();
             let read = read.map(|rungs| log.rungs = rungs).map_err(String::from);
             joined(read, self.handed_back())?;
@@ -1557,6 +1570,7 @@ fn admitted<'c>(
     asked: &'c Asked,
     end: Instant,
 ) -> Result<Command<'c>, String> {
+    host_timed(&host.root.join("proc/self/ns"))?;
     let [allowed, online] = placed(host)?;
     if let Some(cpu) = asked.cpus.iter().find(|cpu| !allowed.contains(cpu)) {
         return Err(format!(
@@ -1586,10 +1600,9 @@ fn admitted<'c>(
     });
     let split = split.transpose()?;
     let least = least_s(host, word, asked);
-    if let Some(least) = least.filter(|least| asked.limit.as_secs() < *least) {
+    if let Some((least, acts)) = least.filter(|(least, _)| asked.limit.as_secs() < *least) {
         return Err(format!(
-            "--limit-s {} ends the command ahead of the {least} s that the overwrites of \
-             sustained run at the least",
+            "--limit-s {} ends the command ahead of the {least} s that {acts} run at the least",
             asked.limit.as_secs()
         ));
     }

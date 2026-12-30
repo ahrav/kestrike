@@ -252,11 +252,16 @@ fn record(asked: &Asked, ran: &Ran, boot: &str) -> String {
     format!("{record}\n")
 }
 
-pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
-    let host = host_clock(Path::new("/proc/self/ns"));
-    if !host.map_err(|error| format!("the time namespace is not read: {error}"))? {
-        return Err("a time namespace of this command is not the host's".to_owned());
+pub(in crate::tools) fn host_timed(namespaces: &Path) -> Result<(), String> {
+    let host = host_clock(namespaces);
+    match host.map_err(|error| format!("the time namespace is not read: {error}"))? {
+        true => Ok(()),
+        false => Err("a time namespace of this command is not the host's".to_owned()),
     }
+}
+
+pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
+    host_timed(Path::new("/proc/self/ns"))?;
     let host = host_pids(Path::new("/proc/self/ns"));
     if !host.map_err(|error| format!("the PID namespace is not read: {error}"))? {
         let why = "the PID namespace of this command is not the host's, so it sees no holder \

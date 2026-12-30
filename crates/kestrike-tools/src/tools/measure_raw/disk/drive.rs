@@ -365,6 +365,19 @@ pub(super) struct Controller {
     pub(super) io_queues: u64,
 }
 
+/// Why `retake` holds no drive: a later look can find one that is `Absent`, and none that is `Changed`.
+#[derive(Debug)]
+pub(super) enum Away {
+    Absent(String),
+    Changed(String),
+}
+
+impl From<String> for Away {
+    fn from(reason: String) -> Away {
+        Away::Absent(reason)
+    }
+}
+
 impl Drive {
     /// `HELD` counts the descriptors of one drive that a child prepared by `handed` inherits: the
     /// pin, the `O_EXCL` claim and the `flock`.
@@ -462,7 +475,7 @@ impl Drive {
         host: &Host,
         first: &Controller,
         cutoff: Instant,
-    ) -> Result<(), String> {
+    ) -> Result<(), Away> {
         let address = &first.address;
         let blocks = host.root.join("sys/block");
         let unread = |error: io::Error| format!("{blocks:?} does not read: {error}");
@@ -485,29 +498,29 @@ impl Drive {
                 ..self.facts.clone()
             };
             if now.facts != then || now.bytes != self.bytes {
-                return Err(format!(
+                return Err(Away::Changed(format!(
                     "{path:?} came back changed: {then:?} of {} bytes then, {:?} of {} now",
                     self.bytes, now.facts, now.bytes
-                ));
+                )));
             }
             let controller = now.controller()?;
             let at = &controller.address;
             if at != address {
-                return Err(format!("{path:?} came back at {at} and not at {address}"));
+                return Err(format!("{path:?} came back at {at} and not at {address}").into());
             }
             if controller.io_queues != first.io_queues {
-                return Err(format!(
+                return Err(Away::Changed(format!(
                     "{path:?} came back changed: {} I/O queues then, {} now",
                     first.io_queues, controller.io_queues
-                ));
+                )));
             }
             *self = now;
             return Ok(());
         }
-        Err(format!(
+        Err(Away::Absent(format!(
             "no block device of serial {:?} stands at {address}",
             self.facts.serial
-        ))
+        )))
     }
 
     pub(super) fn queues(&self, cpus: &[u32]) -> Result<Vec<u64>, String> {
