@@ -2397,8 +2397,9 @@ so the pass has two commands out: where a command takes 2.2 ms, the 584 runs
 of 1,532,000 objects take 1.3 seconds, and 2.6
 one command at a time. The second command takes a place of the fills' writes
 while it is out. Where one pass follows another, two pressed passes fill the
-16,387 blocks of a table of 960,920 keys at 5,381 blocks a second, by a
-count of the pass's units and 840 nanoseconds an object
+16,387 blocks of a table of 960,920 keys at 5,381 blocks a second on a
+volume that states no rate, by a count of the pass's units and 840
+nanoseconds an object
 (`Plan::region_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). The
 entry below on the journal's region holds what a simulated owner took. A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
@@ -2731,7 +2732,7 @@ behind such a write:
   | --- | --- | --- | --- |
   | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate |
   | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million |
-  | `ebs` | 3,400 | 2.4 million | 1.5 million, at some 3,000 blocks a second |
+  | `ebs`, no rate stated | 3,400 | 2.4 million | 1.5 million, at some 3,000 blocks a second |
   | `hdd` | 340 | 32 million | not read |
 
   `kestrike-inspect plan` prints the plan's count for the keys it is given, on

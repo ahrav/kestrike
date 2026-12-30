@@ -3619,7 +3619,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     }
     page.states(&format!(
         "Where one pass follows another, two pressed passes fill the {} blocks of a table of {} keys at {} \
-         blocks a second",
+         blocks a second on a volume that states no rate",
         grouped(delta),
         grouped(960_920),
         grouped(carried(960_920, false).3)
@@ -3742,7 +3742,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "| Kind | Blocks a second | By the plan's count of the units | As read | | --- | --- | --- | --- \
-         | | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million | | `ebs` | 3,400 | 2.4 million | 1.5 million, \
+         | | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million | | `ebs`, no rate stated | 3,400 | 2.4 million | 1.5 million, \
          at some 3,000 blocks a second | | `hdd` | 340 | 32 million | not read | `kestrike-inspect plan` \
          prints the plan's count for the keys it is given, on its line `journal`: the blocks a second \
          that each kind carries over a full table.",
