@@ -21443,6 +21443,10 @@
           "violation": "StopFailure::Drained"
         },
         {
+          "test": "storage::device::spdk::hardware_tests::a_table_that_holds_no_command_fails_the_outstanding_witness",
+          "violation": "StopFailure::Drained"
+        },
+        {
           "test": "storage::device::spdk::hardware_tests::a_partial_drain_fails_the_outstanding_witness",
           "violation": "StopFailure::Drained"
         },
@@ -21471,7 +21475,7 @@
           "violation": "StopFailure::Lost"
         }
       ],
-      "reference": "the tokens the schedule submitted, the arena's storage counts, the scripted register words and the scripted driver's log of its native completion polls (one for the healthy schedule's witness pick, none for a pick into an output without room, on a driver gone ahead of it or on a stopping driver, one that failed for a loss recorded behind the pick, one that was healthy for a loss in the table's record alone), read outside the driver; the hardware ID storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding is evidence only once run on an approved volume, where its witness shows the same custody behind a native poll that it reads from the driver's report of a drained pick and does not count, with no count of the commands the device holds; the one doorbell behind the native poll follows from the driver's delayed submit and is counted by no case, over the scripted driver or on the volume"
+      "reference": "the tokens the schedule submitted, the arena's storage counts, the scripted register words and the scripted driver's log of its native completion polls (one for the healthy schedule's witness pick, none for a pick into an output without room, over a table that holds no command, on a driver gone ahead of it or on a stopping driver, one that failed for a loss recorded behind the pick, one that was healthy for a loss in the table's record alone), read outside the driver; the hardware ID storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding is evidence only once run on an approved volume, where its witness shows the same custody behind a native poll that it reads from the driver's report of a drained pick and does not count, with no count of the commands the device holds; the one doorbell behind the native poll follows from the driver's delayed submit and is counted by no case, over the scripted driver or on the volume"
     },
     {
       "id": "overlap-former-owner-window-bounds-admission-model",
