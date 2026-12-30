@@ -207,6 +207,7 @@ mod verification {
                 unstarted_owners: None,
             },
             entries: Vec::new(),
+            second_owners: Vec::new(),
         }
     }
 
@@ -795,6 +796,8 @@ mod verification {
             store_silent: None,
             exceeded: None,
             grown_bytes: None,
+            unanswered: None,
+            get_refusals: crate::failover::report::GetRefusals::UNAVAILABLE,
         }
     }
 
