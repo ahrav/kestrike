@@ -2135,3 +2135,21 @@ fn a_read_whose_bytes_find_no_room_is_the_marked_fault_with_no_name() {
         .expect("the file reads with room");
     assert_eq!(read.len(), 65_536);
 }
+
+/// The marked fault passes the renaming of a read's subject as it came and asks nothing of the
+/// allocator: the subject the read gave is not built for it. A refusal that opens with that
+/// subject takes the caller's, so a renaming that builds the subject ahead of the look at the mark
+/// asks for it.
+#[test]
+fn a_marked_fault_passes_the_renaming_of_a_reads_subject_with_nothing_asked() {
+    let (name, named) = (OsStr::new("big.bin"), Text::from("a file 'given'"));
+    let (marked, bytes) =
+        crate::heap::asked(|| unread_as(Refusal::unfit(), "a file", name, &named));
+    assert!(marked.is_unfit(), "{marked:?}");
+    assert_eq!(bytes, 0, "bytes asked for the marked fault");
+    let worded = Refusal::refused(Text::from("a file 'big.bin' is not a file"));
+    assert_eq!(
+        unread_as(worded, "a file", name, &named).to_string(),
+        "a file 'given' is not a file"
+    );
+}

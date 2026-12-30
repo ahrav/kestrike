@@ -1481,3 +1481,19 @@ fn a_lane_receipt_whose_bytes_find_no_room_is_the_marked_fault_with_no_path() {
     assert_eq!(parsed.kind(), Kind::Refused, "{parsed:?}");
     assert!(!parsed.is_unfit());
 }
+
+/// The marked fault passes the renaming to the path object as it came and asks nothing of the
+/// allocator: no text of the path is built for it. A refusal that opens with the lane receipt's
+/// path is renamed, so a renaming that builds its lead ahead of the look at the mark asks for it.
+#[test]
+fn a_marked_fault_passes_the_path_objects_renaming_with_nothing_asked() {
+    let path = Text::from("/lane/receipt.json");
+    let (marked, bytes) = crate::heap::asked(|| posix(Refusal::unfit(), &path));
+    assert!(marked.is_unfit(), "{marked:?}");
+    assert_eq!(bytes, 0, "bytes asked for the marked fault");
+    let worded = Refusal::refused(text!("lane receipt ", path.repr(), " is not a file"));
+    assert_eq!(
+        posix(worded, &path).to_string(),
+        "lane receipt PosixPath('/lane/receipt.json') is not a file"
+    );
+}

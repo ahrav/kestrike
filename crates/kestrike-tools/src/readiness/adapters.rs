@@ -231,7 +231,7 @@ impl<'a> OwningJudges<'a> {
         walk(&root, &lane)?;
         let path = Text::from_os(root.join("receipt.json").as_os_str());
         let (data, receipt_sha256) = Self::took(&mut self.adapters, &path, "lane receipt")
-            .map_err(|refusal| refusal.reworded(|refusal| posix(refusal, &path)))?;
+            .map_err(|refusal| posix(refusal, &path))?;
         let receipt = recovery_packages::parse(&data, &Text::from("lane receipt"))?;
         drop(data);
         let cited = match &receipt {
@@ -686,19 +686,22 @@ fn admitted(context: &Context, registry: &Registry<'_>) -> Result<Manifest, Refu
 }
 
 /// `posix` writes the lane receipt's path in a refusal of its read as `PosixPath(<repr>)`, the
-/// form a read of the joined path object names it by.
+/// form a read of the joined path object names it by. A [`Refusal::unfit`] returns as it came,
+/// ahead of any text of the path, which would ask the allocator that has just refused.
 fn posix(refusal: Refusal, path: &Text) -> Refusal {
-    let lead = text!("lane receipt ", path.repr());
-    let sentence = refusal.sentence();
-    if !sentence.starts_with(&lead) {
-        return refusal;
-    }
-    let mut rewritten = text!("lane receipt PosixPath(", path.repr(), ")");
-    rewritten.push_range(sentence, lead.as_bytes().len()..sentence.as_bytes().len());
-    match refusal.kind() {
-        Kind::Refused => Refusal::refused(rewritten),
-        Kind::Fault => Refusal::fault(rewritten),
-    }
+    refusal.reworded(|refusal| {
+        let lead = text!("lane receipt ", path.repr());
+        let sentence = refusal.sentence();
+        if !sentence.starts_with(&lead) {
+            return refusal;
+        }
+        let mut rewritten = text!("lane receipt PosixPath(", path.repr(), ")");
+        rewritten.push_range(sentence, lead.as_bytes().len()..sentence.as_bytes().len());
+        match refusal.kind() {
+            Kind::Refused => Refusal::refused(rewritten),
+            Kind::Fault => Refusal::fault(rewritten),
+        }
+    })
 }
 
 fn unread(path: &Path, error: &io::Error) -> Refusal {

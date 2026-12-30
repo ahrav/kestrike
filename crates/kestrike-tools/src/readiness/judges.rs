@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -175,17 +175,8 @@ impl<'a> Adapters<'a> {
         if path.code_points().any(|code| code == 0) {
             return Err(unreadable(NUL));
         }
-        let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None).map_err(
-            |refusal| {
-                refusal.reworded(|refusal| {
-                    renamed(
-                        refusal,
-                        &text!(what, " ", Text::from_os(&name).repr()),
-                        &named,
-                    )
-                })
-            },
-        )?;
+        let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None)
+            .map_err(|refusal| unread_as(refusal, what, &name, &named))?;
         let digest = Text::from(python::hexdigest(&data));
         self.seen
             .insert(path.clone(), Value::String(digest.clone()));
@@ -499,6 +490,17 @@ fn normalized(codes: &[u32]) -> (usize, Vec<&[u32]>) {
         }
     }
     (root, names)
+}
+
+/// `unread_as` is the refusal of a read of the file `name` with the subject `named`: [`renamed`]
+/// writes `named` in place of the subject the read gave it, `what`, a space and the
+/// [`Text::repr`] of `name`. A [`Refusal::unfit`] returns as it came, ahead of that subject's text,
+/// which would ask the allocator that has just refused.
+fn unread_as(refusal: Refusal, what: &str, name: &OsStr, named: &Text) -> Refusal {
+    refusal.reworded(|refusal| {
+        let lead = text!(what, " ", Text::from_os(name).repr());
+        renamed(refusal, &lead, named)
+    })
 }
 
 /// `renamed` writes `named` in place of `lead` at the start of the sentence of `refusal`, keeping
