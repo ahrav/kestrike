@@ -566,13 +566,17 @@ fn quoted(text: &str) -> Vec<String> {
     words.map(str::to_owned).collect()
 }
 
+fn call_words(code: &str) -> Vec<Vec<String>> {
+    let calls = code.split("list(&package.join(").skip(1);
+    let calls = calls.map(|call| quoted(call.split_once(")?;").unwrap().0));
+    calls.collect()
+}
+
 fn script_lists(script: &str) -> (Vec<String>, Vec<Vec<String>>) {
     let code = code_text(script, Path::new("build.rs")).unwrap();
     let (_, block) = code.split_once("const KEYWORDS: &[&str] = &[").unwrap();
     let (block, _) = block.split_once("];").unwrap();
-    let calls = code.split("list(&package.join(").skip(1);
-    let calls = calls.map(|call| quoted(call.split_once(")?;").unwrap().0));
-    (quoted(block), calls.collect())
+    (quoted(block), call_words(&code))
 }
 
 const SCRIPT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs"));
@@ -817,12 +821,14 @@ fn the_entry_names_and_the_declarations_are_each_refused_one_byte_past_their_cei
 }
 
 /// The built-in `include!` supplies the modules of the generated list. A file whose own text
-/// defines a macro named `include`, by `macro_rules!` or by `macro`, or imports one by that
-/// name, calls that macro on the same line, so the splice refuses the file with its path. The
+/// spells a definition of a macro named `include`, by `macro_rules!` or by `macro`, or an
+/// import that binds that name, can call that macro on the same line, so the splice refuses
+/// the file with its path. The
 /// refusal stands ahead of the list: beside an entry that the script refuses, it names the
 /// including file and not the entry. A macro of another name, an import that renames `include`
 /// away, a path that passes through a module `include`, and the words in a comment or a
-/// literal leave the file's modules read.
+/// literal leave the file's modules read. Two imports on one line are each read, and so is
+/// a definition behind an import that no semicolon ends.
 #[test]
 fn an_includer_that_defines_or_imports_a_macro_named_include_is_refused_ahead_of_the_list() {
     let top = planted("generated-local-include");
@@ -855,6 +861,8 @@ fn an_includer_that_defines_or_imports_a_macro_named_include_is_refused_ahead_of
         "use helpers::include;\n",
         "use helpers::{first, include};\n",
         "pub(crate) use helpers::listed as include;\n",
+        "use helpers::first; use helpers::include;\n",
+        "use helpers::first\nmacro_rules! include {\n    () => {};\n}\n",
     ] {
         let text = format!("{local}{CASES_INCLUDE}");
         let refused = spliced(text.clone(), &includer).expect_err(local);
@@ -875,8 +883,8 @@ fn an_includer_that_defines_or_imports_a_macro_named_include_is_refused_ahead_of
 /// `build.rs` at its top has no list to include. A read from one root refuses each including
 /// file of such a package with the file's path: with no entry at the script's place, with a
 /// directory there and with a link to a script. No line of the script is read. The walk over
-/// a package's roots splices the list by the include's path as before, and a lookup that
-/// stops above the including file answers.
+/// a package's roots asks for no script and splices the list by the include's path, and a
+/// lookup that stops above the including file answers.
 #[test]
 fn a_strict_read_refuses_a_generated_include_of_a_package_with_no_regular_build_script() {
     let top = planted("generated-no-script");
@@ -945,10 +953,17 @@ fn script_calls(script: &str) -> Vec<String> {
         .collect()
 }
 
+/// The two calls of a `list` as the build script writes them, in a text of the case's own:
+/// the changed forms of a call are tried on it, so a change of the script's layout or of a
+/// name in it changes no answer here.
+const CALLS: &str = "    let tools = list(&package.join(\"src/tools\"), \"mod.rs\", &[\"std\", \"tests\"])?;\n    \
+                     let cases = list(&package.join(\"tests\"), \"tools.rs\", &[\"std\", \"tools\"])?;\n";
+
 /// Each call of the script's `list` holds the directory, the skipped entry and the reserved
 /// names of its row of the generated files, as three arguments in that order, and no other
-/// argument. The comparison reads the call and no name beside it: the script with its local
-/// variable renamed, or with the call broken over lines, keeps the answer. A call with another
+/// argument. The script is compared with those calls and with nothing else of its text. The
+/// comparison reads the call and no name beside it: on a text of the two calls, a renamed
+/// local variable and a call broken over lines keep the answer. A call with another
 /// argument list loses it: the reserved names split over two lists, the skipped entry moved
 /// into a list, a fourth argument, and another reserved name. The first three hold the same
 /// quoted words in the same order, which the case of the list parameters compares.
@@ -963,11 +978,12 @@ fn each_call_of_the_script_s_list_holds_the_three_arguments_of_its_row_and_no_ot
         })
         .collect();
     assert_eq!(script_calls(SCRIPT), expected);
-    let renamed = SCRIPT.replace("let tools = list(", "let listed = list(");
-    assert_ne!(renamed, SCRIPT);
+    assert_eq!(script_calls(CALLS), expected);
+    let renamed = CALLS.replace("let tools = list(", "let listed = list(");
+    assert_ne!(renamed, CALLS);
     assert_eq!(script_calls(&renamed), expected);
-    let broken = SCRIPT.replace("\"mod.rs\", &[", "\"mod.rs\",\n        &[");
-    assert_ne!(broken, SCRIPT);
+    let broken = CALLS.replace("\"mod.rs\", &[", "\"mod.rs\",\n        &[");
+    assert_ne!(broken, CALLS);
     assert_eq!(script_calls(&broken), expected);
     for (from, to, same_words) in [
         (
@@ -987,13 +1003,60 @@ fn each_call_of_the_script_s_list_holds_the_three_arguments_of_its_row_and_no_ot
         ),
         ("\"tools.rs\", &[\"std\"", "\"tools.rs\", &[\"core\"", false),
     ] {
-        assert_eq!(SCRIPT.matches(from).count(), 1, "{from}");
-        let text = SCRIPT.replacen(from, to, 1);
+        assert_eq!(CALLS.matches(from).count(), 1, "{from}");
+        let text = CALLS.replacen(from, to, 1);
         assert_ne!(script_calls(&text), expected, "{to}");
-        assert_eq!(
-            script_lists(&text) == script_lists(SCRIPT),
-            same_words,
-            "{to}"
+        assert_eq!(call_words(&text) == call_words(CALLS), same_words, "{to}");
+    }
+}
+
+/// A generated include is the build's where an item may start at it. Behind a path
+/// qualifier that ends on the line above, the call's path runs on into it and it is another
+/// macro's call: it stays as written and lists no module, as an include inside a macro
+/// call's parentheses does, on the walk over a package's roots and on a read from one root,
+/// for the list of the tools and for the list of the cases. Behind the end of an item the
+/// include lists its modules.
+#[test]
+fn a_generated_include_behind_a_path_qualifier_stays_as_written_and_lists_no_module() {
+    let top = planted("generated-qualified");
+    let package = top.0.join("crates").join(TOOLS);
+    let tools = OsStr::new(TOOLS);
+    let includers = [
+        (
+            "tests/tools.rs",
+            CASES_INCLUDE,
+            "single::holds",
+            Start::Target("tools"),
+        ),
+        (
+            "src/tools/mod.rs",
+            TOOLS_INCLUDE,
+            "tools::alpha::tests::holds",
+            Start::Library,
+        ),
+    ];
+    for (includer, include, id, start) in includers {
+        let path = package.join(includer);
+        for qualifier in ["helpers::\n", "::helpers:: // a path\n\n"] {
+            let text = format!("{qualifier}{include}");
+            assert_eq!(spliced(text.clone(), &path).unwrap(), text, "{includer}");
+            fs::write(&path, &text).unwrap();
+            let mut reader = Reader::new(&top.0);
+            let declared = reader.declares_test_from(id, tools, start);
+            assert!(!declared.unwrap(), "{includer} {qualifier:?}");
+            assert!(!reader.declares_test(id, tools).unwrap(), "{includer}");
+        }
+        let text = format!("use helpers::first;\n{include}");
+        let read = spliced(text.clone(), &path).unwrap();
+        assert!(
+            read.contains("#[path = ") && !read.contains("OUT_DIR"),
+            "{read}"
+        );
+        fs::write(&path, &text).unwrap();
+        let mut reader = Reader::new(&top.0);
+        assert!(
+            reader.declares_test_from(id, tools, start).unwrap(),
+            "{includer}"
         );
     }
 }

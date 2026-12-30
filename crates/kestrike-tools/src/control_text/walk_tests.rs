@@ -863,10 +863,10 @@ fn a_strict_walk_refuses_a_module_that_two_files_stand_for() {
     assert_eq!(read.unwrap(), [flat]);
 }
 
-/// A text's declarations are parsed once, and each route to a scope is still one state of the
+/// A text's declarations are parsed once, and each route to a scope is one state of the
 /// walk. A walk charges a state where it enqueues it, its start among them, and refuses the
 /// declaration that passes 65,536 states with the file of its scope. A walk within the bound
-/// gives every scope it reached before, in the same order. The walk over a package's roots
+/// gives each scope it reaches, in source order. The walk over a package's roots
 /// follows each declaration of a module on the way; a strict walk takes one, so its states
 /// are the declarations of the last module below one module on the way.
 #[test]
@@ -1242,9 +1242,12 @@ fn each_root_of_one_lookup_counts_its_module_files_apart() {
 /// One build holds one module of a name. Where the lookup's build compiles two declarations
 /// of a module on the way to the test, a strict walk refuses the walk at that module with
 /// the file that holds the declarations, whichever of the two holds the module below: no
-/// declaration answers for the pair. Two declarations that the build's gate separates, by
+/// declaration answers for the pair. A declaration that the gate passes and whose file is
+/// absent is one of the build's: beside it the walk from one root refuses the module as
+/// declared twice, and the listing walk keeps its own fault of the absent file. Two
+/// declarations that the build's gate separates, by
 /// the run above a header or by the inner attributes of a body, are one, and the walk reads
-/// on through it. The walk over a package's roots follows each declaration as before.
+/// on through it. The walk over a package's roots follows each declaration of the name.
 #[test]
 fn a_strict_walk_refuses_a_module_on_the_way_that_its_build_declares_twice() {
     let child =
@@ -1294,6 +1297,36 @@ fn a_strict_walk_refuses_a_module_on_the_way_that_its_build_declares_twice() {
         assert_eq!(refused.path(), top.0.join("crates/k/src/lib.rs"), "{twice}");
         assert!(refused.error().to_string().contains(words), "{twice}");
         assert!(reader.declares_test("a::b::t", k).unwrap(), "{twice}");
+    }
+    let pathed = "#[path = \"absent.rs\"]\nmod a;\n";
+    for fileless in [
+        format!("{holds}mod a;\n"),
+        format!("mod a;\n{holds}"),
+        format!("{holds}{pathed}"),
+        format!("{pathed}{holds}"),
+    ] {
+        let top = planted(&fileless);
+        let mut reader = Reader::new(&top.0);
+        for (start, file) in [
+            (Start::Library, "src/lib.rs"),
+            (Start::Target("cases"), "tests/cases.rs"),
+        ] {
+            let refused = reader.declares_test_from("a::b::t", k, start).unwrap_err();
+            assert_eq!(
+                refused.path(),
+                top.0.join("crates/k").join(file),
+                "{fileless}"
+            );
+            let told = refused.error().to_string();
+            assert!(told.contains(words), "{fileless}: {told}");
+        }
+        let refused = listed(&top.0, &fileless, &mut |_| Some(true)).unwrap_err();
+        let told = refused.error().to_string();
+        assert!(
+            told.contains("is declared with no file at"),
+            "{fileless}: {told}"
+        );
+        assert!(reader.declares_test("a::b::t", k).unwrap(), "{fileless}");
     }
     for once in [
         holds.clone(),
@@ -1441,10 +1474,10 @@ fn a_strict_read_refuses_a_file_whose_interpreter_line_opens_what_ends_below_it(
 /// checkout's top is refused with its path: one that a `#[path]` attribute names, and one
 /// at its default place, `<name>.rs` or `<name>/mod.rs`, that is a link to a file outside.
 /// So is a root that is a link to a file outside it, of a library, of a target at a file of
-/// `src` and of a target under `tests`. What resolves inside the checkout is read as
-/// before: a module of another package, a module file and a root that are links to a file
+/// `src` and of a target under `tests`. A file that resolves inside the checkout is read:
+/// a module of another package, a module file and a root that are links to a file
 /// of the checkout, and a package whose directory is a link to one inside it. The walk over
-/// a package's roots reads each file as before.
+/// a package's roots holds no file to the checkout and reads each of them.
 #[test]
 fn a_strict_walk_refuses_a_file_that_resolves_outside_its_checkout() {
     use std::os::unix::fs::symlink;

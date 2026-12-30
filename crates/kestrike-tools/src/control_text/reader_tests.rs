@@ -1612,17 +1612,24 @@ fn the_second_answer_for_an_id_reads_the_selection_that_the_first_kept() {
     assert_eq!(reader.control_text("named", any).unwrap(), "");
 }
 
-/// One reader retains, over all its walks and builds, the text and the mask of each scope
-/// it prepares and of each scope text whose declarations it has read: two bytes for each
-/// byte of text. The sum is bound. A lookup that would take the reader past its ceiling is a
-/// fault that names the file of the scope that passes it, and the reader keeps none of that
-/// lookup's scopes. Eight modules that one file stands for by a `#[path]` each are eight
-/// scopes of that file's text, behind one read of the root's declarations: four of them fit
-/// under a ceiling of four such scopes and the root, and the fifth is refused with the
-/// file. A scope the reader keeps answers again and is charged once. The same module path
-/// read for another build, or by the walk over the package's roots, is a scope of its own.
-/// One byte less of ceiling refuses the fourth, and a ceiling below the root's own charge
-/// refuses the first lookup with the root. A reader under its own ceiling holds all of them.
+/// One reader retains, over all its walks and builds, what it copies of the source it
+/// reads: the text and the mask of each scope it keeps and of each scope text whose
+/// declarations it has read, and the runs, the inline bodies and the paths that the index
+/// of a name's declarations holds. The sum is bound. A lookup that would take the reader
+/// past its ceiling is a fault that names the file of the scope that passes it, and the
+/// scopes of that lookup are not kept, while what the walk read on the way stays read and
+/// charged. Eight modules that one file stands for by a `#[path]` each are eight scopes of
+/// that file's text, behind one read of the root's declarations: four of them fit under a
+/// ceiling of four such modules, the root and the index entry of a fifth, whose scope is
+/// refused with the module's file; a sixth is refused at its index entry with the root. A
+/// scope the reader keeps answers again and is charged once. The same module path read for
+/// another build is a scope of its own. One byte less than four modules refuses the fourth,
+/// and a ceiling below the root's own charge refuses the first lookup with the root. The
+/// index is charged for an inline module that the gate then leaves out: its copy alone
+/// takes a reader past a ceiling that holds the root and the scope of the module the build
+/// compiles. A lookup of two scopes whose second passes the ceiling gives the first one's
+/// charge back: a lookup of one scope behind it fits by exactly those bytes. A reader under
+/// its own ceiling holds all of them.
 #[test]
 fn one_reader_s_retained_source_is_bound_over_its_walks_and_names_the_scope_past_it() {
     use std::ffi::OsStr;
@@ -1635,23 +1642,35 @@ fn one_reader_s_retained_source_is_bound_over_its_walks_and_names_the_scope_past
     let aliases: String = (0..8)
         .map(|n| format!("#[path = \"leaf.rs\"]\nmod a{n};\n"))
         .collect();
+    let filler = format!("    // {}\n", "y".repeat(2000));
+    let live = "\n    #[test]\n    fn t() {}\n";
+    let gated = format!("#[cfg(any())]\nmod big {{\n{filler}}}\nmod big {{{live}}}\n");
+    let inner = format!(
+        "\n    #[test]\n    fn t() {{}}\n    // {}\n",
+        "z".repeat(500)
+    );
+    let twins = format!("mod twin {{{inner}}}\nmod twin {{{inner}}}\nmod single {{{inner}}}\n");
     let top = planted(
         "reader-retained",
         &[
             ("crates/k/src/lib.rs", &aliases),
             ("crates/k/src/leaf.rs", &leaf),
+            ("crates/gated/src/lib.rs", &gated),
+            ("crates/twins/src/lib.rs", &twins),
         ],
     );
     let k = OsStr::new("k");
-    let (rooted, scope) = (2 * aliases.len() as u64, 2 * leaf.len() as u64);
+    // The index of one alias holds its run of attributes and its path.
+    let indexed = ("#[path = \"leaf.rs\"]\n".len() + "leaf.rs".len()) as u64;
+    let (rooted, scope) = (2 * aliases.len() as u64, indexed + 2 * leaf.len() as u64);
     let id = |n: usize| format!("a{n}::t");
     let past = |refused: PathError, file: &str, ceiling: u64| {
-        assert_eq!(refused.path(), top.0.join("crates/k/src").join(file));
+        assert_eq!(refused.path(), top.0.join("crates").join(file));
         assert_eq!(refused.error().kind(), ErrorKind::FileTooLarge);
         let words = format!("the reader retains more than {ceiling} bytes of prepared source");
         assert!(refused.error().to_string().contains(&words), "{refused}");
     };
-    let ceiling = rooted + 4 * scope;
+    let ceiling = rooted + 4 * scope + indexed;
     let mut reader = Reader::with_ceiling(&top.0, ceiling);
     let placed =
         |reader: &mut Reader<'_>, n: usize| reader.declares_test_from(&id(n), k, Start::Library);
@@ -1660,33 +1679,58 @@ fn one_reader_s_retained_source_is_bound_over_its_walks_and_names_the_scope_past
             assert!(placed(&mut reader, n).unwrap(), "{n}");
         }
     }
-    for n in [4, 4, 5] {
-        past(placed(&mut reader, n).unwrap_err(), "leaf.rs", ceiling);
+    for _ in 0..2 {
+        past(
+            placed(&mut reader, 4).unwrap_err(),
+            "k/src/leaf.rs",
+            ceiling,
+        );
     }
+    past(placed(&mut reader, 5).unwrap_err(), "k/src/lib.rs", ceiling);
     let text = reader.control_text_from(&id(6), k, Start::Library);
-    past(text.unwrap_err(), "leaf.rs", ceiling);
+    past(text.unwrap_err(), "k/src/lib.rs", ceiling);
     let other = reader.declares_test_in(&id(0), k, Start::Library, "other", &mut constant_gate);
-    past(other.unwrap_err(), "leaf.rs", ceiling);
-    past(
-        reader.declares_test(&id(0), k).unwrap_err(),
-        "leaf.rs",
-        ceiling,
-    );
+    past(other.unwrap_err(), "k/src/leaf.rs", ceiling);
     assert!(placed(&mut reader, 3).unwrap());
 
-    let mut reader = Reader::with_ceiling(&top.0, ceiling - 1);
+    let fourth = rooted + 4 * scope - 1;
+    let mut reader = Reader::with_ceiling(&top.0, fourth);
     for n in 0..3 {
         assert!(placed(&mut reader, n).unwrap(), "{n}");
     }
-    past(placed(&mut reader, 3).unwrap_err(), "leaf.rs", ceiling - 1);
+    past(placed(&mut reader, 3).unwrap_err(), "k/src/leaf.rs", fourth);
     let mut reader = Reader::with_ceiling(&top.0, rooted - 1);
-    past(placed(&mut reader, 0).unwrap_err(), "lib.rs", rooted - 1);
+    past(
+        placed(&mut reader, 0).unwrap_err(),
+        "k/src/lib.rs",
+        rooted - 1,
+    );
+
+    let big = |reader: &mut Reader<'_>| {
+        reader.declares_test_from("big::t", OsStr::new("gated"), Start::Library)
+    };
+    let compiled = 2 * (gated.len() + live.len()) as u64;
+    let short = compiled + filler.len() as u64;
+    let mut reader = Reader::with_ceiling(&top.0, short);
+    past(big(&mut reader).unwrap_err(), "gated/src/lib.rs", short);
+    let mut reader = Reader::with_ceiling(&top.0, compiled + gated.len() as u64);
+    assert!(big(&mut reader).unwrap());
+
+    let twin = OsStr::new("twins");
+    let body = inner.len() as u64;
+    let returned = 2 * twins.len() as u64 + 5 * body;
+    let mut reader = Reader::with_ceiling(&top.0, returned);
+    let both = reader.declares_test_from("twin::t", twin, Start::Library);
+    past(both.unwrap_err(), "twins/src/lib.rs", returned);
+    let one = reader.declares_test_from("single::t", twin, Start::Library);
+    assert!(one.unwrap());
 
     let mut reader = Reader::new(&top.0);
     for n in 0..8 {
         assert!(placed(&mut reader, n).unwrap(), "{n}");
         assert!(reader.declares_test(&id(n), k).unwrap(), "{n}");
     }
+    assert!(big(&mut reader).unwrap());
 }
 
 /// The cases of a table inside an inline module are read from that module's body, so the

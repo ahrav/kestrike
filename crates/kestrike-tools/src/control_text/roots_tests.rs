@@ -1234,13 +1234,16 @@ fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_fe
 }
 
 /// A strict splice takes a sibling include that the build reads as a call of the built-in
-/// macro. The line `include!("part.rs");` is another macro's call where the root's own text
-/// defines or imports a macro named `include`, at any place of that text, and where a path
+/// macro. The line `include!("part.rs");` can be another macro's call where the root's own
+/// text spells a definition or an import of a macro named `include`, at any place of that
+/// text, and it is one where a path
 /// qualifier ends on the line above, so that the call's path runs on into it. A strict
 /// splice leaves such a call as written and opens no file for it: the test that the sibling
 /// alone declares is no test of the root. The call is spliced behind the end of an item,
 /// behind the scope's inner attributes, beside a macro of another name and beside an import
-/// that renames `include` away. The walk over a package's roots splices each of them.
+/// that renames `include` away. The walk over a package's roots splices each of them. A
+/// call behind an outer attribute is refused with the root, also in a root that spells such
+/// a macro: no test of that root is read beside it.
 #[test]
 fn a_strict_splice_leaves_a_call_that_may_be_another_macro_s_as_written() {
     use std::ffi::OsStr;
@@ -1301,4 +1304,23 @@ fn a_strict_splice_leaves_a_call_that_may_be_another_macro_s_as_written() {
     assert_eq!(selected(&package, &body).unwrap(), format!("\n{part}\n"));
     let qualified = format!("\nhelpers::\n{call}");
     assert_eq!(selected(&package, &qualified).unwrap(), qualified);
+    let own = "#[test]\nfn own() {}\n";
+    for root in [
+        format!("{local}#[cfg(any())]\n{call}{own}"),
+        format!("#[cfg(any())]\n{call}{own}{local}"),
+        format!("#[cfg(any())]\n{call}{own}"),
+    ] {
+        let lib = source.join("lib.rs");
+        fs::write(&lib, &root).unwrap();
+        let refused = placed_root(&package, false).unwrap_err();
+        assert_eq!(refused.path(), lib, "{root}");
+        let words = refused.error().to_string();
+        assert!(
+            words.contains("an outer attribute on the include"),
+            "{words}"
+        );
+        let mut reader = Reader::new(&scratch.0);
+        let refused = reader.declares_test_from("own", k, Start::Library);
+        assert_eq!(refused.unwrap_err().path(), lib, "{root}");
+    }
 }
