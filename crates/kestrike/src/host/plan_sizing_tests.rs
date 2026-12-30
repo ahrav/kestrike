@@ -1807,7 +1807,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let lone = Plan::of(&listing(&stating(64_000), 1), CpuSet::empty(), None);
     let lone = lone.expect("one client plans at the stated rate").owner;
-    let alone = 32 * u64::from(lone.caps.slots);
+    let lone_asked = 32 * u64::from(lone.caps.slots);
     let gets = |owner: &crate::net::OwnerConfig| owner.caps.slots - owner.put.peer_puts;
     let asked = 32 * u64::from(each.caps.slots);
     for session in [
@@ -1824,8 +1824,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
              with `--slots {0}`, which takes {2} receive buffers, {3} bytes.",
             lone.caps.slots,
             lone.caps.slots - lone.put.peer_puts,
-            grouped(alone),
-            grouped(alone * 16_384)
+            grouped(lone_asked),
+            grouped(lone_asked * 16_384)
         ),
         format!(
             "`--slots {}` takes {} receive buffers, {} bytes.",
