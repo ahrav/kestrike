@@ -4599,7 +4599,7 @@ fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
     );
 }
 
-/// A get of a key through the request driver beside a put of that key, also through the driver, whose writes the owner's device holds so that its fill stays open. The get is submitted once the put's PUT READY stands on the link toward the driver or, with `same_turn`, in the turn of the put's submit, ahead of any frame of the put; `follow` is the owner's follower caps. The writes are released once the get has ended or has stood undecided for forty rounds. Returns the get's outcome and endpoint, whether it ended while the device held the writes, whether it returned the put's exact bytes, and the owner's counts of GETs that joined a fill and that a wake started on a read.
+/// A get of a key through the request driver beside a put of that key, also through the driver, whose writes the owner's device holds so that its fill stays open. The get is submitted once the put's PUT READY stands on the link toward the driver or, with `same_turn`, in the turn of the put's submit, ahead of any frame of the put; `follow` is the owner's follower caps. The writes are released once the get has ended or has stood undecided for forty rounds. Returns the get's outcome and endpoint, whether it had ended by the time the writes were released, with the put still unpublished, whether it returned the put's exact bytes, and the owner's counts of GETs that joined a fill and that a wake started on a read.
 fn a_get_beside_its_keys_put(
     follow: super::parked::FollowConfig,
     same_turn: bool,
@@ -4648,12 +4648,12 @@ fn a_get_beside_its_keys_put(
                 break;
             }
         }
-        let held = ended.is_some();
+        let ended_before_release = ended.is_some();
         let open = matches!(scene.take(producer), Taken::Pending);
         let writes = pending_writes(&scene).len();
         assert!(
-            open && (held || writes > 0),
-            "premise: the put has not published, and where the get stands undecided the device holds the put's writes, so its fill stands open: follow {follow:?}, same turn {same_turn}, put pending {open}, get ended {held}, {writes} writes held"
+            open && (ended_before_release || writes > 0),
+            "premise: the put has not published, and where the get stands undecided the device holds the put's writes, so its fill stands open: follow {follow:?}, same turn {same_turn}, put pending {open}, get ended {ended_before_release}, {writes} writes held"
         );
         release_writes(&scene);
         let terminal = ended.unwrap_or_else(|| scene.end(reader, 2_000));
@@ -4671,7 +4671,7 @@ fn a_get_beside_its_keys_put(
         shown = Some((
             terminal.outcome,
             terminal.endpoint,
-            held,
+            ended_before_release,
             exact,
             (parked.joined, parked.woke),
         ));
@@ -4696,7 +4696,7 @@ fn a_get_submitted_behind_its_keys_ready_reads_the_exact_bytes_with_one_join_and
             (Outcome::Missing, Some(0), true, false, (0, 0)),
             (Outcome::Missing, Some(0), true, false, (0, 0)),
         ],
-        "the get's outcome and endpoint, whether it ended while the fill stood open, whether it returned the put's exact bytes, and the owner's joins and wakes: behind the READY with joins on, behind the READY with joins off, and in the put's own turn with joins on"
+        "the get's outcome and endpoint, whether it had ended ahead of the writes' release, whether it returned the put's exact bytes, and the owner's joins and wakes: behind the READY with joins on, behind the READY with joins off, and in the put's own turn with joins on"
     );
 }
 
