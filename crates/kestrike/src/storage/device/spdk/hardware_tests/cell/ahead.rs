@@ -6,7 +6,8 @@ use super::loads::{self, Answer, End, Planned};
 use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
-    Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL, Shared, Wire, seat,
+    ASK_AGAIN_US, Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL, Shared,
+    Wire, seat, short,
 };
 use crate::net::{
     Bootstrap, Caps, Direction, FLOWS, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN,
@@ -78,6 +79,23 @@ struct Get {
     like: bool,
     /// Bit `i` stands for fragment `base + i`.
     bits: u64,
+}
+
+impl Get {
+    fn new(window: u32) -> Self {
+        Self {
+            count: 0,
+            allocation: 0,
+            base: 0,
+            seen: 0,
+            acked: 0,
+            burst: 0,
+            advertised: window,
+            got: 0,
+            like: true,
+            bits: 0,
+        }
+    }
 }
 
 struct Hole {
@@ -264,6 +282,10 @@ struct Flight {
     retries: u32,
     /// The frames of a get, or the fragments of a fill, handed over once more.
     again: u32,
+    /// The instant from which a refused get asks again, or `u64::MAX` where none was refused.
+    asks: u64,
+    /// The requests by which a get was asked again behind a refusal.
+    asked_again: u32,
     moved: u64,
     begun: u64,
     /// The planned instant, which the first frame leaves at or behind.
@@ -300,6 +322,8 @@ pub(super) struct Ahead<'e> {
     sealing: VecDeque<u16>,
     /// At most the least end of a gap's wait among the fills in flight.
     gap: u64,
+    /// At most the least [`Flight::asks`] among the gets in flight.
+    asks: u64,
     sequence: u64,
     generation: u64,
     spare: Vec<Posted>,
@@ -349,7 +373,7 @@ impl<'e> Ahead<'e> {
         let mut budget = EngineBudget::new(usize::MAX);
         let ring = KeyRing::load(&[*principal], &entry, wire.epoch, &mut budget)
             .map_err(|refused| format!("the peer's key: {refused:?}"))?;
-        let slots = wire.config.caps.slots.min(wire.config.peer_requests).max(1);
+        let slots = wire.config.caps.slots.min(wire.requests()).max(1);
         let caps = Caps {
             slots,
             window: wire.config.caps.window.clamp(1, 64),
@@ -375,6 +399,7 @@ impl<'e> Ahead<'e> {
             data: VecDeque::new(),
             sealing: VecDeque::new(),
             gap: u64::MAX,
+            asks: u64::MAX,
             sequence: 0,
             generation: 0,
             spare: Vec::new(),
@@ -831,18 +856,7 @@ impl<'e> Ahead<'e> {
         self.port.unmark(slot);
         let mut changed = None;
         let work = match planned.op {
-            Op::Get => Work::Get(Get {
-                count: 0,
-                allocation: 0,
-                base: 0,
-                seen: 0,
-                acked: 0,
-                burst: 0,
-                advertised: self.window,
-                got: 0,
-                like: true,
-                bits: 0,
-            }),
+            Op::Get => Work::Get(Get::new(self.window)),
             Op::Fill => {
                 let here = self.laid.iter().position(|laid| laid.send == send);
                 let mut laid = here.and_then(|at| self.laid.remove(at));
@@ -890,6 +904,8 @@ impl<'e> Ahead<'e> {
             watched: false,
             retries: 0,
             again: 0,
+            asks: u64::MAX,
+            asked_again: 0,
             moved: now,
             begun: now,
             instant,
@@ -967,6 +983,7 @@ impl<'e> Ahead<'e> {
                 waited: false,
                 copied,
                 again: flight.again,
+                asked_again: flight.asked_again,
                 written_ahead: flight.written_ahead.saturating_add(early[0]),
                 ahead,
                 changed: flight.changed,
@@ -1172,6 +1189,12 @@ impl<'e> Ahead<'e> {
         flight.retries = 0;
         let class = usize::from(flight.planned.class);
         match (&mut flight.work, header.kind) {
+            (Work::Get(get), Kind::Error)
+                if get.count == 0 && Status::from_wire(header.status).is_some_and(short) =>
+            {
+                flight.asks = took.saturating_add(ASK_AGAIN_US * 1_000);
+                self.asks = self.asks.min(flight.asks);
+            }
             (Work::Get(_), Kind::Error) => self.end(slot, status_end(header.status), took),
             (Work::Invalidate, Kind::Invalidated) => self.end(slot, End::Stored, took),
             (Work::Put(put), Kind::PutAuthority) if put.step == Step::Begin => {
@@ -1651,10 +1674,36 @@ impl<'e> Ahead<'e> {
         }
     }
 
+    /// Asks each get again whose wait behind a refusal of a [`short`] owner ended by `now`, as a request of its own. The
+    /// flight keeps the instants of its first frame and of its begin: the wait stands in the get's time, and the bound of
+    /// [`Self::retry`] ends it where nothing comes free.
+    pub(super) fn ask_again(&mut self, now: u64) {
+        if now < self.asks {
+            return;
+        }
+        self.asks = u64::MAX;
+        for slot in 0..self.flights.len() {
+            let Some(flight) = self.flights[slot].as_mut() else {
+                continue;
+            };
+            if flight.asks > now {
+                self.asks = self.asks.min(flight.asks);
+                continue;
+            }
+            self.generation += 1;
+            flight.generation = self.generation;
+            flight.work = Work::Get(Get::new(self.window));
+            flight.asks = u64::MAX;
+            flight.asked_again += 1;
+            self.owes(slot as u16);
+        }
+    }
+
     /// Ends each flight past its bound, `ONCE_NS` for an INVALIDATE and `WAIT_NS` for the others, and makes the frames
-    /// due again that went unanswered. An INVALIDATE and a GET with no DATA go once: the owner answers a GET that
-    /// repeats one queued behind its peer's own ended GET with `RequestPressure`. A fill asks again as the product's
-    /// upload does ([`Put::due_again`]).
+    /// due again that went unanswered. The frames of an INVALIDATE and of a GET with no DATA go once: the owner answers
+    /// a GET that repeats one queued behind its peer's own ended GET with `RequestPressure`, and a get that a [`short`]
+    /// owner refuses is asked again as a new request ([`Self::ask_again`]). A fill asks again as the product's upload does
+    /// ([`Put::due_again`]).
     pub(super) fn retry(&mut self, now: u64) {
         for slot in 0..self.flights.len() {
             let Some(flight) = self.flights[slot].as_mut() else {
@@ -1735,7 +1784,10 @@ pub(super) fn run(
             }
             continue;
         }
-        sessions.iter_mut().for_each(|session| session.gaps(now));
+        for session in &mut sessions {
+            session.gaps(now);
+            session.ask_again(now);
+        }
         if steps.is_multiple_of(1024) {
             sessions.iter_mut().for_each(|session| session.retry(now));
         }

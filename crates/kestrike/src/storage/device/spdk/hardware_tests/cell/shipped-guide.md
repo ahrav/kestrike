@@ -102,6 +102,9 @@ Read these first:
   `left_out.over_shortest_ns` bounds the work that they may hold: a row adds it to the busy time;
 - `phases[i].late_by_peer` and `waited_for_a_place`: sends that began late by the peer's fault, and sends that fell due
   while the owner's places for them were taken. The wait of the second kind stands in their latency;
+- `phases[i].gets_asked_again`: the gets that the owner refused for want of a place, a buffer or a read's record, each
+  asked again as a new request under its own planned instant 3 ms behind the refusal, so that the wait stands in its
+  latency. More than 1 in 1,000 of 10,000 gets or more fail the phase;
 - `phases[i].begins`: the late begins by both readings of the clock, `wrote` ahead of a send's first write and `sent` behind
   its hand-over. The phase is judged by `sent`;
 - `phases[i].laid_ahead`: what stood in the owner's buffers ahead of the fills' instants;

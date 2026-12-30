@@ -876,6 +876,7 @@ fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
         waited: false,
         end_kind,
         again: 0,
+        asked_again: 0,
         written_ahead: 0,
         ahead: [0; 3],
         changed: None,

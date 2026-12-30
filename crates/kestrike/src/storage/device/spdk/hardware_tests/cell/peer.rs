@@ -15,7 +15,7 @@ use crate::net::{
     EndpointConfig, FRAGMENT_LEN, FRAME_OVERHEAD, FetchConfig, FragmentGeometry, HEADER_LEN,
     KIND_AT, KeyEntry, Kind, Outcome, Outgoing, OwnerConfig, PacketLease, PacketPool, PeerId,
     PrepareRefused, REQUEST_AT, Received, Releases, RequestId, SMALL_FRAGMENTS, SessionState,
-    ShardRoutes, SupplyRefused, UploadConfig, UploadOutcome, sources,
+    ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome, sources,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -31,10 +31,19 @@ pub(crate) struct Wire {
     pub(crate) config: OwnerConfig,
 }
 
+/// Common GET places that each peer leaves free. A finished get keeps its place until its peer's receipt, so peers that ask every place find none for a moment and the owner refuses a get.
+const SPARE_GETS: u32 = 8;
+
 impl Wire {
+    /// The most requests one peer asks: its own share, and an even part of the gets that the peers hold in common less [`SPARE_GETS`].
+    pub(super) fn requests(&self) -> u32 {
+        let common = self.config.common_gets / PEERS as u32;
+        self.config.peer_requests + common.saturating_sub(SPARE_GETS)
+    }
+
     /// One session's request slots, then its shares of gets, large PUTs and small PUTs.
     pub(super) fn bounds(&self) -> (u32, [u32; 3]) {
-        let requests = self.config.peer_requests;
+        let requests = self.requests();
         let slots = self.config.caps.slots.min(requests).max(1);
         let puts = &self.config.put;
         let bounds = [
@@ -568,6 +577,9 @@ struct Flight {
     session: usize,
     id: Option<RequestId>,
     wire: u64,
+    /// The clock at the send's begin, and its planned instant where that lay ahead of the begin.
+    begun_us: u64,
+    due_us: u64,
     until_us: u64,
     op: Op,
     kind: usize,
@@ -581,6 +593,10 @@ struct Flight {
     last_data: u64,
     /// The GET frames of a get, or the DATA frames of a fill, that the client handed over.
     frames: u32,
+    /// Where a [`short`] owner refused the get's last request: the clock from which the get asks again.
+    asks_us: Option<u64>,
+    /// The requests by which a get was asked again behind a refusal.
+    asked_again: u32,
     acked: bool,
     instant: u64,
     /// The tapped frames of the send whose clock reading behind their hand-over lay ahead of `instant`.
@@ -783,6 +799,7 @@ const UNSENT: Answer = Answer {
     copied: false,
     waited: false,
     again: 0,
+    asked_again: 0,
     written_ahead: 0,
     ahead: [0; 3],
     changed: None,
@@ -803,6 +820,17 @@ pub(super) fn seat(cpu: Option<usize>) -> Result<(), String> {
         Err(format!("the peer's memory policy: {error}"))
     })
 }
+
+/// Whether a get was refused with `status` for want of what each get gives back at its end: a place, a buffer for its bytes or the record of its read. The product's client ends such a get as `Outcome::Pressure`, behind which its application may ask again.
+pub(super) fn short(status: Status) -> bool {
+    matches!(
+        status,
+        Status::RequestPressure | Status::RetransmissionPressure | Status::ReadOpsPressure
+    )
+}
+
+/// A refused get asks again this long behind its refusal, the client's own interval ahead of a get's resend: what finished gets still hold comes free in the meantime.
+pub(super) const ASK_AGAIN_US: u64 = crate::net::FetchConfig::DEFAULT_RETRY_US;
 
 pub(super) const GETS: usize = 0;
 pub(super) const LARGE: usize = 1;
@@ -950,6 +978,7 @@ fn run(
         openings: 0,
         free: Vec::new(),
         steps: 0,
+        asks_us: u64::MAX,
     };
     while !shared.stop.load(Ordering::Acquire) {
         let now = loads::clock().ok_or("the load's clock gave no reading")?;
@@ -978,6 +1007,8 @@ struct Turn<'m, 'e> {
     phase: Option<Phase>,
     openings: u32,
     steps: u64,
+    /// At most the least [`Flight::asks_us`] among the gets in flight, or `u64::MAX`.
+    asks_us: u64,
 }
 
 impl Turn<'_, '_> {
@@ -989,6 +1020,7 @@ impl Turn<'_, '_> {
             let report = Client::poll(&mut session.client, now_us);
             stirred |= report.received > 0 || report.decided > 0;
         }
+        stirred |= now_us >= self.asks_us;
         self.open(now_us, shared)?;
         self.note();
         let sessions = &mut self.sessions;
@@ -1145,6 +1177,8 @@ impl Turn<'_, '_> {
                 session: at,
                 id,
                 wire,
+                begun_us: now_us,
+                due_us,
                 until_us: now_us.saturating_add(INVALIDATE_WAIT_US),
                 op: planned.op,
                 kind,
@@ -1157,6 +1191,8 @@ impl Turn<'_, '_> {
                 ready: 0,
                 last_data: 0,
                 frames: 0,
+                asks_us: None,
+                asked_again: 0,
                 acked: false,
                 instant: begin.saturating_add(planned.at),
                 written_ahead: 0,
@@ -1200,12 +1236,14 @@ impl Turn<'_, '_> {
                 self.end(phase, slot, End::Stored);
             }
         }
+        self.asks_us = u64::MAX;
         for slot in 0..self.flights.len() {
             let Some(flight) = self.flights[slot].as_mut() else {
                 continue;
             };
             let planned = phase.send(flight.send);
             let bytes = stream(self.bodies, &planned)?;
+            let class = self.classes[usize::from(planned.class)];
             let client = &mut self.sessions[flight.session].client;
             let ended = match (flight.op, flight.id) {
                 (Op::Get, Some(id)) => {
@@ -1214,6 +1252,35 @@ impl Turn<'_, '_> {
                         let (same, _) = loads::alike(planned.compare, bytes, at, lease.bytes());
                         flight.like &= same;
                         flight.got += lease.bytes().len();
+                    }
+                    if flight.asks_us.is_none()
+                        && matches!(client.outcome(id), Some(Outcome::Pressure(status)) if short(status))
+                        && client.retire(id)
+                    {
+                        flight.asks_us = Some(now_us.saturating_add(ASK_AGAIN_US));
+                        self.wires.remove(&(flight.session, false, flight.wire));
+                    }
+                    // The new request keeps the get's instants, so the wait stands in its time.
+                    if let Some(asks_us) = flight.asks_us {
+                        let until = flight.begun_us.saturating_add(WAIT_US);
+                        if now_us >= until {
+                            self.end(phase, slot, End::Unanswered);
+                            continue;
+                        }
+                        let caps = (class.metadata as u32, class.body as u32);
+                        let (due, left) = (flight.due_us, until - now_us);
+                        let mut ask =
+                            || client.get_intended(planned.key, caps.0, caps.1, due, now_us, left);
+                        let id = (now_us >= asks_us).then(&mut ask).and_then(Result::ok);
+                        if let Some((id, wire)) = id.and_then(|id| Some((id, client.get_wire(id)?)))
+                        {
+                            (flight.id, flight.wire, flight.asks_us) = (Some(id), wire, None);
+                            flight.asked_again += 1;
+                            self.wires.insert((flight.session, false, wire), slot);
+                        } else {
+                            self.asks_us = self.asks_us.min(asks_us);
+                        }
+                        continue;
                     }
                     client.outcome(id).map(|outcome| match outcome {
                         Outcome::Complete if flight.like && flight.got == bytes.len() => End::Hit,
@@ -1225,7 +1292,6 @@ impl Turn<'_, '_> {
                     })
                 }
                 (Op::Fill, Some(id)) => {
-                    let class = self.classes[usize::from(planned.class)];
                     if !flight.prepared {
                         let (metadata, body) = (class.metadata as u32, class.body as u32);
                         match client.prepare(id, metadata, body, TTL_MS) {
@@ -1295,8 +1361,9 @@ impl Turn<'_, '_> {
                 waited: false,
                 again: flight.frames.saturating_sub(match flight.op {
                     Op::Fill => flight.supplied,
-                    _ => 1,
+                    _ => 1 + flight.asked_again,
                 }),
+                asked_again: flight.asked_again,
                 written_ahead: flight.written_ahead,
                 ahead: flight.ahead,
                 changed: None,
@@ -1308,6 +1375,7 @@ impl Turn<'_, '_> {
         );
         session.held[flight.kind] -= 1;
         if let Some(id) = flight.id
+            && flight.asks_us.is_none()
             && !session.client.retire(id)
         {
             self.retiring.push((flight.session, id));
