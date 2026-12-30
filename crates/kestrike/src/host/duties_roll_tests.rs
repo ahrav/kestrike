@@ -23,7 +23,7 @@ use crate::storage::next_start_fixture::Composition;
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::volume_fixture::{BUFFER, specs_with};
-use crate::storage::{FillPublishError, InvalidateError, NextStart};
+use crate::storage::{FillPublishError, InvalidateError, NextStart, SuffixShort};
 
 thread_local! {
     static STARTED: Cell<Option<ExitKind>> = const { Cell::new(None) };
@@ -279,6 +279,7 @@ fn roll_then_restart(trigger: Trigger, seed: u64) -> Result<Rolled, String> {
     let volume = warm_volume_certified(0);
     let before = shard_record(&volume.0);
     let mut held: Held = warm_objects();
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let (mut choices, mut reached) = (Choices::of(seed), Reached::default());
     STARTED.with(|cell| cell.set(None));
     crate::host::serve::tests::inline(|| {
@@ -536,7 +537,7 @@ fn successor_tenure(
                         let removed = owner.invalidate(&object_key(key), 4, &mut budget);
                         Some(removed.map(drop))
                     }
-                    Some(Err(FillPublishError::History)) => Some(Err(InvalidateError::History)),
+                    Some(Err(FillPublishError::History(_))) => Some(Err(InvalidateError::History)),
                     Some(Err(other)) => {
                         let line = format!("a FILL of {key} refused {other:?}");
                         wrong.borrow_mut().push(line);
@@ -1379,7 +1380,7 @@ fn rolled_behind_a_late_pass(late: LatePass) -> (RolledLate, Result<(), String>)
 /// tenure acknowledged.
 #[test]
 fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_try() {
-    use FillPublishError::History as Unfilled;
+    let unfilled = FillPublishError::History(SuffixShort::Room);
     use InvalidateError::History as Kept;
     let [captures, takes] = [true, false].map(|publish| ExitKind::Roll { publish });
     let margin = super::step_tests::wide().margin;
@@ -1396,7 +1397,7 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
         let (kinds, resumed, passes, window, suffixed) = match late {
             LatePass::Published => (vec![captures, takes], late_resume, 1, (taken, kept), true),
             LatePass::PublishedAtTheBound => {
-                let refused = (Some(Err(Unfilled)), Some(Err(Kept)));
+                let refused = (Some(Err(unfilled)), Some(Err(Kept)));
                 (vec![captures, takes], late_resume, 1, refused, false)
             }
             LatePass::StandingAtTheBound => (vec![takes], None, 0, (None, None), true),
@@ -2423,6 +2424,7 @@ pub(crate) fn rolling_cycles(
     let mut totals = [0_u64; 4];
     let (mut fills, mut removals, mut checks) = (0, 0, 0);
     for seed in seeds.clone() {
+        let _run = crate::storage::device::sim::Run::hold(seed);
         let mut choices = Choices::of(seed);
         let mut held: Held = warm_objects();
         let mut reached = Reached::default();

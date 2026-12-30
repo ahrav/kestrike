@@ -149,6 +149,8 @@ mod composed_custody_tests;
 #[cfg(test)]
 mod composed_down_link_tests;
 #[cfg(test)]
+mod composed_egress_tests;
+#[cfg(test)]
 mod composed_held_turn_tests;
 #[cfg(test)]
 mod composed_tests;
@@ -327,6 +329,10 @@ mod owner_view;
 mod owner_view_contradiction_tests;
 #[cfg(test)]
 mod owner_window_order_tests;
+#[cfg(test)]
+mod owners_loop_tests;
+#[cfg(test)]
+mod owners_ports_tests;
 mod pace;
 #[cfg(test)]
 mod pace_model_tests;
@@ -395,6 +401,8 @@ mod put_header_tag_tests;
 #[cfg(test)]
 mod put_held_answer_tests;
 #[cfg(test)]
+mod put_journal_line_tests;
+#[cfg(test)]
 mod put_lend_tests;
 #[cfg(test)]
 mod put_newest_member_tests;
@@ -421,7 +429,7 @@ mod put_terminal_window_tests;
 #[cfg(test)]
 pub(crate) mod put_tests;
 #[cfg(test)]
-mod put_turn_tests;
+pub(crate) mod put_turn_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
 #[cfg(test)]
@@ -611,13 +619,15 @@ pub use frame::{
     parse, seal,
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use frame::{encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
-pub(crate) use geometry::GET_WINDOW;
 pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,
 };
+pub(crate) use geometry::{FLOWS, GET_WINDOW};
 #[cfg(test)]
 pub(crate) use geometry::{gets_backed, read_backed};
 pub use memory::{
@@ -628,12 +638,16 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
+#[cfg(test)]
+pub(crate) use owner::MAINTAIN_REST_US;
 pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,
     TurnSources,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use owner::{MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US};
 pub use pace::Pacer;
 pub use packet::{
     PacketExhausted, PacketLease, PacketPool, PacketPoolError, PacketPoolReport, PacketUse,
@@ -641,12 +655,14 @@ pub use packet::{
 pub use parked::{FollowConfig, ParkedReport};
 pub(crate) use permit::PutPermits;
 #[cfg(test)]
-pub(crate) use put::{OFFERS, Offers};
+pub(crate) use put::{OFFERS, Offers, take_granted};
 pub use put::{PutConfig, PutReport, SMALL_FRAGMENTS};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,
     RequestTable,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use serve::header as frame_header;
 pub use serve::{
     Chunk, ChunkInput, GetOutcome, GetRow, Manifest, Out, PressureRefusals, ReadEnd, Retained,
     Serve, ServeConfig, ServeCore, ServeReport,

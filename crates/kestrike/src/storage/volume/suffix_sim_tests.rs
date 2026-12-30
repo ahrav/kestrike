@@ -50,7 +50,7 @@ use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
 use super::super::super::recovery::delta::{Cause, Record};
-use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
+use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog, SuffixShort};
 use super::super::super::recovery::suffix_tests::take;
 use super::super::super::recovery::{LSN_SHIFT, position};
 use super::super::super::store_tests::{client, shard};
@@ -305,7 +305,7 @@ fn a_refused_append_refuses_the_fill_or_removal_before_acknowledgment_and_change
     let slot = super::super::super::writable_tests::next_slot(&storage, &key(2));
     assert_eq!(
         publish(&storage, &mut dev, &key(2), &[2; 40]).err(),
-        Some(FillPublishError::History)
+        Some(FillPublishError::History(SuffixShort::Room))
     );
     assert_eq!(words(), before, "the refused fill changed nothing");
     conserved_at(&storage, slot, RETIRED);
@@ -4489,7 +4489,7 @@ fn a_poisoned_capture_drains_its_blocks_and_then_admits_checkpoint_units() {
         "the tick published the drained prefix"
     );
     // The closed log stays required: a fill and a removal refuse `History` and change nothing.
-    refused(&storage, &mut dev);
+    refused(&storage, &mut dev, SuffixShort::Room);
     let session = predecessor_session().get();
     let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
     let checkpoint = Checkpoint {
@@ -4752,7 +4752,7 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
     let mut dev = cold(&storage, &buffers);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     storage.require_suffix().unwrap();
-    refused(&storage, &mut dev);
+    refused(&storage, &mut dev, SuffixShort::Unopened);
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
@@ -4768,7 +4768,7 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
         ..SUFFIX_LIMITS
     };
     assert!(!open(invalid));
-    refused(&storage, &mut dev);
+    refused(&storage, &mut dev, SuffixShort::Unopened);
     assert!(open(SUFFIX_LIMITS));
     drop(publish(&storage, &mut dev, &key(2), &[2; 40]).unwrap());
     let mut budget = WorkBudget::new(1 << 20);
@@ -4790,9 +4790,46 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
     );
 }
 
+/// A copy of the candidate's extents that finds no memory is no state of the log. The tenure requires a log that
+/// never opened, and the publication's interposition ahead of its capture hold arms the allocator's one refusal:
+/// behind it the publication asks the allocator for nothing ahead of the room of that copy, so the refusal meets
+/// the copy's reservation, which the case reads from the count of fired refusals. The fill is refused
+/// `History(Room)`, the refusal a PUT answers with `ObjectPressure`, and not by the log's state: the same fill
+/// with memory, behind it, is refused `Unopened` by the log, whose open would clear that refusal and would supply
+/// no memory. A refusal that read the log's state at the failed copy would give `Unopened` for the first fill.
+/// The refusing allocator stands in a test build with debug assertions on, and so does the case.
+#[cfg(debug_assertions)]
+#[test]
+fn a_fill_whose_entry_finds_no_memory_is_refused_as_room_under_a_required_log_that_never_opened() {
+    use super::super::super::publication::INTERPOSE_BEFORE_INHIBITION;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    storage.require_suffix().unwrap();
+    let fired = crate::instrument::refusals();
+    INTERPOSE_BEFORE_INHIBITION.with(|hook| hook.set(Some(|_| crate::instrument::refuse_next())));
+    let roomless = publish(&storage, &mut dev, &key(2), &[2; 40]).err();
+    assert_eq!(
+        crate::instrument::refusals() - fired,
+        1,
+        "premise: the copy's reservation met the one refusal"
+    );
+    assert_eq!(
+        roomless,
+        Some(FillPublishError::History(SuffixShort::Room)),
+        "memory is no state of the log"
+    );
+    assert_eq!(
+        publish(&storage, &mut dev, &key(2), &[2; 40]).err(),
+        Some(FillPublishError::History(SuffixShort::Unopened)),
+        "with memory the log refuses the same fill by its state"
+    );
+}
+
 /// A fill and a removal of `key(1)`'s entry each refuse `History` and change no membership word or log state, and
-/// the entry still serves.
-fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
+/// the entry still serves. The fill's refusal carries `short`, how the log the caller built stands: `Unopened` for
+/// a required log that never opened and `Room` for one closed behind its open.
+fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, short: SuffixShort) {
     let pool = storage.pool();
     let words = || {
         (
@@ -4805,7 +4842,7 @@ fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
     let before = words();
     assert_eq!(
         publish(storage, dev, &key(2), &[2; 40]).err(),
-        Some(FillPublishError::History)
+        Some(FillPublishError::History(short))
     );
     let mut budget = WorkBudget::new(1 << 20);
     assert_eq!(
@@ -8203,6 +8240,42 @@ fn a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes(
     assert_eq!(unit_write_charge(Some((40_960, 20_480))), 4_096);
 }
 
+/// JOURNAL-PRICE: one journal block's charge on the share of a volume whose pass set `price`.
+fn journal_write_charge(price: Option<(u64, u64)>, paired: bool) -> u64 {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, _possible, _stage, first) = three_sealed_blocks(&storage, &buffers);
+    settle(&storage, &mut dev.volume, &dev.control);
+    let before = dev.volume.recovery_io_peak().0;
+    dev.volume.price_units(price, paired);
+    assert!(matches!(storage.probe_append(1), Some(Ok(_))));
+    storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(
+        log_ends(&storage),
+        (first + 4, first + 4),
+        "premise: one more block is written"
+    );
+    dev.volume.recovery_io_peak().0 - before
+}
+
+#[test]
+fn a_journal_block_beside_a_pressed_pass_that_pairs_its_commands_is_charged_the_part_that_a_unit_is_charged()
+ {
+    assert_eq!(
+        journal_write_charge(None, false),
+        4_096,
+        "control: beside no pressed pass a block is charged its 4,096 bytes"
+    );
+    assert_eq!(
+        journal_write_charge(Some((1, 4)), false),
+        4_096,
+        "beside a pass whose policy has one pressed rate, as on nvme, a block is charged its bytes"
+    );
+    assert_eq!(journal_write_charge(Some((1, 4)), true), 1_024);
+    assert_eq!(journal_write_charge(Some((1, 3)), true), 1_366);
+}
+
 /// UNIT-BESIDE-JOURNAL: a read-back that the device answers late holds the unit cell. Three blocks sealed beside it
 /// take the journal cell one after another and persist while the read-back is outstanding, and the read-back then
 /// verifies its unit. With unit commands in the journal cell the three blocks stay unwritten behind the read-back.
@@ -8538,7 +8611,7 @@ fn a_checkpoint_unit_waits_from_a_journal_command_s_posted_error_until_its_retry
 #[test]
 fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the_tail_by_the_command_its_blocks_name()
  {
-    use super::super::super::recovery::delta_replay::replay;
+    use super::super::super::recovery::delta_replay_oracle::replay;
     use super::super::super::recovery::delta_replay_tests::limits;
     use super::super::super::recovery::delta_tests::wide;
     let _kind = of_hdd();
@@ -9698,3 +9771,5 @@ fn a_part_of_a_journal_command_that_posts_an_error_fails_the_command_and_its_blo
     assert_eq!(log_ends(&storage), (16, 16));
     assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
 }
+#[path = "cut_identity_tests.rs"]
+mod cut_identity;

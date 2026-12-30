@@ -60,7 +60,10 @@ pub struct CapturePolicy {
     run_units: u32,
     walk_slots: u32,
     defer_blocks: u64,
-    stated_blocks: u64,
+    // the interval of a pass that nothing waits for, 0 where it is the paced one
+    spread_unit_ns: u64,
+    hurried: bool,
+    stretched: bool,
 }
 impl CaptureConfig {
     /// Whether the side list has an entry for every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`. Members of several extents can exhaust `extent_words` first.
@@ -143,7 +146,9 @@ impl CapturePolicy {
             run_units: 1,
             walk_slots: UNIT_ENTRIES as u32,
             defer_blocks: 0,
-            stated_blocks: 0,
+            spread_unit_ns: 0,
+            hurried: false,
+            stretched: false,
         })
     }
     /// `in_runs` sets `run_units`, the most units one checkpoint-unit command of a pass carries. A policy from `new` holds 1.
@@ -166,9 +171,10 @@ impl CapturePolicy {
         self.defer_blocks = defer_blocks;
         self
     }
-    /// `carrying` sets the most journal blocks a second that the volume's stated rates carry. A policy from `new` holds 0, for a volume that states none.
-    pub fn carrying(mut self, stated_blocks: u64) -> Self {
-        self.stated_blocks = stated_blocks;
+    /// `spreading` sets the interval between the units of a pass until [`hurry`](Self::hurry), [`press`](Self::press)
+    /// or [`press_half`](Self::press_half). A policy from `new` holds 0, and its passes keep the paced interval.
+    pub fn spreading(mut self, spread_unit_ns: u64) -> Self {
+        self.spread_unit_ns = spread_unit_ns;
         self
     }
     /// Adds `bytes` toward `byte_trigger`, saturating. Bytes changed during a pass count toward the next one.
@@ -201,6 +207,8 @@ impl CapturePolicy {
         self.in_flight = true;
         self.boosted = false;
         self.halved = false;
+        self.hurried = false;
+        self.stretched = false;
         self.bytes = 0;
         self.last_start = now;
         self.next_unit = now;
@@ -222,6 +230,14 @@ impl CapturePolicy {
             self.next_unit = self.next_unit.min(now);
         }
     }
+    /// During a pass of a spreading policy, the first `hurry` sets the paced interval and makes a unit due
+    /// immediately. A caller hurries a pass that a start, a stop or a first publication waits for.
+    pub fn hurry(&mut self, now: u64) {
+        if self.in_flight && self.spread_unit_ns > 0 && !self.hurried {
+            self.hurried = true;
+            self.next_unit = self.next_unit.min(now);
+        }
+    }
     pub fn unit_price(&self) -> Option<(u64, u64)> {
         let pressed = self.in_flight && (self.boosted || self.halved);
         pressed.then_some((self.interval(), self.config.paced_unit_ns))
@@ -229,8 +245,8 @@ impl CapturePolicy {
     pub fn graded(&self) -> bool {
         self.config.fast_unit_ns.saturating_mul(2) < self.config.paced_unit_ns
     }
-    pub fn presses_once(&self) -> bool {
-        self.config.fast_unit_ns < self.config.paced_unit_ns && !self.graded()
+    pub fn presses(&self) -> bool {
+        self.config.fast_unit_ns < self.config.paced_unit_ns
     }
     pub fn pressed(&self) -> bool {
         self.in_flight && self.boosted
@@ -251,7 +267,8 @@ impl CapturePolicy {
         match (self.boosted, self.halved) {
             (true, _) => self.config.fast_unit_ns,
             (false, true) => self.config.fast_unit_ns.saturating_mul(2),
-            (false, false) => self.config.paced_unit_ns,
+            (false, false) if self.hurried => self.config.paced_unit_ns,
+            (false, false) => self.paced_unit_ns(),
         }
     }
     /// `submitted` schedules the next unit one interval after the actual submission time `now`, using the fast interval once boosted and the paced interval otherwise.
@@ -283,6 +300,7 @@ impl CapturePolicy {
             .checked_mul(u64::from(units))
             .and_then(|span| now.checked_add(span))
             .ok_or(CaptureError::InvalidConfig)?;
+        self.stretched |= interval > self.config.paced_unit_ns;
         Ok(())
     }
     /// Records the pass ended; the time ceiling keeps counting from the pass's start.
@@ -295,13 +313,16 @@ impl CapturePolicy {
     pub fn slot_bound(&self) -> usize {
         self.config.slot_bound
     }
-    pub fn paced_unit_ns(&self) -> u64 {
+    /// Returns `true` once the running or the last pass spaced a unit by more than the paced interval of its config.
+    pub fn stretched(&self) -> bool {
+        self.stretched
+    }
+    pub fn hurried_unit_ns(&self) -> u64 {
         self.config.paced_unit_ns
     }
-    /// For a graded policy on a volume that states a rate, the fast unit interval and the journal blocks a second that the rate carries.
-    pub fn stepped(&self) -> Option<(u64, u64)> {
-        let stated = self.graded() && self.stated_blocks > 0;
-        stated.then_some((self.config.fast_unit_ns, self.stated_blocks))
+    /// The interval between the units of a pass that nothing presses or hurries.
+    pub fn paced_unit_ns(&self) -> u64 {
+        self.config.paced_unit_ns.max(self.spread_unit_ns)
     }
     pub fn run_units(&self) -> u32 {
         self.run_units

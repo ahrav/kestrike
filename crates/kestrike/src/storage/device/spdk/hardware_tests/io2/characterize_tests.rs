@@ -1500,6 +1500,14 @@ fn a_refused_value_is_shown_escaped_and_cut_by_the_cell_s_form() {
     let bytes = |_: &str| Some(OsString::from_vec(b"/\xff".to_vec()));
     let unread = "KESTRIKE_CELL_FIO: /\u{fffd}: a value in UTF-8";
     assert_eq!(path_of(&bytes, "FIO"), Err(unread.to_owned()));
+    let kept = format!("/{}", "\u{fffd}".repeat(66));
+    for (count, total) in [(100, 301), (200, 601)] {
+        let value = [b"/".as_slice(), &vec![0xff; count]].concat();
+        let bytes = |_: &str| Some(OsString::from_vec(value.clone()));
+        let cut = format!("{kept} (the first 199 of {total} bytes)");
+        let unread = format!("KESTRIKE_CELL_FIO: {cut}: a value in UTF-8");
+        assert_eq!(path_of(&bytes, "FIO"), Err(unread), "{count}");
+    }
 }
 
 /// `fio_of` returns the path from `KESTRIKE_CELL_FIO` and the file's SHA-256 digest. It reports `KESTRIKE_CELL_FIO` if the variable is unset; the path is relative, contains `=`, or names a state-directory entry the cell run writes, the measure case's capture samples, or their staging entry; or the target is missing, is a directory, or lacks an execute bit. Checking `=` before any tool starts enforces `fio-run`'s program-path restriction.
