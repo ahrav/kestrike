@@ -366,8 +366,8 @@ A tenure runs alike under the three words. No command here runs the second host'
 `successor_restart` and their two owner cases exit 2 for each of the three words.
 
 The gated `start` and the owner act on the word, and `start` hands it to its owner's unit only where it is set.
-Another word exits 2 with the variable, the value and the three words, there and at `fill`, `reuse`, `kill` and
-`check`, ahead of every act of the command. `fill`, `reuse` and `kill` hold the word to no start: they act alike for
+Another word exits 2 with the variable, the value and the three words, there and at `fill`, `reuse`, `kill`, `loss` and
+`check`, ahead of every act of the command. `fill`, `reuse`, `kill` and `loss` hold the word to no start: they act alike for
 the three. The two commands `check` do not: the section on `successor` and the armed check states what each takes.
 The gated `start` and owner of a kind that
 one host alone reaches exit 2 for each of the three: no owner of such a disk takes a registration that a

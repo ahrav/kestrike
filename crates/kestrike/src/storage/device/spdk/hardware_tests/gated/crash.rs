@@ -5248,18 +5248,22 @@ fn standing_mark(base: &Base, (boot, no_iommu): (Option<&str>, bool)) -> Option<
     }
 }
 
-/// `loss_command` runs `loss` behind the guard of the exercise's other commands, as `kill_command` runs `kill`,
-/// over the state directory it opens once and reads each record through. It runs the standing stop of its kind
-/// ahead of the lifecycle lock, where a refusal is a usage error. Three things differ from `kill_command`. Under
-/// that lock its `own` runs the standing stop of its kind again, which reads the identity record and compares
-/// it with the mappings file itself, where `kill_command`'s runs the stop's admission of the state path alone,
-/// and `loss_run` then reads the identity record a second time for its path, where `kill_run` compares its one
-/// read. It reads no word of a takeover's form. And its release, the standing release's two parts, the
-/// settlement and the `RELEASE` line, with the line written into the buffer that `loss_run` prints behind its
-/// `MARK` line, answers whether the device is released and with no words of a refusal, which `loss_run` does
-/// not read. Its watch for the record lasts the seconds of `KESTRIKE_CELL_LOSS_LIMIT_S`, which
-/// [`instants::loss_limit_s`] reads.
+/// `loss_command` runs `loss` as `kill_command` runs `kill`: it refuses a word of no form of a takeover first,
+/// and then, behind the guard of the exercise's other commands, it opens the state directory once and reads each
+/// record through that handle. It runs the standing stop of its kind ahead of the lifecycle lock, where a refusal
+/// is a usage error. Under that lock `loss_run` reads the identity record once and makes that stop's comparison
+/// on that read, through [`identified`] and [`compared`], so this command hands it the kind's release and no
+/// second read of the identity: its `own` runs the stop's admission of the state path again under the lock, as
+/// the standing stop of the kind does there, and reads no identity. Its release is [`released_into`], the
+/// standing release's two parts, the settlement and the `RELEASE` line, with the line written into the buffer
+/// that `loss_run` prints behind its `MARK` line. Two things differ from `kill_command`: `loss` signals no unit
+/// and waits for each unit's end, and its release answers `loss_run` only whether the device is released, with
+/// no words of a refusal, which `loss_run` does not read. Its watch for the record lasts the seconds of
+/// `KESTRIKE_CELL_LOSS_LIMIT_S`, which [`instants::loss_limit_s`] reads.
 pub(crate) fn loss_command(var: Var<'_>) -> i32 {
+    if let Err(why) = Form::read(var) {
+        return usage(&why);
+    }
     let host = Host::system();
     let caller = (own_euid(), &host);
     let stop =
@@ -5279,15 +5283,13 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
     let boot = host.instance_and_boot().map(|(_, boot)| boot);
     let custody = (boot.as_deref(), no_iommu_allowed());
     let own = || {
-        let binder = stop(&base)?;
+        // The standing stop's placement admission of the state path, under the lifecycle lock as the stop of
+        // the kind runs it there. It reads no identity record: `loss_run` has read and compared it.
+        Reader(var).stop_base()?;
+        let binder = Binder::new(Host::system(), base.state.clone());
         Ok(move |serial: &str, limit: u64, line: &mut Vec<u8>| {
-            let reads = (
-                super::super::cell::measure::kernel_read,
-                super::super::cell::measure::unrecorded_read,
-            );
-            let timed: Clock<'_> = (&mut clock_us, limit);
-            let settled = commands::settled_on(&*binder, serial, None, timed, reads);
-            commands::released_by(settled, line)
+            let (answer, held) = released_into(&binder, serial, limit, line);
+            (answer.is_ok(), held)
         })
     };
     let units = Systemd::new(base.limit_s);
@@ -5298,9 +5300,11 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 /// `loss_run` watches for the loss record of the cycle's last start for `limit_s` seconds on `clock`, prints it
 /// under `LOSS`, and then runs the standing stop's parts over units that it leaves to end by themselves
 /// ([`Waiting`]), in the order `kill_run` runs them: the stop's lifecycle lock ([`commands::alone`]); under that
-/// lock `own`, which returns the release of the command's kind, and one read of the identity record; then the
+/// lock one read of the identity record ([`identified`]), which it holds to the mappings file through
+/// [`compared`], and then `own`, which returns the release of the command's kind; then the
 /// stop's wait for each unit's end, its release and its final scan of the start history
-/// ([`commands::stopped`]). Behind the release and under the lock it reads the custody mark as
+/// ([`commands::stopped`]). It chooses its path by that one read, and the release is handed the serial that was
+/// read and compared, and no other. Behind the release and under the lock it reads the custody mark as
 /// [`standing_mark`] reads it, and behind the lock it prints `MARK` with those words, null where no mark stands
 /// and where the mark is another boot's, and then the `RELEASE` line that the release left in its buffer. It
 /// reads the state directory through `held`.
@@ -5331,8 +5335,11 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 /// behind a device that is gone the driver's stop is unproven, so the owner parts with its mark standing and
 /// the release is refused.
 ///
-/// Where `own` refuses under the lock it exits 2 there, behind its `LOSS` line, as the standing stop does. Where
-/// the identity record does not read, `loss_run` names no device: it runs the stop's wait ([`ended`]), prints
+/// Where one of the three under the lock returns `Err` it exits 2 there, behind its `LOSS` line and ahead of the
+/// wait, as `kill_run` does ahead of any signal: for an identity record that stands and does not read as the
+/// cycle's, for one of another serial than a mappings file that reads records, for a mappings file that the
+/// stop of its kind refuses, and where `own` refuses. Where no identity record stands, `loss_run` names no
+/// device: it runs the stop's wait ([`ended`]), prints
 /// no `MARK` and calls no release, and exits as the standing stop's run does there: 2, or 1 where the wait
 /// failed or a custody mark stands ([`commands::custody_exit`]).
 pub(crate) fn loss_run<U: Units, R>(
@@ -5347,7 +5354,7 @@ pub(crate) fn loss_run<U: Units, R>(
 where
     R: FnOnce(&str, u64, &mut Vec<u8>) -> commands::Freed,
 {
-    use super::super::cell::exercise::{identity_serial, started};
+    use super::super::cell::exercise::started;
     use std::os::unix::fs::MetadataExt;
     let base = &Base {
         state: commands::pinned(held),
@@ -5419,23 +5426,25 @@ where
         // this command.
         Ok(cycle) => match last_start(dir) {
             Ok(later) if later == last => {
-                let release = match own() {
-                    Ok(release) => release,
+                // One read of the identity record under the lock serves the comparison and the choice of the path.
+                let admitted = identified(dir, base).and_then(|identity| {
+                    compared(dir, identity.as_deref())?;
+                    Ok((identity, own()?))
+                });
+                let (identity, release) = match admitted {
+                    Ok(admitted) => admitted,
                     Err(why) => return usage(&why),
                 };
-                let serial = match identity_serial(dir, base) {
-                    Ok(serial) => serial,
-                    Err(why) => {
-                        // No device to name: the stop's wait runs, with no mark printed and no release called.
-                        let waited = window(clock, base.limit_s).and_then(|limit| {
-                            ended(base, state, &mut waiting, (&mut *clock, limit))
-                        });
-                        let exit = match waited {
-                            Ok(_) => usage(&why),
-                            Err(error) => failed(&format!("{why}; {error}")),
-                        };
-                        return commands::custody_exit(exit, dir, custody.0, custody.1);
-                    }
+                let Some(serial) = identity else {
+                    // No device to name: the stop's wait runs, with no mark printed and no release called.
+                    let why = NO_IDENTITY;
+                    let waited = window(clock, base.limit_s)
+                        .and_then(|limit| ended(base, state, &mut waiting, (&mut *clock, limit)));
+                    let exit = match waited {
+                        Ok(_) => usage(why),
+                        Err(error) => failed(&format!("{why}; {error}")),
+                    };
+                    return commands::custody_exit(exit, dir, custody.0, custody.1);
                 };
                 let noting = |limit: u64| {
                     ran.set(true);

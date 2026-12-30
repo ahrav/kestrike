@@ -16492,6 +16492,213 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         read.is_some() && read < run.find("drop(cycle);"),
         "the custody mark is read under the stop's lock"
     );
+    // The command's `own` runs under the lifecycle lock, behind the one read of the identity record that
+    // `loss_run` made and compared: it admits the state path again, reads no identity and runs no stop of its
+    // kind there, and its release is the standing one.
+    let body = &command[..command.find("\n}\n").unwrap()];
+    let (ahead, own) = body.split_at(body.find("let own = || {").unwrap());
+    let at = |text: &str| {
+        assert_eq!(own.matches(text).count(), 1, "{text}");
+        own.find(text).unwrap()
+    };
+    assert!(
+        at("Reader(var).stop_base()?;") < at("Binder::new(")
+            && at("Binder::new(") < at("released_into(&binder, serial, limit, line)"),
+        "the admission stands ahead of the binder of the release, and the release is the standing one: {own}"
+    );
+    assert_eq!(
+        (
+            ahead.matches("stop(&base)?;").count(),
+            own.matches("stop(").count(),
+            body.matches("identity_serial").count() + run.matches("identity_serial").count()
+        ),
+        (1, 0, 0),
+        "the stop of the kind, which reads the identity itself, runs ahead of the lock alone, and the run \
+         reads the identity through `identified` alone"
+    );
+}
+
+/// One run of `loss` over a cycle whose start 1 was armed with `loss`, opened and left its loss record, over a
+/// mappings file in the state directory that records the sample's device. `plant` changes the directory ahead
+/// of the run. Where `arriving` is set, the call that returns the release, which `loss_run` makes under the
+/// lifecycle lock behind its one read of the identity record, publishes an identity record of another device.
+/// It returns the exit, the tags of the lines in their order, whether the wait listed the units, the serial the
+/// release was handed and whether the call that returns the release ran.
+fn lost_over(
+    plant: &dyn Fn(&Cycle),
+    arriving: bool,
+) -> (i32, Vec<String>, bool, Option<String>, bool) {
+    use super::super::cell::binding::Record as Mappings;
+    let identity = super::super::cell::record::IDENTITY;
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let mut record = loss_record(Some(4));
+    record.session = opened_by_its_owner(&cycle, 1, &loss());
+    state::publish(dir, &record_name("loss", 1), line(&record).as_bytes()).unwrap();
+    Mappings::sample().write(dir);
+    plant(&cycle);
+    let (held, launched) = opened(dir);
+    let listed = Cell::new(false);
+    let listing = |_: u64| {
+        listed.set(true);
+        Ok(Vec::new())
+    };
+    let (asked, mut out) = (RefCell::new(None), Lines(Vec::new(), None));
+    let release = |serial: &str, _: u64, line: &mut Vec<u8>| {
+        *asked.borrow_mut() = Some(serial.to_owned());
+        let left = json!({"kernel_read": "Unopened"}).to_string();
+        super::super::cell::measure::tagged(line, "RELEASE", &left).unwrap();
+        (false, None)
+    };
+    let owned = Cell::new(false);
+    let own = || {
+        owned.set(true);
+        if arriving {
+            let other = super::super::cell::record::identity(base, OTHER_SERIAL, "nvme1n1");
+            state::publish(dir, identity, other.as_bytes()).unwrap();
+        }
+        Ok(release)
+    };
+    let custody = (Some(FIRST_BOOT), false);
+    let watch: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, 60);
+    let units = Listed(listing, launched);
+    let exit = loss_run(base, &held, units, watch, own, custody, &mut out);
+    let written = String::from_utf8(out.0).unwrap();
+    let tags = written.lines().filter_map(|line| line.split(' ').next());
+    let tags = tags.filter(|tag| !tag.is_empty()).map(str::to_owned);
+    (
+        exit,
+        tags.collect(),
+        listed.get(),
+        asked.into_inner(),
+        owned.get(),
+    )
+}
+
+/// `loss` hands its release the serial of its one read of the identity record under the lifecycle lock, the
+/// read it compared with the mappings file, and no serial of a later read. In the first row the record that
+/// the mappings file names stands at that read and one of another device arrives behind it, in the call that
+/// returns the release: the release is handed the serial that was read and compared. In the second row no
+/// identity record stands at that read and one arrives behind it in the same place: `loss` took the path of a
+/// directory with no identity, so it waits, calls no release and exits 2 behind its `LOSS` line. A `loss` that
+/// read the identity behind that call, as a second read does, would hand the release the arrived record's
+/// serial in both rows, a serial that no comparison read.
+#[test]
+fn loss_releases_the_serial_it_read_and_compared_and_no_identity_that_arrives_behind_that_read() {
+    let identity = super::super::cell::record::IDENTITY;
+    let absent = |cycle: &Cycle| std::fs::remove_file(cycle.dir().join(identity)).unwrap();
+    let sample = crate::bind::mappings_tests::sample(None).nvme;
+    let serial = sample.map(|nvme| nvme.serial);
+    let tags = |tags: &[&str]| tags.iter().map(|tag| (*tag).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        [lost_over(&|_| (), true), lost_over(&absent, true)],
+        [
+            (0, tags(&["LOSS", "MARK", "RELEASE"]), true, serial, true),
+            (2, tags(&["LOSS"]), true, None, true),
+        ],
+        "the identity that the mappings file names, with one of another device arriving behind the read: the \
+         wait, the three lines and a release of the serial that was read and compared. No identity record, \
+         with one arriving behind the read: the wait, no release, and the standing stop's exit 2 behind the \
+         LOSS line alone"
+    );
+}
+
+/// `loss` makes the standing stop's comparison on the one read of the identity record that it chooses its path
+/// by, under the lifecycle lock, as `kill` does. An identity record of another device than the mappings file
+/// records, one that stands and does not read, and a mappings file that the stop of its kind refuses each exit
+/// 2 behind the `LOSS` line: with no wait for a unit's end, ahead of the call that returns the release, and
+/// with no `MARK` and no release. The second row publishes an identity of another device behind that read,
+/// where a second read of the record would find it, wait and release it. The last row is the control: behind
+/// the record that the mappings file names, `loss` waits, prints its three lines and calls the release.
+#[test]
+fn loss_exits_2_with_no_wait_where_its_one_read_of_the_identity_does_not_read_or_names_another_device_than_the_mappings_file()
+ {
+    use super::super::cell::binding::Record as Mappings;
+    let identity = super::super::cell::record::IDENTITY;
+    let foreign = |cycle: &Cycle| {
+        let other = super::super::cell::record::identity(cycle.base(), OTHER_SERIAL, "nvme1n1");
+        state::publish(cycle.dir(), identity, other.as_bytes()).unwrap();
+    };
+    let unread = |cycle: &Cycle| state::publish(cycle.dir(), identity, b"{").unwrap();
+    let refused = |cycle: &Cycle| {
+        Mappings::sample()
+            .restored_to("vfio-pci")
+            .write(cycle.dir());
+    };
+    let sample = crate::bind::mappings_tests::sample(None).nvme;
+    let serial = sample.map(|nvme| nvme.serial);
+    let tags = |tags: &[&str]| tags.iter().map(|tag| (*tag).to_owned()).collect::<Vec<_>>();
+    let cut = (2, tags(&["LOSS"]), false, None, false);
+    assert_eq!(
+        [
+            lost_over(&foreign, false),
+            lost_over(&unread, true),
+            lost_over(&refused, false),
+            lost_over(&|_| (), false),
+        ],
+        [
+            cut.clone(),
+            cut.clone(),
+            cut,
+            (0, tags(&["LOSS", "MARK", "RELEASE"]), true, serial, true),
+        ],
+        "an identity of another device than the mappings file records, an identity that does not read while \
+         one of another device arrives behind that read, and a mappings file of another original driver, \
+         which the stop of its kind refuses: exit 2 behind the LOSS line alone, with no wait, ahead of the \
+         call that returns the release, which did not run. The identity that the mappings file names: the \
+         wait, the three lines and the release of that serial"
+    );
+}
+
+/// `loss_command` ends with 2 at a word of no form of a takeover, with the reader's line, ahead of its read of
+/// any other variable, the state path's among them: it opens no state directory, watches for no record, waits
+/// for no unit and releases nothing. The case offers a state directory under the state path's variable; the
+/// command does not ask for it, and its entries read as before. A command that read the word behind its other
+/// variables would ask for the state path first.
+#[test]
+fn the_loss_command_ends_at_a_word_of_no_form_of_a_takeover_ahead_of_its_own_variables() {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::crash_tests::the_loss_command_ends_at_a_word_of_no_form_of_a_takeover_ahead_of_its_own_variables",
+        Duration::from_secs(120),
+        || {
+            let cycle = Cycle::new();
+            let dir = cycle.dir();
+            let entries = || {
+                let listed = std::fs::read_dir(dir).unwrap().map(|entry| {
+                    let entry = entry.unwrap();
+                    (entry.file_name(), std::fs::read(entry.path()).ok())
+                });
+                let mut listed: Vec<_> = listed.collect();
+                listed.sort();
+                listed
+            };
+            let before = entries();
+            let reads = RefCell::new(Vec::new());
+            let var = |name: &str| {
+                reads.borrow_mut().push(name.to_owned());
+                match name {
+                    "KESTRIKE_CELL_TAKEOVER" => Some("selff".into()),
+                    "KESTRIKE_CELL_STATE" => Some(dir.as_os_str().to_owned()),
+                    _ => None,
+                }
+            };
+            let (exit, told) = heard(|| super::crash::loss_command(&var));
+            assert_eq!(
+                (exit, reads.into_inner()),
+                (Some(2), vec!["KESTRIKE_CELL_TAKEOVER".to_owned()]),
+                "exit 2 behind one read, of the takeover's variable: {told}"
+            );
+            let line = "KESTRIKE_CELL_TAKEOVER: selff: one of self, foreign, refused";
+            let last = told.lines().last().unwrap_or_default();
+            assert!(
+                told.starts_with(&format!("cell: {line}\n"))
+                    && last == format!("cell: refused with 2: {line}"),
+                "the refusal is the reader's line of the takeover's word: {told}"
+            );
+            assert_eq!(entries(), before, "nothing of the state directory changes");
+        },
+    );
 }
 
 mod ceiling;
