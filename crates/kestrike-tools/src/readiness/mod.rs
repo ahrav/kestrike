@@ -736,7 +736,7 @@ pub(crate) mod verdict_support;
 
 pub use adapters::{FIS_ENVELOPE, Hardware, OwningJudges, Registry, fis_episode};
 pub use check::{check, check_gates, contradictions};
-pub use checkout::{checkout_commit, modified_files, stored_bytes};
+pub use checkout::{Modified, checkout_commit, modified_files, stored_bytes};
 pub use citations::{
     Citations, cited_readings, cited_sources, linked_source, named, named_sources, production,
     source_citations, source_files, source_readings, untagged,
@@ -790,7 +790,7 @@ pub use record::{
     same_person,
 };
 pub use rerun::{ended, judged_record, rerun};
-pub use runbooks::{check_alarms, check_runbooks, entry_digest, monitors};
+pub use runbooks::{check_alarms, check_runbooks, entry_digest, monitors, unstaged};
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
 pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,

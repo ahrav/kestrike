@@ -1533,6 +1533,14 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         self.transport.borrow_mut().send(batch)
     }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        self.transport.borrow_mut().send_counted(batch, resends)
+    }
 }
 
 /// A transport no datagram crosses, in the place of a port: its receive hands in none, and its send takes none of what it is offered, which stays with the driver. A driver over it speaks to no peer and hears none, so its session never opens and each request it is given ends `OwnerUnavailable` or at its deadline. It reports the receive ring of the port it stands in for, so the engine's client holds the control reserve to that ring, as it does over the port itself: a start over the silent transport takes no reserve that a start over the port refuses. It is compiled for the cases alone.
@@ -1634,8 +1642,16 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.send_counted(batch, &[])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
         self.tally.offered += batch.len() as u64;
-        let taken = self.transport.send(batch)?;
+        let taken = self.transport.send_counted(batch, resends)?;
         self.tally.taken += taken as u64;
         Ok(taken)
     }

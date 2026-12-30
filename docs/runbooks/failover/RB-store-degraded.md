@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 82 |
+| Revision | 85 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -20,7 +20,11 @@
 
 ## What the code does during an outage
 
-- Each store call has one deadline (1 s for DynamoDB, `crates/kestrike-aws/src/config.rs`) and makes no retry.
+- Each store call has one deadline (1 s for DynamoDB, `crates/kestrike-aws/src/config.rs`; for an owner the
+  `store_deadline_us` of its file where that is shorter) and makes no retry. A lower `store_deadline_us` ends more
+  calls of a slow store: at 0.6 s a call, a file of 500,000 microseconds loses every read and leaves every write
+  of unknown outcome, and one of 833,333 none. A serving tenure stands through that (a simulated one of single reach
+  through 60 s of it), and each start whose bump falls there pages `unknown-recovery-write`.
   The reconciler's tick sends a lost read once more, for at most 16 reads
   ([Store reads](../../agents/reconciler.md#store-reads)).
   A failed read returns `Unavailable`; a write that times out with a request byte possibly written is
@@ -163,7 +167,7 @@
   first rule ([the order of a purge](../../agents/hosted-client.md#a-store-that-goes-back)).
 - **A table that throttles single writes: the owner sends the same write again before it takes the outcome for
   unknown.** It always did for a coverage page. For the shard record it does so inside the first request's deadline
-  (AGAIN-BEHIND-THROTTLE in `storage/store/client.rs`): a restart's bump and its closing write up to eight times
+  (`Client::again` in `storage/store/client.rs`): a restart's bump and its closing write up to eight times
   more, behind pauses of 1 ms to 100 ms, and a tenure's opening writes, its journal step and its checkpoint writes up
   to three times more, behind pauses of a thirty-second to an eighth of the view period. In another session's simulated runs 0 of
   30 restarts ended `held` where the store refused 22 and 33 in 100 of those writes. A restart still ends `held`
@@ -1044,7 +1048,13 @@ them.
   change that ships the owner process and its supervisor names the command, the order of standbys and owners, the
   hold that keeps the supervisor from running a stopped incarnation again, and the wait after the last stop that
   covers a write still in flight, whose outcome is unknown (`Outcome::Unknown`, `storage/store/contract.rs`). For
-  a planned reuse, bind the name only after that wait.
+  a planned reuse, bind the name only after that wait. It is two minutes at the least. The kernel of
+  a stopped process goes on sending what the process had written to its connection, so a small write that a broken
+  path held back can arrive once the path is whole, and the restored table takes it where the record's version
+  still matches. With `net.ipv4.tcp_orphan_retries` at 0, its default, Linux 6.12 repeats such bytes for 102
+  seconds at the most (`tcp_write_timeout` in its `net/ipv4/tcp_timer.c`); a trial saw them arrive 55 seconds after
+  the SIGKILL of their writer. No figure here bounds the time between the store's receipt of a request and its
+  effect. A restore to a new table name needs no such wait.
 - **Expected invariant:** from the last stop on, no listed process runs. After a rebind, a process started later
   opens the restored table's `TableId` and withdraws under `Namespace` at its first shard-record read. After a
   table went back in place a later process opens the same `TableId`, so there the hold is the only closure. This

@@ -66,7 +66,7 @@
 //!   with [`PROBER_CLASS`] as its observer class. Each sent request takes one answer per prober and is kept for one
 //!   window past the time a DEAD vote on it stops counting, which covers the judging window, so a late ALIVE veto
 //!   still reaches the detector, which judges the reply's cycle and round. The turn drops expired bindings before it
-//!   reads any reply. After an accepted sync moves or removes a prober, its bindings pass only an ALIVE reply, so
+//!   reads any reply. After an accepted sync moves a prober, its bindings pass only an ALIVE reply, so
 //!   a DEAD or UNKNOWN reading counts only in the partition where the probe was requested. [`Watch::probe`] takes
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
 //! - KEYS-WITH-PLACEMENT: an accepted sync sets the records, the placement, the peers' keys and the directory
@@ -143,8 +143,8 @@ use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::attachments::InstanceId;
 use crate::failover::detect::beat::{self, BeatError, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
-    Heard, MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch,
-    WatchBounds, WatchRefusal,
+    Heard, MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, SyncBounds,
+    Watch, WatchBounds, WatchRefusal,
 };
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
 use crate::failover::detect::{Failure, Liveness};
@@ -374,6 +374,86 @@ struct Kept {
     sent_at: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    first: u64,
+    last: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Gaps {
+    gap_us: Option<u64>,
+    counted_from: Option<u64>,
+    run: Option<Run>,
+}
+
+impl Gaps {
+    fn opened(&self, now: u64) -> Option<u64> {
+        let opened = self.counted_from?.saturating_add(self.gap_us?);
+        (now > opened).then_some(opened)
+    }
+
+    fn run_at(&self, opened: Option<u64>, grace: u64) -> Option<Run> {
+        let free = grace.saturating_mul(2);
+        #[cfg(test)]
+        let free = if tests::run_ends_with_its_hold() {
+            grace
+        } else {
+            free
+        };
+        let ended = |last: u64| opened.is_some_and(|at| at >= last.saturating_add(free));
+        self.run.filter(|run| !ended(run.last))
+    }
+
+    fn bound(first: u64, grace: u64) -> u64 {
+        first.saturating_add(grace.saturating_mul(2))
+    }
+
+    fn observe(&mut self, now: u64, accepted: bool, grace: u64) {
+        if !accepted {
+            #[cfg(test)]
+            if tests::unstarted() {
+                return;
+            }
+            self.counted_from.get_or_insert(now);
+            return;
+        }
+        if let Some(opened) = self.opened(now) {
+            let first = now;
+            #[cfg(test)]
+            let first = if tests::bound_from_gap() {
+                opened
+            } else {
+                first
+            };
+            let first = (self.run_at(Some(opened), grace)).map_or(first, |run| run.first);
+            self.run = Some(Run { first, last: now });
+        }
+        self.counted_from = Some(now);
+    }
+
+    fn armed(&self, now: u64, grace: u64) -> bool {
+        let opened = self.opened(now);
+        match self.run_at(opened, grace) {
+            None => {
+                #[cfg(test)]
+                if tests::bound_from_gap() {
+                    return opened.is_some_and(|at| now < Self::bound(at, grace));
+                }
+                opened.is_some()
+            }
+            Some(run) => {
+                let behind = now < run.last.saturating_add(grace);
+                now < Self::bound(run.first, grace) && (opened.is_some() || behind)
+            }
+        }
+    }
+
+    fn spent(&self, now: u64, grace: u64) -> bool {
+        (self.run).is_some_and(|run| now >= Self::bound(run.first, grace))
+    }
+}
+
 /// `Left` retains an ended process's exit or final status, or an ended tenure's last status, for a later report.
 #[derive(Debug, Clone)]
 struct Left {
@@ -570,6 +650,7 @@ pub struct Agent {
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
     synced: Option<Vec<Listed>>,
+    gaps: Gaps,
 }
 
 /// One synced record as [`Agent::stands`] reads it.
@@ -619,6 +700,15 @@ impl Agent {
             self_suspect: SELF_SUSPECT,
             ..watch
         };
+        let gap_us = bounds.sync.as_ref().map(SyncBounds::gap);
+        if gap_us.is_some_and(|gap_us| gap_us >= RESTART_GRACE_US) {
+            return Err(Unbuilt::Watch(WatchRefusal::Sync));
+        }
+        #[cfg(test)]
+        let gap_us = gap_us.map(|gap_us| match tests::short_gap() {
+            true => 3 * bounds.detect.h,
+            false => gap_us,
+        });
         Ok(Self {
             own,
             boot,
@@ -673,6 +763,11 @@ impl Agent {
             left: Vec::new(),
             unserved: Vec::new(),
             synced: None,
+            gaps: Gaps {
+                gap_us,
+                counted_from: None,
+                run: None,
+            },
         })
     }
 
@@ -689,11 +784,32 @@ impl Agent {
     pub fn turn(&mut self, now: u64, inputs: Inputs<'_>) -> Outputs {
         let mut out = Outputs::default();
         // SYNC-BEFORE-STATUS: the latch rule judges each of the turn's statuses against the turn's own sync.
-        if let Some(sync) = inputs.sync
-            && let Err(refusal) = self.sync(sync, now)
-        {
-            out.refused.push(refusal);
+        let accepted = match inputs.sync.map(|sync| self.sync(sync, now)) {
+            Some(Err(refusal)) => {
+                out.refused.push(refusal);
+                false
+            }
+            taken => taken.is_some(),
+        };
+        let grace = self.grace();
+        self.gaps.observe(now, accepted, grace);
+        let ended = self.gaps.spent(now, grace) && self.watch.declarations() == 0;
+        #[cfg(test)]
+        let ended = ended && !tests::spent_kept();
+        #[cfg(test)]
+        let ended = ended
+            || tests::rearmed(
+                accepted
+                    && self.gaps.spent(now, grace)
+                    && self.gaps.run.is_some_and(|run| run.last != now),
+            );
+        if ended {
+            self.gaps.run = None;
         }
+        let armed = self.gaps.armed(now, grace);
+        #[cfg(test)]
+        let armed = armed && !tests::unheld();
+        self.watch.hold(armed);
         self.expire(now);
         self.receive(inputs.statuses, now);
         if let Some((volume, incarnation)) = inputs.unread {

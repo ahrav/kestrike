@@ -124,9 +124,9 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Cause, Dataplane,
-    DataplaneConfig, DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link,
-    MarkKeeper, Native, OpsReport, Port, PortError, RecoveryStage, RecoveryWatch, Release,
-    ReleaseStage, Returned, Role, Stages, StartError, StartupReport, Station, StopFailure,
+    DataplaneConfig, DataplaneError, DeviceStopped, DmaObserved, DmaPolicy, EnaPort, Ended,
+    Handoff, Link, MarkKeeper, Native, OpsReport, Port, PortError, RecoveryStage, RecoveryWatch,
+    Release, ReleaseStage, Returned, Role, Stages, StartError, StartupReport, Station, StopFailure,
     Supervisor, Unregistered, Watchdog, Wire, bring_up, ignore_write_signals, in_reach, run,
     watched,
 };
@@ -139,8 +139,8 @@ use crate::storage::{
     Platform, PoolKind, PoolSpec,
 };
 
-pub(super) const OWNER_PORT: u16 = 7000;
-pub(super) const CLIENT_PORT: u16 = 9000;
+pub(crate) const OWNER_PORT: u16 = 7000;
+pub(crate) const CLIENT_PORT: u16 = 9000;
 const RECEIVE: u32 = 1024;
 const RESERVE: u32 = 600;
 pub(super) const BATCH: usize = 8;
@@ -232,7 +232,7 @@ fn object(n: usize) -> Vec<u8> {
 /// so no other user can replace the record's entry or the lock's. The file
 /// itself is read through [`locked`], which admits it by its owner and its
 /// mode. Neither check proves anything of the record's contents.
-pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
+pub(crate) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
     let path = Path::new(&path);
@@ -503,7 +503,7 @@ pub(super) fn now_us(start: Instant) -> u64 {
 /// What every role starts its dataplane with: the pools on 2 MiB pages of
 /// node 0, this host's base `port` and its `peers`, on a host the no-IOMMU
 /// allowlist admits.
-fn config(port: u16, peers: &[(Ipv4Addr, u16)]) -> DataplaneConfig<'_> {
+pub(crate) fn config(port: u16, peers: &[(Ipv4Addr, u16)]) -> DataplaneConfig<'_> {
     DataplaneConfig {
         arena: BufferConfig {
             hugepage: HugepageSize::TwoMiB,
@@ -1266,12 +1266,14 @@ fn started<C: CallerStage<TestPlatform>>(
     let lock = match mark {
         MarkKeeper::Start(lock) | MarkKeeper::Caller(lock) => lock,
     };
-    let held = (config.dma.allow_no_iommu).then(|| {
+    let observed = DmaObserved::of_host();
+    let held = observed.listed(config.dma).then(|| {
         let start = lock.held_start(config.hugepage_dir);
         Arc::new(start.expect("the state directory reads"))
     });
     let ended = bring_up(
         config,
+        observed,
         inventory,
         mark,
         held.clone(),

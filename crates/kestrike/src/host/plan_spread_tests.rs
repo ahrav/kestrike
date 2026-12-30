@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use super::pace::{Projected, Steps, UnitCommands, sum};
 use super::{
     BEGUN, LAB, REQUESTS, ROUND_US, Round, SlotRun, Stepping, WHOLE_SLOT, configured, hdd_facts,
-    opened, planned_on, rotating, single_reach_served,
+    holding_mib, opened, planned_on, rotating, single_reach_served,
 };
 use crate::bind::DeviceKind;
 use crate::failover::planned::Kind;
@@ -58,6 +58,7 @@ struct Ran {
 }
 
 fn ran(scene: Scene) -> Ran {
+    let _memory = holding_mib(900);
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: scene.members,

@@ -478,6 +478,7 @@ fn a_first_start_surveys_its_region_ahead_of_ready_and_two_sessions_small_fills_
 
 #[test]
 fn a_full_volume_turns_at_half_the_rate_and_serves_behind_a_warm_start() {
+    let _memory = crate::host::plan::tests::holding_mib(390);
     let mut ground = ground(NARROW);
     let mut load = load(600, 1);
     let fills = Ask::Fills {
@@ -704,6 +705,7 @@ fn filled_by(tape: &Tape, above: u64) -> (Lived, Vec<(String, Vec<String>)>) {
 
 #[test]
 fn a_full_volume_s_tape_misses_each_evicted_key_once_and_fills_it_behind_the_miss() {
+    let _memory = crate::host::plan::tests::holding_mib(390);
     let (lived, listed) = filled(FULL);
     let rows = |ops: &dyn Fn(&str) -> bool, at: usize| -> Vec<&String> {
         listed[at].1.iter().filter(|row| ops(row)).collect()
@@ -780,6 +782,7 @@ fn a_full_volume_s_tape_misses_each_evicted_key_once_and_fills_it_behind_the_mis
 /// 600 objects fit the volume, so the tape alone evicts nothing.
 #[test]
 fn a_full_volume_s_lay_goes_on_past_a_tape_that_fits_until_the_owner_evicts() {
+    let _memory = crate::host::plan::tests::holding_mib(360);
     let (lived, listed) = filled(600);
     let lay = &lived.phases[0];
     let evicted = lived.report.evicted[0].as_u64().expect("a count");
@@ -828,6 +831,7 @@ const FILLS: &str = r#"{
 #[test]
 fn a_tape_whose_fills_pass_the_whole_payload_is_refused_for_a_fresh_volume_and_plays_whole_on_a_full_one()
  {
+    let _memory = crate::host::plan::tests::holding_mib(390);
     const LAID: u64 = 600;
     const NEW: u64 = 1_200;
     const ABOVE: u64 = 424;

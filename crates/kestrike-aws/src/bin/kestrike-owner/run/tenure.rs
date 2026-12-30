@@ -127,7 +127,7 @@ use kestrike::storage::device::connect::ConnectError;
 use kestrike::storage::device::{Exclusion, exclusion};
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{
-    BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk, Storage,
+    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk, Storage,
 };
 
 use super::hold::Unproven;
@@ -450,15 +450,14 @@ fn connected<'l, D, T>(
         let refused = SpdkAttachError::Authority(AdmissionError::Binding);
         return Err(ConnectError::Attach(refused));
     };
-    if let Some((asked, granted)) = pending.short_pairs() {
-        said(
-            err,
-            format_args!(
-                "the controller granted {granted} of the {asked} queue pairs the plan asked: this owner \
-                 serves over {granted}"
-            ),
-        );
-    }
+    let ((pairs, granted), (depth, kept)) = pending.queues();
+    said(
+        err,
+        format_args!(
+            "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \
+             keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
+        ),
+    );
     if let Some((part, commands)) = pending.part_grant() {
         said(
             err,
@@ -542,7 +541,7 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
-    let (hosted, reader) = Hosted::read_at_once(
+    let (hosted, mut reader) = Hosted::read_at_once(
         lab_clock(),
         LinuxPlatform,
         Box::new(BootClock::default()),
@@ -643,6 +642,7 @@ where
     let mut rolling = None::<StrayedRoll>;
     let mut stopped = None::<StoppedFills>;
     let mut told = None::<NamedVersion>;
+    let mut noted = DeviceNotes::default();
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -713,6 +713,13 @@ where
                     }
                 }
                 tell(out, &mut told, duties.named_version(owner));
+                let notes = owner.device_notes();
+                if notes != noted {
+                    for line in notes.since(&noted) {
+                        said(err, line);
+                    }
+                    noted = notes;
+                }
                 if duties.start_changed(&mut held)
                     && let Some(refusal) = duties.start_refused()
                 {

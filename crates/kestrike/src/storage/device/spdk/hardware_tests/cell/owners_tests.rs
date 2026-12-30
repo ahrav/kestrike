@@ -426,6 +426,8 @@ struct Told {
     simulated: Simulated,
     stands: bool,
     record: serde_json::Value,
+    /// Held until the simulated owners' memory is freed.
+    _memory: crate::host::plan::tests::SharedMemory,
 }
 
 /// `told` runs the command with `owners` simulated owners and pairs each owner's termination details with the command-generated tenure record.
@@ -434,6 +436,7 @@ fn told(owners: u8, plant: Plant) -> Told {
 }
 
 fn told_of(simulated: Simulated) -> Told {
+    let memory = crate::host::plan::tests::holding_mib(170 * simulated.setups.len() as u32);
     let (owners, plant) = (simulated.setups.len() as u64, simulated.plant);
     let (run_of, laid) = simulated.owners();
     let mut loads: Vec<Load> = (0..owners).map(load).collect();
@@ -482,11 +485,13 @@ fn told_of(simulated: Simulated) -> Told {
         simulated,
         stands,
         record,
+        _memory: memory,
     }
 }
 
 fn owners_are_served(owners: u8) {
     let Told {
+        _memory,
         simulated,
         stands,
         record,
@@ -506,7 +511,12 @@ fn owners_are_served(owners: u8) {
         "the phases of gets alone are summed: {record:#}"
     );
     for phase in phases {
-        let first = phase["first_ns"].as_array().unwrap();
+        // On a busy host one owner can end its few gets ahead of another's first.
+        let Some(first) = phase["first_ns"].as_array() else {
+            let why = phase["unsummed"].as_str().unwrap();
+            assert!(why.ends_with("the owners share no window"), "{why}");
+            continue;
+        };
         let first: Vec<u64> = first.iter().map(|ns| ns.as_u64().unwrap()).collect();
         assert_eq!(
             first,
@@ -681,9 +691,10 @@ fn a_panic_outside_a_tenure_is_held_and_the_run_gives_no_word_of_its_arena() {
 }
 
 /// With the range's offset dropped behind the lay, the second owner reads the first range at the places of its own
-/// objects. The sibling's object there fails its check, so each get is refused or missed, and the run fails by it.
+/// objects. A record names its key, its slot, its session and its version and no range. So where both owners laid a
+/// key at one place, the owner serves the sibling's object, and the comparison of the bytes alone tells it.
 #[test]
-fn a_dropped_range_offset_fails_the_run_and_serves_no_sibling_s_object() {
+fn a_dropped_range_offset_fails_the_run_and_no_sibling_s_object_counts_as_whole() {
     let told = told(2, Plant::OffsetDropped(2));
     assert!(
         !told.stands && told.record["exit"] == 1,
@@ -698,7 +709,11 @@ fn a_dropped_range_offset_fails_the_run_and_serves_no_sibling_s_object() {
         told.record
     );
     let failed = told.record["owners"][1]["life"]["failed"].to_string();
-    let named = ["IntegrityError", "gets of keys that the owner laid missed"];
+    let named = [
+        "IntegrityError",
+        "gets of keys that the owner laid missed",
+        "came back with other bytes",
+    ];
     assert!(named.iter().any(|why| failed.contains(why)), "{failed}");
 }
 
@@ -1145,6 +1160,7 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
 /// On a full range the oldest laid keys are evicted, and a get of one is a miss that the drive never answers.
 #[test]
 fn the_gets_of_each_of_two_owners_ask_its_youngest_laid_keys_alone() {
+    let _memory = crate::host::plan::tests::holding_mib(2_080);
     let product = [
         ("OWNER", "product"),
         ("SINCE_TRIM_BYTES", "0"),
@@ -1245,6 +1261,7 @@ fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_wor
 /// A load of several owners that compared every hit whole, whatever the run's word, spends the peers' processors on it.
 #[test]
 fn the_load_of_each_owner_takes_the_run_s_compare_and_reads_its_own_keys_whole() {
+    let _memory = crate::host::plan::tests::holding_mib(2_080);
     let compared = |word: Option<&'static str>| {
         let mut words = vec![
             ("OWNER", "product"),

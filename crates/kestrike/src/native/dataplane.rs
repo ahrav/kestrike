@@ -61,7 +61,7 @@ use super::wire::Station;
 use crate::bind::{ENA_PCI, EniBinding, Host, Mappings, MappingsError, VFIO, WcError, WcManifest};
 
 /// Source ports per endpoint, from its base port.
-pub const SOURCE_PORTS: u16 = 8;
+pub const SOURCE_PORTS: u16 = crate::net::FLOWS as u16;
 
 /// What one role records when its port starts. The port's MTU is the
 /// path's within the VPC, whose ENIs carry 9001-byte frames.

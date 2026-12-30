@@ -4490,13 +4490,14 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
         let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
         // No start of this case attaches a port, so the writer takes no line.
         let lines = Handoff::over(std::io::sink(), "native-binding-lines", 1, 1).unwrap();
-        let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
+        let start_on = |observed, config: &DataplaneConfig<'_>, inventory: &Mappings| {
             let platform = TestPlatform::heap(4096);
             let log = platform.log();
             let mut budget = EngineBudget::unlimited();
             let mut ran = false;
             let ended = super::bring_up(
                 config,
+                observed,
                 inventory,
                 MarkKeeper::Start(&lock),
                 None,
@@ -4516,15 +4517,31 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             assert!(!ran, "the body ran");
             ended.body.err()
         };
+        let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
+            start_on(DmaObserved::of_host(), config, inventory)
+        };
         // The stale start carries a configuration the arena refuses, so a start that passed the inventory's check would end at that refusal, ahead of the arena and of the environment's probe.
         // A start whose policy admits a host with no IOMMU takes the directory for its device memory from its caller.
         let mut listed = config();
         listed.dma.allow_no_iommu = true;
-        let unheld = start(&listed, &mappings(false));
-        assert!(
-            matches!(unheld, Some(StartError::Unheld)),
-            "a listed start that is handed no files: {unheld:?}"
-        );
+        let readings = [None, Some(false), Some(true)];
+        for (guest_iommu, vfio_no_iommu) in readings
+            .into_iter()
+            .flat_map(|guest| readings.map(|vfio| (guest, vfio)))
+        {
+            let observed = DmaObserved {
+                guest_iommu,
+                vfio_no_iommu,
+                movable: None,
+            };
+            let refused = start_on(observed, &listed, &mappings(false));
+            let contained = (guest_iommu, vfio_no_iommu) == (Some(true), Some(false));
+            assert_eq!(
+                matches!(refused, Some(StartError::Unheld)),
+                !contained,
+                "a start handed no files under a policy that admits a host with no IOMMU, on {observed:?}: {refused:?}"
+            );
+        }
         let mut invalid = config();
         invalid.arena.pools = &[];
         let stale = start(&invalid, &mappings(false));
@@ -4555,6 +4572,17 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 !Environment::latched(),
                 "a refused configuration gives the process's latch back"
             );
+            let handed = DmaObserved {
+                guest_iommu: None,
+                vfio_no_iommu: None,
+                movable: None,
+            };
+            assert_eq!(
+                start_on(handed, &config(), &current),
+                Some(StartError::Dma(handed)),
+                "the bring-up judges the reading that its caller hands it"
+            );
+            assert!(!Environment::latched(), "the refused posture's latch");
             let mark = state.join("cell-unstopped");
             std::fs::write(&mark, &current.boot).unwrap();
             let marked = start(&config(), &current);

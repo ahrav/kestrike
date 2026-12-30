@@ -1292,9 +1292,7 @@ fn a_notice_the_driver_cleared_lets_a_later_change_of_its_namespace_end_the_inca
 
 /// What the driver's read of the Changed Namespace List decides. A list that names the driver's namespace, behind
 /// a notice whose refresh left the namespace as accepted, ends the use of the connection: SPDK refreshed its cache
-/// ahead of the read and the driver cannot refresh behind it, so a change between the two would stay hidden. So
-/// does a list that names every namespace, a read the controller fails and a read SPDK refuses, which carries
-/// SPDK's code. An empty list leaves the driver serving. Behind each end the next read and the next write are
+/// ahead of the read and the driver cannot refresh behind it, so a change between the two would stay hidden. An empty list leaves the driver serving. Behind each end the next read and the next write are
 /// refused ahead of the native layer, and a statistics request answers that the device is gone.
 #[test]
 fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_namespace_it_names() {
@@ -1302,37 +1300,98 @@ fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_names
     use super::statistics::StatisticsFailure;
     use crate::storage::device::ControllerEvent;
     const INVALID_FIELD: u16 = 0x0002 << 1;
-    /// A row: the address, its name, what is scripted behind the outstanding page, and the code the driver is
-    /// gone with, where the row ends the connection.
-    type Row = (&'static str, &'static str, fn(), Option<Option<i32>>);
-    let rows: [Row; 5] = [
-        ("0000:b8:19.0", "an empty list", || {}, None),
+    const INVALID_LOG_PAGE: u16 = (1 << 9) | (0x09 << 1);
+    const INTERNAL_ERROR: u16 = 0x0006 << 1;
+    const ABORT_REQUESTED: u16 = 0x0007 << 1;
+    fn fails(status: u16) {
+        SCRIPT.with_borrow_mut(|script| script.list_status.push_back(status));
+    }
+    fn refuses(rc: i32) {
+        SCRIPT.with_borrow_mut(|script| script.list_rc.push_back(rc));
+    }
+    enum End {
+        Serves {
+            asks_again: bool,
+        },
+        Gone {
+            event: ControllerEvent,
+            code: Option<i32>,
+        },
+    }
+    let serves = |asks_again| End::Serves { asks_again };
+    let gone = |event, code| End::Gone { event, code };
+    let reset = ControllerEvent::Reset;
+    type Row = (&'static str, &'static str, fn(), End);
+    let rows: [Row; 12] = [
+        ("0000:b8:19.0", "an empty list", || {}, serves(true)),
         (
             "0000:b8:1a.0",
             "a list that names the driver's namespace",
             || notice_at_next_admin_poll(|_| {}),
-            Some(None),
+            gone(reset, None),
         ),
         (
             "0000:b8:1b.0",
             "a list that names every namespace",
             || notice_of_at_next_admin_poll(&[u32::MAX], |_| {}),
-            Some(None),
+            gone(reset, None),
         ),
         (
             "0000:b8:1c.0",
-            "a read the controller fails",
-            || SCRIPT.with_borrow_mut(|script| script.list_status.push_back(INVALID_FIELD)),
-            Some(None),
+            "Invalid Field in Command",
+            || fails(INVALID_FIELD),
+            serves(false),
         ),
         (
             "0000:b8:1d.0",
-            "a read SPDK refuses",
-            || SCRIPT.with_borrow_mut(|script| script.list_rc.push_back(-libc::ENOMEM)),
-            Some(Some(libc::ENOMEM)),
+            "Invalid Log Page",
+            || fails(INVALID_LOG_PAGE),
+            serves(false),
+        ),
+        (
+            "0000:b8:1e.0",
+            "Internal Error",
+            || fails(INTERNAL_ERROR),
+            serves(true),
+        ),
+        (
+            "0000:b8:1f.0",
+            "Command Abort Requested",
+            || fails(ABORT_REQUESTED),
+            gone(ControllerEvent::Abort, None),
+        ),
+        (
+            "0000:b8:1a.1",
+            "a submit refused for a full request pool",
+            || refuses(-libc::ENOMEM),
+            serves(true),
+        ),
+        (
+            "0000:b8:1b.1",
+            "a submit refused for a gone device",
+            || refuses(-libc::ENXIO),
+            gone(reset, Some(libc::ENXIO)),
+        ),
+        (
+            "0000:b8:1c.1",
+            "a failed admin poll",
+            || SCRIPT.with_borrow_mut(|script| script.admin_rc.extend([1, -libc::EIO])),
+            gone(reset, Some(libc::EIO)),
+        ),
+        (
+            "0000:b8:1d.1",
+            "a failed controller",
+            || SCRIPT.with_borrow_mut(|script| script.failed.extend([false, false, true])),
+            gone(reset, None),
+        ),
+        (
+            "0000:b8:1e.1",
+            "a list that names the driver's namespace behind its growth",
+            || notice_at_next_admin_poll(grows),
+            serves(true),
         ),
     ];
-    for (bdf, what, scripted, gone) in rows {
+    for (bdf, what, scripted, end) in rows {
         let rig = rig(bdf);
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let mut disk = polling(&rig, &mut registration);
@@ -1341,24 +1400,40 @@ fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_names
         let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
         scripted();
         disk.service();
-        assert!(
-            calls().contains(&Call::ChangedList),
+        let lists = || {
+            let calls = calls();
+            (calls.iter())
+                .filter(|&&call| call == Call::ChangedList)
+                .count()
+        };
+        assert_eq!(
+            lists(),
+            1,
             "{what}: premise: the driver read the list behind the page"
         );
         disk.service();
-        let Some(code) = gone else {
-            assert!(!disk.lost(), "{what}: the driver serves on");
-            assert_eq!(disk.controller_event(), None, "{what}");
-            assert_eq!(read(&mut disk, reading), Ok(()), "{what}");
-            released(Handed::Driver(disk), registration);
-            continue;
+        let (event, code) = match end {
+            End::Serves { asks_again } => {
+                assert!(!disk.lost(), "{what}: the driver serves on");
+                assert_eq!(disk.controller_event(), None, "{what}");
+                assert_eq!(read(&mut disk, reading), Ok(()), "{what}");
+                let handle = disk.statistics();
+                handle.request();
+                (0..3).for_each(|_| disk.service());
+                assert_eq!(
+                    handle.latest().map(|reading| reading.sequence),
+                    Some(2),
+                    "{what}: the statistics page is asked on"
+                );
+                assert_eq!(lists(), 1 + usize::from(asks_again), "{what}");
+                assert_eq!(handle.notes().list_refused.is_some(), !asks_again, "{what}");
+                released(Handed::Driver(disk), registration);
+                continue;
+            }
+            End::Gone { event, code } => (event, code),
         };
         assert!(disk.lost(), "{what}: the use of the connection ends");
-        assert_eq!(
-            disk.controller_event(),
-            Some(ControllerEvent::Reset),
-            "{what}"
-        );
+        assert_eq!(disk.controller_event(), Some(event), "{what}");
         let logged = calls().len();
         assert_eq!(
             (read(&mut disk, reading), write(&mut disk, writing)),
@@ -1383,6 +1458,139 @@ fn the_driver_s_read_of_the_changed_namespace_list_ends_a_connection_whose_names
         );
         released(Handed::Driver(disk), registration);
     }
+}
+
+fn grows(script: &mut super::disk_tests::Script) {
+    script.facts.as_mut().unwrap().sectors *= 2;
+    script.namespace_data.as_mut().unwrap().nsze *= 2;
+}
+
+#[test]
+fn a_grown_namespace_serves_on_inside_the_accepted_capacity_and_every_other_change_ends_the_use() {
+    use super::disk_tests::{Script, notice_at_next_admin_poll};
+    use crate::storage::device::spdk::Grown;
+    type Change = fn(&mut Script);
+    let rows: [(&str, &str, Change, bool); 6] = [
+        ("0000:bb:01.0", "twice the capacity", grows, true),
+        (
+            "0000:bb:02.0",
+            "a smaller capacity",
+            |script| {
+                script.facts.as_mut().unwrap().sectors -= 8;
+                script.namespace_data.as_mut().unwrap().nsze -= 8;
+            },
+            false,
+        ),
+        (
+            "0000:bb:03.0",
+            "twice the capacity under another block size",
+            |script| script.facts.as_mut().unwrap().sector_size *= 2,
+            false,
+        ),
+        (
+            "0000:bb:04.0",
+            "twice the capacity under another NGUID",
+            |script| {
+                grows(script);
+                script.namespace_data.as_mut().unwrap().nguid[0] ^= 1;
+            },
+            false,
+        ),
+        (
+            "0000:bb:05.0",
+            "twice the capacity under another EUI64",
+            |script| {
+                grows(script);
+                script.namespace_data.as_mut().unwrap().eui64 ^= 1;
+            },
+            false,
+        ),
+        (
+            "0000:bb:06.0",
+            "a namespace gone from the active list",
+            |script| script.active.clear(),
+            false,
+        ),
+    ];
+    for (bdf, what, change, serves_on) in rows {
+        let rig = rig(bdf);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let mut disk = polling(&rig, &mut registration);
+        let bound = disk.geometry().capacity;
+        let buffer = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(4096).unwrap();
+        notice_at_next_admin_poll(change);
+        disk.service();
+        disk.service();
+        assert_eq!(disk.lost(), !serves_on, "{what}");
+        let handle = disk.statistics();
+        if !serves_on {
+            assert_eq!(handle.notes().grown, None, "{what}");
+            assert_eq!(
+                write(&mut disk, memory),
+                Err(RefusalReason::DeviceGone),
+                "{what}"
+            );
+            released(Handed::Driver(disk), registration);
+            continue;
+        }
+        let now = 2 * bound;
+        assert_eq!(handle.notes().grown, Some(Grown { bound, now }), "{what}");
+        assert_eq!(disk.geometry().capacity, bound, "{what}");
+        let logged = calls().len();
+        let behind = DeviceRange::new(bound, 4096).unwrap();
+        // SAFETY: the driver refuses the command and the buffer stays with the caller.
+        let refused = unsafe { disk.submit_write(CommandToken::from_raw(9), behind, memory) };
+        assert_eq!(
+            refused.map_err(|refusal| refusal.reason),
+            Err(RefusalReason::InvalidRange),
+            "{what}: a write behind the accepted end"
+        );
+        assert_eq!(calls().len(), logged, "{what}: no native call");
+        assert_eq!(write(&mut disk, memory), Ok(()), "{what}");
+        released(Handed::Driver(disk), registration);
+    }
+}
+
+#[test]
+fn a_drive_with_the_instance_store_s_mark_is_asked_for_its_changed_namespaces_alone() {
+    use super::statistics::{StatisticsError, StatisticsFailure};
+    let rig = rig("0000:bb:07.0");
+    let mut page = super::statistics_tests::page(3, &[]);
+    page[..4].copy_from_slice(&0xEC2C_0D7E_u32.to_le_bytes());
+    SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(page)));
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut disk = polling(&rig, &mut registration);
+    let handle = disk.statistics();
+    let asked = || {
+        let calls = calls();
+        [Call::LogPage, Call::ChangedList]
+            .map(|wanted| calls.iter().filter(|&&call| call == wanted).count())
+    };
+    let foreign = Err(StatisticsFailure::Parse(StatisticsError::Magic(
+        0xEC2C_0D7E,
+    )));
+    (0..2).for_each(|_| disk.service());
+    assert_eq!(asked(), [1, 1]);
+    assert!(handle.notes().instance_store);
+    for sequence in 2..=3 {
+        handle.request();
+        disk.service();
+        assert!(disk.service_waits(), "the list is outstanding");
+        disk.service();
+        let latest = handle.latest().expect("a published outcome");
+        assert_eq!((latest.sequence, latest.outcome), (sequence, foreign));
+        assert!(!disk.lost());
+    }
+    assert_eq!(asked(), [1, 3]);
+    handle.request();
+    disk.service();
+    super::disk_tests::notice_at_next_admin_poll(|script| {
+        script.facts.as_mut().unwrap().sectors -= 8;
+    });
+    disk.service();
+    assert!(disk.lost(), "the list's poll meets the changed namespace");
+    released(Handed::Driver(disk), registration);
 }
 
 #[test]
@@ -2890,13 +3098,13 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
 }
 
 #[test]
-fn a_pending_controller_states_the_pairs_it_requested_and_holds_when_the_grant_is_short() {
+fn a_pending_controller_states_the_pairs_and_the_commands_it_requested_beside_the_ones_it_holds() {
     let rows = [
-        (2, Some(1), Some((2, 1)), "0000:bc:11.0"),
-        (2, None, None, "0000:bc:12.0"),
-        (1, None, None, "0000:bc:13.0"),
+        (2, Some(1), (2, 1), "0000:bc:11.0"),
+        (2, None, (2, 2), "0000:bc:12.0"),
+        (1, None, (1, 1), "0000:bc:13.0"),
     ];
-    for (requested, granted, short, bdf) in rows {
+    for (requested, granted, pairs, bdf) in rows {
         let rig = rig(bdf);
         SCRIPT.with_borrow_mut(|script| script.granted_pairs = granted);
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
@@ -2915,8 +3123,8 @@ fn a_pending_controller_states_the_pairs_it_requested_and_holds_when_the_grant_i
         registration.verify().unwrap();
         pending.check(&registration).unwrap();
         assert_eq!(
-            pending.short_pairs(),
-            short,
+            pending.queues(),
+            (pairs, (CONFIG.queue_depth, CONFIG.queue_depth)),
             "{requested} pairs requested, the controller grants {granted:?}"
         );
         released(Handed::Pending(pending), registration);
@@ -2943,13 +3151,15 @@ fn a_controller_that_grants_one_queue_pair_of_two_is_installed_and_takes_a_read_
     registration.map().unwrap();
     registration.verify().unwrap();
     pending.check(&registration).unwrap();
-    assert_eq!(pending.short_pairs(), Some((2, 1)));
+    let stated = pending.queues();
+    assert_eq!(stated, ((2, 1), (CONFIG.queue_depth, CONFIG.queue_depth)));
     let (mut disk, own) = pending.install_restart(&registration, record).unwrap();
     let pairs = disk.attach_facts().and_then(|facts| facts.identify.queue());
     assert_eq!(
         (pairs.map(|queue| queue.pairs), disk.geometry().queue_depth),
-        (Some(1), CONFIG.queue_depth),
-        "one pair of 256 entries holds the 8 commands the attach asked"
+        (Some(stated.0.1), stated.1.1),
+        "one pair of 256 entries holds the 8 commands the attach asked, and the installed driver holds \
+         what the handle stated"
     );
     let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
     let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
@@ -2986,11 +3196,12 @@ fn owner_run(name: &str) -> String {
 fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_the_grant_once() {
     let (stage, tenure) = (owner_run("stage.rs"), owner_run("tenure.rs"));
     assert!(
-        !stage.contains("short_pairs"),
+        !stage.contains("short_pairs") && !stage.contains(".queues()"),
         "the stage's check reads no grant of queue pairs, so it refuses none"
     );
     let taken = "    let Some(pending) = stage.take() else {\n";
-    let said = "    if let Some((asked, granted)) = pending.short_pairs() {\n        said(\n            err,\n";
+    let said =
+        "    let ((pairs, granted), (depth, kept)) = pending.queues();\n    said(\n        err,\n";
     let installed = "    let connected = installed(pending);\n";
     let at = |text: &str| {
         assert_eq!(tenure.matches(text).count(), 1, "{text}");
@@ -2998,10 +3209,12 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
     };
     assert!(
         at(taken) < at(said) && at(said) < at(installed),
-        "the connect takes the stage's handle once, and says a short grant behind the take and ahead of the \
-         install"
+        "the connect takes the stage's handle once, and says the grant of pairs and of commands behind the \
+         take and ahead of the install"
     );
-    assert_eq!(tenure.matches("short_pairs").count(), 1);
+    assert_eq!(tenure.matches(".queues()").count(), 1);
+    let line = "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \\\n             keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}";
+    assert_eq!(tenure.matches(line).count(), 1, "the one line of the grant");
     let part = "    if let Some((part, commands)) = pending.part_grant() {\n        said(\n            err,\n";
     assert!(
         at(said) < at(part) && at(part) < at(installed),
