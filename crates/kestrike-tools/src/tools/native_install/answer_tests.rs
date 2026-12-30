@@ -1,25 +1,76 @@
 use std::fs;
 use std::path::Path;
 
-/// The path, below the checkout's top, of the file that the source `includer` takes as its
-/// module `answer` through a `#[path]` attribute. A path that climbs above the checkout's top
-/// names no file of the checkout and fails the case.
-fn included(top: &Path, includer: &str) -> String {
-    let text = fs::read_to_string(top.join(includer)).unwrap();
-    let (ahead, _) = text.split_once("\"]\nmod answer;").expect(includer);
-    let (_, path) = ahead.rsplit_once("#[path = \"").expect(includer);
+/// The path, below the checkout's top, that `path`, the text of a `#[path]` attribute of the
+/// source `includer`, names, or `None` for a rooted path and for one that climbs above the
+/// checkout's top. The check reads the path's text and follows no link: an empty part and a
+/// `.` name no directory and are passed over, so each `..` leaves a directory of the includer's
+/// own path.
+fn resolved(includer: &str, path: &str) -> Option<String> {
+    if path.starts_with('/') {
+        return None;
+    }
     let mut parts: Vec<&str> = includer.split('/').collect();
     parts.pop();
     for part in path.split('/') {
         match part {
-            ".." => assert!(
-                parts.pop().is_some(),
-                "{includer}: {path} leaves the checkout"
-            ),
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
             name => parts.push(name),
         }
     }
-    parts.join("/")
+    Some(parts.join("/"))
+}
+
+/// The path, below the checkout's top, of the file that the source `includer` takes as its
+/// module `answer` through a `#[path]` attribute. A path that [`resolved`] refuses names no
+/// file of the checkout by its text and fails the case.
+fn included(top: &Path, includer: &str) -> String {
+    let text = fs::read_to_string(top.join(includer)).unwrap();
+    let (ahead, _) = text.split_once("\"]\nmod answer;").expect(includer);
+    let (_, path) = ahead.rsplit_once("#[path = \"").expect(includer);
+    resolved(includer, path).unwrap_or_else(|| panic!("{includer}: {path} leaves the checkout"))
+}
+
+/// [`resolved`] holds a path to the checkout by its text. The two attributes of the tree, and a
+/// spelling of one with a `.` and a repeated separator, name the reader. A path with a `.` or
+/// an empty part ahead of its parent steps, which a compiler resolves one directory above the
+/// checkout, and a rooted path are refused: a resolver that kept each part as a directory took
+/// a parent step off such a part and rebuilt the reader's path from the rest.
+#[test]
+fn a_path_that_leaves_the_checkout_behind_a_dot_or_an_empty_part_is_refused() {
+    const READER: &str = "crates/kestrike-tools/src/tools/native_install/reader.rs";
+    const BUILD: &str = "crates/spdk-sys/build.rs";
+    for (includer, path) in [
+        (
+            BUILD,
+            "../kestrike-tools/src/tools/native_install/reader.rs",
+        ),
+        (
+            "crates/spdk-sys/src/lib.rs",
+            "../../kestrike-tools/src/tools/native_install/reader.rs",
+        ),
+        (
+            BUILD,
+            "./..//kestrike-tools/./src/tools/native_install/reader.rs",
+        ),
+    ] {
+        assert_eq!(
+            resolved(includer, path).as_deref(),
+            Some(READER),
+            "{includer}: {path}"
+        );
+    }
+    for path in [
+        "./../../../crates/kestrike-tools/src/tools/native_install/reader.rs",
+        "..//../../crates/kestrike-tools/src/tools/native_install/reader.rs",
+        "/../../../crates/kestrike-tools/src/tools/native_install/reader.rs",
+        "/crates/kestrike-tools/src/tools/native_install/reader.rs",
+    ] {
+        assert_eq!(resolved(BUILD, path), None, "{path}");
+    }
 }
 
 /// The build script and the library of `spdk-sys` include the reader of `pkg-config`'s answers
