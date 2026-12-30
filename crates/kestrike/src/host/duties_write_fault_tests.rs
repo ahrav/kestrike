@@ -80,6 +80,7 @@ fn class_of(start: u64) -> Class {
 enum Span {
     Block { results: u64 },
     Burst { turns: u64 },
+    Unit(u64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -203,6 +204,7 @@ struct Ran {
     pass_at_end: Option<&'static str>,
     named_at_end: Option<(ShardRecord, u64)>,
     failed: u64,
+    fault_unit: Option<u64>,
     first_failed: Option<u64>,
     sooner_behind: u64,
     writes: BTreeMap<Class, u64>,
@@ -539,6 +541,7 @@ fn tenure(
                             *fault_unit.get_or_insert(unit) == unit && failed < results
                         }
                         Span::Burst { turns } => at < fault.from + turns,
+                        Span::Unit(bad) => unit == bad,
                     };
                     let status = Fault::Status(fault.status);
                     if due && rounds.control.try_fault(token, status).is_ok() {
@@ -783,6 +786,7 @@ fn tenure(
             pass_at_end,
             named_at_end,
             failed,
+            fault_unit,
             first_failed,
             sooner_behind,
             writes,
@@ -2246,4 +2250,30 @@ fn a_tenure_an_hour_old_that_stops_its_fills_rolls_at_its_drawn_time_and_the_nex
     prefix_behind((&ran, ran.durable), &warm, &next).unwrap();
     assert_eq!((&next.marks, next.stopped), (&NONE.to_vec(), None));
     assert!(next.fills[0] > 0, "{:?}", next.refusals);
+}
+
+#[test]
+fn a_journal_block_that_takes_no_write_ends_each_tenure_that_reaches_it_once_the_journal_came_round()
+ {
+    let mut world = World::seeded(1);
+    let first = world.run(Identity::owner(), failing_journal(u64::MAX));
+    assert_eq!(first.exit, Exit::Rerun(Rerun::Metadata));
+    let bad = first.fault_unit.expect("the unit of the failed block");
+    for again in 0..3 {
+        let plan = Plan {
+            rebase: true,
+            ..ROLLS.failing(Class::Journal, 0, Span::Unit(bad))
+        };
+        let ran = world.run(Identity::owner(), plan);
+        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{again}");
+        let journal = ran.writes[&Class::Journal];
+        assert_eq!(ran.failed, 3, "{again}: {journal} journal writes");
+        assert!(
+            journal > region() / 2 && ran.applied() > 10,
+            "{again}: the tenure wrote its journal past the block: {:?}",
+            ran.writes
+        );
+        assert_eq!(firing(&ran.entries).last(), Some(&("write-failed", 1)));
+        assert_eq!(metadata_of(ran.ending.as_ref()), Some(FAILED), "{again}");
+    }
 }

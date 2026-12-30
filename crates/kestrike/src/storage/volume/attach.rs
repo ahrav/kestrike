@@ -322,7 +322,6 @@ pub struct VolumeReport {
     pub following_ended: u64,
     pub holder_refused: u64,
     pub read_errors: u64,
-    /// Write commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
     pub write_errors: u64,
     /// `pairs_refused` counts read range-object pairs that `FailedWrites::record_read` refuses.
     pub pairs_refused: u64,

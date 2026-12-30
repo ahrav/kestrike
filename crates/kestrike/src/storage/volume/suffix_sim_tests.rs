@@ -5843,6 +5843,43 @@ fn a_delta_write_the_device_refuses_keeps_its_block_and_the_next_stage_resends_i
 }
 
 #[test]
+fn a_journal_block_refused_at_each_try_ends_the_metadata_and_counts_each_try_as_a_failed_write() {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut budget = WorkBudget::new(1 << 20);
+    let removed = storage.invalidate(&key(1), 4, &mut budget).unwrap();
+    assert!(removed.removed.is_some());
+    let tries = u64::from(dev.volume.metadata.retries) + 1;
+    for _ in 0..tries {
+        dev.control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::InvalidRange,
+            code: None,
+        });
+    }
+    let counts = |dev: &Device<'_, '_>| {
+        let report = dev.volume.report;
+        (
+            report.metadata_refused,
+            report.write_errors,
+            report.metadata_submitted,
+        )
+    };
+    let (refused, failed, sent) = counts(&dev);
+    for _ in 0..64 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::MetadataFailed
+    );
+    assert_eq!(counts(&dev), (refused + tries, failed + tries, sent));
+}
+
+#[test]
 fn a_delta_write_refused_device_gone_loses_the_volume_and_counts_no_failed_result() {
     use super::super::super::device::{RefusalReason, SubmitRefusal};
     let storage = storage(1);
@@ -10045,6 +10082,7 @@ fn a_planted_refusal_behind_the_first_part_of_a_journal_command_reads_failed_nev
         1,
         "the taken part landed"
     );
+    assert_eq!(dev.volume.report.write_errors, 1);
 }
 
 #[test]
