@@ -20,12 +20,13 @@
 //! devices the same way, so no earlier field depends on them.
 //!
 //! The lengths draw last. One member in [`WHOLE_ONE_IN`] is whole: it runs
-//! the phase count that an earlier draw placed in 1 to [`PHASES`] and the
-//! operations a phase that one placed in 1 to [`PHASE_OPS`], each count of
-//! its range as likely as another. Each other member is short: it draws its
-//! phase count in 1 to [`SHORT_PHASES`] and its operations a phase in 1 to
-//! [`SHORT_PHASE_OPS`], level as well. Every member then draws its window
-//! in 1 to its phase count. A whole member generates 800 operations in the
+//! the phase count that an earlier draw placed in 1 to [`PHASES`], the
+//! operations a phase that one placed in 1 to [`PHASE_OPS`] and the window
+//! that one placed in 1 to its phase count, each count of its range as
+//! likely as another. Each other member is short: it draws its phase count
+//! in 1 to [`SHORT_PHASES`], its operations a phase in 1 to
+//! [`SHORT_PHASE_OPS`] and its window in 1 to its phase count, level as
+//! well. A whole member generates 800 operations in the
 //! mean of the two ranges and a short one 56, so the members' mean is 242,
 //! and no length of the envelope is excluded. A root is one try at a
 //! failing check, and a run's time grows with its length whether or not it
@@ -67,7 +68,8 @@ pub(super) const MEMBERS: u64 = 4096;
 const PHASES: u32 = 32;
 const PHASE_OPS: u32 = 96;
 
-/// One member in this many keeps the two lengths its level draws gave.
+/// One member in this many keeps the two lengths and the window that its
+/// level draws gave.
 const WHOLE_ONE_IN: u32 = 4;
 
 /// The most fault phases a short member runs, and the most generated
@@ -262,15 +264,15 @@ pub(super) fn drawn(index: u64) -> Shape {
     shape.device.write_torn = later(DEVICE_RATE);
     shape.device.read_partial = later(DEVICE_RATE);
     // The lengths draw last, so every field but the two lengths, the window and the healed
-    // minimum keeps the value its earlier draw gave it. A short member takes both lengths
-    // anew; a whole one keeps them, and its window is drawn again as a short member's is.
+    // minimum keeps the value its earlier draw gave it, and a whole member keeps those four
+    // as well.
     let mut under = |bound: u32| 1 + below(u64::from(bound)) as u32;
     if under(WHOLE_ONE_IN) != 1 {
         shape.phases = under(SHORT_PHASES);
         shape.phase_ops = under(SHORT_PHASE_OPS);
+        shape.window = under(shape.phases);
+        shape.minima.healthy = u64::from(shape.phases);
     }
-    shape.window = under(shape.phases);
-    shape.minima.healthy = u64::from(shape.phases);
     shape
 }
 
@@ -524,21 +526,22 @@ mod tests {
         assert_eq!((quiet.write_torn, quiet.read_partial), (0, 0));
     }
 
-    /// Members 1 and 7 are whole and run the lengths their level draws gave,
-    /// 31 phases of 15 operations and 3 of 89. Members 0, 4, 5 and 6 are
-    /// short: their level draws gave 16 and 43, 32 and 82, 8 and 12, 7 and
-    /// 26, and they run these phases and operations a phase. Each row ends
-    /// with the member's window.
+    /// Members 1 and 7 are whole and run the lengths and the window their
+    /// level draws gave, 31 phases of 15 operations under a window of 16 and
+    /// 3 of 89 under a window of 1. Members 0, 4, 5 and 6 are short: their
+    /// level draws gave 16 and 43, 32 and 82, 8 and 12, 7 and 26, and they
+    /// run these phases and operations a phase. Each row ends with the
+    /// member's window.
     ///
     /// A draw that keeps every member whole fails the four short rows, one
     /// that makes every member short fails members 1 and 7, and one that
-    /// keeps a whole member's earlier window fails member 1, whose earlier
-    /// window is 16.
+    /// draws a whole member's window again fails member 1, whose window
+    /// would be 14.
     #[test]
     fn members_run_whole_or_short_lengths() {
         const LENGTHS: [(u64, [u32; 3]); 6] = [
             (0, [4, 10, 4]),
-            (1, [31, 15, 14]),
+            (1, [31, 15, 16]),
             (4, [6, 6, 2]),
             (5, [6, 7, 4]),
             (6, [8, 5, 5]),
