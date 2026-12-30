@@ -1,5 +1,7 @@
 //! These tests check the owner's turn order for fills.
 
+use std::ops::Range;
+
 use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::owner::{
@@ -11,6 +13,7 @@ use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload};
 use super::put::{
     GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
 };
+use super::put_ahead_tests::set_of;
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
     scene_roomy_capped, scene_roomy_over,
@@ -23,6 +26,7 @@ use crate::storage::device::sim::Event;
 use crate::storage::owner_fixture::{
     Shape, sequence_storage_for_puts, sequence_storage_retiring, storage_filling_watched,
 };
+use crate::storage::seeded::SplitMix64;
 
 const PEER: usize = 1;
 const OTHER: usize = 0;
@@ -1823,12 +1827,14 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
     let count = |text: &str, call: &str| text.matches(call).count();
     let (receive, look) = (method("receive_batch"), method("look"));
     let (next, hand) = (method("next_handed"), method("hand_over"));
-    let groups = [receive, look, method("take_aged")];
+    let behind = method("take_behind_hits");
+    let groups = ["take_aged", "take_set_aside"].map(method);
+    let groups = [receive, look, groups[0], groups[1]];
     let groups = groups.map(|body| count(body, "self.take_group("));
     for (call, within) in [
         ("self.checks.push(", count(hand, "self.checks.push(")),
         ("self.checks.publish(", count(hand, "self.checks.publish(")),
-        ("self.hand_over(", 2 + count(next, "self.hand_over(")),
+        ("self.hand_over(", 3 + count(next, "self.hand_over(")),
         (
             "self.handing[",
             count(method("accept_data"), "self.handing[") + count(hand, "self.handing["),
@@ -1847,10 +1853,10 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
         assert_eq!(
             count(source, call),
             within,
-            "`{call}` outside the two loops"
+            "`{call}` outside the three takes"
         );
     }
-    for body in [receive, look] {
+    for body in [receive, look, behind] {
         assert!(body.ends_with("\n        self.hand_over(now_us);"));
     }
     assert!(hand.ends_with("\n        self.checks.publish();"));
@@ -2318,4 +2324,197 @@ fn uploads_that_wait_for_a_write_command_count_toward_a_turn_s_grants_and_the_fi
             "at two grants a turn: the grants, and the READYs of the first client and the second"
         );
     });
+}
+
+fn fragments(scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8], indexes: Range<u32>) {
+    for index in indexes {
+        let (header, body) = piece(scene, upload, object, index);
+        scene.inject_edited(upload.peer, &header, &body, |_| {});
+    }
+}
+
+fn accounts(scene: &Scene<'_, '_>) -> (u64, u64) {
+    let report = scene.owner.report();
+    (report.received - report.handled, report.dropped)
+}
+
+#[test]
+fn a_hit_s_read_leaves_ahead_of_the_long_body_s_fragments_in_its_batch() {
+    for get_leads in [false, true] {
+        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+            let (small, object) = (payload(1_000, 4320), payload(45_000, 4321));
+            let (seed, count) = ready(&mut scene, PEER, request(0, 1), 8, &small);
+            fragments(&mut scene, seed, &small, 0..count);
+            scene.turns(8);
+            assert!(scene.visible(8), "premise: the object of the hit");
+            scene.replies(PEER);
+            let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let before = accounts(&scene);
+            let get = scene.get(PEER, request(0, 2), 8);
+            if get_leads {
+                scene.inject(PEER, &get);
+            }
+            fragments(&mut scene, upload, &object, 0..3);
+            if !get_leads {
+                scene.inject(PEER, &get);
+            }
+            let received = scene.owner.report().received;
+            record();
+            scene.polls(1);
+            let taken = scene.owner.report().received - received;
+            assert_eq!(
+                taken, 4,
+                "premise: one batch holds the GET and the fragments"
+            );
+            assert_eq!(
+                recorded(),
+                [
+                    Step::Turn,
+                    Step::Received,
+                    Step::Hits,
+                    Step::Offered,
+                    Step::Handed,
+                    Step::Verdicts,
+                    Step::Progress
+                ],
+                "the GET leads {get_leads}: the tick sends the read, and then the turn takes the fragments"
+            );
+            assert_eq!(accounts(&scene), before, "the turn handles its whole batch");
+            assert_eq!(acks(&scene.replies(PEER)), [3], "and acknowledges it");
+            fragments(&mut scene, upload, &object, 3..6);
+            scene.turns(10);
+            assert_eq!(scene.owner.put_report().published, 2);
+            assert_eq!(accounts(&scene), before);
+            assert_eq!(scene.fetch(5), object);
+        });
+    }
+}
+
+#[test]
+fn a_batch_with_a_get_takes_a_body_of_three_fragments_ahead_of_the_tick_and_one_of_four_behind_it()
+{
+    for (len, count, behind) in [(20_000, 3, false), (28_000, 4, true)] {
+        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+            let object = payload(len, 4322);
+            let (upload, cut) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            assert_eq!(cut, count, "premise: the fragments of {len} bytes");
+            fragments(&mut scene, upload, &object, 0..3);
+            let get = scene.get(PEER, request(0, 1), 9);
+            scene.inject(PEER, &get);
+            record();
+            scene.polls(1);
+            let steps = recorded();
+            let at = |step| steps.iter().position(|taken| *taken == step);
+            assert!(at(Step::Offered).is_some(), "{len} bytes: {steps:?}");
+            assert_eq!(
+                at(Step::Offered) > at(Step::Hits),
+                behind,
+                "{len} bytes: {steps:?}"
+            );
+            fragments(&mut scene, upload, &object, 3..count);
+            scene.turns(10);
+            assert_eq!(scene.fetch(5), object);
+        });
+    }
+}
+
+#[test]
+fn a_long_body_s_fragment_goes_ahead_of_a_frame_one_replay_window_above_it() {
+    let window = replay_window();
+    let acting = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    for (distance, behind) in [(window - 1, true), (window, false)] {
+        for later_is_get in [true, false] {
+            let storage = lending_storage(6, 4, 6);
+            scene_roomy_over(storage, acting, &PRINCIPALS, |mut scene| {
+                let (object, whole) = (payload(45_000, 4323), payload(1_000, 4324));
+                let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+                let before = accounts(&scene);
+                let get = scene.get(OTHER, request(0, 1), 9);
+                scene.inject(OTHER, &get);
+                let (first, body) = piece(&mut scene, upload, &object, 0);
+                scene.inject_edited(PEER, &first, &body, |_| {});
+                let sequence = first.sequence + distance;
+                if later_is_get {
+                    let get = scene.get(PEER, request(0, 1), 9);
+                    scene.inject(PEER, &Header { sequence, ..get });
+                } else {
+                    let (begin, lengths, data, body) =
+                        set_of(&mut scene, (PEER, 7), request(0, 1), &whole);
+                    let data = Header { sequence, ..data };
+                    scene.inject(PEER, &begin);
+                    scene.inject(PEER, &lengths);
+                    scene.inject_edited(PEER, &data, &body, |_| {});
+                }
+                record();
+                scene.polls(1);
+                let steps = recorded();
+                let last = steps.iter().rposition(|taken| *taken == Step::Offered);
+                let tick = steps.iter().position(|taken| *taken == Step::Hits);
+                assert_eq!(
+                    last > tick,
+                    behind,
+                    "{distance} above the fragment, a GET {later_is_get}: {steps:?}"
+                );
+                scene.polls(3);
+                assert_eq!(
+                    accounts(&scene),
+                    before,
+                    "{distance} above the fragment, a GET {later_is_get}: neither ages out"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn gets_and_the_fragments_of_two_long_bodies_in_any_order_are_each_handled_in_their_turn() {
+    for seed in 0..64 {
+        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+            let mut drawn = SplitMix64::new(seed);
+            let objects = [payload(45_000, 4325), payload(45_000, 4326)];
+            let uploads = [OTHER, PEER].map(|peer| {
+                let at = request(1, 1);
+                ready(&mut scene, peer, at, 5 + peer as u8, &objects[peer]).0
+            });
+            let before = accounts(&scene);
+            let gets = scene.owner.serve_report().requests;
+            let (mut next, mut granted) = ([0_u32; 2], [4_u32; 2]);
+            let mut asked = [0_u64; 2];
+            while next != [6; 2] {
+                for _ in 0..drawn.below(7) {
+                    let peer = drawn.below(2) as usize;
+                    if drawn.below(3) == 0 {
+                        asked[peer] += 1;
+                        let get = scene.get(peer, request(0, asked[peer]), 9);
+                        scene.inject(peer, &get);
+                    } else if next[peer] < granted[peer] {
+                        let index = next[peer];
+                        fragments(&mut scene, uploads[peer], &objects[peer], index..index + 1);
+                        next[peer] = index + 1;
+                    }
+                }
+                scene.polls(1);
+                assert_eq!(accounts(&scene), before, "seed {seed}: the turn's batch");
+                assert_eq!(scene.owner.held_receive_leases(), 0, "seed {seed}");
+                for (peer, granted) in granted.iter_mut().enumerate() {
+                    let replies = scene.replies(peer);
+                    *granted = (replies.iter().map(|reply| reply.grant)).fold(*granted, u32::max);
+                }
+            }
+            scene.turns(12);
+            assert_eq!(scene.owner.put_report().published, 2, "seed {seed}");
+            assert!(scene.visible(5) && scene.visible(6), "seed {seed}");
+            assert_eq!(
+                scene.owner.serve_report().requests - gets,
+                asked.iter().sum::<u64>(),
+                "seed {seed}"
+            );
+        });
+    }
 }

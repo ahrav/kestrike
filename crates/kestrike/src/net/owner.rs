@@ -18,7 +18,7 @@
 //! - Lookup errors, read refusals and read statuses map to one fixed wire status each; a refusal that a correct owner never sees counts as a defect and answers `OwnerUnavailable`, and a lost volume closes admission for later GETs and PUT BEGINs; a turn that unwound refuses later GETs and PUT BEGINs `OwnerUnavailable` while every read keeps its custody, and the next turn, re-key or close first returns the receive leases it left unhandled and empties the lookahead.
 //! - After device loss, a CONFIRM leaves session state unchanged, the owner drops its READY, bootstrap and ownership replies, and a send round sends only ERROR and PUT ERROR frames.
 //! - An observed change of the serving authority's state or token retires every peer's buffered work, and one reply outlasts one such change: on the step from `Recovering` to `Serving` under one token, equal in every field, a waiting CHALLENGE that names its peer's pending handshake's epoch, nonces and caps stays in the peer's reply slot with its echo, and the waiting count equals the occupied slots behind the step. The reply round treats it as any waiting reply. It sends it only at a visit that a control credit pays for, behind its admission under that serving token. A spent control budget, a closed window, and a send of which the transport takes no frame, one whose recovery is due among them, each leave it in its slot for a later poll. A send that the transport ends with any other error counts as a failed send and frees the slot unsent, and an admitted visit that finds the device lost drops it unsent. Under a closed window the round visits no slot, so the reply stays there unsent, behind a lost device too, until a retirement frees it or an admitted visit reaches it.
-//! - A turn runs in order: the transport's device returns, closed or not; the PUT core's per-turn command and copy budgets; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected. A turn whose reclaim recovered the transport's device and left it open ([`Datagrams::recovered`]) ends behind the returns where the turn before it did not end so: it begins no turn of the PUT core, receives, ticks and sends nothing, and the next turn runs at a time read behind the recovery's pause. Where the turn before it did end so, the turn goes on through every stage at its `now_us`, read before its own recovery's pause, so of any two turns in a row at least one runs the stages.
+//! - A turn runs in order: the transport's device returns, closed or not; the PUT core's per-turn command and copy budgets; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; the fragments the receive step set aside behind a GET, with the verdicts that stand; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected. A turn whose reclaim recovered the transport's device and left it open ([`Datagrams::recovered`]) ends behind the returns where the turn before it did not end so: it begins no turn of the PUT core, receives, ticks and sends nothing, and the next turn runs at a time read behind the recovery's pause. Where the turn before it did end so, the turn goes on through every stage at its `now_us`, read before its own recovery's pause, so of any two turns in a row at least one runs the stages.
 //! - A frame the owner offers to a transport whose recovery is due is not consumed. Such a transport answers each send with [`DatagramError::RecoveryDue`], as the burst logic does behind a post whose frame its device may hold: it took no frame, posted none and takes none until the recovery ran, which a later turn's device returns run. The owner reads the answer as a send of which the transport took no frame and counts no failed send for it: a control reply stays in its slot, an ownership reply returns to its queue, and the data round ends there with its frames from that one on staged and none of them settled. The refusal spends no send sequence: the frames of a data round's first call and a bound ownership reply give the sequences they took back to their sessions, while a CHALLENGE, a READY and an unbound HOLDER carry the sequence they echo and take none. The owner keeps such a frame while it is still eligible and offers it again at a later poll behind the recovery, under that poll's own checks, which is no promise that it leaves: the turn whose device returns ran the recovery and left the transport open ends behind them and sends nothing, so a frame that waited leaves in a later poll at the earliest, and a spent budget, a closed serving window, a full ring, a deadline, a device loss, a retirement or an ended session can each stand before the offer. The frame of the uncertain post itself is the transport's, counted sent, and its peer's retry covers it where the device did not send it.
 //! - A turn's send round stays within `batch` whatever the transport takes: the ownership reply and the bootstrap replies share the control credits, at most half of `batch`, one datagram a call, in an order of precedence that alternates from one send round to the next, and the data round stages at most what they left of `batch`. A control reply of whose send the transport takes no frame and reports no error does not end the batch: it stays whole where it waited, in its queue or its slot, and its visit is charged as a sent reply's, so it can spend a credit another peer's reply then waits a turn for. One that the transport refuses as recovery due ends the batch there, since nothing leaves ahead of the recovery, and the next round of its class starts at that reply. After a turn in which a control reply takes a send and the transport accepts zero frames of the data round's offer, the next turn's data round leads with the whole batch. A serving window that refuses the bootstrap round at the sample its precheck reads ends the turn's bootstrap replies and its data; the turn's ownership reply is still visited where the owner does not serve, so a reply bound to no tenure answers there. A bootstrap reply's own denied admission, or that of an ownership reply bound to the tenure, ends the batch there with no further visit, and the next bootstrap round resumes at the reply it denied. A data round the window denies, at its grant or ahead of a transport call, settles the frames through the last datagram a failed call was charged to, which the round's failure rule consumes, and no frame behind it, so each reply behind it stays in its ring.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
@@ -819,8 +819,10 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     receive: &'m PacketPool<'a>,
     scratch: Box<[Option<PacketLease<'m>>]>,
     meta: Box<[Received]>,
-    /// `deferred` counts the datagrams [`look`](Self::look) leaves for the receive step. Between receives, they occupy the first `deferred` slots in arrival order; the remaining slots are empty.
+    /// `deferred` counts the datagrams in the first slots of `scratch`, in arrival order: the `set_aside` fragments, which this turn takes behind its storage tick, and then those [`look`](Self::look) leaves for the next receive step. The remaining slots are empty between receives.
     deferred: usize,
+    /// The receive step sets aside each fragment of a body longer than [`SHORT_BODY`] whose batch holds a GET, because the storage tick sends that GET's read. The count is zero between turns.
+    set_aside: usize,
     offered: [Option<RequestId>; DATA_GROUP],
     unoffered: [Option<RequestId>; HAND_OVER],
     unoffered_len: usize,
@@ -2086,6 +2088,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             scratch: std::iter::repeat_with(|| None).take(batch).collect(),
             meta: vec![Received::default(); batch].into_boxed_slice(),
             deferred: 0,
+            set_aside: 0,
             offered: [None; DATA_GROUP],
             unoffered: [None; HAND_OVER],
             unoffered_len: 0,
@@ -2858,6 +2861,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         self.observe_authority(now_us);
         self.deliver(now_us);
+        if self.set_aside > 0 {
+            self.take_behind_hits(now_us);
+            self.take_verdicts(now_us);
+        }
         #[cfg(test)]
         step(Step::Progress);
         self.put.progress(
@@ -3389,6 +3396,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         // A visit the unwound pass settled may not have reached its entry.
         self.parked.owe_all();
         self.scratch.iter_mut().for_each(|lease| *lease = None);
+        (self.deferred, self.set_aside) = (0, 0);
         self.preparation.reset();
     }
 
@@ -3688,6 +3696,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn receive_batch(&mut self, now_us: u64) {
         let end = self.receive_behind_deferred();
         self.deferred = 0;
+        let (served, mut hit_waits) = (self.report.get_frames, None);
         if self.turn_ended && self.serve.put_results_queued() && !self.gets_wait(end) {
             self.answer_ended(now_us);
         }
@@ -3706,11 +3715,26 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         for at in 0..end {
             let here = ordinal;
             let meta = self.meta[at];
-            let slot = &mut self.scratch[at];
-            if (slot.as_ref()).is_some_and(|lease| is_put_data(lease.bytes())) {
-                group[count] = slot.take().map(|lease| (lease, meta));
-                count += 1;
+            let data = self.scratch[at].take_if(|lease| is_put_data(lease.bytes()));
+            if let Some(lease) = data {
                 ordinal += 1;
+                let long = granted_count(lease.bytes()).is_some_and(|count| count > SHORT_BODY);
+                if long
+                    && *hit_waits.get_or_insert_with(|| {
+                        self.report.get_frames != served || self.gets_wait(end)
+                    })
+                {
+                    self.scratch[self.deferred] = Some(lease);
+                    self.meta[self.deferred] = meta;
+                    self.deferred += 1;
+                    self.set_aside += 1;
+                    continue;
+                }
+                if self.set_aside > 0 {
+                    self.take_aged(&mut group, &mut count, lease.bytes(), meta, now_us);
+                }
+                group[count] = Some((lease, meta));
+                count += 1;
                 if count == DATA_GROUP {
                     self.take_group(&mut group, now_us);
                     count = 0;
@@ -4230,6 +4254,40 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.take_group(group, now_us);
             *count = 0;
         }
+        if self.set_aside > 0 && self.ages_deferred(bytes, meta) {
+            self.take_set_aside(group, count, now_us);
+        }
+    }
+
+    fn take_behind_hits(&mut self, now_us: u64) {
+        let mut group = [None, None, None, None];
+        self.take_set_aside(&mut group, &mut 0, now_us);
+        self.hand_over(now_us);
+    }
+
+    #[inline(never)]
+    fn take_set_aside(
+        &mut self,
+        group: &mut [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
+        count: &mut usize,
+        now_us: u64,
+    ) {
+        let aside = std::mem::take(&mut self.set_aside);
+        for at in 0..aside {
+            group[*count] = self.scratch[at].take().map(|lease| (lease, self.meta[at]));
+            *count += 1;
+            if *count == DATA_GROUP {
+                self.take_group(group, now_us);
+                *count = 0;
+            }
+        }
+        if *count > 0 {
+            self.take_group(group, now_us);
+            *count = 0;
+        }
+        self.scratch[..self.deferred].rotate_left(aside);
+        self.meta[..self.deferred].rotate_left(aside);
+        self.deferred -= aside;
     }
 
     /// The batch takes `group` before the frame `bytes` when admitting that frame first would make a pending same-peer fragment stale in that peer's replay window. The check reads the frame's own sequence, so each frame of a packed datagram meets it with its own.
