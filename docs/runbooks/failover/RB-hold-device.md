@@ -954,11 +954,6 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   (`short_of_live` in `host/serve.rs`). [RB-blocker's step M1](RB-blocker.md#step-m1-recognise-the-refusal) reads the
   root version first and sends to retirement no entry its rule holds: such an entry keeps its request standing
   and the volume retained.
-  `entries.metadata` reads `foreign-format` beside an `entries.serving` state other than `withdrawn` or `closed`
-  on a shard whose record states single reach, with `entries.flip` false: the bring-up ended as a fault and
-  raised no request, and the zone loop reads none on single reach. It is no impairment hold: route it by
-  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), retain the volume, and stop this path
-  before step V4.
   `entries.metadata` reads `other-device` or `blank-device` with
   `entries.ended` `refused`: a single-reach open found a root pair its record's label does not admit, and the
   owner parks with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)
