@@ -5267,6 +5267,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "the first stretch stood at 104 million, short of the count, when the record ended.",
     );
     page.states("kept every stretch under 118 million;");
+    page.states(
+        "Each stretch slowed as it came to 220 to 320 million blocks touched, which reads of 4 KiB reach with about 1 TB \
+         read from 16 GiB.",
+    );
+    page.states("the drive still ended 99 in 100 of the reads that were asked, later;");
+    page.states(
+        "two owners over 97.5 GB gave 12,440 MB/s ahead of it and 10,749 at 606 million blocks touched a stretch.",
+    );
     page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
