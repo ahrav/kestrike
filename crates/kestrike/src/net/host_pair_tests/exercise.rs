@@ -293,6 +293,7 @@ use std::io::Write as _;
 use serde_json::{Value, json};
 
 use super::super::client::ClientError;
+use super::super::geometry::FragmentGeometry;
 use super::*;
 use crate::exact_child;
 use crate::host::incarnation::OPEN;
@@ -425,7 +426,21 @@ fn object(n: u8, generation: u64, bytes: usize) -> Vec<u8> {
     object
 }
 
+/// Fragment `index` of `body` under a first fragment of `first` bytes, the length the owner grants with
+/// its READY, or `None` behind the last: the first fragment holds up to `first` bytes and each later one
+/// up to a whole fragment, by the crate's own cut. An owner that grants a first fragment shorter than a
+/// whole one refuses a first fragment of another length.
+fn piece(body: &[u8], first: u32, index: u32) -> Option<&[u8]> {
+    let total = body.len() as u64;
+    if u64::from(index) >= FragmentGeometry::cut_fragments(first, total) {
+        return None;
+    }
+    let range = FragmentGeometry::cut_fragment(first, index, total);
+    Some(&body[range.start as usize..range.end as usize])
+}
+
 /// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
+/// The object is cut by the first fragment's length that the owner grants.
 ///
 /// # Errors
 ///
@@ -453,7 +468,8 @@ fn put<'m, D: Datagrams<'m>>(
         }
         pump.turn(client);
     }
-    let count = body.len().div_ceil(FRAGMENT_LEN as usize) as u32;
+    // The count under a whole first fragment stands until the owner grants the first fragment's length.
+    let mut count = FragmentGeometry::fragments(body.len() as u64);
     let mut next = 0;
     let outcome = loop {
         if let Some(outcome) = client.put_outcome(id) {
@@ -464,13 +480,14 @@ fn put<'m, D: Datagrams<'m>>(
                 "no outcome inside the patience, {next} of {count} fragments supplied"
             ));
         }
-        while next < count {
-            let start = next as usize * FRAGMENT_LEN as usize;
-            let piece = &body[start..body.len().min(start + FRAGMENT_LEN as usize)];
-            match client.supply(id, next, piece) {
-                Ok(_) => next += 1,
-                Err(SupplyRefused::Slots | SupplyRefused::NotReady) => break,
-                Err(refused) => return Err(format!("fragment {next}: {refused:?}")),
+        if let Some(first) = client.put_first(id) {
+            count = FragmentGeometry::cut_fragments(first, body.len() as u64);
+            while let Some(piece) = piece(body, first, next) {
+                match client.supply(id, next, piece) {
+                    Ok(_) => next += 1,
+                    Err(SupplyRefused::Slots | SupplyRefused::NotReady) => break,
+                    Err(refused) => return Err(format!("fragment {next}: {refused:?}")),
+                }
             }
         }
         pump.turn(client);
@@ -1259,6 +1276,23 @@ fn a_read_of_an_object_that_carries_metadata_is_not_complete() {
         assert_eq!(read, Read::Other("Failed(TooLarge)".to_owned()));
         drop(client.close(pump.now_us()));
     });
+}
+
+/// An object is cut by the first fragment's length that the owner grants ([`piece`]). Under a first
+/// fragment of 100 bytes an object of 20,000 bytes has four fragments, of 100 bytes, twice 8,192 and the
+/// 3,516 left, and joined they are the object; under a whole first fragment it has three. A cut at
+/// whole fragments alone gives a first fragment of 8,192 bytes under the shorter grant, which an owner
+/// that granted 100 refuses. The simulated owner grants a whole first fragment for every object, so no
+/// plain case shows a PUT under a shorter one.
+#[test]
+fn an_object_is_cut_by_the_first_fragment_the_owner_grants() {
+    let body = object(3, 7, 20_000);
+    let whole = body.as_slice();
+    let pieces = |first: u32| (0..).map_while(move |index| piece(whole, first, index));
+    let lengths = |first: u32| pieces(first).map(<[u8]>::len).collect::<Vec<_>>();
+    assert_eq!(lengths(100), [100, 8_192, 8_192, 3_516]);
+    assert_eq!(lengths(8_192), [8_192, 8_192, 3_616]);
+    assert_eq!(pieces(100).collect::<Vec<_>>().concat(), body);
 }
 
 /// The carried open file is read as a regular file of a bounded length, opened without a wait. A file
