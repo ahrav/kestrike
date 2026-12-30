@@ -382,8 +382,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let swapped = host.driver == Driver::PublishBySuffix;
         if !swapped {
             let step = capture::Step::Publish(slot);
-            self.capture
-                .act_attached(&mut self.dev, step, after.capture)?;
+            self.capture.act_attached(&mut self.dev, step)?;
         }
         let (entry, unit) = self.capture.entry(bound).ok_or("publish of no entry")?;
         let insert = Mutation::insert(slot as u8 + 1, unit as u64, before.suffix.next_id);
@@ -400,7 +399,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
 
     /// Evicts the entry of `slot`. The storage appends the REMOVE, which the suffix driver observes, or the log refuses it
     /// and stands as it stood.
-    fn remove(&mut self, host: &mut Host, slot: usize, after: &State<'_>) -> Result<bool, String> {
+    fn remove(&mut self, host: &mut Host, slot: usize) -> Result<bool, String> {
         let live = self
             .capture
             .published(slot)
@@ -410,9 +409,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let printed = |host: &mut Host| self.world(host, |_, world| format!("{:?}", world.log()));
         let ahead = printed(host);
         let step = capture::Step::Remove(slot);
-        let taken = self
-            .capture
-            .act_attached(&mut self.dev, step, after.capture)?;
+        let taken = self.capture.act_attached(&mut self.dev, step)?;
         if !taken {
             let printed = self.world(host, |_, world| format!("{:?}", world.log()));
             return match printed == ahead {
@@ -441,10 +438,9 @@ impl<'s, 'a> Tenure<'s, 'a> {
             Step::Capture(capture::Step::Publish(slot)) => {
                 self.publish(host, slot, (before, after))?;
             }
-            Step::Capture(capture::Step::Remove(slot)) => return self.remove(host, slot, after),
+            Step::Capture(capture::Step::Remove(slot)) => return self.remove(host, slot),
             Step::Capture(step) => {
-                self.capture
-                    .act_attached(&mut self.dev, step, after.capture)?;
+                self.capture.act_attached(&mut self.dev, step)?;
                 match step {
                     capture::Step::Start => {
                         host.start_cut = Some(sealed_cut());
@@ -822,13 +818,26 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
     let rekeyed = serde_json::json!({ "#set": [
         { "slot": int(0), "key": int(1), "unit": int(1), "insert": int(0), "id": int(1) },
     ] });
+    // The entry that joint turn 5 binds under the capture model's turn 3, named by the joint turn.
+    let renamed = serde_json::json!({ "#set": [
+        { "slot": int(1), "key": int(1), "unit": int(2), "insert": int(0), "id": int(5) },
+    ] });
     let rows: Vec<Edit> = vec![
         (mid, 1, "C.bound", rekeyed, "capture: slot 0"),
+        (mid, 5, "C.bound", renamed, "capture: slot 1"),
         (mid, 2, "C.live", none.clone(), "capture: slot 0"),
         (kept, 10, "C.retiring", none.clone(), "capture: slot 0"),
         (mid, 1, "C.free", set(&[0, 1, 2]), "capture: free units"),
         (mid, 1, "C.ledgerFree", int(4), "capture: ledger"),
         (mid, 1, "C.ledgerOwned", int(0), "capture: ledger"),
+        // Units whose bytes a wrapped product reads as those of the storage's four.
+        (
+            mid,
+            0,
+            "C.ledgerFree",
+            int((1 << 52) + 4),
+            "capture: ledger",
+        ),
         (mid, 2, "C.clock", int(2), "capture: insert clock"),
         (mid, 9, "C.t0", int(1), "capture: t0"),
         (mid, 9, "C.phase", "idle".into(), "capture: cursor"),
@@ -969,7 +978,7 @@ fn a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         refused(&|record| record["steps"] = 10.into()),
         "fixture steps"
     );
-    for entry in ["crash", "load", "bind(3, 1)", "seal(0)", ""] {
+    for entry in ["crash", "load", "bind(3, 1)", "bind(1,, 2)", "seal(0)", ""] {
         let failed = refused(&|record| record["recipe"][2] = entry.into());
         assert_eq!(failed, "state 3: recipe", "{entry}");
     }

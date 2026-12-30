@@ -179,9 +179,10 @@ impl Step {
             Some((name, rest)) => (name, rest.strip_suffix(')')?),
             None => (entry, ""),
         };
+        // An empty list holds no argument. An empty field of a longer one does not read.
         let arguments: Vec<usize> = arguments
             .split(',')
-            .filter(|argument| !argument.is_empty())
+            .filter(|_| !arguments.is_empty())
             .map(|argument| argument.trim().parse())
             .collect::<Result<_, _>>()
             .ok()?;
@@ -348,6 +349,8 @@ pub(super) struct Replay<'s, 'a> {
     storage: &'s Storage<TestPlatform>,
     driver: Driver,
     names: Names,
+    /// The model's turn: the steps that the storage took. A `bind` names its entry by the turn behind it.
+    turn: i64,
     /// The model incarnation, the key and the owner of each bound slot, from its `bind` to its `publish`.
     bound: BTreeMap<usize, (i64, crate::index::Key, Owner<'s, 'a>)>,
     /// The model incarnation, the key and the allocation of each published slot, from its `publish` to its `remove`.
@@ -370,6 +373,7 @@ impl<'s, 'a> Replay<'s, 'a> {
             storage,
             driver,
             names: Names::default(),
+            turn: 0,
             bound: BTreeMap::new(),
             live: BTreeMap::new(),
             counter: None,
@@ -389,23 +393,19 @@ impl<'s, 'a> Replay<'s, 'a> {
         self.storage.pool().insert_step.load(Ordering::Relaxed)
     }
 
-    /// Points the claim cursor at `slot` and gives model unit `unit` what `reserve` takes there under the slot's key. The
-    /// entry that `st`, the state behind the step, binds to the slot names the reservation.
+    /// Points the claim cursor at `slot` and gives model unit `unit` what `reserve` takes there under the slot's key.
     fn bind(
         &mut self,
         (slot, unit): (usize, i64),
-        st: &Value,
         reserve: impl FnOnce(crate::index::Key) -> Result<(Owner<'s, 'a>, CaptureEntry), String>,
     ) -> Result<(), String> {
         if self.state(slot) != SlotState::Free {
             return Err("bind of a held slot".into());
         }
         self.storage.pool().claim_next(slot);
-        // The model's `bind` keys the entry by its slot.
+        // The model's `bind` keys the entry by its slot and names it by the turn behind the step.
         let key = object(slot as i64).ok_or("bind of a slot with no key")?;
-        let bound = entries(st, "bound");
-        let named = bound.iter().find(|entry| entry.slot == slot);
-        let named = named.ok_or("bind of no entry")?.id;
+        let named = self.turn + 1;
         let (owner, entry) = reserve(key).map_err(|error| format!("bind {error}"))?;
         if entry.slot() != slot {
             return Err("bind took another slot".into());
@@ -418,9 +418,7 @@ impl<'s, 'a> Replay<'s, 'a> {
             return Err("bind took another extent".into());
         }
         self.names.units.insert(unit, entry.extents.clone());
-        if self.names.entries.insert(named, entry).is_some() {
-            return Err("bind of a named entry".into());
-        }
+        self.names.entries.insert(named, entry);
         self.bound.insert(slot, (named, key, owner));
         Ok(())
     }
@@ -482,11 +480,11 @@ impl<'s, 'a> Replay<'s, 'a> {
         Ok(())
     }
 
-    /// Runs `step`, which produces the model state `st`.
-    fn act(&mut self, step: Step, st: &Value) -> Result<(), String> {
+    /// Runs `step`, which takes the model to its next turn.
+    fn act(&mut self, step: Step) -> Result<(), String> {
         let storage = self.storage;
         match step {
-            Step::Bind { slot, unit } => self.bind((slot, unit), st, |key| {
+            Step::Bind { slot, unit } => self.bind((slot, unit), |key| {
                 let (owner, entry) = try_observed_completed(storage, key)?;
                 Ok((Owner::Completed(owner), entry))
             })?,
@@ -498,6 +496,7 @@ impl<'s, 'a> Replay<'s, 'a> {
                 self.emitted.clear();
                 self.saved.clear();
                 self.checkpoint.clear();
+                self.proof = None;
             }
             Step::Remove(slot) => {
                 let (_, key, id) = self.live.remove(&slot).ok_or("remove without a member")?;
@@ -517,23 +516,23 @@ impl<'s, 'a> Replay<'s, 'a> {
             Step::Complete => self.complete(None)?,
             Step::Crash | Step::Load => return Err("a standing storage takes neither".into()),
         }
+        self.turn += 1;
         Ok(())
     }
 
     /// Runs `step` as [`act`](Self::act) does, over a storage whose volume `dev` holds and whose suffix log records each
     /// change: a `bind` reserves and streams a fill, a `publish` publishes it, a `remove` evicts the slot's entry, and
     /// `complete` takes the pass's proof. It returns whether the storage took the step: a `remove` whose record the log
-    /// refuses changes nothing.
+    /// refuses changes nothing, and the model's turn stands.
     pub(super) fn act_attached(
         &mut self,
         dev: &mut Device<'s, 'a>,
         step: Step,
-        st: &Value,
     ) -> Result<bool, String> {
         let storage = self.storage;
         match step {
             Step::Bind { slot, unit } => {
-                self.bind((slot, unit), st, |key| streamed(storage, dev, key))?;
+                self.bind((slot, unit), |key| streamed(storage, dev, key))?;
             }
             Step::Publish(slot) => self.publish(slot, Some(dev))?,
             Step::Remove(slot) => {
@@ -552,8 +551,9 @@ impl<'s, 'a> Replay<'s, 'a> {
                 }
             }
             Step::Complete => self.complete(Some(dev.pair()))?,
-            _ => self.act(step, st)?,
+            _ => return self.act(step).map(|()| true),
         }
+        self.turn += 1;
         Ok(true)
     }
 
@@ -692,9 +692,10 @@ impl<'s, 'a> Replay<'s, 'a> {
             return Err("free units".into());
         }
         let owned = raw.reserved + raw.resident + raw.retired + raw.waste;
-        let ledger =
-            [n(st, "ledgerFree"), n(st, "ledgerOwned")].map(|units| units as usize * IO_UNIT);
-        if [raw.free, owned] != ledger {
+        // A count whose bytes no `usize` holds is no count of the ledger.
+        let ledger = [n(st, "ledgerFree"), n(st, "ledgerOwned")]
+            .map(|units| usize::try_from(units).ok()?.checked_mul(IO_UNIT));
+        if [Some(raw.free), Some(owned)] != ledger {
             return Err("ledger".into());
         }
         if self.clock() != n(st, "clock") as u64 {
@@ -841,7 +842,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
             break;
         }
         let st = var(state, "st");
-        run.act(step, st).map_err(at(i))?;
+        run.act(step).map_err(at(i))?;
         run.agree(st, Some(step)).map_err(at(i))?;
         taken.push(step.choice());
     }
@@ -964,16 +965,16 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
         ("reuse", "state 1: slot 0", |trace| {
             st(trace, 1)["bound"]["#set"][0]["key"] = int(1);
         }),
-        ("reuse", "state 2: slot 0", |trace| {
+        ("reuse", "state 1: slot 0", |trace| {
             st(trace, 1)["bound"]["#set"][0]["id"] = int(2);
         }),
         ("reuse", "state 2: slot 0", |trace| {
             st(trace, 2)["live"]["#set"][0]["insert"] = int(2);
         }),
-        ("boundExcluded", "state 2: slot 0", |trace| {
-            let bound = st(trace, 2)["bound"].clone();
-            st(trace, 2)["live"] = bound;
-            st(trace, 2)["bound"] = empty();
+        ("reuse", "state 1: slot 0", |trace| {
+            let bound = st(trace, 1)["bound"].clone();
+            st(trace, 1)["live"] = bound;
+            st(trace, 1)["bound"] = empty();
         }),
         ("reuse", "state 2: slot 0", |trace| {
             let live = st(trace, 2)["live"].clone();
@@ -1104,6 +1105,7 @@ fn a_capture_trace_of_another_model_text_state_count_or_recipe_is_refused() {
         (8, "scan(1)"),
         (0, "bind(3,0)"),
         (0, "bind(0,4)"),
+        (0, "bind(0,,0)"),
     ] {
         let undeclared = altered(fixture("reuse"), |trace| {
             trace["#meta"]["capture"]["recipe"][index] = entry.into();
