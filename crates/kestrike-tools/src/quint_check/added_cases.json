@@ -485,7 +485,8 @@
 {"family": "suffix", "name": "suffix-mutant-lap-block-is-damage", "after": "suffix-mutant-room-over-a-pending-block"},
 {"family": "suffix", "name": "suffix-mutant-load-reads-a-damaged-block", "after": "suffix-mutant-lap-block-is-damage"},
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand-reached", "after": "suffix-run-lostBlockInsideItsCommand"},
-{"family": "suffix", "name": "suffix-completed-safety", "after": "suffix-run-lostBlockInsideItsCommand-reached"},
+{"family": "suffix", "name": "suffix-run-twoLateBlocksLand", "after": "suffix-run-lostBlockInsideItsCommand-reached"},
+{"family": "suffix", "name": "suffix-run-twoLateBlocksLand-reached", "after": "suffix-run-twoLateBlocksLand"},
 {"family": "suffix", "name": "suffix-completed-reach-witnessRunTurned", "after": "suffix-completed-safety"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock", "after": "suffix-completed-reach-witnessRunTurned"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock-reached", "after": "suffix-run-completedRunLosesItsFirstBlock"},
@@ -537,6 +538,8 @@
 {"family": "creation", "name": "creation-first-mutant-first-volume-provisioning", "after": "creation-first-mutant-shard-creation-ahead-of-its-volume"},
 {"family": "suffix", "name": "suffix-mutant-stray-keeps-the-ring", "after": "suffix-run-healedBlockIsRead-reached"},
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand", "after": "suffix-mutant-load-reads-a-damaged-block"},
-{"family": "suffix", "name": "suffix-replay", "after": "suffix-mutant-terminal-counts-an-uncarried-block"}
+{"family": "suffix", "name": "suffix-replay", "after": "suffix-mutant-terminal-counts-an-uncarried-block"},
+{"family": "suffix", "name": "suffix-completed-safety", "after": "suffix-run-twoLateBlocksLand-reached"},
+{"family": "suffix", "name": "suffix-reach-witnessTwoLate", "after": "suffix-reach-witnessColdOpen"}
 ]
 }

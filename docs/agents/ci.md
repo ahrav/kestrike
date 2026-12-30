@@ -2430,15 +2430,16 @@ when the step's test selection or the nightly pin changes.
   the 12 cases of `quint/overtaken.qnt` that the loss family lists, which
   took 47 case-seconds at eight workers one case at a time on a host of that
   kind under the same versions,
-  the 234 TLC and typecheck cases of the suffix family over the model that holds a
+  the 249 searches and runs of the suffix family over the model that holds a
   closed end to what each load took, a refused load to the record it read and a
-  journal command to two blocks, which took 8,681 case-seconds at eight
-  workers with two or more other runs beside each case on that host under the same
-  versions, 1,943 of them in the twelve cases of the close of admission and 891 in
-  the seventeen of `quint/attempt.qnt`, the two searches that share `safety` 674
-  and 719 seconds for 5,531,324 distinct states each, the two that share
-  `closedSafety` 753 and 746 for 21,132,893 each, `suffix-attempt-safety` 473 for
-  8,605,150 and the two searches behind a lost tenure 652 and 480,
+  journal command to two blocks, both of which a load can leave late, which took
+  8,996 case-seconds at eight workers beside other runs on that host under the same
+  versions, the two searches that share `safety` 740 and 755 seconds for 5,805,108
+  distinct states each. An earlier run, whose load left one block late at most, took
+  1,943 seconds for the twelve cases of the close of admission, 891 for the
+  seventeen of `quint/attempt.qnt`, 753 and 746 for the two searches that share
+  `closedSafety`, at 21,132,893 distinct states each, and 473 for
+  `suffix-attempt-safety`, at 8,605,150. Beside them stand
   the 103 cases of the family `displaced` beside its replay, which took 3,973
   case-seconds at eight workers one case at a time on eight CPUs of that host
   under the same versions, beside other searches there,
