@@ -103,7 +103,7 @@ impl Events {
             ReportError::Writer => Refused::Writer,
             ReportError::Tag => Refused::Tag,
             ReportError::Flag => Refused::Flag,
-            ReportError::Field => Refused::Field,
+            ReportError::Field | ReportError::SecondOwner(_) => Refused::Field,
             ReportError::Duplicate => return,
         };
         count_one(&mut self.refused[at(REFUSED, kind)]);

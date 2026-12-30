@@ -145,8 +145,7 @@ const HUGE_PAGE_MALLOC: &str = "glibc.malloc.hugetlb=1";
 /// three shortens a GNU ld link.
 fn probe(plain: Option<&str>) -> String {
     let out = Path::new(env!("OUT_DIR"));
-    let dir = out.join(format!("probe-{}", plain.unwrap_or("whole")));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::generators_tests::scratch("probe");
     let binary = dir.join("probe");
     link(out, "probe.o", &binary, plain, &[]);
     let run = Command::new(&binary).output().unwrap();
@@ -155,6 +154,7 @@ fn probe(plain: Option<&str>) -> String {
         "the probe failed: {}",
         String::from_utf8_lossy(&run.stderr)
     );
+    fs::remove_dir_all(&dir).unwrap();
     String::from_utf8(run.stdout).unwrap().trim().into()
 }
 

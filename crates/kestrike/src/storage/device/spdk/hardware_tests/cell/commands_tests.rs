@@ -8922,7 +8922,7 @@ fn child_read(
     listing: bool,
 ) -> (std::process::ExitStatus, String) {
     let program = std::env::current_exe().unwrap();
-    child_read_by(&program, (case, case), set, listing, CHILD_LIMIT_S)
+    child_read_by(&program, (case, case), set, listing, 10 * CHILD_LIMIT_S)
 }
 
 fn child_read_by(

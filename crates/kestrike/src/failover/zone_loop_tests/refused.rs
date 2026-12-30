@@ -1,6 +1,6 @@
-use crate::failover::report::{READS, ReportError};
+use crate::failover::report::{READS, ReportError, SecondOwnerRefusal};
 use crate::failover::sim::host;
-use crate::failover::zone_loop::observe::RefusedReports;
+use crate::failover::zone_loop::observe::{RefusedChange, RefusedReports};
 use crate::failover::zone_loop::sources::Unreachable;
 
 use super::observe::{Fixture, S, START};
@@ -70,6 +70,19 @@ fn a_tag_refusal_and_a_schema_refusal_on_two_hosts_name_each_host_with_its_own_r
         expected.sort();
         let expected: Vec<String> = expected.into_iter().map(|(_, line)| line).collect();
         assert_eq!(lines, expected, "the tag refusal on host {tagged}");
+    }
+}
+
+#[test]
+fn a_refusal_behind_the_tag_s_check_names_the_host_as_verified() {
+    let second = ReportError::SecondOwner(SecondOwnerRefusal::Order);
+    for (error, kind) in [
+        (ReportError::Flag, "Flag"),
+        (ReportError::Field, "Field"),
+        (second, "SecondOwner(Order)"),
+    ] {
+        let line = RefusedChange::Refused(host(3), error).to_string();
+        assert_eq!(line, refused(3, kind, VERIFIED));
     }
 }
 
