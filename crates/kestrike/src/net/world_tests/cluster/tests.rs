@@ -351,15 +351,15 @@ fn a_pressure_run_reuses_storage_and_heals() {
 }
 
 /// The extent profile at three pinned roots, two owners and three: every
-/// partition stands on the `ebs` attach shape, whose admission its scene's
+/// partition stands on the `ebs` attach shape, whose admission its stand's
 /// attach requires, and every upload is one whole extent's payload. Each
 /// run passes every check and audit, heals after both phases and reaches
 /// the profile's minima within the declared `upload_attempts`, so whole
 /// extents were published and read back exactly, across owners. Admission
 /// holds the profile's manifest to at least the shape's device depth and,
-/// as source bytes, the source slots of a scene on the shape, one buffer of
-/// the shape; it holds every other cluster profile's to the fixture's
-/// depth. The bundle of root 3 counts.
+/// as source bytes, the source slots driver 0 holds at a cell on the
+/// shape, one buffer of the shape; it holds every other cluster profile's
+/// to the fixture's depth. The bundle of root 3 counts.
 #[test]
 fn an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals() {
     let extent = shape("cluster-extent").unwrap();
@@ -855,7 +855,7 @@ fn late(shape: &'static Shape, root: u64) -> Option<super::Failure> {
 
 /// Each control planted once two windows cut and retired history still
 /// fails its check: a stale completion crossing a cut, a leaked upload's
-/// held source slots, and a changed payload byte on a device. Every cut
+/// held request slot, and a changed payload byte on a device. Every cut
 /// before the plant armed passed, so each failure follows compaction.
 #[test]
 fn controls_planted_after_cuts_still_fail() {
@@ -2206,7 +2206,8 @@ fn probes_alone_reach_no_minimum() {
 
 /// Client 0 at one partition can hold a retiring upload's device-held
 /// source slots beside the next upload's, so the `source_bytes` hold
-/// covers the source slot pool the scene gives it.
+/// covers the source slot pool its driver holds at that partition's
+/// endpoint.
 #[test]
 fn the_source_bytes_hold_covers_the_source_slot_pool() {
     for shape in &PROFILES {

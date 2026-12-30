@@ -437,8 +437,8 @@ enum Step {
     /// Client 0's driver takes an upload of key 0 at this version.
     Upload(u32),
     /// Client 0's driver reports the outcome of its upload, published or
-    /// not. Client 1 polls nothing while the step runs, so a GET it issued
-    /// just before reaches the owner after the report.
+    /// not. Client 1's driver takes no turn while the step runs, so a GET
+    /// it took just before reaches the owner after the report.
     Outcome,
     /// [`Step::Outcome`] that reports the upload of this version
     /// published: P for version 0.

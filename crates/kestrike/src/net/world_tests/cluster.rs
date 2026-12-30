@@ -19,8 +19,8 @@
 //!
 //! A profile stands its partitions on the fixture's geometry, or names an
 //! attach shape: each partition's storage then holds the shape's members
-//! over room for whole extents, its scene's buffers, device and command
-//! table the shape's buffer length and depth, and the scene's attach
+//! over room for whole extents, its stand's buffers, device and command
+//! table the shape's buffer length and depth, and the stand's attach
 //! requires the shape's own admission, the one a serving gate asks.
 //!
 //! A run alternates fault phases and healthy phases on one retained world.
@@ -46,8 +46,10 @@
 //! refuses that upload with `StoragePressure`, and the other client's read
 //! must then end complete or with `Missing`. A
 //! client keeps an upload's source slot while a link holds a device
-//! reference to it, so once the owner's links hold none, no source slot or
-//! upload may remain held. A probe that fails three times, or a healed
+//! reference to it, and its driver retires an ended request in a turn of
+//! its own. So once the owner's links hold none, and behind the wait of
+//! [`RETIRE_WAIT_US`] those turns get, no unretired request, source slot
+//! or upload may remain. A probe that fails three times, or a healed
 //! owner that keeps finished work's resources, ends the run unsuccessful.
 //!
 //! The drivers send each key's operations to the owner their key function
@@ -442,9 +444,10 @@ pub(crate) struct Shape {
     /// ([`storage_of_extents`](crate::storage::owner_fixture::storage_of_extents)),
     /// its buffers and its device's largest transfer the shape's buffer
     /// length, and its device's queue and command table the shape's depth;
-    /// each scene asks the shape's admission ahead of its attach, and its
-    /// client 0 holds a source slot for each fragment of the shape's
-    /// buffer. `None` stands every partition on the fixture's geometry.
+    /// each stand asks the shape's admission ahead of its attach, and
+    /// driver 0 holds, at that partition's endpoint, a source slot for
+    /// each fragment of the shape's buffer. `None` stands every partition
+    /// on the fixture's geometry.
     attach: Option<AttachShape>,
 }
 
@@ -730,8 +733,9 @@ impl Shape {
         self.attach.map_or(fixture, |attach| attach.table_depth)
     }
 
-    /// Client 0's source-byte bound: the larger of its source slot pool and
-    /// its largest upload object.
+    /// Client 0's source-byte bound: the larger of the source slot pool its
+    /// driver holds at a partition's endpoint and its largest upload
+    /// object.
     pub(crate) fn source_bytes(&self) -> u64 {
         let slots = super::super::put_tests::sources_on(self.attach);
         let pool = u64::from(slots) * u64::from(FRAGMENT_LEN);
@@ -1175,7 +1179,7 @@ pub(crate) struct Reached {
     /// out or was cancelled, or it ended after a partial transfer.
     pub(crate) refused: u64,
     /// Invalidations that removed a bound object, and under versioned
-    /// sessions the INVALIDATEs whose acknowledgment client 0 took.
+    /// sessions the invalidates client 0's driver ended acknowledged.
     pub(crate) invalidated: u64,
     /// Cancels of an undecided GET.
     pub(crate) cancelled: u64,
@@ -1212,8 +1216,8 @@ struct Checker {
     windows: u32,
     /// The plant is armed: its windows closed.
     planted: bool,
-    /// The owner whose client holds the request the leak plant left
-    /// unretired.
+    /// The owner at which client 0's engine holds the request the leak
+    /// plant left unretired.
     leaked: Option<u8>,
     /// The plant did what a rule forbids: an owner the contract does not
     /// name completed a GET of key 0, a completed GET's bytes were swapped
@@ -1966,7 +1970,8 @@ struct Part<'s, 'm> {
     /// session.
     invalidating: Vec<Invalidating>,
     /// Under the unremoved plant, the key and newest version of each
-    /// acknowledgment client 0 took, in the order it took them.
+    /// invalidate client 0's driver ended acknowledged, in the order their
+    /// terminals were collected.
     unremoved: Vec<(u8, u32)>,
     /// Under the unremoved plant, an upload's outcome collection or a
     /// stopped boundary found the index binding a version one of those
@@ -1989,8 +1994,8 @@ struct Part<'s, 'm> {
 }
 
 /// What the cluster asks of one owner's partition. The trait erases each
-/// partition's scene lifetimes, so a world's partitions are of one type
-/// whatever memory their scenes borrow, and a test's stand-in for a
+/// partition's stand lifetimes, so a world's partitions are of one type
+/// whatever memory their stands borrow, and a test's stand-in for a
 /// partition joins them.
 trait Cell {
     fn runnable(&self, now: u64, out: &mut Vec<Candidate>);
@@ -2044,8 +2049,8 @@ trait Cell {
     /// No GET or upload is outstanding, and the owner holds no active or
     /// draining request: a healthy phase probes a quiesced owner.
     fn idle(&self) -> bool;
-    /// Retires every decided request its client lets go; whether none
-    /// remains.
+    /// Drops each collected operation whose engine request its driver has
+    /// retired; whether none remains.
     fn retired(&mut self) -> bool;
     /// No source slot holds a piece and no upload is live.
     fn reclaimed(&self) -> bool;
@@ -3541,10 +3546,11 @@ impl Cluster<'_> {
     /// outcomes were also collected, a healthy phase whose operations all decided
     /// and whose links hold no device reference probes its first owner, a
     /// decided probe upload is read or retried, a decided probe read passes
-    /// to the next owner once its owner retired and reclaimed its work, and
-    /// the last owner's passes the world to rest, to the next fault phase
-    /// or to its end; a rest whose time came begins the next fault phase. A
-    /// probe read whose owner kept work waits while the owner's links hold
+    /// to the next owner once its owner's requests are retired and its
+    /// work reclaimed, and the last owner's passes the world to rest, to
+    /// the next fault phase or to its end; a rest whose time came begins
+    /// the next fault phase. A probe read whose owner kept work waits while
+    /// the owner's links hold
     /// a device reference. Behind the last returned reference it waits,
     /// while a driver names a turn, at most [`RETIRE_WAIT_US`] of the run's
     /// clock for that driver to retire the request, and a request that
