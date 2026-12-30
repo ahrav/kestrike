@@ -37,7 +37,8 @@ fn judged(gate: &Gate, world: &mut World, caps: usize, out: &mut Vec<&'static st
     if !apart && !out.contains(&EXCLUSION) {
         out.push(EXCLUSION);
     }
-    if flight.hosts.len() > caps && !out.contains(&CAPS) {
+    let charged = flight.hosts.len() - flight.rolls.len();
+    if charged > caps && !out.contains(&CAPS) {
         out.push(CAPS);
     }
 }

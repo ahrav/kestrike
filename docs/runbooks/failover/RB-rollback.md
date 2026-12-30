@@ -672,7 +672,7 @@ Where hosts of two colors run a build that takes out the owners its hosts stand 
 
 ### An owner whose roll stands past its time
 
-An owner can serve with `entries.roll_active` true at one `entries.tenure` for longer than the longest roll of the host's plan (`ROLL_US`) and one report period. Under a wave that a `Rollback` installed, such a roll in a fresh report makes the owner's host neither `busy` nor a place under `{wave_hosts}`, and the gate restarts that owner in its turn (`Gate::outlasted`). Under a `Start` it does both. The gate counts the time from its own first tick that reads the roll.
+An owner can serve with `entries.roll_active` true at one `entries.tenure` for longer than the longest roll of the host's plan (`ROLL_US`) and one report period. Under a wave that a `Rollback` installed, such a roll in a fresh report makes the owner's host neither `busy` nor a place under `{wave_hosts}`, and the gate restarts that owner in its turn (`Gate::outlasted`). Under a `Start` it does both. The gate counts the time from its own first tick that reads the roll. For the restart it counts anew behind a report that leaves the owner out, since the owner can have resumed inside that gap and begun another roll, and it asks once a report first read past the time shows the roll still (`Gate::overran`).
 
 Name first in the rollback's color order the color whose hosts show such a roll. The pair rule reads that host in flight and refuses the restart of the host that stands by for its owner (`room`), so with the other color first the wave can wait `owner-in-flight` or `standby-in-flight` for good. A person reads the roll in two reports of the host, `entries.roll_active` beside `entries.tenure` ([RB-wave](RB-wave.md#step-3-watch-the-wave) step 3).
 

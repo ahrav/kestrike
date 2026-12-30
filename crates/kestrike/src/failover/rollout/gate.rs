@@ -174,14 +174,14 @@ use crate::failover::records::{
 };
 use crate::failover::report::status::positions;
 use crate::failover::report::{
-    Ended, Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, RecordedRole, Restart,
-    VolumeEntry,
+    Ended, Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, Restart, VolumeEntry,
+    WriterId,
 };
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, Lineage, Pairs, admitted_entries, at_tenure, covered, ended_exit, entry_of, exiting,
-    exiting_entry, grade, graded, in_progress, owner_entry, pairs_among, records, rolling,
-    standby_of, target, transfer_entries, waiting,
+    exiting_entry, grade, graded, in_progress, owner_entry, owner_rolls, pairs_among, records,
+    rolling, standby_of, target, tenure_at, transfer_entries, waiting, waits_by_role,
 };
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
@@ -1071,6 +1071,21 @@ impl<'a> Observation<'a> {
     }
 }
 
+/// The times of one owner's roll at one tenure, on the gate's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Roll {
+    /// The end of the roll's longest time from the first report that shows it. A gap in the reports moves it not.
+    until_us: u64,
+    /// The same end from the first report behind the last gap: the owner can have resumed inside the gap and begun
+    /// another roll.
+    shown_us: u64,
+    /// No report shows the owner.
+    hidden: bool,
+    /// The last report that shows the roll, and the tick that first read that report.
+    read: (WriterId, u64),
+    read_us: u64,
+}
+
 /// `transfers` counts the gate's own transfers in flight and each exit in progress ([`in_progress`]) outside its rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Flight {
@@ -1747,8 +1762,8 @@ pub struct Gate {
     thinned: BTreeSet<Shard>,
     restored: BTreeSet<[u8; 32]>,
     last_read: BTreeMap<Shard, Host>,
-    /// For each roll that the reports show, by shard and tenure, the time past which it has outlasted its bound.
-    rolls: BTreeMap<(Shard, Option<(ShardGeneration, ActivatedEpoch)>), u64>,
+    /// Each roll that the reports show, or showed ahead of a gap, by its owner's shard and tenure.
+    rolls: BTreeMap<(Shard, Option<(ShardGeneration, ActivatedEpoch)>), Roll>,
     /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
     /// [`Gate::latch`] raises `Takeover` and clears `changed`. A `Rollback` that installs clears `changed`.
     /// A `Start` that installs preserves `changed` when `renewed` is true and clears it otherwise.
@@ -2177,8 +2192,10 @@ impl Gate {
             None => now_us.checked_add(at_us.saturating_sub(ticked_us)),
         };
         self.spells.carry(&moved);
-        for until_us in self.rolls.values_mut() {
-            *until_us = moved(*until_us).unwrap_or_default();
+        for roll in self.rolls.values_mut() {
+            for at_us in [&mut roll.until_us, &mut roll.shown_us, &mut roll.read_us] {
+                *at_us = moved(*at_us).unwrap_or_default();
+            }
         }
         for admitted in &mut self.actions {
             if admitted.progress == Progress::Unverified {
@@ -2841,9 +2858,17 @@ impl Gate {
         }
     }
 
+    /// Whether `entry` shows an owner's roll that has outlasted its bound.
     fn outlasted(&self, entry: &VolumeEntry, now_us: u64) -> bool {
-        let until_us = self.rolls.get(&(entry.shard, entry.tenure));
-        until_us.is_some_and(|until_us| now_us > *until_us)
+        let roll = self.rolls.get(&(entry.shard, entry.tenure));
+        owner_rolls(entry) && roll.is_some_and(|roll| now_us > roll.until_us)
+    }
+
+    /// Whether the reports show `entry`'s roll without a gap for longer than its bound, the last of them first read
+    /// past that bound.
+    fn overran(&self, entry: &VolumeEntry) -> bool {
+        let roll = self.rolls.get(&(entry.shard, entry.tenure));
+        owner_rolls(entry) && roll.is_some_and(|roll| roll.read_us > roll.shown_us)
     }
 
     /// Whether `action` is a restart of the release that a `Rollback` installed.
@@ -2852,26 +2877,44 @@ impl Gate {
     }
 
     fn time_rolls(&mut self, observation: &Observation<'_>) {
-        let until_us = observation.now_us.saturating_add(observation.roll_us);
-        let reports = observation.hosts.iter().filter_map(|fact| fact.report);
-        let entries: Vec<&VolumeEntry> = (reports.flat_map(|report| &report.entries))
-            .filter(|entry| {
-                !matches!(
-                    entry.role,
-                    Some(RecordedRole::Standby | RecordedRole::Unrecorded)
-                )
-            })
-            .collect();
-        let shown: BTreeSet<Shard> = entries.iter().map(|entry| entry.shard).collect();
+        let now_us = observation.now_us;
+        let until_us = now_us.saturating_add(observation.roll_us);
         let mut earlier = std::mem::take(&mut self.rolls);
-        for entry in entries.into_iter().filter(|entry| rolling(entry)) {
-            let roll = (entry.shard, entry.tenure);
-            let until_us = earlier.get(&roll).copied().unwrap_or(until_us);
-            self.rolls.insert(roll, until_us);
+        for report in observation.hosts.iter().filter_map(|fact| fact.report) {
+            let read = (report.writer, report.sequence);
+            for entry in report.entries.iter().filter(|entry| !waits_by_role(entry)) {
+                let at = (entry.shard, entry.tenure);
+                let known = (earlier.remove(&at)).or_else(|| self.rolls.get(&at).copied());
+                if !rolling(entry) {
+                    continue;
+                }
+                let mut roll = known.unwrap_or(Roll {
+                    until_us,
+                    shown_us: until_us,
+                    hidden: false,
+                    read,
+                    read_us: now_us,
+                });
+                if std::mem::take(&mut roll.hidden) {
+                    roll.shown_us = until_us;
+                }
+                if roll.read != read {
+                    (roll.read, roll.read_us) = (read, now_us);
+                }
+                self.rolls.insert(at, roll);
+            }
         }
-        earlier
-            .retain(|(shard, _), _| !shown.contains(shard) && observation.shard(*shard).is_some());
-        self.rolls.append(&mut earlier);
+        for (at, mut roll) in earlier {
+            let Some(fact) = observation.shard(at.0) else {
+                continue;
+            };
+            let moved = |record: &ShardRecord| !tenure_at(at.1, record.generation, record.attempts);
+            if fact.record.is_some_and(moved) {
+                continue;
+            }
+            roll.hidden = true;
+            self.rolls.insert(at, roll);
+        }
     }
 
     fn read_starts(&mut self, observation: &Observation<'_>) {
@@ -5500,7 +5543,9 @@ impl Gate {
             };
             let asked = |entry: &VolumeEntry| {
                 let status = entry.exit.map(|exit| exit.status);
-                let own = fact.fresh && matches!(status, None | Some(ExitStatus::Resumed(_)));
+                let own = fact.fresh
+                    && !waits_by_role(entry)
+                    && matches!(status, None | Some(ExitStatus::Resumed(_)));
                 let past = self.outlasted(entry, observation.now_us) && self.way_back().is_none();
                 running(entry).is_some() || rolling(entry) && (past || !own)
             };
@@ -5856,9 +5901,8 @@ impl Gate {
             Some(Detail::Move { host, id })
         };
         let reporting = || {
-            let ends = |entry: &VolumeEntry| {
-                fact.fresh && self.returns(action) && self.outlasted(entry, observation.now_us)
-            };
+            let ends =
+                |entry: &VolumeEntry| fact.fresh && self.returns(action) && self.overran(entry);
             let rolls = |entry: &VolumeEntry| rolling(entry) && !ends(entry);
             let entry = exiting_entry(fact.report?, fact.host, records(observation), rolls)?;
             let (host, shard, fresh) = (fact.host, entry.shard, fact.fresh);
