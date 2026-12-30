@@ -150,12 +150,30 @@ const CASES: [(&str, &str); 121] = [
         "payload-run-first-page-lands-behind-a-cancel-reached",
         "violation runWitness",
     ),
-    ("payload-run-place-freed-by-a-false-tag-taken-again", "ok runSafety"),
-    ("payload-run-place-freed-by-a-false-tag-taken-again-reached", "violation runWitness"),
-    ("payload-run-second-copy-passes-ahead-of-the-first", "ok runSafety"),
-    ("payload-run-second-copy-passes-ahead-of-the-first-reached", "violation runWitness"),
-    ("payload-run-piece-passes-behind-a-revocation", "ok runSafety"),
-    ("payload-run-piece-passes-behind-a-revocation-reached", "violation runWitness"),
+    (
+        "payload-run-place-freed-by-a-false-tag-taken-again",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-place-freed-by-a-false-tag-taken-again-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-second-copy-passes-ahead-of-the-first",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-second-copy-passes-ahead-of-the-first-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-piece-passes-behind-a-revocation",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-piece-passes-behind-a-revocation-reached",
+        "violation runWitness",
+    ),
     ("payload-run-altered-body-landed", "ok runSafety"),
     (
         "payload-run-altered-body-landed-reached",
