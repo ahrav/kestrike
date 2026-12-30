@@ -1,7 +1,9 @@
 //! With `volume_iops` and `volume_bytes_per_sec` set, `ebs` issues concurrent read commands for a record larger
 //! than one read buffer and a single command for a record that fits.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
@@ -9,9 +11,10 @@ use super::{
     WINDOW, configured, get, object_key, planned, put, tenure,
 };
 use crate::host::Exit;
+use crate::net::link::{Faults, Net, TxRelease};
 use crate::net::owner_tests::OWNER;
 use crate::net::{RequestId, Status};
-use crate::storage::device::sim::{Captured, Fault, HeldCommand};
+use crate::storage::device::sim::{Attempt, Captured, Fault};
 use crate::storage::{Operation, PoolKind};
 
 fn stated(operations: u64, bytes: u64) -> Config {
@@ -466,8 +469,9 @@ fn an_ebs_owner_at_nine_tenths_of_its_volume_refuses_no_hit_whose_largest_bodies
 /// What 128 GETs of the `LARGE` object met whose clients sent no receipt while the device ended every command.
 #[derive(Debug, Default)]
 struct FullHouse {
-    /// The read commands that ended before the first receipt passed.
-    ended: usize,
+    /// The read commands that ended before the first receipt passed: with five commands of the broken read held at the
+    /// device, and behind their release.
+    ended: [usize; 2],
     whole: usize,
     /// The outcomes of the GETs that read no whole object.
     other: Vec<Fetched>,
@@ -475,10 +479,17 @@ struct FullHouse {
     past: Option<Fetched>,
 }
 
+fn release(nets: &[Rc<RefCell<Net<'_>>>], mode: TxRelease) {
+    for net in nets {
+        net.borrow_mut().set_tx_release(mode);
+    }
+}
+
 /// Two clients ask the `LARGE` object 64 times each while the device holds every command, and one of them once more.
-/// Then the device ends its commands, and for 200 rounds no datagram of a client passes. With `broken` the fourth
-/// command of one read gives bytes that fail their check.
-fn full_house(config: &Config, broken: bool) -> FullHouse {
+/// Then the device ends its commands, and for 300 rounds no datagram of a client passes. With `broken` that window of the
+/// fourth command of one read fails its check just before. For the first 200 rounds the network card keeps the bytes of
+/// that read's first three commands, and its second look and its last four commands stay at the device.
+fn full_house(config: &Config, broken: Option<u64>) -> FullHouse {
     const HELD: u64 = 30;
     const EACH: usize = 64;
     let plan = planned(config).expect("the configuration plans");
@@ -491,8 +502,10 @@ fn full_house(config: &Config, broken: bool) -> FullHouse {
     let mut lanes: Vec<(Fetch, bool)> = vec![(None, false); 2 * EACH + 1];
     let (mut rounds, mut before) = (0_u64, 0);
     let mut house = FullHouse::default();
+    let mut stays = Vec::new();
     let script = &mut |round: &mut Round<'_, '_>| {
         if seeded.is_none() {
+            round.control.record_attempts();
             let client = &mut round.clients[0];
             seeded = put(client, &mut seed, (object_key(1), 0), &object, round.now).0;
             return;
@@ -501,25 +514,68 @@ fn full_house(config: &Config, broken: bool) -> FullHouse {
         if rounds == 1 {
             before = round.control.delivered(Operation::Read);
         }
-        round.pace.set(if rounds <= HELD { u64::MAX } else { 1 });
-        if rounds == HELD && broken {
+        let still = HELD + if broken.is_some() { 25 } else { 0 };
+        round.pace.set(if rounds <= still { u64::MAX } else { 1 });
+        if rounds == HELD && broken.is_some() {
             let held = round.control.held();
-            let part = |command: &&HeldCommand| {
-                command.operation == Operation::Read && command.len == 32_768
-            };
-            let fourth = held
-                .iter()
-                .filter(part)
-                .nth(3)
-                .expect("premise: four reads");
-            round.control.fault(fourth.token, Fault::CorruptSuccess);
+            let lens = held.iter().map(|command| command.len).take(8);
+            assert!(
+                lens.eq([32_768; 7].into_iter().chain([25_088])),
+                "premise: the eight commands of one read"
+            );
+            stays.extend(held[..8].iter().map(|command| command.token));
+            release(round.nets, TxRelease::Withheld);
+            for token in stays.drain(..3) {
+                round.control.post(token);
+            }
         }
-        let silent = HELD..HELD + 200;
-        if silent.contains(&rounds) {
-            round.nets.iter().for_each(|net| net.borrow_mut().clear(1));
+        if let Some(window) = broken.filter(|_| rounds == HELD + 20) {
+            let kept: usize = round.nets.iter().map(|net| net.borrow().nic_held()).sum();
+            assert_eq!(
+                kept, 13,
+                "premise: of three commands the card keeps 11 fragments, two of them over a buffer's end"
+            );
+            // It reads the record's last windows for its own, which hold the same bytes up to the record's short one.
+            let writes = round.control.attempts();
+            let whole = |write: &&Attempt| write.bytes.ends_with(&[0xC3; 8_192]);
+            let record = writes.iter().filter(whole).map(|write| write.start).min();
+            let source = record.expect("premise: its writes") + (31 - window) * 8_192;
+            let other = Fault::MisdirectedRead { source };
+            let fourth = stays.remove(0);
+            round.control.fault(fourth, other);
+            round.control.post(fourth);
         }
-        if rounds == silent.end {
-            house.ended = round.control.delivered(Operation::Read) - before;
+        if rounds == still && broken.is_some() {
+            let held = round.control.held();
+            assert_eq!(held.len(), 125, "premise: the second look alone is new");
+            stays.push(held[124].token);
+            for token in &stays {
+                round.control.hold(*token);
+            }
+            release(round.nets, TxRelease::AtDelivery);
+        }
+        let silent = still..still + 300;
+        // Behind this round nothing of a client reaches the owner, and the losses end with the stretch.
+        if rounds == silent.start || rounds == silent.end {
+            let loss = if rounds == silent.start { 100 } else { 0 };
+            for net in round.nets {
+                let faults = Faults {
+                    loss,
+                    ..Faults::default()
+                };
+                net.borrow_mut().set_faults(1, faults);
+            }
+        }
+        for (at, end) in [still + 200, silent.end].into_iter().enumerate() {
+            if rounds == end {
+                house.ended[at] = round.control.delivered(Operation::Read) - before;
+                for net in round.nets {
+                    net.borrow_mut().release_tx();
+                }
+                for token in stays.drain(..) {
+                    round.control.release(token);
+                }
+            }
         }
         for (lane, (fetch, ended)) in lanes.iter_mut().enumerate() {
             let past = lane == 2 * EACH;
@@ -549,33 +605,39 @@ fn full_house(config: &Config, broken: bool) -> FullHouse {
     house
 }
 
-/// A GET of the largest object holds eight read buffers and no ninth, so the plan's 1,024 back its 128 GETs: with every
-/// buffer held by a client that sends no receipt, each read has read its last command. The second look at a command
-/// whose bytes failed their check takes the buffer that the command gave back. The GET past the 128 is refused, and no
-/// other one is.
+/// The plan keeps eight read buffers for a GET of the largest object, so its 1,024 back 128 GETs: with every buffer held by
+/// a client that sends no receipt, each read has read its last command. The GET past the 128 is refused, and no other
+/// one is.
+///
+/// The second look at a command whose first window failed its check takes the buffer that the command gave back. Where a
+/// later window failed, the look takes a ninth, and the end of the GET gives the command's own back in the same turn. So
+/// the broken read holds eight beside a card that keeps its sent bytes, and the other 127 GETs read to their ends while
+/// the look stands at the device.
 ///
 /// A reserve of two buffers and one for each of the seven commands ahead backs 113 GETs, and the owner's start refuses
-/// the plan. A pool of one buffer fewer leaves the last command of one read unsent until a receipt comes.
+/// the plan. A pool of one buffer fewer leaves one GET with no command at the device until a receipt comes.
 #[test]
 fn one_hundred_and_twenty_eight_hits_of_the_largest_object_read_to_their_ends_beside_clients_that_send_no_receipt()
  {
     let config = stated(256_000, 4_000_000_000);
     let refused = Some(Fetched::Pressure(Status::RequestPressure));
-    let house = full_house(&config, false);
+    let house = full_house(&config, None);
     assert_eq!(
         (house.ended, house.whole, house.past),
-        (1_024, 128, refused),
-        "{house:?}"
-    );
-    let house = full_house(&config, true);
-    assert_eq!(
-        (house.ended, house.whole, house.past),
-        (1_025, 127, refused),
+        ([1_024; 2], 128, refused),
         "{house:?}"
     );
     let bad = |end: &Fetched| {
         *end == Fetched::Failed(Status::IntegrityError)
             || *end == Fetched::Incomplete(Status::IntegrityError)
     };
-    assert!(house.other.len() == 1 && bad(&house.other[0]), "{house:?}");
+    for window in [0, 2] {
+        let house = full_house(&config, Some(window));
+        assert_eq!(
+            (house.ended, house.whole, house.past),
+            ([1_020, 1_025], 127, refused),
+            "window {window}: {house:?}"
+        );
+        assert!(house.other.len() == 1 && bad(&house.other[0]), "{house:?}");
+    }
 }
