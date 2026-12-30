@@ -148,15 +148,19 @@ impl Sources {
 /// variables of [`git::PATHSPEC_MODES`]: in the literal mode Git reads the magic `:(literal)` as
 /// part of the path's name and lists nothing for a path that stands.
 ///
-/// The listing's output is held to one record of a mode, a kind, a full object id and `path`. The
+/// The listing's output is held to one record of a mode and a kind that Git prints as a pair, a
+/// full object id of the width of the first id Git printed for the read, and `path`. The
 /// blob is then read by that id with `cat-file -t`, `-s` and `blob`, each status read before its
 /// output and before the next start, and its bytes are held to the size Git gave and to the id.
 /// Refusals and faults name `revision` as the caller gave it.
 ///
 /// The names `git_show` is held to are a commit's id, a branch, `HEAD`, a tag's name or id
 /// where the tag ends at a commit, to which Git peels it, and each other name that Git resolves
-/// to a commit. A name that resolves to another object, as `<revision>:<path>` does, names no
-/// commit. [`held_show`] is the read that holds `revision` to a commit's own id.
+/// to a commit. A name that resolves to a blob or a tree, as `<revision>:<path>` does for a file
+/// or a directory, names no commit. `<revision>:<path>` at a submodule's entry resolves to the
+/// commit that entry names: it is read as that commit where the store holds it and names no
+/// commit where it does not. A submodule's entry asked for as `path` is refused as no readable
+/// blob. [`held_show`] is the read that holds `revision` to a commit's own id.
 ///
 /// # Errors
 ///
@@ -178,8 +182,10 @@ impl Sources {
 /// environment of `sources`
 /// that holds a name Git cannot be given; a `revision` that cannot be encoded as an argument and,
 /// behind the first lookup, a `path` that cannot, or of which a component is empty, `.` or `..`;
-/// a listing that is not one record of a mode, a
-/// kind, a full object id and `path`, ended by a NUL; a size that is no decimal number or is
+/// a name with a colon for which Git prints, at its second start, a full object id of another
+/// width than at its first; a listing that is not one record of a mode and a kind that Git prints
+/// as a pair, a full object id of the first id's width and `path`, ended by a NUL; a size that is
+/// no decimal number or is
 /// negative; and a blob whose bytes differ in count from the size Git gave, or are the bytes of
 /// another blob than the entry names.
 pub fn git_show(
@@ -374,7 +380,9 @@ fn failed(command: &str, named: &Text, done: &Output) -> Refusal {
 /// to a blob or a tree resolves to no commit, and a name that Git resolves to a commit, as
 /// `HEAD@{<a date with a time>}` and `:/<text>`, keeps that commit. The fault of a failed Git
 /// names the lookup as the caller wrote it, `<revision>` at the first of the two starts and
-/// `<revision>^{commit}` at the second.
+/// `<revision>^{commit}` at the second. The id Git prints at the second start is held to the
+/// width of the id it printed at the first: a full object id of another width is a fault that
+/// names `revision` and shows that id.
 fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Text>, Refusal> {
     if revision.is_empty() {
         return Ok(None);
@@ -386,11 +394,17 @@ fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Text>, Refusal>
     let Some(named) = object_id(parsed(sources, revision, revision)?) else {
         return Ok(None);
     };
-    Ok(object_id(parsed(
-        sources,
-        &text!(named, "^{commit}"),
-        &peeled,
-    )?))
+    match object_id(parsed(sources, &text!(named, "^{commit}"), &peeled)?) {
+        Some(commit) if commit.as_bytes().len() != named.as_bytes().len() => {
+            Err(Refusal::fault(text!(
+                "revision ",
+                revision.repr(),
+                " resolves to an id of another width than the id Git first printed for it: ",
+                commit.repr()
+            )))
+        }
+        commit => Ok(commit),
+    }
 }
 
 /// `object_id` is `reply` as a text where it is one full object id, and `None` for any other
@@ -408,8 +422,8 @@ fn object_id(reply: Option<Vec<u8>>) -> Option<Text> {
 /// `Ok(None)` where Git's listing of the commit's tree holds no entry at `path`. `path` is encoded
 /// once, as the listing's pathspec behind [`LITERAL`], and the listing starts in the environment
 /// of [`unredirected`] without the variables of [`git::PATHSPEC_MODES`]. `path` is held to
-/// [`canonical`] ahead of the listing. [`git_show`] states the
-/// refusals and the faults.
+/// [`canonical`] ahead of the listing, and the record's id to the width of `commit`.
+/// [`git_show`] states the refusals and the faults.
 fn blob_at(
     sources: &Sources,
     commit: &Text,
@@ -417,6 +431,7 @@ fn blob_at(
     path: &Text,
 ) -> Result<Option<Vec<u8>>, Refusal> {
     let named = text!(revision, ":", path);
+    let width = commit.as_bytes().len();
     let commit = argument(commit)?;
     let Some(asked) = path.to_os() else {
         return Err(unencodable(&named));
@@ -443,7 +458,7 @@ fn blob_at(
     if listing.stdout.is_empty() {
         return Ok(None);
     }
-    let Some((kind, id)) = record(&listing.stdout, asked.as_bytes()) else {
+    let Some((kind, id)) = record(&listing.stdout, asked.as_bytes(), width) else {
         return Err(Refusal::fault(text!(
             "the entry of ",
             path,
@@ -508,11 +523,13 @@ fn blob_at(
 }
 
 /// `record` reads `listing`, the output of `git ls-tree -z` for one path, as one record: a mode
-/// of ASCII digits, a kind of ASCII lowercase letters and a full object id, with one space
-/// between them, a tab, `path` byte for byte and one NUL, the listing's last byte. It returns the
-/// kind and the id, or `None` for a listing of any other form, as a second record behind the
-/// first gives, whose bytes then stand in the path's place.
-fn record<'l>(listing: &'l [u8], path: &[u8]) -> Option<(&'l str, &'l str)> {
+/// and a kind that Git prints as a pair, a full object id of `width` digits, with one space
+/// between them, a tab, `path` byte for byte and one NUL, the listing's last byte. The pairs are
+/// `100644`, `100755` and `120000` with `blob`, `040000` with `tree` and `160000` with `commit`:
+/// Git folds every other mode that a tree stores for a file to one of these as it lists. It
+/// returns the kind and the id, or `None` for a listing of any other form, as a second record
+/// behind the first gives, whose bytes then stand in the path's place.
+fn record<'l>(listing: &'l [u8], path: &[u8], width: usize) -> Option<(&'l str, &'l str)> {
     let record = listing.strip_suffix(b"\0")?;
     let tab = record.iter().position(|&byte| byte == b'\t')?;
     let (fields, name) = (&record[..tab], &record[tab + 1..]);
@@ -521,12 +538,11 @@ fn record<'l>(listing: &'l [u8], path: &[u8]) -> Option<(&'l str, &'l str)> {
     }
     let mut fields = std::str::from_utf8(fields).ok()?.split(' ');
     let (mode, kind, id) = (fields.next()?, fields.next()?, fields.next()?);
-    let formed = fields.next().is_none()
-        && !mode.is_empty()
-        && mode.bytes().all(|byte| byte.is_ascii_digit())
-        && !kind.is_empty()
-        && kind.bytes().all(|byte| byte.is_ascii_lowercase())
-        && git::is_object_id(id);
+    let paired = matches!(
+        (mode, kind),
+        ("100644" | "100755" | "120000", "blob") | ("040000", "tree") | ("160000", "commit")
+    );
+    let formed = fields.next().is_none() && paired && id.len() == width && git::is_object_id(id);
     formed.then_some((kind, id))
 }
 

@@ -1905,15 +1905,22 @@ fn the_entry_is_listed_whatever_pathspec_mode_the_caller_set() {
 /// The listing's output is held to one record of the path's entry ahead of any `cat-file`. The
 /// stand-in answers the listing at exit 0 with a name in the id's place, with two records, with
 /// the record of another path and with a record that no NUL ends: each is the fault that shows
-/// the reply, and no `cat-file` starts. The record of a tree and that of a submodule's commit are
-/// the standing refusal, with no `cat-file` start either. That rejects a reader that hands
-/// whatever Git printed to `cat-file` as a name, and one that asks `cat-file` for the kind of a
-/// submodule's commit, which the clone commonly lacks.
+/// the reply, and no `cat-file` starts. So is a record whose id has 64 digits in this repository
+/// of SHA-1 ids, for a blob and for a tree, and a record whose mode and kind are no pair that Git
+/// prints: a submodule's mode or a tree's with `blob`, a file's mode with `commit` or `tree`, and
+/// the mode `100666`, which Git folds to `100644` as it lists. The record of a tree and that of a
+/// submodule's commit are the standing refusal, with no `cat-file` start either. That rejects a
+/// reader that hands whatever Git printed to `cat-file` as a name, one that asks `cat-file` for
+/// the kind of a submodule's commit, which the clone commonly lacks, one that takes an id of
+/// either width whatever the width of the commit's, and one that takes any digits as a mode and
+/// any word as a kind, which starts `cat-file` for a record that Git does not write.
 #[test]
 fn a_reply_that_is_no_one_record_of_the_path_s_entry_is_a_fault_ahead_of_any_cat_file() {
     let scratch = repository("entry-record", &[("file", b"bytes\n")]);
     commit(&scratch.0, "Hold one file");
     let id = answer(&scratch.0, &["rev-parse", "HEAD:file"]);
+    assert_eq!(id.len(), 40, "the repository's ids are SHA-1 ids: {id}");
+    let wide = "a".repeat(64);
     let head = Text::from("HEAD");
     let file = Text::from("file");
     let read = |printed: &str| {
@@ -1933,6 +1940,12 @@ fn a_reply_that_is_no_one_record_of_the_path_s_entry_is_a_fault_ahead_of_any_cat
         );
         found
     };
+    let one = |fields: String| {
+        (
+            format!("{fields}\\tfile\\000"),
+            format!("{fields}\\tfile\\x00"),
+        )
+    };
     for (printed, shown) in [
         (
             "100644 blob HEAD\\tfile\\000".to_owned(),
@@ -1950,6 +1963,13 @@ fn a_reply_that_is_no_one_record_of_the_path_s_entry_is_a_fault_ahead_of_any_cat
             format!("100644 blob {id}\\tfile"),
             format!("100644 blob {id}\\tfile"),
         ),
+        one(format!("100644 blob {wide}")),
+        one(format!("040000 tree {wide}")),
+        one(format!("160000 blob {id}")),
+        one(format!("100644 commit {id}")),
+        one(format!("040000 blob {id}")),
+        one(format!("100644 tree {id}")),
+        one(format!("100666 blob {id}")),
     ] {
         assert_eq!(
             read(&printed),
@@ -2679,4 +2699,114 @@ fn a_path_with_an_empty_a_dot_or_a_dot_dot_component_is_a_fault_ahead_of_the_lis
             "{lacked}"
         );
     }
+}
+
+/// A record's id, and an id that Git prints behind a colon, are held to the width of the first id
+/// Git printed for the read. In a repository of SHA-256 ids the honest read of a blob passes and
+/// a directory is the standing refusal, each from a record of 64 digits, and a stand-in's record
+/// of 40 digits is the listing's fault with no `cat-file` start. In a repository of SHA-1 ids the
+/// stand-in answers the second lookup of a name found by a message with an id of 64 digits: the
+/// read is the fault that names the revision and shows that id, and no listing starts. That
+/// rejects a width held to 40 digits, under which the reads of the first repository fail, and a
+/// reader that takes a full object id of either width at the second start.
+#[test]
+fn a_record_s_id_and_an_id_behind_a_colon_are_held_to_the_width_of_the_first_id() {
+    let head = Text::from("HEAD");
+    let file = Text::from("file");
+    let mut wide = environ();
+    crate::environ::set(&mut wide, "GIT_DEFAULT_HASH", "sha256".into());
+    let files: [(&str, &[u8]); 2] = [("file", b"bytes\n"), ("docs/inner", b"inner\n")];
+    let scratch = repository_in("width-wide", &files, &wide);
+    let root = &scratch.0;
+    assert_eq!(commit(root, "Hold a file and a directory").len(), 64);
+    assert_eq!(
+        git_show(&sources(root), &head, &file),
+        Ok(Some(b"bytes\n".to_vec()))
+    );
+    assert_eq!(
+        refused(git_show(&sources(root), &head, &Text::from("docs"))),
+        (Kind::Refused, "docs at HEAD is no readable blob".to_owned())
+    );
+    let narrow = "a".repeat(40);
+    let bin = Scratch::new("width-wide-bin");
+    let log = bin.0.join("git.log");
+    let answers = format!("*\"ls-tree\"*) printf '100644 blob {narrow}\\tfile\\000'; exit 0;;");
+    let reader = Sources::new(
+        root.clone(),
+        root.clone(),
+        git_stand_in(&bin.0, &log, &answers),
+    );
+    assert_eq!(
+        refused(git_show(&reader, &head, &file)),
+        (
+            Kind::Fault,
+            format!(
+                "the entry of file at HEAD is no one record of a full object id: '100644 blob \
+                 {narrow}\\tfile\\x00'"
+            )
+        )
+    );
+    let starts = logged(&log);
+    assert!(
+        !starts.iter().any(|start| start.contains("cat-file")),
+        "{starts:?}"
+    );
+    let scratch = repository("width-colon", &[("file", b"bytes\n")]);
+    let root = &scratch.0;
+    assert_eq!(commit(root, "Hold one file").len(), 40);
+    let wide = "a".repeat(64);
+    let bin = Scratch::new("width-colon-bin");
+    let log = bin.0.join("git.log");
+    let answers = format!("*\"^{{commit}}\") printf '%s\\n' {wide}; exit 0;;");
+    let reader = Sources::new(
+        root.clone(),
+        root.clone(),
+        git_stand_in(&bin.0, &log, &answers),
+    );
+    assert_eq!(
+        refused(git_show(&reader, &Text::from(":/Hold one file"), &file)),
+        (
+            Kind::Fault,
+            format!(
+                "revision ':/Hold one file' resolves to an id of another width than the id Git \
+                 first printed for it: '{wide}'"
+            )
+        )
+    );
+    let starts = logged(&log);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(
+        !starts.iter().any(|start| start.contains("ls-tree")),
+        "{starts:?}"
+    );
+}
+
+/// A symbolic link reads as its text and an executable file as its bytes. The commit holds a
+/// link and a file with its executable bit set, which the fixture's own Git lists with the modes
+/// `120000` and `100755`. `git_show` returns the link's text and the file's bytes. That rejects a
+/// reader that takes `100644` alone as the mode of a blob.
+#[test]
+fn a_symbolic_link_reads_as_its_text_and_an_executable_file_as_its_bytes() {
+    let scratch = Scratch::new("entry-modes");
+    let root = &scratch.0;
+    written(root, "run.sh", b"#!/bin/sh\n");
+    fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755))
+        .expect("the file's mode is set");
+    std::os::unix::fs::symlink("the/link's text", root.join("link")).expect("the link is made");
+    tracked_tree(root);
+    commit(root, "Hold a link and an executable file");
+    let listed = answer(root, &["ls-tree", "HEAD"]);
+    assert!(
+        listed.contains("120000 blob") && listed.contains("100755 blob"),
+        "{listed}"
+    );
+    let head = Text::from("HEAD");
+    assert_eq!(
+        git_show(&sources(root), &head, &Text::from("link")),
+        Ok(Some(b"the/link's text".to_vec()))
+    );
+    assert_eq!(
+        git_show(&sources(root), &head, &Text::from("run.sh")),
+        Ok(Some(b"#!/bin/sh\n".to_vec()))
+    );
 }
