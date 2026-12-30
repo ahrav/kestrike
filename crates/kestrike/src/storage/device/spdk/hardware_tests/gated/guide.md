@@ -1342,8 +1342,10 @@ no line past the exercise's bytes, as the record of start 1, whose start record 
 header states and whose tenure record stands. `cell-trip` stands as a reader takes it, for the hold that the
 record's last line states. No entry stands at the name of start 1's open, ready, endings or check record,
 nor at the name of start 2's endings record, where only a lookup that answers that no entry stands counts.
-The gated start's record of start 1 stands whole, as its owner writes it ahead of the open: it holds the seed
-and the key count of the check's words and states no first Publish. And where a status record of start 1
+The gated start's record of start 1 stands whole, in the form its owner writes ahead of the open, and is
+read once: form 2 with a null `queue`, no `restart-attach` among what was played, no named checkpoint beside
+a seeded store, the seed and the key count of the check's words and no first Publish, with a turn or with
+none. And where a status record of start 1
 stands, it reads and holds no entry of the volume. The hold then stood ahead of the open, and behind a hold the wrapper passes no later
 command to the device and hands on no completion, so that owner opened nothing and took no fill. Behind the
 proof the cell's check takes the ledger only where it is absent or holds its matching header alone: a
@@ -1353,8 +1355,8 @@ ledger's read it reads the pattern record's absence once more: a record that a `
 read exits 2. It then judges
 as in every other cycle with one rule changed: no version was issued, so a hit is resolved against none and
 rule 1 credits no version, the pattern's first act among them, so a hit of any key reads `check:1`. And
-rule 3 asks one thing more where the gated start's record of start 1 states that its store named no
-checkpoint. That start was held at a write of its open, behind its acknowledged count of the attempt, and it
+rule 3 asks one thing more where the gated start's record of start 1, as the proof read it, states that its
+store named no checkpoint; the record is not read again for it. That start was held at a write of its open, behind its acknowledged count of the attempt, and it
 served and published nothing, so the second start is a restart that finds no checkpoint and opens cold with
 the restart's code: a warm open, and a cold one with the code `opened fresh` of a first acquisition, read
 `check:3`. Where that record names a checkpoint, rule 3 judges the reopen as in every other

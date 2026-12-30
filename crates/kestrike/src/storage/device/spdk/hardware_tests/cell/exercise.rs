@@ -1351,14 +1351,35 @@ const GATED_MEMBERS: [(u64, usize); 2] = [(1, 12), (2, 13)];
 /// A start record's `queue` object holds exactly these keys, each with a `u64` value.
 const QUEUE_MEMBERS: [&str; 4] = ["pairs_requested", "pairs", "entries", "commands"];
 
+/// The word a gated start's record holds in `played` behind a restart whose driver the rig supplied. The gated
+/// owner writes it, and the cell names it as text, since the start tree holds no gated module.
+#[cfg(test)]
+const RESTART_ATTACH: &str = "restart-attach";
+
+/// What a whole gated start's record states of its tenure's first Publish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum First {
+    /// The record states none: its owner wrote it ahead of a first Publish.
+    None,
+    /// The record states a first Publish and no turn that read it committed.
+    Unturned,
+    /// The record names the turn that read the first Publish committed.
+    Turned,
+}
+
 /// `Gated` is what a whole gated start's record states: the owner it names, whether the store named a checkpoint
-/// as the start began, whether the record names the turn of a committed first Publish, and the seed and key
-/// count of the pattern its owner sized and serves.
+/// as the start began, what the record states of the tenure's first Publish, and the seed and key count of the
+/// pattern its owner sized and serves.
 struct Gated {
     owner: &'static str,
     named: bool,
-    published: bool,
+    published: First,
     pattern: (u64, u64),
+    /// Whether the record's members agree with a write ahead of the open, as the gated owner makes it: form 2
+    /// with a null `queue`, which a connect alone states, no `restart-attach` in `played`, and no named
+    /// checkpoint beside a nonempty `seeded`, since an owner that seeds a store found none.
+    #[cfg(test)]
+    ahead: bool,
 }
 
 /// `gated` reads the gated start's record `cell-gated.<ordinal>` whole. It returns `None` where no entry stands
@@ -1384,7 +1405,7 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         (value[member].as_array()).is_some_and(|items| items.iter().all(Value::is_string))
     };
     let published = match value.get("first_publish") {
-        Some(Value::Null) => Some(false),
+        Some(Value::Null) => Some(First::None),
         Some(Value::Object(first))
             if first.len() == 2
                 && matches!(
@@ -1393,8 +1414,8 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
                 ) =>
         {
             match first.get("turn_us") {
-                Some(Value::Null) => Some(false),
-                Some(turn) if turn.is_u64() => Some(true),
+                Some(Value::Null) => Some(First::Unturned),
+                Some(turn) if turn.is_u64() => Some(First::Turned),
                 _ => None,
             }
         }
@@ -1435,37 +1456,51 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
     if owner != own {
         return Err(format!("{name} names another owner than {own}"));
     }
+    #[cfg(test)]
+    let ahead = {
+        let listed = |member: &str| value[member].as_array().map_or(&[][..], Vec::as_slice);
+        let restarted = listed("played").iter().any(|word| word == RESTART_ATTACH);
+        let seeded = !listed("seeded").is_empty();
+        form == Some(2) && value["queue"].is_null() && !restarted && !(named && seeded)
+    };
     Ok(Some(Gated {
         owner: own,
         named,
         published,
         pattern,
+        #[cfg(test)]
+        ahead,
     }))
 }
 
-/// `uncheckpointed` is whether the gated start's record of start `ordinal` stands whole and states that its
-/// store named no checkpoint as that start began.
-pub(crate) fn uncheckpointed(dir: &Path, ordinal: u64, base: &Base) -> bool {
-    matches!(gated(dir, ordinal, base), Ok(Some(start)) if !start.named)
+#[cfg(test)]
+thread_local! {
+    /// `unpublished` takes and runs a callback stored in `GATED_READ` once, behind its one read of the gated
+    /// start's record.
+    pub(crate) static GATED_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// `unpublished` is whether the gated start's record of start `ordinal` stands as the record of a start ahead
-/// of its open under the exercise's own pattern: whole, with the exercise's seed and key count, and with no
-/// first Publish stated. A gated owner writes that record ahead of its open, so a record that does not stand
-/// is none, as one that does not read is. A caller's proof that a cycle was cut ahead of its first open asks
-/// it of that start; the gated check alone does, and its module is built under test.
+/// `unpublished` is the checkpoint note of the gated start's record of start `ordinal`, where that record stands
+/// as the record of a start ahead of its open under the exercise's own pattern, and `None` where it does not.
+/// Such a record is whole, holds the exercise's seed and key count, states no first Publish, with a turn or
+/// with none, and its members agree with a write ahead of the open (`Gated::ahead`). A gated owner writes that
+/// record ahead of its open, so a record that does not stand is none, as one that does not read is. The record
+/// is read once and the answer comes from that read alone: a record that is replaced or taken away behind the
+/// read changes neither the answer nor the note. A caller's proof that a cycle was cut ahead of its first open
+/// asks it of that start; the gated check alone does, and its module is built under test.
 #[cfg(test)]
-pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> bool {
+pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> Option<bool> {
     let base = &exercise.base;
-    // `Gated::published` is false for a first Publish with no turn as well, so the member itself is read.
-    let ahead = held(&base.state, "gated", ordinal, base)
-        .map(|record| record.map(|record| record["first_publish"].is_null()));
-    match (gated(&base.state, ordinal, base), ahead) {
-        (Ok(Some(start)), Ok(Some(ahead))) => {
-            ahead && start.pattern == (exercise.seed, exercise.keys)
-        }
-        _ => false,
+    let start = gated(&base.state, ordinal, base);
+    if let Some(read) = GATED_READ.take() {
+        read();
     }
+    let start = start.ok()??;
+    let ahead = start.published == First::None
+        && start.ahead
+        && start.pattern == (exercise.seed, exercise.keys);
+    ahead.then_some(start.named)
 }
 
 pub(crate) fn clock_marked(dir: &Path) -> Result<bool, String> {
@@ -1524,7 +1559,7 @@ pub(crate) fn composed(
             "{name} states seed {seed} and {keys} keys, another pattern than the command's"
         ));
     }
-    if !gated.published && !refused {
+    if gated.published != First::Turned && !refused {
         return Err(format!(
             "{name} names no committed first Publish beside a warm or cold open"
         ));

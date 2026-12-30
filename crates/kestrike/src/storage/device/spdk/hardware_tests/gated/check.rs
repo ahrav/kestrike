@@ -26,6 +26,8 @@
 //!   hands it ([`held_ahead`]), read from the first start's records under the instant [`check_by`] admitted:
 //!   the writes record of start 1, the trip record of its hold, that start's gated record as its owner
 //!   writes it ahead of the open, no open of that start, and no record of it that states a serve. The proof
+//!   reads the gated record once, and its answer is that record's checkpoint note, by which the cell's check
+//!   rules the second open. The proof
 //!   reads those records through the directory the cell's check holds; the case's judgment reads them again
 //!   through its own descriptor (ONE-DIRECTORY), and [`Witness`] and [`tied`] hold the two to one directory
 //!   and start. Behind the proof the cell's check credits no version of any key, so a hit fails the cycle,
@@ -195,10 +197,11 @@ pub(crate) fn check_by(
     }
 }
 
-/// `held_ahead` is whether the records of the state directory of `exercise` prove that the cycle's first
-/// start was held at `instant` ahead of its open, so that its owner opened nothing and sent no act. The cell's
-/// check asks it where the last start `last` left a warm or cold open record, `opening`, and no pattern
-/// record stands.
+/// `held_ahead` is the proof that the cycle's first start was held at `instant` ahead of its open, so that its
+/// owner opened nothing and sent no act, as the records of the state directory of `exercise` give it: `None`
+/// where they prove nothing, and with the proof the checkpoint note of the first start's gated record, which
+/// says whether that start's store named a checkpoint as the start began. The cell's check asks it where the
+/// last start `last` left a warm or cold open record, `opening`, and no pattern record stands.
 /// The proof is read from the first start's records, and from no missing record alone:
 ///
 /// - the check's words name no event and the event arm, `instant` is a state whose write the open issues
@@ -211,10 +214,11 @@ pub(crate) fn check_by(
 ///   ([`reading::tripped`]);
 /// - no entry stands at the name of start 1's open, ready, endings or check record, nor at the name of
 ///   start 2's endings record, where only a lookup that answers that no entry stands counts;
-/// - the gated start's record of start 1 stands whole, as its owner writes it ahead of the open, with the
-///   seed and the key count of the check's words and no first Publish ([`unpublished`]), and a status record
-///   of start 1, where one stands, reads as its reader takes it and holds no entry of the volume
-///   ([`status::last`]).
+/// - the gated start's record of start 1 stands whole in the form its owner writes ahead of the open, by one
+///   read: form 2 with a null `queue`, no `restart-attach` among what was played, no named checkpoint beside
+///   a seeded store, the seed and the key count of the check's words and no first Publish ([`unpublished`]);
+///   and a status record of start 1, where one stands, reads as its reader takes it and holds no entry of
+///   the volume ([`status::last`]).
 ///
 /// An endings record is written by a tenure that its start's words arm for it, at the first fill or
 /// invalidation it ends, so its absence at start 2 shows no act there only for such a tenure.
@@ -228,12 +232,12 @@ pub(crate) fn held_ahead(
     exercise: &Exercise,
     last: u64,
     opening: &Opening,
-) -> bool {
+) -> Option<bool> {
     let plain = (exercise.event, exercise.arm) == (Event::Plain, Arm::Event);
     let gated = matches!(opening.composition, Composition::Cache { .. });
     let opened = opening.open != Opened::Refused;
     if !(plain && gated && opened && last == 2 && instant.opens() && instant.keeps()) {
-        return false;
+        return None;
     }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let by = Start {
@@ -244,7 +248,7 @@ pub(crate) fn held_ahead(
     // No report ties this replay to a reading made under the exercise's bytes, so the proof holds the record's
     // lines to them itself.
     let Ok(replay) = reading::record(dir, &by, base.bytes) else {
-        return false;
+        return None;
     };
     let writer = replay.header.ordinal;
     let recorded = replay.header.instant == instant
@@ -258,14 +262,15 @@ pub(crate) fn held_ahead(
     // The owner's duties can publish a status ahead of the open, which holds no entry of the volume.
     let unserved = absent(status::STATUS, writer)
         || matches!(status::last(dir, base, writer), Ok((status, _)) if status.entry.is_none());
-    recorded
+    let proven = recorded
         && matches!(reading::tripped(dir, &replay), Ok(Some(_)))
         && ["open", "ready", "endings", "check"]
             .into_iter()
             .all(|kind| absent(kind, writer))
         && absent("endings", last)
-        && unpublished(exercise, writer)
-        && unserved
+        && unserved;
+    // The gated record is read once, here, and its note is the proof's answer.
+    proven.then(|| unpublished(exercise, writer)).flatten()
 }
 
 /// The state directory a check under an instant holds across the cell's check and its own judgment, with the

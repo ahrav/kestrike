@@ -89,15 +89,17 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 
 /// A caller's answer to the one question [`checked`] asks through its [`Seam`]: whether the records of the
 /// exercise's state directory prove that the owner of the cycle's first start was held ahead of its open, so
-/// that the cycle sent no act. It is given the exercise, the last start and that start's open record.
-pub(crate) type Unsent<'u> = &'u dyn Fn(&Exercise, u64, &Opening) -> bool;
+/// that the cycle sent no act. It is given the exercise, the last start and that start's open record. It
+/// answers `None` where the records prove nothing, and with the proof the checkpoint note that the first
+/// start's gated record states: whether that start's store named a checkpoint as the start began.
+pub(crate) type Unsent<'u> = &'u dyn Fn(&Exercise, u64, &Opening) -> Option<bool>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns. A seam can also carry the caller's
 /// proof that the cycle sent no act ([`Unsent`]). `checked` asks it only where it would refuse a warm or cold
-/// open for its missing pattern record, and a seam that carries none answers no.
+/// open for its missing pattern record, and a seam that carries none gives no proof.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
@@ -3599,15 +3601,20 @@ fn checked_held_with<'p, C: Call>(
     exit
 }
 
-/// `cut_ruled` is `result` for a cycle that was cut ahead of its first open, where `unnamed` states that the
-/// first start's gated record names no checkpoint of its store. That start was held at a write of its open,
-/// which stands behind its acknowledged bump of the attempt counter, and it served and published nothing. So
-/// the second start is a restart that finds no checkpoint, and it opens cold with the restart's code: a warm
-/// open, and a cold one with the code of a first acquisition, are opens no such start gives, and a result
-/// that passed reads `check:3`. Where that record names a checkpoint, `result` is returned as it is.
-fn cut_ruled(mut result: serde_json::Value, opening: &Opening, unnamed: bool) -> serde_json::Value {
+/// `cut_ruled` is `result` for a cycle whose caller proved that it was cut ahead of its first open, where `note`
+/// is the checkpoint note of the first start's gated record as the proof read it. With no proof, `None`, it is
+/// `result` as it stands. Where the note says that the store named no checkpoint, the held start, which stood
+/// at a write of its open behind its acknowledged bump of the attempt counter and served and published
+/// nothing, leaves a restart that finds no checkpoint and opens cold with the restart's code: a warm open, and
+/// a cold one with the code of a first acquisition, are opens no such start gives, and a result that passed
+/// reads `check:3`. Where the note names a checkpoint, `result` is returned as it is.
+fn cut_ruled(
+    mut result: serde_json::Value,
+    opening: &Opening,
+    note: Option<bool>,
+) -> serde_json::Value {
     let unread = opening.open == Opened::Warm || opening.reason_code == OPENED_FRESH;
-    if unnamed && unread && result["ok"] == true {
+    if note == Some(false) && unread && result["ok"] == true {
         result["ok"] = false.into();
         result["reason_code"] = "check:3".into();
     }
@@ -3741,8 +3748,9 @@ pub(crate) fn check_report(
 /// Behind that read it reads the pattern record once more and refuses, exit 2, a record that a `fill` wrote
 /// since its first read. It then judges as in every other cycle, except that no version was issued: a hit is
 /// resolved against none and rule 1 credits none, so a hit of any key reads `check:1`; and that, where the
-/// first start's gated record names no checkpoint, a second open that is no restart's cold open reads
-/// `check:3` ([`cut_ruled`]). With no proof, and with
+/// first start's gated record, as the proof read it, names no checkpoint, a second open that is no restart's
+/// cold open reads `check:3` ([`cut_ruled`]). The note is the proof's own: the record is not read again
+/// behind the proof's answer. With no proof, and with
 /// a ledger that holds a row or a torn tail or does not read, the refusal stands as it reads for every such
 /// open and the ledger stays as it stood.
 pub(crate) fn checked<'p, C: Call>(
@@ -3778,9 +3786,9 @@ pub(crate) fn checked<'p, C: Call>(
         let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
         let mut blank = None;
         if !stands && opening.open != Opened::Refused && !inherits {
-            let proven = proof.is_some_and(|proof| proof(exercise, last, &opening));
-            let read = proven.then(|| Book::unwritten(dir, &exercise.header()));
-            let Some(Ok(read)) = read else {
+            let proven = proof.and_then(|proof| proof(exercise, last, &opening));
+            let read = proven.map(|note| (Book::unwritten(dir, &exercise.header()), note));
+            let Some((Ok(read), note)) = read else {
                 return Err(format!(
                     "the owner of start {last} opened and no pattern record stands"
                 ));
@@ -3792,7 +3800,7 @@ pub(crate) fn checked<'p, C: Call>(
             if patterned(exercise, &workload)?.1 {
                 return Err(PATTERN_WRITTEN.to_owned());
             }
-            blank = Some(read);
+            blank = Some((read, note));
         }
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         let (pattern, changed) = super::returned::patterned(exercise, pattern)?;
@@ -3838,9 +3846,9 @@ pub(crate) fn checked<'p, C: Call>(
         Ok(changed) => changed,
         Err(reason) => return usage(&reason),
     };
+    // Behind the proof the cycle's first start is the one that was held, and its note is the proof's.
+    let (blank, note) = blank.unzip();
     let unsent = blank.is_some();
-    // Behind the proof the cycle's first start is start 1, the one that was held.
-    let unnamed = unsent && super::exercise::uncheckpointed(dir, 1, base);
     let read = match blank {
         Some(held) => booked(held, exercise, &pattern, &opening, (peered, boundary)),
         None => ledgered(exercise, &pattern, &opening, (peered, boundary)),
@@ -3884,7 +3892,7 @@ pub(crate) fn checked<'p, C: Call>(
     let held = (ledger, &mut book);
     match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm, unsent) {
         Ok((result, unanswered, invalidated)) => {
-            let result = cut_ruled(result, &opening, unnamed);
+            let result = cut_ruled(result, &opening, note);
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
