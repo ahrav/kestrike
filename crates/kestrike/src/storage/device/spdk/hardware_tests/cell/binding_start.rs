@@ -2499,7 +2499,6 @@ pub(crate) fn rebounded<D: crate::storage::Disk>(
 
 pub(crate) fn compared<D: crate::storage::Disk>(
     _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
-    _arena: &crate::storage::BufferArena<TestPlatform>,
     _rated: Option<&Rated>,
 ) -> Option<(serde_json::Value, serde_json::Value)> {
     None
@@ -3010,6 +3009,11 @@ pub(crate) fn parted(_volume: &mut crate::storage::VolumeConfig, _parts: u32) {}
 /// Neither switch, for every kind: the start commit holds no attach shape, so no row states one.
 pub(crate) fn fit(_kind: &str) -> (bool, bool) {
     (false, false)
+}
+
+/// `none` as given, for every kind: the start commit holds no attach shape, so no row states the bytes of a kept tail. It holds no type of those bytes either, so the function takes and returns any type.
+pub(crate) fn kept_bytes<T>(_kind: &str, none: T) -> T {
+    none
 }
 
 /// `validated` as given: the start commit holds no host plan and its volume keeps no tails.

@@ -4989,7 +4989,7 @@ fn an_ungated_run_writes_the_bytes_its_build_form_seals() {
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
     let sealed = Cell::new("77426a90c28b93799ad031eb43aedfdd2bd0b601d92db7bc00b67311c64a5f6f");
     super::binding::head_form! {
-        sealed.set("0ddf84b665bea266c54fadea27cd5316e17b1d7c907c4ab20e0d542be16e6820");
+        sealed.set("642921774054f5ae535bcadfb15e04d3368cad7419cae40a3fa4c888f41ce5f7");
     }
     assert_eq!(digest, sealed.get());
 }
@@ -5038,7 +5038,7 @@ fn an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants() {
     assert_eq!(ahead.matches('\n').count(), UNGATED_AHEAD.0);
     let sealed = Cell::new(UNGATED_AHEAD.1);
     super::binding::head_form! {
-        sealed.set("1350f8c6515aebd99ab9782bddd0e3aee1913a5a1bcdd312aa5af5c1714b11a5");
+        sealed.set("e2e3ed6cbdbe96d9a6658c30b6dd4cd7fafd623d7185b8d839253d5e81abfec9");
     }
     assert_eq!(super::tools::sha256_of(ahead.as_bytes()), sealed.get());
     let opening: Value = serde_json::from_str(ahead.lines().last().unwrap()).unwrap();

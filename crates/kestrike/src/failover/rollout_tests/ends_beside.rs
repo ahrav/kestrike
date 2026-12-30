@@ -1,5 +1,6 @@
 use super::handed::rollback;
 use super::owner_ends::{FAULT, HALTED, Rise, restarted, starts_again, step, wave};
+use super::pairs_onset::Shape;
 use super::*;
 use crate::failover::report::Ended;
 use crate::net::ownership::ShardGeneration;
@@ -111,6 +112,86 @@ fn the_ends_beside_the_canary_halt_under_a_zone_hold() {
         starts_again(&mut world, number, FAULT);
         read = step(&mut gate, &mut world, Vec::new());
     }
+    assert_eq!((read.state, read.reason), HALTED);
+}
+
+#[test]
+fn two_ends_between_a_restart_s_request_and_the_next_tick_halt_the_wave() {
+    let (mut gate, mut world, commands) = zone();
+    let canary = step(&mut gate, &mut world, commands).admitted[0];
+    assert_eq!(canary.host, host(1));
+    world.complete(&canary);
+    for number in [3, 7] {
+        starts_again(&mut world, number, FAULT);
+    }
+    let read = step(&mut gate, &mut world, Vec::new());
+    assert_eq!((read.state, read.reason), HALTED);
+}
+
+#[test]
+fn an_end_between_a_restart_s_admission_and_its_request_counts_nothing() {
+    let (mut gate, mut world, commands) = zone();
+    world.later(20);
+    let canary = gate.tick(&world.observation(), commands).admitted[0];
+    assert_eq!(canary.host, host(1));
+    starts_again(&mut world, 3, FAULT);
+    world.later(20);
+    gate.tick(&world.observation(), Vec::new());
+    gate.sent(canary.id);
+    world.complete(&canary);
+    for (number, halt) in [(7, None), (3, Some(Reason::OwnerEnded))] {
+        starts_again(&mut world, number, FAULT);
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), halt, "shard {number} behind the request");
+    }
+}
+
+#[test]
+fn an_owner_out_ahead_of_a_restart_s_request_counts_from_its_first_end_behind_its_return() {
+    let (mut gate, mut world, commands) = zone();
+    let struck = [3, 7];
+    world.later(20);
+    let canary = gate.tick(&world.observation(), commands).admitted[0];
+    assert_eq!(canary.host, host(1));
+    for number in struck {
+        Shape::Starting.leaves(&mut world, shard(number));
+    }
+    world.later(20);
+    gate.tick(&world.observation(), Vec::new());
+    gate.sent(canary.id);
+    world.complete(&canary);
+    for serving in [Serving::Recovering, Serving::Serving] {
+        for number in struck {
+            starts_again(&mut world, number, FAULT);
+            let entry = world.entries.get_mut(&shard(number)).unwrap();
+            entry.serving = Some(serving);
+        }
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None, "{serving:?}");
+    }
+    for (number, halt) in [(3, None), (7, Some(Reason::OwnerEnded))] {
+        starts_again(&mut world, number, FAULT);
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), halt, "shard {number} behind its return");
+    }
+}
+
+#[test]
+fn an_unsent_restart_on_a_host_that_restarted_already_leaves_the_count_beside_that_host_running() {
+    let (mut gate, mut world, commands) = zone();
+    let canary = step(&mut gate, &mut world, commands).admitted[0];
+    world.complete(&canary);
+    world.later(20);
+    let second = gate.tick(&world.observation(), Vec::new()).admitted;
+    assert_eq!(second.len(), 1);
+    assert_eq!((second[0].host, second[0].shard.0), (host(1), shard(5)));
+    starts_again(&mut world, 3, FAULT);
+    world.unreported.push(shard(3));
+    world.later(20);
+    gate.tick(&world.observation(), Vec::new());
+    world.unreported.clear();
+    starts_again(&mut world, 7, FAULT);
+    let read = step(&mut gate, &mut world, Vec::new());
     assert_eq!((read.state, read.reason), HALTED);
 }
 

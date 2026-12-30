@@ -448,6 +448,9 @@ impl Shape {
             super::binding::parted(&mut volume, parts);
         }
         super::binding::fitted(&mut volume, values.best_fit, values.hold_full);
+        if values.kept_tails {
+            volume.kept_bytes = values.kept_bytes;
+        }
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;

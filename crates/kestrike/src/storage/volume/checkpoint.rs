@@ -509,14 +509,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The delta writer's one wake condition, which the tick's readiness and the writer share: a delta result waits,
     /// or the journal cell is empty and the log's published due time, and any retry time, passed. An idle log costs
     /// one relaxed load; a waiting one adds one clock sample and no mutex try.
+    /// [`stage_delta`](Self::stage_delta) takes that sample in the same tick: nothing of the tick waits between the two, and an older sample only holds a block back until the next tick.
     pub(super) fn delta_wake(&self) -> bool {
-        self.delta_woken().is_some()
+        let sampled = std::cell::Cell::new(None);
+        let woken = self.delta_woken(|| {
+            sampled.set(self.storage.platform.now_ticks());
+            sampled.get()
+        });
+        self.metadata.delta_sampled.set(sampled.get());
+        woken.is_some()
     }
 
-    /// [`delta_wake`](Self::delta_wake) with the clock sample it read: `None` when it does not hold, `Some(None)`
+    /// [`delta_wake`](Self::delta_wake) with the clock sample `sample` gave: `None` when it does not hold, `Some(None)`
     /// when a delta result waits and no sample was read, and `Some(Some(now))` when the due and retry times passed
     /// at `now`.
-    fn delta_woken(&self) -> Option<Option<u64>> {
+    fn delta_woken(&self, sample: impl FnOnce() -> Option<u64>) -> Option<Option<u64>> {
         if self.metadata.delta.is_some() {
             return Some(None);
         }
@@ -525,7 +532,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if due == u64::MAX || self.metadata.commands[JOURNAL].is_some() {
             return None;
         }
-        (self.storage.platform.now_ticks())
+        sample()
             .filter(|&now| now >= due.max(self.metadata.delta_retry.0))
             .map(Some)
     }
@@ -548,7 +555,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// On capture mutex contention, `stage_delta` returns after one nonblocking lock attempt.
     pub(super) fn stage_delta(&mut self) {
-        let Some(woken_at) = self.delta_woken() else {
+        let sampled = self.metadata.delta_sampled.take();
+        let sample = || sampled.or_else(|| self.storage.platform.now_ticks());
+        let Some(woken_at) = self.delta_woken(sample) else {
             return;
         };
         let Some(pool) = self.storage.live_pool() else {

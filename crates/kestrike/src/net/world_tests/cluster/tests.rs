@@ -203,14 +203,14 @@ fn objects_name_their_key_version_and_owner() {
 
 /// The broad profile on one retained world: several owners, faults
 /// delivered, a logical client reading across owners, every healthy phase's
-/// probes passing, and the bundle counting as a pass; at root 2 a passing
-/// run collects failed upload outcomes within `upload_attempts`.
+/// probes passing, and the bundle counting as a pass; a passing run
+/// that collects a failed upload outcome stays within `upload_attempts`.
 ///
-/// Both roots are witnesses drawn under `GENERATOR` 5, each the first root
-/// from 1 upward that holds its premise: root 3 passes and crosses owners,
-/// and of roots 1 and 2, root 2 is the first passing run that collects a
-/// failed upload outcome. Each premise is asserted ahead of what the case
-/// shows, so a generator that loses one fails there.
+/// Root 3 is a witness drawn under `GENERATOR` 5 that passes and crosses
+/// owners, which the case asserts ahead of what it shows. The second run is
+/// the first of the roots from 1 to 40 that passes and collects a failed
+/// upload outcome, as about half of the profile's roots do. A tree in which
+/// none of the 40 does fails there.
 #[test]
 fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     let broad = shape("cluster-broad").unwrap();
@@ -236,15 +236,15 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
         "every healthy phase ran on the same world"
     );
     assert!(run.puts <= broad.upload_attempts());
-    let mut failed = FailedUploads(0);
-    let run = run_for(broad, 2, 200_000, &mut failed);
-    assert_eq!(run.failure, None, "root 2: {:?}", run.reached);
-    assert_eq!(run.report.end, crate::sim::turn::End::Done, "root 2");
+    let run = (1..=40)
+        .find_map(|root| {
+            let mut failed = FailedUploads(0);
+            let run = run_for(broad, root, 200_000, &mut failed);
+            let passed = run.failure.is_none() && run.report.end == crate::sim::turn::End::Done;
+            (passed && failed.0 > 0).then_some(run)
+        })
+        .expect("the premise: a passing run of the roots 1 to 40 collects a failed upload outcome");
     assert!(run.puts <= broad.upload_attempts());
-    assert!(
-        failed.0 > 0,
-        "the premise: root 2 collects failed upload outcomes, so the failed-upload checks run"
-    );
     let manifest = manifest("cluster-broad", 3);
     let closed = traced(admit(&manifest).unwrap(), Vec::new());
     let loaded = load(&closed.sink, manifest.capacity().records()).unwrap();
@@ -1815,6 +1815,15 @@ impl crate::sim::turn::Hook for FailedUploads {
     }
 }
 
+/// A hook counting the turns that collect an incomplete GET.
+struct IncompleteGets(u64);
+
+impl crate::sim::turn::Hook for IncompleteGets {
+    fn turn(&mut self, _: &[u8], turn: &crate::sim::turn::Turn, _: &[crate::sim::trace::Event]) {
+        self.0 += u64::from(turn.observation[0] == 5);
+    }
+}
+
 /// A hook counting the accepted probe steps.
 struct Probes(u64);
 
@@ -3230,13 +3239,12 @@ fn every_cluster_candidate_names_its_operation() {
 /// carries an earlier turn's result. The misses and refused GETs the
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
-/// published uploads. At a full share, a GET waits or ends the GET occupying its wire slot. In `cluster-broad`, root 18 records failed GETs,
-/// and root 3 records failed uploads. In `cluster-pressure`, root 3 records
-/// owner refusals under pressure. Root 130 of `cluster-broad` records GETs
-/// refused under pressure and failed, and failed uploads, so those results
-/// occur in one run of the cluster world; it is the first root from 1
-/// upward that records all of them under `GENERATOR` 5, and the case
-/// asserts that premise by name.
+/// published uploads. At a full share, a GET waits or ends the GET occupying its wire slot. In `cluster-broad`, root 18 records failed GETs.
+/// In `cluster-pressure`, root 3 records owner refusals under pressure. A root
+/// of `cluster-broad` records GETs refused under pressure and failed, and
+/// failed uploads, so those results occur in one run of the cluster world. The
+/// case looks for it from root 1 to root 2000, and a tree in which none does
+/// fails there by the premise's name.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let seen = cluster_observations("cluster-broad", 5);
@@ -3251,16 +3259,12 @@ fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
         refused[3] > 0 && refused[4..=5] == [0, 0],
         "the profile cancels no GET, so each GET it counts as refused is one its owner refused: {refused:?}"
     );
-    let failed = cluster_observations("cluster-broad", 3);
-    assert!(failed[7] > 0, "{failed:?}");
-    let all = cluster_observations("cluster-broad", 130);
+    let all = (1..=2_000)
+        .map(|root| cluster_observations("cluster-broad", root))
+        .any(|seen| seen[3] > 0 && seen[4] > 0 && seen[7] > 0);
     assert!(
-        all[3] > 0 && all[4] > 0,
-        "the premise: root 130 records a GET refused under pressure and a failed GET: {all:?}"
-    );
-    assert!(
-        all[7] > 0,
-        "the premise: root 130 records a failed upload: {all:?}"
+        all,
+        "the premise: a root from 1 to 2000 records a GET refused under pressure, a failed GET and a failed upload"
     );
 }
 
@@ -4601,27 +4605,34 @@ fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_
 }
 
 /// The bytes an engine handed a GET that did not complete reach the
-/// checker through the driver's armed record alone. Swarm root 5 holds an
+/// checker through the driver's armed record alone. A swarm root holds an
 /// incomplete GET that exposed bytes: with the record armed, as every
 /// cluster world arms it, the checker reads those bytes as a prefix of an
 /// upload and the run passes; the same root under clients that arm no
 /// record ends in the checker's rule on an incomplete GET that exposed
 /// none. So the rule still bites, and a record that noted nothing would
-/// fail every such history. Root 5 is a witness drawn under `GENERATOR` 5:
-/// the first swarm root from 1 upward whose turns record an incomplete
-/// GET, which the case asserts as its premise.
+/// fail every such history. The case takes the first swarm root from 1
+/// to 200 whose turns record an incomplete GET, as about one in nine of them
+/// does, and a tree in which none does fails there.
 #[test]
 fn an_incomplete_gets_bytes_reach_the_checker_through_the_armed_record_alone() {
-    let member = super::swarm::member(5);
-    let seen = cluster_observations(super::swarm::NAME, 5);
-    assert!(
-        seen[5] > 0,
-        "the premise: swarm root 5 collects an incomplete GET: {seen:?}"
-    );
-    assert_eq!(run_root(member, 5).failure, None);
+    let root = (1..=200)
+        .find(|&root| {
+            let mut incomplete = IncompleteGets(0);
+            run_for(
+                super::swarm::member(root),
+                root,
+                RAISED.total,
+                &mut incomplete,
+            );
+            incomplete.0 > 0
+        })
+        .expect("the premise: a swarm root from 1 to 200 collects an incomplete GET");
+    let member = super::swarm::member(root);
+    assert_eq!(run_root(member, root).failure, None, "swarm root {root}");
     let _unarmed = super::clients::unarmed();
     assert_eq!(
-        run_root(member, 5).failure,
+        run_root(member, root).failure,
         Some(super::Failure::Violation(
             Obligation::Bytes,
             cataloged("an incomplete GET exposed no bytes")

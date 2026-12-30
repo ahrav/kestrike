@@ -114,6 +114,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `fitted` | the two switches of joined writes on the volume's config, `best_fit` and `hold_full`, set to the shape's at its plan. The head's volume reads each under a nonzero `write_join` alone: `best_fit` in `places` of `storage/tables.rs`, behind `volume.write_join > 0`, and `hold_full` in `held_run` of `storage/volume/write.rs`, for an open run, which `write_at` opens under `self.write_join > 0` alone | nothing: the start commit's `VolumeConfig` holds neither switch. `joined`, ahead of the call, refuses every nonzero `write_join` there, so at the one join the start form admits the head's volume reads neither switch; the start commit's volume places a record at the best fit of its free-run index and holds no run |
 | `parted` | the parts the volume lays its payload in, `payload_parts` of the volume's config, set at the shape's plan where the shape's record states them | nothing: the start commit's `VolumeConfig` holds no `payload_parts`. The start form's plan selects no shape and its `parts` answers 1 for every kind, so the one value that could reach the call there is the one part the start commit's volume lays its payload in |
 | `fit` | the two switches that the attach shape's row states for a kind, by `AttachShape::named`, which `Record::selected` of `cell/shape.rs` writes into the selected record's values: both for `ebs`, `best_fit` alone for `nvme`, neither for `hdd` or for a word that names no kind | neither, for every kind: the start commit holds no attach shape, so no row states a switch |
+| `kept_bytes` | the bytes of a kept tail that the attach shape's row states for a kind, by `AttachShape::named`, which `Record::selected` of `cell/shape.rs` writes into the selected record's values beside the two switches, and the caller's `none` for a word that names no kind | the caller's `none`, for every kind: the start commit holds no attach shape, so no row states the bytes, and no type of them, so the function takes and returns any type |
 | `kept` | the validated config with the tails the host's plan keeps, by `keeping` of `host/plan.rs`, which a shape's plan in `cell/owner.rs` takes where `keeps` answers that the plan keeps tails for the kind | the validated config as given: the start commit holds no host plan and its volume keeps no tails. `keeps` answers false there, so the plan does not ask |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
@@ -219,7 +220,7 @@ four in `cell/shape_tests.rs`, two in
 `cell/merge_tests.rs`, one in each of `cell/shipped.rs`, `cell/shipped_tests.rs`, `cell/shipped_ebs_tests.rs` and
 `cell/shipped_hdd_tests.rs`, two in `cell/plan_tests/composed/measure_tests.rs`, one in
 `cell/plan_tests/composed/rig_tests.rs`, two in `cell/plan_tests/composed/run_tests.rs`, three in
-`cell/plan_tests/composed/turn_tests.rs`, one in each of
+`cell/plan_tests/composed/turn_tests.rs`, one in `cell/volumes_tests.rs`, one in each of
 `cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, and none in any
 other `.rs` file of this directory beside the two binding files, `cell/binding.rs` and
 `cell/binding_start.rs`, which the case leaves out of its count and which hold one use each, in `shard_held`,
@@ -353,7 +354,7 @@ where the start form's answers 0, and both forms carry `#[inline]`. Three more s
 that an open builds for each of its attaches, beside
 `joined`: the head form's `parted` sets the parts of the payload where the shape's record states them, its `fitted`
 sets the two switches of joined writes, and where the plan keeps tails for the kind its `kept` sizes them, where
-the start form's three do nothing. `fit` runs where the measure command
+the start form's three do nothing. `fit` and `kept_bytes` run where the measure command
 selects its shape, ahead of every open. This list is of the rows named here, and
 the table holds further rows whose two forms differ inside an open. The start form is the start tree's library
 test executable, and the head form is the binary `kestrike-measure`, which the crate compiles outside tests with

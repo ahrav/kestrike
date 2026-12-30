@@ -79,6 +79,7 @@ use super::super::device::{BlockWrite, DeviceStatus, RefusalReason};
 use super::super::extent::LOCATOR_START_LIMIT;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
+use super::super::portable::PortableExpiry;
 use super::super::portable::recovery::absent;
 use super::super::prefetch::hint;
 use super::super::record::{
@@ -1517,6 +1518,13 @@ impl Loaded {
             tail: member.tail,
             extents: member.extents.len() as u16,
             print,
+        }
+    }
+
+    pub(crate) fn expiry(&self) -> PortableExpiry {
+        PortableExpiry {
+            deadline_ns: self.deadline_ns,
+            lifetime_ms: self.lifetime_ms,
         }
     }
 

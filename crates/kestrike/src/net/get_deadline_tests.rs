@@ -996,3 +996,83 @@ fn an_unshaped_core_charges_a_read_s_bound_with_no_look_and_a_shaped_one_looks()
     assert_eq!(looks, [false, true]);
     core.check_indexes();
 }
+
+#[test]
+fn a_get_that_ends_at_its_deadline_under_a_rewrite_that_never_ends_leaves_no_later_get_waiting() {
+    use super::owner_tests::{client, open, pool, start_on};
+    use crate::bind::DeviceKind;
+    use crate::storage::device::Operation;
+    use crate::storage::owner_fixture::{arena, storage};
+    use crate::storage::volume_fixture::OfKind;
+    const WAIT_US: u64 = 5_000;
+    const BEHIND: u64 = 10;
+    let storage = storage(8);
+    let buffers = arena(8);
+    let _kind = OfKind::hold(|facts| {
+        let shape = AttachShape::facts(DeviceKind::Nvme);
+        (facts.kind, facts.read_share) = (DeviceKind::Nvme, shape.read_share);
+    });
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let (metadata, body) = (10, 9_000);
+    let object = payload(metadata + body, 44);
+    let mut device = Device::new(&storage, &buffers);
+    let on = (device.volume).rewrite_in_place(true, &mut EngineBudget::new(1 << 20));
+    assert_eq!(on, Ok(true));
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let laid = control.accepted(Operation::Write);
+    let mut held_write = None;
+    let mut ask = |held_write: &mut Option<_>| {
+        let id = client
+            .get(key(1), metadata as u32, body as u32, turn * 100, WAIT_US)
+            .unwrap();
+        let mut ended = None;
+        loop {
+            turn += 1;
+            nets[0].borrow_mut().advance(turn);
+            let _ = client.poll(turn * 100);
+            while client.take(id).is_some() {}
+            owner.poll(turn * 100);
+            if held_write.is_none() && control.accepted(Operation::Write) > laid {
+                let token = control.held()[0].token;
+                control.hold(token);
+                *held_write = Some(token);
+            }
+            control.tick(64);
+            if ended.is_none()
+                && let Some(outcome) = client.outcome(id)
+            {
+                assert!(client.retire(id), "an ended GET's record goes back");
+                ended = Some((outcome, turn + BEHIND));
+            }
+            if let Some((outcome, until)) = ended
+                && (outcome == Outcome::Complete || turn == until)
+            {
+                return (outcome, owner.read_count().expect("nvme counts"));
+            }
+        }
+    };
+    let ended = (0..200).find_map(|_| {
+        let (outcome, count) = ask(&mut held_write);
+        (outcome != Outcome::Complete).then_some((outcome, count.rewrites_abandoned))
+    });
+    assert_eq!(
+        ended,
+        Some((Outcome::Failed(Status::TimedOut), 1)),
+        "the GET that asked for the rewrite ends at its deadline, and the write is given up there"
+    );
+    for later in 0..3 {
+        assert_eq!(
+            ask(&mut held_write).0,
+            Outcome::Missing,
+            "GET {later} behind the write that never ends"
+        );
+    }
+}

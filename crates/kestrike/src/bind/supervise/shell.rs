@@ -886,6 +886,7 @@ impl Shell<'_> {
                 child.withdrawal = withdrawal.filter(|_| status.phase == Phase::Withdrawn);
             }
             child.phase = Some(status.phase);
+            child.reports_late = status.entry.as_ref().and_then(|entry| entry.reports_late);
             let output = self.core.step(Event::status(&status));
             // A status the cell took is in the cell, and one it refused replaces what an earlier frame left.
             child.unpublished = (!taken).then_some(status);
@@ -944,6 +945,9 @@ impl Shell<'_> {
                 (Waited::Signal(signal), (None, false), None)
             }
         };
+        let at_us = self.now_us();
+        let written = (self.record).counts(child.incarnation, at_us, child.reports_late);
+        self.noted(written, "counts");
         let written = self
             .record
             .ended(child.incarnation, now_us, waited, ended.0);
