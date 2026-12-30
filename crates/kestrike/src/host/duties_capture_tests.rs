@@ -6009,7 +6009,11 @@ fn a_pass_writes_into_the_units_the_last_pass_kept_and_a_withdrawal_frees_them()
                 exit
             },
         );
-        assert_eq!(served.exit, Exit::Stopped);
+        assert!(
+            matches!(&served.exit, Exit::Fault(fault) if fault.starts_with(crate::host::serve::TAIL_LEFT)),
+            "the withdrawn tenure seals no block, so the stop leaves its pending records: {:?}",
+            served.exit
+        );
         assert_eq!(stages.len(), 2);
         assert!(!stages[0].is_empty());
         assert_eq!(

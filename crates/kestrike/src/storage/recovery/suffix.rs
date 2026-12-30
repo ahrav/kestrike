@@ -60,8 +60,8 @@ use super::super::record::Crc32c;
 #[cfg(test)]
 use super::delta::Record;
 use super::delta::{
-    Block, COMMAND_BLOCKS, Cause, Change, Frame, Packer, UNIT_LEN, blocks, name, replace_len,
-    seal_under,
+    Block, COMMAND_BLOCKS, Cause, Change, Frame, Packer, UNIT_LEN, blocks, first_seq, name,
+    replace_len, seal_under,
 };
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
@@ -510,6 +510,15 @@ impl SuffixLog {
     /// When the oldest block not yet durable took its first record: the front sealed block, else the open block.
     fn oldest_pending(&self) -> Option<u64> {
         (self.sealed.front().map(|block| block.since)).or(self.opened)
+    }
+
+    /// A record counts as pending while any part of it lies in a pending block. The count runs from the record
+    /// whose part begins the oldest pending block through the last record appended, and reads 0 while every block
+    /// is durable.
+    pub fn pending_records(&self) -> u64 {
+        let sealed = self.sealed.front().map(|block| &block.payload);
+        let oldest = sealed.unwrap_or(&self.packer.open);
+        first_seq(oldest).map_or(0, |first| self.seq.saturating_sub(first))
     }
 
     /// Whether admission is open: an append is recorded or refused, never left unrecorded.

@@ -5083,9 +5083,12 @@ attempt, of which its table of declined attempts names one in `host/link.rs`, on
 `program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
 `crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
 one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
-declaration of `FILE_BYTES`;
+declaration of `FILE_BYTES`, and the case
+`unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts` of
+`crates/kestrike-aws/tests/owner_service.rs`, which `cargo test -p kestrike-aws --test owner_service` runs,
+reads one line of `host/plan.rs`, the release bound `teardown: Duration::from_secs(60),` of `Plan::dataplane`;
 each path here that opens with `host/` stands under `crates/kestrike/src/`,
-and the crate of every case but the last is `kestrike`.
+and the crate of every case but the last two is `kestrike`.
 
 ## The test inventory and the obligation catalog
 

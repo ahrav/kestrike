@@ -2790,7 +2790,11 @@ fn a_withdrawn_owner_ends_its_suffix_steps() {
                 exit
             },
         );
-        assert_eq!(served.exit, Exit::Stopped);
+        assert!(
+            matches!(&served.exit, Exit::Fault(fault) if fault.starts_with(crate::host::serve::TAIL_LEFT)),
+            "the withdrawn tenure seals no block, so the stop leaves its pending records: {:?}",
+            served.exit
+        );
         let (_, at_withdrawal) = withdrawn.expect("steps went out before the withdrawal");
         assert_eq!(after, 0, "steps submitted after the withdrawal");
         assert_eq!(

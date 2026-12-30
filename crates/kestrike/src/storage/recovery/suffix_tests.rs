@@ -116,6 +116,56 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
 }
 
 #[test]
+fn the_pending_records_are_those_with_a_part_in_a_block_that_awaits_its_write() {
+    let limits = SuffixLimits {
+        queue_blocks: 8,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 16), (0, 16), 0);
+    assert_eq!(log.pending_records(), 0, "an idle log");
+    for slot in 0..3 {
+        log.append(0, &insert(slot, 10 * slot as u64)).unwrap();
+    }
+    assert_eq!(log.pending_records(), 3, "three records in the open block");
+    log.seal_cut();
+    let (lsn, _) = take(&mut log).unwrap();
+    log.failed(lsn);
+    assert_eq!(
+        log.pending_records(),
+        3,
+        "a block whose write failed keeps its records"
+    );
+    let (lsn, _) = take(&mut log).unwrap();
+    log.written(lsn);
+    assert_eq!(log.pending_records(), 0, "the block's write completed");
+    log.append(0, &widest()).unwrap();
+    log.append(0, &insert(4, 40)).unwrap();
+    assert_eq!(
+        log.queued().0,
+        5,
+        "premise: the wide record spans five blocks, four sealed and the open one"
+    );
+    for written in 1..=4 {
+        let (lsn, _) = take(&mut log).unwrap();
+        log.written(lsn);
+        assert_eq!(
+            log.pending_records(),
+            2,
+            "{written} of the wide record's five blocks are durable: the wrong forms count the blocks, or \
+             only the records that begin in a pending block"
+        );
+    }
+    log.seal_cut();
+    let (lsn, _) = take(&mut log).unwrap();
+    log.written(lsn);
+    assert_eq!(
+        log.pending_records(),
+        0,
+        "the fifth block's write completed"
+    );
+}
+
+#[test]
 fn a_log_takes_a_record_only_under_its_pair_and_one_with_a_record_and_no_pair_reads_as_another_tenures()
  {
     let own = (shard(), SESSION);

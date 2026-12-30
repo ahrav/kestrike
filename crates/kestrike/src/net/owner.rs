@@ -7391,6 +7391,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 transport: self.transport,
                 report,
                 puts,
+                tail: Tail::Unread,
             }),
             // A quiesced volume reports `Quiesced` again; the owner comes back whole if the device says otherwise.
             Err(refused) => {
@@ -7692,6 +7693,15 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     pub report: OwnerReport,
     /// The PUTs' counters as the owner's last poll left them, behind every terminal its stop took.
     pub puts: super::put::PutReport,
+    /// [`Owner::shutdown`] sets `tail` to [`Tail::Unread`].
+    pub tail: Tail,
+}
+
+/// One reading of the journal's pending records at an owner's shutdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tail {
+    Records(u64),
+    Unread,
 }
 
 /// What keeps an owner from shutting down.

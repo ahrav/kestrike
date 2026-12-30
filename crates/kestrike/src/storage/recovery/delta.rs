@@ -723,6 +723,12 @@ pub fn restate(payload: &mut [u8], distance: u64) {
     payload[COMMAND_AT] = distance as u8;
 }
 
+/// The first eight bytes of `payload` encode the sequence number of the record whose part begins the payload.
+pub fn first_seq(payload: &[u8]) -> Option<u64> {
+    let seq = payload.first_chunk::<COUNT_AT>()?;
+    Some(u64::from_le_bytes(*seq))
+}
+
 // The unit header and `COMMAND_AT` place the distance byte in the first sector.
 const _: () =
     assert!(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize + COMMAND_AT < sector::SECTOR);

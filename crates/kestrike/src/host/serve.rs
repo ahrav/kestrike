@@ -106,15 +106,15 @@ use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, DrainStage, Handoff, Keys, Owner, OwnerConfig, PacketPool,
-    PressureRefusals, Shutdown,
+    PressureRefusals, Shutdown, Tail,
 };
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     AuthorityReport, Basis, CaptureError, Counts, Disk, EngineBudget, FillHold, FormatId,
     HeldCause, HostGrant, Labeled, LoadCause, LoadRefusal, MetadataOutcome, OpenReason,
-    PhysicalClock, Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig,
-    Volume, contain,
+    PhysicalClock, Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, SuffixLog,
+    TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -907,8 +907,7 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 /// The bound is on the ask of the driver's stop: a close asks it at most this long behind the volume's first
 /// close that waited, on the platform's monotonic clock (`Volume::close_for_terminals`). The teardown behind
 /// that ask, the driver's quiesce and the delivery of the terminals it leaves, takes its own time inside the
-/// drain's bound, which holds as it did. The settings of the waits behind a stop, the unit's stop timeout and
-/// the supervisor's wait behind an incarnation's last status, are unchanged.
+/// drain's bound, which holds as it did.
 pub const STOP_WAIT_US: u64 = 500_000;
 
 pub const SINGLE_REACH_FOREIGN: &str =
@@ -1310,10 +1309,27 @@ where
     let _ = contain(|| refusals(&owner, &mut *record));
     match teardown(gate, owner, now, patience_us) {
         Ok(shutdown) => Served::Ended {
-            exit,
+            exit: stopped_whole(exit, shutdown.tail),
             shutdown: Box::new(shutdown),
         },
         Err(kept) => Served::Kept { ending: exit, kept },
+    }
+}
+
+/// A stopped tenure with pending journal records reports `{TAIL_LEFT} {left}`, where `left` is the pending
+/// record count at shutdown.
+pub const TAIL_LEFT: &str = "journal: the next start can miss this stop's last changes, at most";
+
+/// A stopped tenure whose pending record count is unknown reports these words.
+pub const TAIL_UNREAD: &str =
+    "journal: the next start can miss this stop's last changes, and no count of them was read";
+
+fn stopped_whole(exit: Exit, tail: Tail) -> Exit {
+    match (exit, tail) {
+        (Exit::Stopped, Tail::Records(0)) => Exit::Stopped,
+        (Exit::Stopped, Tail::Records(left)) => Exit::Fault(format!("{TAIL_LEFT} {left}")),
+        (Exit::Stopped, Tail::Unread) => Exit::Fault(TAIL_UNREAD.to_owned()),
+        (exit, _) => exit,
     }
 }
 
@@ -1555,7 +1571,24 @@ where
         })
         .unwrap_or(false);
     }
-    owner.shutdown()
+    let mut tail = Tail::Unread;
+    while drains && tail == Tail::Unread && owner.blockers().is_none() {
+        drains = contain(|| {
+            let pending = |log: &mut SuffixLog| log.pending_records();
+            match owner.storage().with_suffix_counted(pending) {
+                Ok(records) => tail = Tail::Records(records),
+                Err(CaptureError::Unavailable) => {
+                    return now().saturating_sub(closed_at) <= left_us;
+                }
+                Err(_) => return false,
+            }
+            true
+        })
+        .unwrap_or(false);
+    }
+    owner
+        .shutdown()
+        .map(|shutdown| Shutdown { tail, ..shutdown })
 }
 
 fn seal<'s, 'a, 'm, P, D, T>(
