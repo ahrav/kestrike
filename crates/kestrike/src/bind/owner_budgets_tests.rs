@@ -1139,6 +1139,30 @@ fn an_ended_owner_s_entry_whose_directory_does_not_read_counts() {
     assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK, "unread"]);
 }
 
+/// Another drive's start reads the table. It would take the ended owner's memory for free ever after, had it removed
+/// the entry whose line it could not read.
+#[test]
+fn an_ended_owner_s_entry_whose_line_does_not_read_refuses_the_start_and_keeps_its_charge() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-unread");
+    let a = enter(&fixture.host, &locks, A, 5_000).expect("the first owner");
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let dir = start.directory().unwrap();
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    drop(a);
+    super::owner_budgets::UNREAD_ENTRY.set(Some(libc::EIO));
+    let unread = enter(&fixture.host, &locks, B, 5_000).expect_err("the charge is not known");
+    let table = format!("the host's table of owner budgets in {}", locks.display());
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        unread.to_string(),
+        format!("{table}, entry budgets.0: {failed}")
+    );
+    assert_eq!(names(&locks), ["budgets.0", "budgets.0.held", TABLE_LOCK]);
+    let over = enter(&fixture.host, &locks, B, 5_000).expect_err("the entry counts once it reads");
+    assert!(matches!(over, BudgetsRefusal::Over { .. }), "{over}");
+}
+
 /// Standalone-entry builds recognize `budgets.<n>` when `n` is a canonical decimal `u32`.
 fn earlier_number(name: &[u8]) -> Option<u32> {
     super::canonical_number(name.strip_prefix(b"budgets.")?)

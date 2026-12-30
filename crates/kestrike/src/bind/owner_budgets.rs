@@ -8,8 +8,9 @@
 //!   The kernel ends that lock when the owner's process ends. `enter` counts each locked entry.
 //! - WHAT-STANDS-COUNTS: `enter` counts the bytes of an unlocked entry while the start's directory named in
 //!   the file beside the entry contains an entry. `enter` treats the unlocked entry's
-//!   processor as free. `enter` also counts the unlocked entry's bytes when the file beside it contains
-//!   a malformed held-directory record.
+//!   processor as free. `enter` also counts the unlocked entry's bytes when the file beside it does not read or
+//!   contains a malformed held-directory record. An unlocked entry whose own line does not read states no bytes:
+//!   the entry and the file stay, and the start is refused with the error.
 //! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
 //!   An entry names one start's directory, or its range's in a process of several owners, and `names_held` returns
@@ -129,6 +130,12 @@ struct Entered {
 
 thread_local! {
     static ENTERED: RefCell<Option<Entered>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A case fails the calling thread's next read of an ended owner's line with this errno.
+    pub(super) static UNREAD_ENTRY: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 impl Drop for OwnerBudgets {
@@ -1386,7 +1393,17 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
             };
             match entry.try_lock() {
                 Ok(()) => {
-                    let text = Host::fitting(&entry, ENTRY_BYTES).ok().flatten();
+                    let read_line = || Host::fitting(&entry, ENTRY_BYTES);
+                    #[cfg(test)]
+                    let read_line = || match UNREAD_ENTRY.take() {
+                        Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+                        None => read_line(),
+                    };
+                    let text = match read_line() {
+                        // An entry of other bytes than UTF-8 is no line that an owner wrote.
+                        Err(other) if other.kind() == io::ErrorKind::InvalidData => None,
+                        read => read?,
+                    };
                     ended(text.and_then(|text| read(&text)), beside.as_ref())
                 }
                 Err(TryLockError::WouldBlock) => {
