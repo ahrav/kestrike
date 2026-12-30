@@ -2539,21 +2539,25 @@ when the step's test selection or the nightly pin changes.
   non-exempt aarch64 compilation of kestrike has the feature; it says
   nothing about the flags of a deployed binary built outside the repository.
 - The `fuzz` and `fuzz-smoke` lanes build the instrumented worker, a release
-  build of the `sim_worker` test target, at 16 codegen units
-  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane sets on that
-  build and names in `pins.txt`), while the release profile builds one unit.
+  build of the `sim_worker` test target, at 16 codegen units and with
+  link-time optimization off (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`, which the lane sets on that build and
+  names in `pins.txt`), while the release profile builds one unit and sets
+  `lto = "fat"`.
   The target holds Kestrike's module tree, the worker ships nowhere,
   and `fuzz-smoke` builds it on a runner whose step ends at 12288 MiB, so the
-  build keeps the count it had before the profile named one.
+  build keeps the form it had before the profile named either.
 - The tag comparison inspection lanes, `tag-compare-x86-64` and
   `tag-compare-aarch64` (`bash scripts/tool.sh scan-tag-compare`), stay pending
   (`if: false && ...` and `PENDING_JOBS`) until the security and build owner
   confirms the inspected artifact and procedure on the pull request. The
   inspected artifact is the library test executable of a release build at
-  16 codegen units (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane
+  16 codegen units and with link-time optimization off
+  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`, which the lane
   sets and its build identity records), while the release profile that ships
-  builds one unit: at one unit the compiler of the library test target does
-  not fit a build runner's memory.
+  builds one unit and sets `lto = "fat"`: at one unit the compiler of the
+  library test target does not fit a build runner's memory.
   Activation replaces each `if:` with the heavy jobs' condition and moves both
   to `HEAVY_JOBS`; their summaries also report no coverage credit while pending.
 - Quarantine runs after preflight, independent of the workspace, as a
@@ -8206,8 +8210,9 @@ pull request that cites a mutation report, follow
   workspace target directory with `-contract` appended, as
   `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
   with `RUSTFLAGS="--cfg loom"`, where `--release` makes the tool
-  `reproduce-test` build at the lane's 16 codegen units
-  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in
+  `reproduce-test` build at the lane's 16 codegen units and with link-time
+  optimization off (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`) and record both in
   `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,

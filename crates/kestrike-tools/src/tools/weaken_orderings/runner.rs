@@ -19,7 +19,9 @@ use std::time::Duration;
 use super::execute::{GENMC_DEADLINE, GENMC_SETUP, LOOM_DEADLINE, Launch, with_defaults};
 use super::files::sha256;
 use super::halt::Halt;
-use super::pins::{LIBRARY_TEST_UNITS, Pins, UNITS, lane_env, overlay, pin, workflow_pins};
+use super::pins::{
+    LIBRARY_TEST_LTO, LIBRARY_TEST_UNITS, LTO, Pins, UNITS, lane_env, overlay, pin, workflow_pins,
+};
 use crate::environ::set;
 use crate::genmc::configuration::{NotTable, projected};
 use crate::genmc::correspondence::check_correspondence;
@@ -753,6 +755,10 @@ impl Runner<'_> {
                     UNITS,
                     "=",
                     LIBRARY_TEST_UNITS,
+                    " ",
+                    LTO,
+                    "=",
+                    LIBRARY_TEST_LTO,
                     " ",
                     join(&words)
                 )),
