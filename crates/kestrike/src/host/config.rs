@@ -35,6 +35,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
@@ -124,6 +125,35 @@ pub enum FileError {
     Size,
     /// The read failed, or returned fewer bytes than the opened file held or more than [`FILE_BYTES`].
     Read,
+}
+
+/// The rule that refused the file, as a sentence for the reader of a refusal's line. It holds the path of
+/// [`FileError::Above`] and no other text, and each sentence is one variant's alone.
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Relative => f.write_str("the path is not absolute"),
+            Self::Above(path) => write!(
+                f,
+                "the directories above the file are refused at {path:?}: another user than root and the \
+                 caller's can write or retarget that path, or it cannot be read, or it stands on a file system \
+                 of a type the rule refuses, or the kernel's overflow user ID cannot be read"
+            ),
+            Self::Link => f.write_str("the path ends in a symbolic link, which the loader does not follow"),
+            Self::Open => f.write_str(
+                "the file cannot be opened: it is absent, or the caller's user cannot read it, or a lease \
+                 holds it",
+            ),
+            Self::Kind => f.write_str("the path names no regular file"),
+            Self::Owner => f.write_str(
+                "the file belongs to neither root nor the caller's user, or the caller's own user cannot \
+                 be read or told from an unmapped one",
+            ),
+            Self::Mode => f.write_str("the file's mode grants access to its group or to others"),
+            Self::Size => write!(f, "the file holds more than {FILE_BYTES} bytes"),
+            Self::Read => f.write_str("the read of the file failed or gave another length than the file's"),
+        }
+    }
 }
 
 /// The bytes of the file at the absolute `path`: a regular file of root or of the caller's user, which is
@@ -269,6 +299,16 @@ pub enum Key {
     Client(u32),
 }
 
+/// The key as a file's line spells it: the field's name, or `client.<n>`.
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(name) => f.write_str(name),
+            Self::Client(peer) => write!(f, "client.{peer}"),
+        }
+    }
+}
+
 /// Why a configuration was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
@@ -305,6 +345,95 @@ pub enum ConfigError {
     Rates([Key; 2]),
     /// `endpoint + (owners - 1)` exceeds `u32::MAX`. The keys are `endpoint` and `owners`, in that order.
     Endpoints([Key; 2]),
+}
+
+/// The rule that refused the configuration, as a sentence for the reader of a refusal's line. NAMED-NOT-QUOTED
+/// holds for it: a sentence names the key or the line's number and holds no text of the file. A constructor's
+/// refusal stands behind its keys as the constructor returns it.
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let listed = |keys: &[Key]| {
+            let keys: Vec<String> = keys.iter().map(Key::to_string).collect();
+            keys.join(", ")
+        };
+        match self {
+            Self::File(refused) => fmt::Display::fmt(refused, f),
+            Self::Format => write!(
+                f,
+                "the first line names another format than format={FORMAT}"
+            ),
+            Self::Line(line) => write!(
+                f,
+                "line {line} holds no `=`: each line of the file is key=value, and the format has no \
+                 comment line"
+            ),
+            Self::Unknown(line) => write!(f, "line {line} names a key outside the format"),
+            Self::Clients(key) => write!(
+                f,
+                "{key} names a client at or past {CLIENTS_MAX}, the most clients of one configuration"
+            ),
+            Self::Repeated(key) => write!(f, "the key {key} has two lines"),
+            Self::Missing(Key::Field("format")) => {
+                write!(
+                    f,
+                    "the first line is no line format={FORMAT}, as in an empty file"
+                )
+            }
+            Self::Missing(key) => write!(f, "the key {key} has no line"),
+            // STORE-PACED: a build without the lab cfg refuses the key by its name, whatever its value.
+            Self::Value(key @ Key::Field("store_call_us")) => write!(
+                f,
+                "the value of {key} is outside the key's type, or the build holds no lab cfg and refuses the key"
+            ),
+            Self::Value(key) => write!(f, "the value of {key} is outside the key's type"),
+            Self::Limits(keys, refused) => write!(
+                f,
+                "the reservation limits refuse the values of {}: {refused:?}",
+                listed(keys)
+            ),
+            Self::Bounds(keys, refused) => {
+                write!(
+                    f,
+                    "the bounds refuse the values of {}: {refused:?}",
+                    listed(keys)
+                )
+            }
+            Self::PairCap(key) => write!(
+                f,
+                "{key} leaves a volume record fewer than {PAIR_CAP_MIN} recorded pairs"
+            ),
+            Self::WindowSettle(key) => write!(
+                f,
+                "{key} reaches the detach settle floor of {DETACH_SETTLE_FLOOR_US} microseconds"
+            ),
+            Self::Disagree(keys) => write!(
+                f,
+                "the reservation limits and the bounds disagree on {}",
+                listed(keys)
+            ),
+            Self::Periods(keys, refused) => {
+                write!(
+                    f,
+                    "the periods refuse the values of {}: {refused:?}",
+                    listed(keys)
+                )
+            }
+            Self::Rates(keys) => write!(
+                f,
+                "the file states one of {} without the other: a file states both rates of its volume or \
+                 neither",
+                listed(keys)
+            ),
+            Self::Endpoints(keys) => write!(
+                f,
+                "the owners' endpoint numbers pass {}: {} holds the first, and each further owner of {} takes \
+                 the next",
+                u32::MAX,
+                keys[0],
+                keys[1]
+            ),
+        }
+    }
 }
 
 /// One client of the owner: its principal, its address and its base port.

@@ -3307,7 +3307,7 @@ mod plan_word {
   --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
-  exit 2: an argument, or an answer that cannot be written";
+  exit 2: an argument, a configuration that its loader refuses, printed as the loader's word and the rule behind that word, mappings that do not read or record no volume, or an answer that cannot be written";
 
     fn run(words: &[&OsStr]) -> (Option<i32>, String, String) {
         let output = inspect(&[&[OsStr::new("plan")], words].concat());
@@ -3643,6 +3643,38 @@ mod plan_word {
         assert!(
             said.starts_with("kestrike-inspect: plan: the mappings of "),
             "{said}"
+        );
+        // A file that the loader refuses ends 2 with the loader's word and, behind it, the rule that the word
+        // stands for: a line of the word alone leaves a reader to look the rule up in the loader's source.
+        let _ = asked(DeviceKind::Ebs, "");
+        let text = fs::read_to_string(&file).unwrap();
+        let refused = |said: &str| {
+            let (ended, printed, line) = run(&words);
+            assert_eq!((ended, printed.as_str()), (Some(2), ""), "{said}");
+            let whole = format!("kestrike-inspect: plan: --config {file:?}: {said}\n");
+            assert_eq!(line, whole);
+        };
+        let last = text.lines().count() + 1;
+        fs::write(&file, format!("{text}# the volume of shard 7\n")).unwrap();
+        refused(&format!(
+            "Line({last}): line {last} holds no `=`: each line of the file is key=value, and the format has \
+             no comment line"
+        ));
+        fs::write(&file, format!("{text}volume_iops=3000\n")).unwrap();
+        refused(
+            "Rates([Field(\"volume_iops\"), Field(\"volume_bytes_per_sec\")]): the file states one of \
+             volume_iops, volume_bytes_per_sec without the other: a file states both rates of its volume or \
+             neither",
+        );
+        fs::write(&file, text.replace("keys_max=1024\n", "")).unwrap();
+        refused("Missing(Field(\"keys_max\")): the key keys_max has no line");
+        fs::write(&file, &text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        refused("File(Mode): the file's mode grants access to its group or to others");
+        fs::remove_file(&file).unwrap();
+        refused(
+            "File(Open): the file cannot be opened: it is absent, or the caller's user cannot read it, or a \
+             lease holds it",
         );
     }
 

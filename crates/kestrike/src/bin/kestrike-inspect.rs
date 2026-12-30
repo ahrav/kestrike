@@ -1277,7 +1277,7 @@ mod plan_word {
   --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
-  exit 2: an argument, or an answer that cannot be written";
+  exit 2: an argument, a configuration that its loader refuses, printed as the loader's word and the rule behind that word, mappings that do not read or record no volume, or an answer that cannot be written";
 
     fn count(name: &str, value: &OsString, least: u64) -> Result<u64, String> {
         let given = text(name, value)?;
@@ -1326,8 +1326,10 @@ mod plan_word {
     /// words and whether the plan is what refused.
     fn started(path: &OsString) -> Result<String, (bool, String)> {
         let path = Path::new(path);
+        // The loader's word is the one an owner's line prints for the file; the sentence behind it states the
+        // rule that the word stands for.
         let config = Config::load(path)
-            .map_err(|refused| (false, format!("--config {path:?}: {refused:?}")))?;
+            .map_err(|refused| (false, format!("--config {path:?}: {refused:?}: {refused}")))?;
         let mappings = Mappings::ruled_at(&config.state).map_err(|refused| {
             (
                 false,
