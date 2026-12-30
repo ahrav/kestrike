@@ -2782,7 +2782,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 16.into()
+            c["contracts"]["report"]["schema"] = 17.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -3611,7 +3611,7 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
     for schema in [13_u16, 14, 15, 16] {
         let failed = |read: u32, write: u32| match schema {
-            13 | 14 | 16 => controls::Step::Wide {
+            13..=15 => controls::Step::Wide {
                 schema,
                 host: 1,
                 state: Box::new(controls::host_state()),

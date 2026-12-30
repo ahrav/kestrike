@@ -2418,68 +2418,67 @@ fn attempted_once(answer: Answer) {
     });
 }
 
-/// GETs 1 and 2 have their reads at the frozen device when the client cancels both, so the owner keeps both
-/// records and refuses the two GETs the client sends into the freed slots.
+/// The client cancels GETs 1 and 2 while the frozen device holds their reads, so the owner keeps both records and
+/// refuses the two GETs the client sends into the freed slots. Behind both refusals the device runs, and the script
+/// sets `stop` once `ends` returns true.
+pub(crate) fn refusing_two_gets<'w>(
+    mut ends: impl FnMut() -> bool,
+) -> impl FnMut(&Rounds<'w>, u64, &AtomicBool) {
+    let mut held: Vec<RequestId> = Vec::new();
+    let mut asked: Vec<RequestId> = Vec::new();
+    let mut step = 0;
+    move |rounds, _, stop| match step {
+        0 if rounds.client.borrow().state() == SessionState::Active => {
+            rounds.frozen.set(true);
+            held = vec![rounds.get(1), rounds.get(2)];
+            step = 1;
+        }
+        1 if rounds.control.pending() >= 2 => {
+            for id in &held {
+                rounds.client.borrow_mut().cancel(*id);
+            }
+            step = 2;
+        }
+        2 => {
+            held.retain(|id| !rounds.client.borrow_mut().retire(*id));
+            if held.is_empty() {
+                asked = vec![rounds.get(1), rounds.get(2)];
+                step = 3;
+            }
+        }
+        3 => {
+            asked.retain(|id| match rounds.fetched(*id, &mut Vec::new()) {
+                Some(outcome) => {
+                    assert_eq!(outcome, Fetched::Pressure(Status::RequestPressure));
+                    false
+                }
+                None => true,
+            });
+            if asked.is_empty() {
+                rounds.frozen.set(false);
+                step = 4;
+            }
+        }
+        4 if ends() => stop.store(true, Ordering::Release),
+        _ => {}
+    }
+}
+
 #[test]
 fn a_tenure_that_refused_gets_writes_their_counts_by_cause_once_at_its_end() {
     staged(|mut stage| {
-        let mut held: Vec<RequestId> = Vec::new();
-        let mut asked: Vec<RequestId> = Vec::new();
-        let (mut step, mut pressed) = (0, 0);
         let tenure = Cell::new(None);
-        let served = stage.serve(
-            |rounds, _, stop| match step {
-                0 if rounds.client.borrow().state() == SessionState::Active => {
-                    rounds.frozen.set(true);
-                    held = vec![rounds.get(1), rounds.get(2)];
-                    step = 1;
-                }
-                1 if rounds.control.pending() >= 2 => {
-                    for id in &held {
-                        rounds.client.borrow_mut().cancel(*id);
-                    }
-                    step = 2;
-                }
-                2 => {
-                    held.retain(|id| !rounds.client.borrow_mut().retire(*id));
-                    if held.is_empty() {
-                        asked = vec![rounds.get(1), rounds.get(2)];
-                        step = 3;
-                    }
-                }
-                3 => {
-                    asked.retain(|id| match rounds.fetched(*id, &mut Vec::new()) {
-                        Some(outcome) => {
-                            let refused = Fetched::Pressure(Status::RequestPressure);
-                            pressed += u64::from(outcome == refused);
-                            false
-                        }
-                        None => true,
-                    });
-                    if asked.is_empty() {
-                        rounds.frozen.set(false);
-                        stop.store(true, Ordering::Release);
-                        step = 4;
-                    }
-                }
-                _ => {}
-            },
-            |owner, _| {
-                let volume = owner.tenure().active();
-                tenure.set(Some((owner.authority_report().tenure, volume)));
-            },
-        );
+        let served = stage.serve(refusing_two_gets(|| true), |owner, _| {
+            let volume = owner.tenure().active();
+            tenure.set(Some((owner.authority_report().tenure, volume)));
+        });
         assert_eq!(served.exit, Exit::Stopped);
         assert!(served.teardown.is_ok(), "the owner shut down");
-        assert_eq!(
-            pressed, 2,
-            "the client read `RequestPressure` for both GETs"
-        );
         let ((generation, epoch), volume) = tenure.get().expect("a serving turn ran the duties");
         assert_eq!(
             stage.rounds.lines(),
             [format!(
-                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0 volume {}",
+                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0 followers 0 volume {}",
                 generation.get(),
                 epoch.get(),
                 volume.as_str()

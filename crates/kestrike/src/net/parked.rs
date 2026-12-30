@@ -386,6 +386,15 @@ pub struct ParkedReport {
     pub answers_dropped: u64,
 }
 
+impl ParkedReport {
+    /// Each GET refused with `RequestPressure` at a follower cap contributes to exactly one count: owner-wide, per-peer, or per-fill.
+    pub fn refused(&self) -> u64 {
+        (self.total_saturated)
+            .saturating_add(self.peer_saturated)
+            .saturating_add(self.fill_saturated)
+    }
+}
+
 /// Which cap a join met.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cap {
