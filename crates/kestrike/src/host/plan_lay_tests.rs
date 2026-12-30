@@ -166,7 +166,7 @@ fn laid_then_evicting(load: &Load) -> Laid {
 #[test]
 fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_as_its_passes_grow_beside_evictions()
  {
-    let _alone = super::alone_at_a_gigabyte();
+    let _memory = super::holding_mib(1_260);
     let rows = [
         (
             "closed fills",

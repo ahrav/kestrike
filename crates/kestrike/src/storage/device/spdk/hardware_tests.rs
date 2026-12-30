@@ -63,6 +63,14 @@ mod batch;
 mod cell;
 #[cfg(test)]
 mod fence_premise;
+#[cfg(not(test))]
+mod gated {
+    #[expect(
+        dead_code,
+        reason = "the measuring program lays a record and runs no other step of a gated cycle"
+    )]
+    pub(super) mod authority;
+}
 #[cfg(test)]
 mod gated;
 #[cfg(test)]
@@ -74,11 +82,12 @@ mod io2_duties;
 #[cfg(test)]
 mod io2_journal;
 #[cfg(test)]
-mod pair;
+pub(super) mod pair;
 #[cfg(test)]
 mod quiet_route;
 #[cfg(test)]
 mod raw_volume;
+pub(super) mod siblings;
 #[cfg(test)]
 mod stops;
 #[cfg(test)]
@@ -86,8 +95,17 @@ mod warm_cycle;
 
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
+
 #[cfg(all(feature = "measure", not(test)))]
-pub use cell::subcommands::main as measure;
+pub fn measure() -> ! {
+    if siblings::entered(std::env::args_os()) {
+        siblings::main()
+    }
+    if siblings::acts_entered(std::env::args_os()) {
+        siblings::acts_main()
+    }
+    cell::subcommands::main()
+}
 
 #[cfg(test)]
 use std::ffi::OsStr;
@@ -959,7 +977,7 @@ fn locked_as_read(
 
 /// Aborts the process when dropped during an unwind, so a failed check never
 /// returns buffers the controller may still write.
-struct AbortOnUnwind;
+pub(crate) struct AbortOnUnwind;
 
 impl Drop for AbortOnUnwind {
     fn drop(&mut self) {
@@ -1819,6 +1837,37 @@ fn stop_with(reads: u64, writes: u64) {
     ));
 }
 
+/// The standing stop requests the same queue-pair count as the bind step for the bound volume's kind.
+#[cfg(test)]
+fn stop_asked(lock: &OwnerLock) -> SpdkConfig {
+    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+    let entry = (lock.mappings().ok()).and_then(|mappings| mappings.nvme);
+    let pairs = entry.map(|entry| crate::storage::AttachShape::queue_pairs(entry.kind));
+    cell::device::asked_of(depth, pairs)
+}
+
+#[test]
+fn the_standing_stop_asks_the_queue_pairs_of_the_bound_entry_s_kind() {
+    use cell::binding::Record;
+    let _live = crate::bind::fixture::Live::enter();
+    let scratch =
+        crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-stop-asked", 0o700);
+    let sample = Record::sample();
+    let other = sample.of_another_kind().expect("a record of the kind nvme");
+    let asked = [("nvme", other, 2), ("ebs", sample, 1)].map(|(kind, record, pairs)| {
+        let state = scratch.join(kind);
+        std::fs::create_dir(&state).unwrap();
+        record.write(&state);
+        let lock = OwnerLock::acquire(&state).unwrap();
+        (kind, stop_asked(&lock), pairs)
+    });
+    std::fs::remove_dir_all(&scratch).unwrap();
+    for (kind, config, pairs) in asked {
+        let stated = (config.queue_pairs, config.queue_depth);
+        assert_eq!(stated, (pairs, CONFIG.queue_depth), "{kind}");
+    }
+}
+
 /// `stop_on` attaches the bound disk and detaches it after `stop_outstanding` proves the stop.
 /// When `hold` is `Some(duration)`, SPDK withholds matching reads and writes from the disk for `duration`.
 #[cfg(test)]
@@ -1828,7 +1877,7 @@ fn stop_on(
     (reads, writes): (u64, u64),
     hold: Option<Duration>,
 ) -> String {
-    let (registration, disk) = start(lock, env, arena);
+    let (registration, disk) = start_with(lock, env, arena, stop_asked(lock));
     let depth = u16::try_from(CONFIG.queue_depth).unwrap();
     let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)

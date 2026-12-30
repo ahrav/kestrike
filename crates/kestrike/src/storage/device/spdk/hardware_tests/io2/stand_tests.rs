@@ -550,7 +550,7 @@ fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit
         ),
         ("rig", attached),
         ("bench", attached),
-        ("plan", "        fills: None,\n"),
+        ("plan", "        fills: None,\n        full: false,\n"),
         ("refused_open", "        clock: Clock::Scripted,\n"),
     ] {
         let [built, stated] = [compiled, start].map(|form| signed(form, name));
