@@ -2086,7 +2086,7 @@ fn full_key(number: u64) -> [u8; 32] {
 #[test]
 fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put_that_waits_for_its_run()
  {
-    let _memory = super::holding_mib(520);
+    let _memory = super::holding_mib(490);
     let [each, gathered] = super::on_threads([1, 2_000_000], |flush_ns| {
         puts_on_a_full_volume(flush_ns, 0, None).0
     });
@@ -2173,7 +2173,7 @@ fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two
 
 #[test]
 fn large_puts_that_stand_behind_a_store_step_of_20_milliseconds_leave_the_journal_gathering() {
-    let _memory = super::holding_mib(520);
+    let _memory = super::holding_mib(490);
     let [each, gathered] = super::on_threads([1, 2_000_000], |flush_ns| {
         puts_on_a_full_volume(flush_ns, 10_000, None).0
     });

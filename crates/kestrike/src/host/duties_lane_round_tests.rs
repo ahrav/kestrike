@@ -314,36 +314,38 @@ fn each_duty_ran(lengths: Lengths) -> Seen {
     seen
 }
 
-const TEN_MINUTES_US: u64 = 600 * SECOND_US;
+/// The rounds that `cell` runs. A listing that waits for the lane, a step by need that waits for its period and a pass that
+/// waits for the pages each end a case within them.
+const ROUNDS: u64 = 6;
 
-fn cell(listing_us: u64, store_us: u64, span_us: u64, waiting: bool) -> Lengths {
-    Lengths {
+fn cell(listing_us: u64, store_us: u64, waiting: bool) -> Lengths {
+    let mut lengths = Lengths {
         listing_us,
         store_us,
         period_us: SECOND_US,
-        span_us,
+        span_us: 0,
         waiting,
         rests: false,
-    }
+    };
+    lengths.span_us = ROUNDS * lengths.round_us();
+    lengths
 }
 
 /// The test pairs each listing duration (1, 5, or 10 s) with each store-job duration (4, 50, or 900 ms) at a 1 s
 /// listing period.
 #[test]
 fn each_duty_of_the_lane_has_its_turn_beside_a_listing_that_lasts_its_period_or_longer() {
-    let _memory = crate::host::plan::tests::holding_mib(460);
     for listing_us in [SECOND_US, 5 * SECOND_US, 10 * SECOND_US] {
         for store_us in [BRISK_US, 50_000, 900_000] {
-            each_duty_ran(cell(listing_us, store_us, TEN_MINUTES_US, false));
+            each_duty_ran(cell(listing_us, store_us, false));
         }
     }
 }
 
 #[test]
 fn a_step_due_by_need_waits_for_the_store_calls_ahead_of_it_and_for_no_listing() {
-    let _memory = crate::host::plan::tests::holding_mib(480);
     for store_us in [BRISK_US, 900_000] {
-        let waiting = cell(SECOND_US, store_us, TEN_MINUTES_US, true);
+        let waiting = cell(SECOND_US, store_us, true);
         let rests = Lengths {
             waiting: false,
             rests: true,
@@ -362,7 +364,10 @@ fn a_step_due_by_need_waits_for_the_store_calls_ahead_of_it_and_for_no_listing()
 /// The first write outlasts the short deadline and costs one step.
 #[test]
 fn an_hour_of_calls_of_500_ms_costs_one_step_and_certifies_with_one_ask_a_write() {
-    let seen = each_duty_ran(cell(500_000, 500_000, 3_600 * SECOND_US, false));
+    let seen = each_duty_ran(Lengths {
+        span_us: 3_600 * SECOND_US,
+        ..cell(500_000, 500_000, false)
+    });
     assert_eq!(seen.steps, seen.committed + 1, "{seen:?}");
     let [lost, second, (full, writes)] = seen.asks[..] else {
         panic!("three kinds of ask: {seen:?}");
