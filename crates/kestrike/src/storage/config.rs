@@ -141,6 +141,8 @@ pub struct StorageConfig {
     /// right a joined fill's row retains for its followers, which a
     /// publication installs together beside the anchor, and `C + 1` must be
     /// representable, since the anchor shares the object's counter.
+    /// With `volume.shared_tails` set the least is three: a publication ahead
+    /// of its tail page's write also installs the volume's right.
     pub object_rights: usize,
     /// Reader registration limit `R`: the number of registration records laid
     /// out in the root control mapping, each on its own cache line. Zero is
@@ -383,7 +385,8 @@ impl StorageConfig {
             return Err(ConfigError::InvalidPageSize { page_size });
         }
         let metadata_cap = self.metadata_cap.ok_or(ConfigError::MissingMetadataCap)?;
-        if self.object_rights < 2 || self.object_rights >= REFS_MAX {
+        let least = 2 + usize::from(self.volume.shared_tails);
+        if self.object_rights < least || self.object_rights >= REFS_MAX {
             return Err(ConfigError::InvalidObjectRights {
                 object_rights: self.object_rights,
             });
@@ -828,6 +831,20 @@ impl FloorTerms {
         u64::from(large)
             .checked_mul(self.record_units)?
             .checked_add(u64::from(small).checked_mul(small_units)?)
+    }
+
+    /// The slots and the units that an owner of `large` and `small` PUT caps can claim between two maintenance calls
+    /// when `passed` PREPAREs come in the turns that pass without one: the uploads under way at the next call, which
+    /// the caps bound, and those of the `passed` that ended before it.
+    pub(crate) fn claimed_in_passes(
+        self,
+        large: u32,
+        small: u32,
+        passed: u32,
+    ) -> Option<(u64, u64)> {
+        let ended = u64::from(passed).checked_mul(self.record_units)?;
+        let slots = u64::from(large) + u64::from(small) + u64::from(passed);
+        Some((slots, self.promised(large, small)?.checked_add(ended)?))
     }
 
     /// `floor_classed` implements [`ValidatedConfig::structural_floor_classed`].

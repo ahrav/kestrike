@@ -24,7 +24,7 @@ pub(crate) enum Form {
     /// The former's own host starts again and preempts its own registration.
     #[serde(rename = "self")]
     Own,
-    /// The second host of the pair preempts the former, which submits nothing behind its loss.
+    /// The second host of the pair preempts the former, which tries nothing more as its tenure hands the driver back.
     #[serde(rename = "foreign")]
     Foreign,
     /// The second host preempts the former, which then writes once more to each named extent.
@@ -41,6 +41,12 @@ impl Form {
             Self::Foreign => "foreign",
             Self::Refused => "refused",
         }
+    }
+
+    /// Whether the successor of this form is the second host's, which takes over from a former that stays attached: no
+    /// detach stands behind the mark that it starts from, so the exercise makes that mark.
+    pub(crate) fn made(self) -> bool {
+        matches!(self, Self::Foreign | Self::Refused)
     }
 
     /// `read` takes the form that `var` names. An unset and an empty variable arm nothing.

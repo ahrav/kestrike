@@ -24,7 +24,10 @@ const BOUND: &str = "12";
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 
 /// The searches that declare a deadline of their own, in seconds, in the place of the runner's.
-const LARGER: &[(&str, u64)] = &[("join-pass-publication-safety", 5400)];
+const LARGER: &[(&str, u64)] = &[
+    ("join-pass-publication-safety", 5400),
+    ("join-coverage-replacement-safety", 5400),
+];
 
 type Changes = &'static [(&'static str, &'static str)];
 
@@ -215,11 +218,56 @@ const PROJECTIONS: &[Row] = &[
         name: "coverage-replacement",
         module: "coverageReplacement",
         sources: &["coverage.qnt", "preserve.qnt"],
-        reductions: &[(
-            "coverage.qnt",
-            "pure val REQUESTS = 6",
-            "pure val REQUESTS = 13",
-        )],
+        // The projection drives its own step and reads its own witnesses. Its copies of the coverage
+        // and the preservation model hold each model's two steps and its witnesses as comments: with
+        // them the case compiles to more than the 20,000,000 characters that Apalache's reader takes.
+        reductions: &[
+            (
+                "coverage.qnt",
+                "pure val REQUESTS = 6",
+                "pure val REQUESTS = 13",
+            ),
+            (
+                "coverage.qnt",
+                "  action step = any {\n",
+                "  /* action step = any {\n",
+            ),
+            (
+                "coverage.qnt",
+                "    any { fill(t, WIDE, v), answer(t, WIDE, v) },\n  }\n",
+                "    any { fill(t, WIDE, v), answer(t, WIDE, v) },\n  } */\n",
+            ),
+            (
+                "coverage.qnt",
+                "  val witnessFencedAll = ",
+                "  /* val witnessFencedAll = ",
+            ),
+            (
+                "coverage.qnt",
+                "  val witnessSaturated = PAGES.exists(p => pages.get(p).sat)\n",
+                "  val witnessSaturated = PAGES.exists(p => pages.get(p).sat) */\n",
+            ),
+            (
+                "preserve.qnt",
+                "  action step = any {\n",
+                "  /* action step = any {\n",
+            ),
+            (
+                "preserve.qnt",
+                "    corrupt(u),\n  }\n",
+                "    corrupt(u),\n  } */\n",
+            ),
+            (
+                "preserve.qnt",
+                "  val witnessWarm = ",
+                "  /* val witnessWarm = ",
+            ),
+            (
+                "preserve.qnt",
+                "    and KEYS.exists(k => st.live.get(k) != 0)\n",
+                "    and KEYS.exists(k => st.live.get(k) != 0) */\n",
+            ),
+        ],
         prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
         step: "step",
         bound: "51",

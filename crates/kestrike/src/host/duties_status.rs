@@ -167,7 +167,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             enumeration: self.enumeration,
             alarm: monitors.map(|monitors| monitors.alarm),
             store: (self.baseline.zip(monitors))
-                .map(|(baseline, monitors)| monitors.outcomes.since(&baseline)),
+                .map(|(baseline, monitors)| monitors.outcomes.since(&baseline.outcomes)),
+            store_silent: (self.baseline.zip(monitors))
+                .map(|(baseline, monitors)| monitors.silent.saturating_sub(baseline.silent)),
             recovery: (self.linking.as_ref()).and_then(|linking| linking.linked.recovery),
             captures: self.captures(),
             quarantine: self.quarantine(),

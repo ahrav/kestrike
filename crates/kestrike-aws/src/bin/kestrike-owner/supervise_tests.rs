@@ -194,7 +194,7 @@ fn a_supervision_s_end_names_the_word_s_status() {
     assert_eq!(UNIT.matches(&listed).count(), 1, "{listed:?}");
     assert_eq!(ended_as(&Ok(Stopped::Requested)), (0, None));
     let refused = "the child ended with status 2, a refusal of its command line, its configuration, its key \
-                   file or a value of its start: no next child is started, and the next start follows its \
+                   file, its host or a value of its start: no next child is started, and the next start follows its \
                    operator's correction";
     assert_eq!(
         ended_as(&Ok(Stopped::Last(2))),
@@ -2465,25 +2465,22 @@ const KILL_CASE: &str = "supervise_tests::kill_ends_the_child_the_record_names_t
 /// while the process is still inside its exec, and until the kernel has laid out the new program's
 /// arguments the process table shows a command line of no bytes for it, which is not the line a `start`
 /// holds: at such a look the word `kill` refuses the record's child by its rule and sends nothing
-/// (HELD-TO-THE-RECORD of the kernel crate's exercise). A case that recorded the process at the spawn's
-/// return would reach the word as no caller of the exercise does: `start` and `supervised-restart` come
-/// back once the newest child serves, so a `kill` behind either finds a child whose command line stands,
-/// and this wait puts the case's kills where such a caller's are. The wait is on that reading and takes
-/// no sleep: it reads again behind a yield of the processor, and a process that shows no such line in
-/// thirty seconds fails the case.
+/// (HELD-TO-THE-RECORD of the kernel crate's exercise). The wait is the setup of this fixture's own
+/// process, which the case's kills need: a case that recorded the process at the spawn's return would
+/// send a kill at a child that the word cannot hold yet. The wait is on that reading and takes no sleep:
+/// it reads again behind a yield of the processor, and a process that shows no such line in sixty
+/// seconds fails the case.
 fn slept(record: &Path, incarnation: u64) -> std::process::Child {
     let null = std::process::Stdio::null;
     let mut sleep = std::process::Command::new("/bin/sleep");
     sleep.arg("60").stdin(null()).stdout(null()).stderr(null());
     let slept = sleep.spawn().expect("a process the record names");
     let pid = slept.id();
-    let bound = Instant::now() + Duration::from_secs(30);
-    let shown = || std::fs::read(format!("/proc/{pid}/cmdline")).expect("the command line");
-    while shown() != b"/bin/sleep\x0060\x00" {
-        assert!(
-            Instant::now() < bound,
-            "the process table showed no command line of the sleep in thirty seconds"
-        );
+    // The start returns while the kernel still lays the new image, and until then the command line reads empty.
+    let line = || std::fs::read(format!("/proc/{pid}/cmdline")).expect("the command line");
+    let until = Instant::now() + Duration::from_secs(60);
+    while line() != b"/bin/sleep\x0060\0" {
+        assert!(Instant::now() < until, "the command line of process {pid}");
         std::thread::yield_now();
     }
     let stat = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/stat")).expect("the stat");
