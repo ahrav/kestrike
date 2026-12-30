@@ -293,7 +293,7 @@ pub(crate) fn starts(lines: &[Text], prefix: &str) -> bool {
 /// take from the owners' open items, seventeen unrun domains by their opening words, and the cold
 /// class's retention line, which the unrun domains omit. The recorded context of
 /// `context_recorded.json` and the twin's copies of the committed documents each give these lines.
-/// When an expected line changes, update `Listed` and that recording together.
+/// `Listed` holds only lines that both give, so a line that one of them stops giving leaves it.
 pub(crate) struct Listed;
 
 impl Listed {
