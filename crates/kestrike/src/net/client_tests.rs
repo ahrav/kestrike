@@ -4828,6 +4828,7 @@ mod conforming_replies;
 mod first_send;
 mod packed;
 mod policy_items;
+mod rekey;
 mod request_numbers;
 
 #[test]
