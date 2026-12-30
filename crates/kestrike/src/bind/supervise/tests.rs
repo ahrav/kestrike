@@ -45,7 +45,7 @@ use super::super::mappings_tests;
 use super::super::tool_tests::refuse;
 use super::super::walk::leader_start_tick;
 use super::child::{Child, HELD, Launch, file_sha256, launch};
-use super::record::{Record, label_form};
+use super::record::{Record, emptied_in_place, label_form, reset_files};
 use super::report::REPORT_NAME;
 use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
 use super::{
@@ -4144,48 +4144,47 @@ fn a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_cou
     }
 }
 
-/// A sealer over the state directory of a keyed stage, with the directory held as its turns install into
-/// it, and an empty cell: what a case gives one status at a time, at turns whose times it sets.
-fn sealer_over(
-    stage: &Stage,
-) -> (
-    super::agent::Sealer,
-    super::super::held_directory::HeldDirectory,
-    StatusCell,
-) {
+/// A sealer over a keyed stage, with the stage's record open under the supervisor's lock, as a shell holds
+/// it, into whose state directory the sealer's turns install, and an empty cell: what a case gives one
+/// status at a time, at turns whose times it sets.
+fn sealer_over(stage: &Stage) -> (super::agent::Sealer, Record, StatusCell) {
     let (key, assignment) = fixture_pair();
     let sealer = super::agent::Sealer::new(&key, &assignment, &Source::INITIAL);
-    let held = super::super::held_directory::HeldDirectory::open(&stage.state);
     (
         sealer.expect("an agent over the stage's key and assignment"),
-        held.expect("the state directory's descriptor"),
+        record_of(stage, stage.volume()),
         StatusCell::default(),
     )
 }
 
 /// The turn `nth` of a sealer of [`sealer_over`], one report period behind the turn before it, over a cell
 /// that is first given `statuses`: a seal is due in the turn that takes them, so the agent holds them
-/// fresh at it, by times the case sets. Returns what the report that the turn installed says
-/// ([`attempts`]).
-fn sealed_turn(
-    (sealer, state, cell): &mut (
-        super::agent::Sealer,
-        super::super::held_directory::HeldDirectory,
-        StatusCell,
-    ),
+/// fresh at it, by times the case sets. Returns the report that the turn installed.
+fn sealed_report(
+    (sealer, record, cell): &mut (super::agent::Sealer, Record, StatusCell),
     stage: &Stage,
     nth: u64,
     statuses: &[Status],
-) -> (Vec<Option<u32>>, Option<u64>) {
+) -> HostReport {
     for status in statuses {
         assert!(cell.publish(*status), "turn {nth}");
     }
-    let turned = sealer.turn(cell, state, nth * STATUS_US);
+    let turned = sealer.turn(cell, record.state(), nth * STATUS_US);
     assert!(turned.is_ok(), "turn {nth}: {turned:?}");
     assert_eq!(cell.take(), None, "turn {nth} took what the cell held");
     let report = sealed(stage).expect("a report behind each turn");
     assert_eq!(report.sequence, nth, "a seal was due in turn {nth}");
-    attempts(&report)
+    report
+}
+
+/// What the report of [`sealed_report`]'s turn says ([`attempts`]).
+fn sealed_turn(
+    over: &mut (super::agent::Sealer, Record, StatusCell),
+    stage: &Stage,
+    nth: u64,
+    statuses: &[Status],
+) -> (Vec<Option<u32>>, Option<u64>) {
+    attempts(&sealed_report(over, stage, nth, statuses))
 }
 
 /// The boot's attempt count is the sum, over the incarnations the agent took a status of, of the highest
@@ -4210,7 +4209,7 @@ fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarn
         Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
     };
     let stage = Stage::keyed("supervise-attempts-taken");
-    let (mut sealer, state, cell) = sealer_over(&stage);
+    let (mut sealer, record, cell) = sealer_over(&stage);
     let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let counted = |incarnation: u64, count: u32| {
@@ -4308,7 +4307,7 @@ fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarn
             sealed_us = now_us;
         }
         assert!(cell.publish(status), "{name}");
-        let turned = sealer.turn(&cell, &state, now_us);
+        let turned = sealer.turn(&cell, record.state(), now_us);
         assert!(turned.is_ok(), "{name}: {turned:?}");
         assert_eq!(cell.take(), None, "{name}: the turn took the status");
         let report = sealed(&stage).expect("a report behind the first turn");
@@ -4376,7 +4375,7 @@ fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_tha
  {
     use crate::failover::report::Captures;
     let stage = Stage::keyed("supervise-attempts-retained");
-    let (mut sealer, state, cell) = sealer_over(&stage);
+    let (mut sealer, record, cell) = sealer_over(&stage);
     let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let tenure = (
@@ -4442,7 +4441,7 @@ fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_tha
         if let Some(status) = status {
             assert!(cell.publish(status), "{name}");
         }
-        let turned = sealer.turn(&cell, &state, sequence * STATUS_US + behind_us);
+        let turned = sealer.turn(&cell, record.state(), sequence * STATUS_US + behind_us);
         assert!(turned.is_ok(), "{name}: {turned:?}");
         let report = sealed(&stage).expect("a report behind the first turn");
         assert_eq!(report.sequence, sequence, "{name}");
@@ -4661,7 +4660,7 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
     ];
     for (name, heard, carries) in rows {
         let stage = Stage::keyed("supervise-held-grace");
-        let (mut sealer, state, cell) = sealer_over(&stage);
+        let (mut sealer, record, cell) = sealer_over(&stage);
         let held = held_restart(&stage, run(1), 1);
         assert!(cell.publish(held), "{name}");
         for half in 2..=2 * last {
@@ -4679,7 +4678,7 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
                     _ => {}
                 }
             }
-            let turned = sealer.turn(&cell, &state, half * STATUS_US / 2);
+            let turned = sealer.turn(&cell, record.state(), half * STATUS_US / 2);
             assert!(turned.is_ok(), "{name}, half period {half}: {turned:?}");
             let report = sealed(&stage).expect("a report behind the first turn");
             assert_eq!(report.sequence, half / 2, "{name}, half period {half}");
@@ -4694,6 +4693,73 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
         let refused = heard.iter().filter(refused).count() as u64;
         let counted = sealed(&stage).unwrap().host.other_version_statuses;
         assert_eq!(counted, Some(refused), "{name}");
+    }
+}
+
+/// A reset's emptied record ends each entry the agent held of the volume: no report sealed behind it
+/// carries a status of the store cycle the reset erased. A sealer stands over a stage's record, which holds
+/// a child's `start` line, and is given one status of that child at turn 1: in one row the final status of
+/// a restart that held, which the agent latches, and in the other a setup fault's final status, which the
+/// agent holds as the volume's fresh row. The reports of turns 1 and 2 carry that status's entry. The
+/// record is then emptied in place, by the two functions a reset empties it by, and in one run of two the
+/// next child's `start` line is appended behind the emptying, as a shell writes it ahead of its agent's
+/// next turn. The reports of turns 3 and 4 carry no entry, and a late status of an earlier incarnation,
+/// given at turn 4, is dropped as it was before the reset. The next child's own held final status, given at
+/// turn 5, stands in the reports of turns 5 to 7 with the boot's attempt count, 2. A supervisor whose
+/// agent kept what it held would carry the first status's entry in turn 3; one that dropped a latch alone
+/// would carry the fresh row's; one that held the record's length to a reading behind its last append
+/// would miss an emptying that an append followed; one whose record told its emptying at every turn
+/// would lose the second child's entry at turn 6; and one that built its agent anew would take the late
+/// status at turn 4 and say 1 for the count at turn 5.
+#[test]
+fn a_reset_s_emptied_record_ends_each_entry_the_agent_held_of_the_volume() {
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let command = [OsString::from("owner"), OsString::from("run")];
+    type Held = fn(&Stage, Incarnation) -> Status;
+    let rows: [(&str, Held); 2] = [
+        ("a latched final status", |stage, run| {
+            held_restart(stage, run, 1)
+        }),
+        ("a fresh row", attempted),
+    ];
+    for (name, held) in rows {
+        for appended in [false, true] {
+            let stage = Stage::keyed("supervise-reset-sign");
+            let mut over = sealer_over(&stage);
+            let written = over.1.started(run(2), 1, (7, None, None), &command);
+            written.expect("the first child's start line");
+            let first = held(&stage, run(2));
+            for (nth, given) in [(1, &[first][..]), (2, &[])] {
+                let report = sealed_report(&mut over, &stage, nth, given);
+                assert_eq!(report.entries, [carried(&first)], "{name}, turn {nth}");
+            }
+            let records = reset_files(over.1.state(), &[]).expect("the record's file");
+            emptied_in_place(records).expect("the emptying");
+            if appended {
+                let written = over.1.started(run(3), 2, (8, None, None), &command);
+                written.expect("the second child's start line");
+            }
+            let late = held_restart(&stage, run(1), 1);
+            let none: [VolumeEntry; 0] = [];
+            for (nth, given) in [(3, &[][..]), (4, &[late])] {
+                let report = sealed_report(&mut over, &stage, nth, given);
+                assert_eq!(
+                    report.entries, none,
+                    "{name}, appended {appended}, turn {nth}"
+                );
+            }
+            let second = held_restart(&stage, run(3), 1);
+            let mut stands = carried(&second);
+            stands.recovery.attempts = Some(2);
+            for (nth, given) in [(5, &[second][..]), (6, &[]), (7, &[])] {
+                let report = sealed_report(&mut over, &stage, nth, given);
+                assert_eq!(
+                    report.entries,
+                    [stands],
+                    "{name}, appended {appended}, turn {nth}"
+                );
+            }
+        }
     }
 }
 
