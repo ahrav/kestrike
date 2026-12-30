@@ -242,7 +242,7 @@ fn asked_in(scene: Scene) -> Asked {
             above = head.expect("the log is free").saturating_sub(cut);
         }
         // `probe_fill` appends directly to the log, so the script stops once the exit starts.
-        if started_us.is_none() && resumed.is_none() {
+        if started_us.is_none() {
             credit += since_us
                 * match began {
                     None => scene.fills_ahead_of_the_first_pass,

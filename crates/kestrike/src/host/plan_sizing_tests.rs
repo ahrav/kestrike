@@ -4904,6 +4904,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
          past the {} of the reach.",
         grouped(2 * half - half / 2)
     ));
+    page.states(
+        "A second one, asked 15, 20 or 30 s behind the first under the same load or 120,000 fills a second, ended \
+         planned in 6.4 s at the most.",
+    );
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();
