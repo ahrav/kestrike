@@ -276,10 +276,14 @@ shard record's `pages:`.
   created shard. No production binary of
   this tree creates a shard, and the move of a shard's keys to another shard is `TBD - BLOCKS EXECUTION`.
 - **A damaged page.** A stored page that reads saturated beside entries is a damaged page and no saturated one.
-  It never passes as a valid page: the coverage fence refuses it, by its form check or, on a re-read that shows
-  a fence below the tenure's, as a store regression. Either way the tenure withdraws from the shard's pages, and
-  the refusal clears and rewrites no page. The saturated gauge counts no such page. The blocker runbook reads
-  the hold that follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
+  It never passes as a valid page. The coverage fence tests a page it reads in one order, and the first test that
+  fails names the refusal (`Fencing::checked` in `storage/cache/coverage.rs`): a fence above the tenure's session
+  withdraws the tenure as a newer fence, whatever else the page holds; a page stored in page format 1 in a shard
+  of more than one page is refused for its placement (`Placement`), ahead of its form; every other such page
+  fails the form check (`Malformed`). A re-read of a page the tenure fenced first answers a fence below the
+  tenure's as a store regression, and then tests the page in the same order. Each way the tenure withdraws from
+  the shard's pages, and the refusal clears and rewrites no page. The saturated gauge counts no such page. The
+  blocker runbook reads what follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
 
 ## A record that does not decode
 

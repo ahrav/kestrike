@@ -64,7 +64,10 @@
 //!   against a write it sent. A format-1 write that commits between a pass's read of a page and its fence write
 //!   fails that page's write alone, since a fence write is conditioned on the version the pass read, and the next
 //!   read of the page can then refuse a shard whose other pages the pass stored in format 2; no entry of the late
-//!   write is lost. The reads of two passes do not add up: a start over a shard that holds a page of format 1
+//!   write is lost. Over the shard of both formats that this leaves, a later tenure writes its fence to the pages
+//!   of each pass that reads no page of format 1, and withdraws at the pass that reads the refused page, with no
+//!   write of that pass: a withdrawal for a page's placement does not show that the tenure wrote no page. The
+//!   reads of two passes do not add up: a start over a shard that holds a page of format 1
 //!   fences that page only in a pass that reads every page not yet fenced, so a store that answers fewer reads a
 //!   pass than such a shard has unfenced pages holds its start until the start's span ends. Behind held pages such
 //!   a start narrows the pages a pass writes and not the pages it reads: the width bounds how many of the pages it

@@ -4733,11 +4733,14 @@ the entry and the page, or for `Fencing(PageCap)`, which names no page, with the
 host's fencing bound (`intervals` of its host inputs, or 1 where that input reads 0), as on a successor host of a single-reach
 shard that runs a smaller bound than an earlier tenure did ([RB-retirement](RB-retirement.md#a-single-reach-shard)): that page's bytes are valid, the
 remedy is the host's setting, and the page stays as it is; name the bound in the escalation. A page that reads
-saturated and also holds entries refuses as `Malformed` whatever the host's bound, except where it is stored in
-page format 1 in a shard of more than one page, which answers `Placement` ahead of the page's form (the last
-paragraph of this section): it is a damaged page, and its
-remedy is the rewrite of the page that this section states, under the same escalation. The page that takes a damaged
-one's place is a saturated page at its fence or above: what the damaged page blocked cannot be read from it, so the
+saturated and also holds entries is a damaged page, and the first test of the fence that it fails names its
+refusal (`Fencing::checked`, the coverage layer's check of a read page). Under a fence above the tenure's session
+it answers as that newer fence, and the host exit parks or ends `Deposed` as this paragraph states for one.
+Stored in page format 1 in a shard of more than one page, it answers `Placement` ahead of the page's form: the
+last paragraph of this section states that refusal and its remedy, which rewrites no page. Every other such page
+refuses as `Malformed` whatever the host's bound, and its remedy is the rewrite of the page that this section
+states, under the same escalation. The page that takes the place of a damaged page that is rewritten is a
+saturated page at its fence or above: what the damaged page blocked cannot be read from it, so the
 store client refuses a page of entries there (`SuccessorRule::Blocked`, and `SuccessorRule::Saturation` over a page
 that reads saturated). A coverage refusal that
 carries a store error and ended `Exit::Held` pages `hold-store` ([the store hold](#a-restart-held-on-a-store-error)).
@@ -4765,6 +4768,9 @@ shard. The refusal reads no key and comes ahead of the checks of the page's form
 record decoded, and not that its entries are well formed. The build wrote no page of a shard whose pages all
 stood in format 1, unless a write of format 1 that an earlier tenure left outstanding committed on a page
 behind the start's read of it: the pages that the start had fenced by then stand in format 2 beside that page.
+A later start over the shard that this leaves, with pages in both formats, writes its fence to the pages of each
+pass that reads no page of format 1, and the pass that reads that page ends the start with no write of its own:
+so a `Placement` refusal does not show that the refusing start wrote no page.
 A start over a shard that holds a format-1 page fences it only by a pass that reads every page not yet fenced,
 so a store table that answers fewer reads a pass than the shard has unfenced pages ends each start with a page
 unfenced, as the paragraph above states it for the other classes. The remedy is a new shard: no page is
