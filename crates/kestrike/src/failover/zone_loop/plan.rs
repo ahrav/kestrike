@@ -219,8 +219,9 @@
 //!   each count a replacement only while its record reads short of retired.
 //!   A step whose receipt's layout the create step refuses ahead of its spend (CREATE-AFTER-ISSUE in
 //!   `zone_loop::replace`) raises its alarm with no write and no call.
-//! - ATTACH-DEBT: a created replacement owes its attach host one attachment slot when its record holds the attach
-//!   event or when this loop's attach record write for that host may have committed. The loop keeps each debt in
+//! - ATTACH-DEBT: a created replacement owes one attachment slot to the host of its record's attach event, once
+//!   a survey has read that record as `reconcile::unused` admits it, or to the host of this loop's attach record
+//!   write, where that write may have committed. The loop keeps each debt in
 //!   memory under the replacement's volume (`Debts`), so the loop charges each host once per volume.
 //!   A debt starts on the write's host at the write's time when the attach record write of
 //!   `ZoneLoop::record_replacement` returns `Ok` or an error that `may_hold` in `zone_loop::replace` accepts
