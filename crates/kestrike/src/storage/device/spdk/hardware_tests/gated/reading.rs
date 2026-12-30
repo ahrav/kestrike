@@ -1153,7 +1153,11 @@ impl Retained {
 /// state names. The reason as well, for a record whose last line states a kept hold, with a point or
 /// with none, behind a write with neither a `completed` nor a `refused` line that shares a byte with the
 /// held range ([`outstanding`]): the wrapper keeps no hold while an earlier write over the range is still
-/// with a driver, and a tenure has one driver.
+/// with a driver, and a tenure has one driver. The reason as well, for a record whose last line states a
+/// landed hold, with a point or with none, behind a write, stated ahead of the held write, that shares a
+/// byte with the held range and has neither a `refused` line nor a `completed` line ahead of the held
+/// write's line ([`outstanding`]): the wrapper asks the same at the held write's submit, ahead of that
+/// write's line.
 pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
@@ -1286,9 +1290,11 @@ pub(crate) fn replay_within(
     // names ahead of it is one the wrapper's hold would have taken: a `-write` state is asked of every
     // such write, whatever its terminal, and every other state of those with a completion's line.
     // Either way the record is no history of a tenure's hold, and no trip record beside it is read as
-    // one. Neither is a record whose kept hold, pointed or not, stands behind a write with no terminal
-    // over a byte of the held range: the wrapper ends its arming while such a write is still with a
-    // driver. That rule is asked behind the state's and the point's, which keep their own words.
+    // one. Neither is a record whose hold, kept or landed, pointed or not, stands behind an earlier
+    // write over a byte of the held range that had not ended where the wrapper asked: one with no
+    // terminal for a kept hold, and one with no terminal ahead of the held write's line for a landed
+    // hold. The wrapper ends its arming while such a write is still with a driver. That rule is asked
+    // behind the state's and the point's, which keep their own words.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
     let mut counted = None;
     if let Some(hold) = &parked {
@@ -1323,10 +1329,17 @@ pub(crate) fn replay_within(
             ));
         }
         if let Some(number) = outstanding(ahead, hold) {
-            return Err(format!(
-                "{WRITES} states a kept hold behind the write {number}, which has no terminal and \
-                 stands over a byte of the held range"
-            ));
+            return Err(match hold.kept {
+                true => format!(
+                    "{WRITES} states a kept hold behind the write {number}, which has no terminal \
+                     and stands over a byte of the held range"
+                ),
+                false => format!(
+                    "{WRITES} states the hold of a landed write behind the write {number}, which \
+                     stands over a byte of the held range and has no terminal ahead of the held \
+                     write's line"
+                ),
+            });
         }
     }
     // A landed hold's write is the last the record states at its range: the writes ahead of it state what
@@ -1394,12 +1407,13 @@ pub(crate) enum Beneath {
 /// the piece is stated apart, and the check passes no cycle whose landed hold has one
 /// ([`Report::verdict`]). Every other piece is one the record states no one image of.
 ///
-/// The profile gives a qualified write as whole or absent, so a failed or unanswered rewrite of the
-/// settled image leaves that image either way. The piece held the completed write's bytes at the hold
-/// over that write's length, and the trip record's digest of the read at the hold at that length is
-/// held to it: the piece's old image for a write of the held piece's length, and for a shorter one the
-/// digest of the piece's first bytes at that length ([`Trip::prefixes`]). No one image is stated of a
-/// piece under an unresolved write that is not qualified, which may leave any bytes, or that states
+/// The profile gives a qualified write as whole or absent, so a failed rewrite of the settled image
+/// leaves that image either way. No unanswered write over a held piece reaches this function from a
+/// replay, which refuses such a record ([`outstanding`]). The piece held the completed write's bytes at
+/// the hold over that write's length, and the trip record's digest of the read at the hold at that
+/// length is held to it: the piece's old image for a write of the held piece's length, and for a shorter
+/// one the digest of the piece's first bytes at that length ([`Trip::prefixes`]). No one image is stated
+/// of a piece under an unresolved write that is not qualified, which may leave any bytes, or that states
 /// another image, and of a piece whose remaining bytes lie under no digest ([`Stood::unheld`]).
 ///
 /// Each piece is read from the fold of the writes ahead ([`folded`]), and from no plan of them: those
@@ -1465,24 +1479,38 @@ fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) 
 }
 
 /// `outstanding` is the number of the first write of `ahead`, the writes the record states ahead of the
-/// kept hold `hold`, that has neither a `completed` nor a `refused` line and shares a byte with the held
-/// range: `None` where the record states none, and for a landed hold, which keeps its own rule
-/// ([`Retained::take`]).
+/// hold `hold`, that shares a byte with the held range and had not ended where the wrapper asked: `None`
+/// where the record states none. For a kept hold, whose write has no line, `ahead` is every write of the
+/// record, and such a write has neither a `completed` nor a `refused` line. For a landed hold `ahead` is
+/// the writes ahead of the held write's line, and such a write has no `refused` line and no `completed`
+/// line ahead of that line: a `completed` line that counts more `write` lines ahead of it than `ahead`
+/// holds stands behind the held write's line and ends the write too late. A write over another range
+/// refuses nothing, whenever it completes.
 ///
 /// Where its hold would take a write, the wrapper asks whether a write that a driver may still hold
 /// shares a byte with that write's range, and ends its arming with an `unheld` line where one does: such
 /// a write may land behind the read at the hold, and what the range held at the hold would not be known.
-/// It asks so at every hold, with a point or without. A write leaves the wrapper's list at its refusal
+/// It asks so at every hold, kept or landed, with a point or without, at the held write's submit, which
+/// stands ahead of a landed write's own line. A write leaves the wrapper's list at its refusal
 /// and once its completion is handed on, each of which the record states; where its token is submitted
 /// again, which latches the record; and at its driver's proven stop, of which the record states nothing.
 /// A tenure of the gated owner runs one driver, and a stopped driver refuses the read at a later hold, so
 /// the rule makes no exception for a stop: a record the wrapper wrote states no such write ahead of a
-/// kept hold's line, and a reader that took one could read as the held unit bytes that the earlier write
-/// left.
+/// kept hold's line or of a landed hold's write, and a reader that took one could read as the held unit
+/// bytes that the earlier write left. The rule so stands on two grounds, the ask at the hold and the one
+/// driver. A proven stop under a second driver over one record, which a fixture alone builds, could
+/// leave a record that the rule refuses.
 fn outstanding(ahead: &[Stated], hold: &Parked) -> Option<usize> {
     let held = (hold.start, u64::from(hold.len));
-    let out = |write: &Stated| matches!(write.fate, Fate::Flying) && write.meets(held);
-    ahead.iter().position(out).filter(|_| hold.kept)
+    let ended = |write: &Stated| match write.fate {
+        Fate::Refused => true,
+        // A completion's line counts the write lines ahead of it: where it counts more than `ahead`
+        // holds, it stands behind the held write's line.
+        _ => write.done.is_some_and(|(stated, _)| stated <= ahead.len()),
+    };
+    ahead
+        .iter()
+        .position(|write| !ended(write) && write.meets(held))
 }
 
 /// `ended` is the byte behind the last one that a write's line, a read's line, a hold's line or the line of

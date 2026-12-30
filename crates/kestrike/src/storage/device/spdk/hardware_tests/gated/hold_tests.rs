@@ -2361,7 +2361,10 @@ fn an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record() {
 /// named one is submitted, and the device answers the later of them first. Behind a landed hold and behind
 /// a read at the hold that failed, the caller's sink takes them in that order; behind a kept hold the
 /// latch withholds them and they have no line. A second payload write submitted while the landed write's
-/// completion is outstanding passes on and takes no hold: the trip record states the first.
+/// completion is outstanding passes on and takes no hold: the trip record states the first. The record of
+/// the landed hold states the completions of the two earlier writes behind the held write's line, and it
+/// replays with its hold: those writes are of other ranges, and a write over another range refuses
+/// nothing, whenever it completes.
 #[test]
 fn the_completions_picked_ahead_of_the_read_at_the_hold_reach_the_caller_in_the_driver_s_order() {
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -2416,6 +2419,23 @@ fn the_completions_picked_ahead_of_the_read_at_the_hold_reach_the_caller_in_the_
         let lined: Vec<Value> = (stated(&lines, "completed").into_iter().cloned()).collect();
         assert_eq!(lined, completed, "{row:?}: {lines:?}");
         assert_eq!(case.trip().map(|trip| trip.start), held, "{row:?}");
+        if row == Row::Landed {
+            // The file the wrapper wrote: the `completed` lines of writes 0 and 1 stand behind the line
+            // of the held write, write 2, and the record replays with its landed hold at unit 40.
+            let at = |member: &str, number: u64| {
+                let named = |line: &Value| line.get(member) == Some(&json!(number));
+                lines.iter().position(named)
+            };
+            let held_line = at("write", 2);
+            let late = held_line.is_some()
+                && held_line < at("completed", 1)
+                && held_line < at("completed", 0);
+            let text = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+            let parked = super::reading::replay(&text)
+                .map(|replay| replay.parked.map(|hold| (hold.start, hold.kept)));
+            let replayed = (late, parked);
+            assert_eq!(replayed, (true, Ok(Some((40 * UNIT, false)))), "{lines:?}");
+        }
         case.stopped();
     }
 }
@@ -3167,7 +3187,9 @@ fn a_write_the_driver_did_not_take_counts_for_nothing_and_the_second_slot_is_tol
 /// from the range passes on: the hold stands at the first write, whose bytes the medium holds. Where an
 /// earlier write over the range is still with the driver at the hold, the arming ends behind its line and
 /// the write passes on, with no trip record. The record then states that earlier write with no terminal,
-/// the arming's end and no hold, and it replays.
+/// the arming's end and no hold, and it replays. That holds for a landed state as for a kept one: under
+/// `header-landed` the record replays ahead of the pick, and again behind it, where the earlier write's
+/// `completed` line stands behind the line of the write the state names.
 #[test]
 fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one() {
     let arena = arena();
@@ -3207,6 +3229,59 @@ fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one()
             stated(&lines, "refused").len(),
         );
         assert_eq!(stated, (2, 0), "the refused write has no line: {lines:?}");
+        case.stopped();
+    }
+    {
+        // Under `header-landed` two payload writes are with the driver, unpicked, at units 36 and 40.
+        // The state names a third at unit 36, which starts below the payload write before it, and the
+        // first write over that unit is still out.
+        let mut case = holding(Instant::HeaderLanded);
+        let replayed = |case: &Holding| {
+            let text = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+            super::reading::replay(&text).map(|replay| replay.parked)
+        };
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(1), units(36, 1), memory(0, 1)) }.unwrap();
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(2), units(40, 1), memory(1, 1)) }.unwrap();
+        // SAFETY: as above.
+        let named = unsafe { case.held.submit_write(token(3), units(36, 1), memory(2, 1)) };
+        assert_eq!(
+            named,
+            Ok(()),
+            "the named write passes on with the arming ended"
+        );
+        // Ahead of any pick write 0 has no terminal, and the record states the arming's end and no hold.
+        let lines = case.lines();
+        let lined = ["write", "completed", "refused", "unheld", "held"]
+            .map(|member| stated(&lines, member).len());
+        assert_eq!(lined, [3, 0, 0, 1, 0], "{lines:?}");
+        let unheld = stated(&lines, "unheld");
+        let why = unheld.first().and_then(|line| line["why"].as_str());
+        let still_with = "an earlier write over the range is still with a driver";
+        assert_eq!(why, Some(still_with), "{lines:?}");
+        let ahead_of_the_pick = replayed(&case);
+        // The device answers the three in an order of its own.
+        let mut handed = case.picked();
+        handed.sort_unstable();
+        assert_eq!(handed, [1, 2, 3]);
+        // Behind the pick the `completed` line of write 0 stands behind the line of write 2, the write
+        // the state names. No hold stands, so the record replays there as well: an `unheld` line's
+        // range is no held one.
+        let lines = case.lines();
+        let at = |member: &str, number: u64| {
+            let named = |line: &Value| line.get(member) == Some(&json!(number));
+            lines.iter().position(named)
+        };
+        let late = at("write", 2).is_some() && at("write", 2) < at("completed", 0);
+        assert!(late, "{lines:?}");
+        let held = stated(&lines, "held").len();
+        let replays = [ahead_of_the_pick, replayed(&case)];
+        assert_eq!(replays, [Ok(None), Ok(None)], "{lines:?}");
+        assert_eq!(
+            (held, case.trip(), case.stands()),
+            (0, None, (false, false, 0))
+        );
         case.stopped();
     }
     let mut case = holding(Instant::ActivationWrite);
