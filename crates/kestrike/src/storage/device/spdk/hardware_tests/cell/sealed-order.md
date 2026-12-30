@@ -34,7 +34,8 @@ With 20,000 keys above it the owner's plan keeps every key of the sealed files:
 | `ebs` | 617,860 | 605,761 | 625,742 |
 | `hdd` | 411,007 | 409,466 | 429,388 |
 
-The row of `ebs` holds for a volume of 80,000 operations and 2,000,000,000 bytes a second.
+The row of `ebs` holds for a volume of 80,000 operations and 2,000,000,000 bytes a second, and for one of 256,000 operations
+and 4,194,304,000 bytes a second.
 
 Beside this word the run refuses `YOUNG_KEYS`, `ANSWERS`, `CHANGED_BYTE`, `OWNERS`, `PEER`, `WATCH`, `STEP`, `SENDS` and
 `LOADS`. It compares every byte of every hit.
