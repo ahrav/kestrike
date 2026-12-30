@@ -11,7 +11,8 @@ use super::{Sizing, configured, rest};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::identity::Split;
-use crate::failover::records::{Layout, UNIT_ENTRIES};
+use crate::failover::records::{Layout, SINGLE_REACH_LEN, UNIT_ENTRIES, VOLUME_MAX};
+use crate::failover::report;
 use crate::failover::zone_loop::config::{
     ATTACH_STARTS_PER_WINDOW, ATTACH_WINDOW_US, HOST_ROLES_MAX, REPLACEMENTS_INFLIGHT_MAX,
     STANDBY_TARGET_US, STANDBYS_PER_HOST_MAX,
@@ -1038,6 +1039,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
         guide.contains(&repeated),
         "the reconciler's guide repeats: {repeated}"
     );
+    let (report, status) = (report::MAX_LEN as u64, report::status::MAX_LEN as u64);
+    for bound in [
+        format!("of at most {} bytes, the longest report", grouped(report)),
+        format!("`larger than {report} bytes`"),
+        format!("A report is at most {} bytes (`MAX_LEN`", grouped(report)),
+        format!(
+            "a volume record encodes to at most {} bytes and a shard record to at most {SINGLE_REACH_LEN}.",
+            grouped(VOLUME_MAX as u64)
+        ),
+        format!("at most {} bytes, the longest status", grouped(status)),
+    ] {
+        assert!(
+            guide.contains(&bound),
+            "the reconciler's guide states: {bound}"
+        );
+    }
     page.states(&format!(
         "under a window of {} and a Report period of {}, with a device that answers each command, a Report \
          among them, in the stated time for 30 s.",
@@ -2143,6 +2160,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         put.run_wait_us / 1_000,
         work(DeviceKind::Nvme)
     ));
+    page.states(
+        "| 600,000 | 0.40 us | 0.38 us | | 9,600,000 | 0.55 us | not read | | 38,400,000 | 0.63 us | 0.49 us | \
+         | 85,721,088 | 0.66 us | 0.51 us |",
+    );
     page.states(&format!(
         "On a simulated rotating disk, a full owner of 1,000,000 objects that took 34,000 puts a second \
          with 200 in flight at a turn of 100 microseconds published 3,400 a second at the least work and \
@@ -4697,6 +4718,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "So 65,536 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971.",
+    );
+    page.states(
+        "On a simulated volume of 16.1 GB that stated 16,000 operations, the passes filled that region: in a third \
+         of the tenths of a second no PUT was published, and the longest waited 1.4 s.",
     );
     let permille = |region: u64| 1_000 * read(900_000).0 / (region / 2 * unit);
     assert_eq!([65_536, 262_144].map(permille), [669, 167]);
