@@ -38,6 +38,8 @@ thread_local! {
     pub(crate) static ACCEPTS: std::cell::RefCell<std::collections::VecDeque<std::io::Result<UnixStream>>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
     /// What a case runs on the calling thread behind the next attempt of the word `put` that ended `Published`, ahead of the word's second read of the rows: the seam through which a case lets a session's activation fall between a put's reply and that read.
     pub(super) static PUBLISHED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// What a case runs on the calling thread behind each read of the rows that the word `put` makes ahead of a submit, ahead of that submit's lend: the seam through which a case lets a session's activation fall between that read and the table's taking of the submit.
+    pub(super) static READ: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The state directory's entry a served start listens at.
@@ -373,6 +375,8 @@ fn put_again(
         let mut ahead = Vec::new();
         let ended = settled(handle, deadline_us, || {
             ahead = sessions(handle);
+            #[cfg(test)]
+            READ.with_borrow_mut(|act| act.iter_mut().for_each(|act| act()));
             lend_put(handle, object, deadline_us)
         });
         if let Some(Ok(published)) = &ended

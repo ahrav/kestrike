@@ -385,6 +385,45 @@ fn stated(handle: &Handle, name: &str) -> String {
     )
 }
 
+/// A service that ran each step of the sequence through `handle`, beside the link's owner, each with a reply of `ok`: a served start as it stands ahead of an owner change.
+fn warmed(handle: &Handle) -> Service {
+    let mut service = Service::default();
+    let steps = [
+        "fill --seed 7 --limit-ms 30000",
+        "put --seed 7 --cycle 3 --place 0 --limit-ms 30000",
+        "get --seed 7 --limit-ms 30000",
+        "miss --seed 7 --limit-ms 30000",
+        "concurrent-gets --seed 7 --threads 4 --gets 100 --limit-ms 30000",
+    ];
+    for line in steps {
+        let reply = step(&mut service, handle, line);
+        assert!(reply.starts_with("ok "), "{line}: {reply}");
+    }
+    service
+}
+
+/// Arms, for the calling thread's next put that ends `Published`, the act of an owner replaced behind that put's reply and ahead of the word's second read of the rows: the owner is relaunched at shard generation 2, and gets of a key nothing holds draw the READY of its successor, until endpoint 0's row counts an activation beyond the one it counts at this call. The act then returns once `held` has passed on the runtime's clock since it began: a put whose limit is no longer than `held` has no time left behind it.
+fn replaced_behind_the_reply(gate: &Arc<Gate>, handle: &Handle, held: Duration) {
+    let row = handle.peer().expect("a turn has finished");
+    let (taken, shard) = (row.session.activations, row.session.active.unwrap().shard);
+    let (relaunched, asking) = (Arc::clone(gate), handle.clone());
+    PUBLISHED.set(Some(Box::new(move || {
+        let until_us = asking.now_us() + held.as_micros() as u64;
+        ordered(&relaunched, Order::Relaunch(shard.get(), 2));
+        let began = Instant::now();
+        while asking.peer().map(|row| row.session.activations) == Some(taken) {
+            assert!(began.elapsed() < PROMPT, "the successor's READY comes");
+            let deadline_us = asking.now_us() + 1_000_000;
+            if let Ok(get) = asking.get([0xEE; 32], asking.now_us(), deadline_us) {
+                drop(asking.wait(get.ticket));
+            }
+        }
+        while asking.now_us() < until_us {
+            thread::sleep(Duration::from_millis(1));
+        }
+    })));
+}
+
 /// The sequence over a loopback, through the service's steps and the public handle beside an owner on the simulated link: the fill set and one further object are published, a get returns each object's exact bytes, the absent key is missing, and 100 gets from 4 threads each complete; every step's reply reads `ok` with the fact this file derives, and the check holds the service's status, which states the put's owner beside the five facts: endpoint 0 under the boot nonce and the tenure of the link's owner, as that endpoint's row holds them. The threaded step runs with real threads over clones of the handle.
 ///
 /// Then a wrong read is planted: other bytes are put under the second object's key, the next `get` fails with `check:get`, and the check of the status gives the same code.
@@ -513,6 +552,66 @@ fn a_put_behind_a_relaunched_owner_is_put_again_until_it_publishes_and_the_resta
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
+/// THE WORDS HOLD NO REQUEST LOGIC, where a session is activated inside a submit of the word `put`: the word puts again behind an attempt that published under a session it did not read, and states the owner of the attempt that holds one session at both of its reads, so the start sees the owner change. The owner is relaunched as in the case above, and its successor takes no turn: the word's first attempt draws no answer, and no READY comes ahead of the word's next read of the rows. Behind that read and ahead of its submit the successor takes its turns, and the case waits until endpoint 0's row holds its READY. The submit is then taken under the successor's session and published, behind a read of the rows that holds no activation beyond the first owner's.
+///
+/// The `get` behind the put reads `ok` over the five objects that the cold successor misses, the status states both puts' owners, each formed here from endpoint 0's row, and the check holds that status under `restart`. The put's reply counts three attempts or more: the one that no owner answered, the one whose session was not read, and one behind it.
+///
+/// The case rejects a word that ends at its first attempt that published, whatever it read of that attempt's session: its status states `101.10:0:-:-`, its service saw no owner change, and its `get` reads `failed` with `check:get` over five objects `Missing` of six.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_whose_session_was_activated_between_the_read_of_its_row_and_its_submit_is_put_again_and_the_restart_arm_holds_the_status()
+ {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
+    let before = stated(&handle, "100.10");
+    let row = handle.peer().expect("a turn has finished");
+    let (taken, shard) = (row.session.activations, row.session.active.unwrap().shard);
+    ordered(&gate, Order::Relaunch(shard.get(), 2));
+    // The successor takes no turn from here to the plant, so it sends no READY.
+    gate.silent.store(true, Ordering::SeqCst);
+    // The word's first read of the rows is of the attempt that no owner answers, whose silence opens a session. Behind its next read, once: the successor's turns, and the wait until the client took its READY.
+    let (owner, asking, mut first) = (Arc::clone(&gate), handle.clone(), true);
+    READ.set(Some(Box::new(move || {
+        if std::mem::take(&mut first) || !owner.silent.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        // The premise: the row counts no activation beyond the first owner's behind the word's read of it, so that read counted none.
+        let activations = || asking.peer().map(|row| row.session.activations);
+        assert_eq!(activations(), Some(taken), "a silent owner sends no READY");
+        let began = Instant::now();
+        while activations() == Some(taken) {
+            assert!(began.elapsed() < PROMPT, "the successor's READY comes");
+            thread::yield_now();
+        }
+    })));
+    let put = step(
+        &mut service,
+        &handle,
+        "put --seed 7 --cycle 3 --place 1 --limit-ms 30000",
+    );
+    drop(READ.take());
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let silent = gate.silent.load(Ordering::SeqCst);
+    assert!(!silent, "the activation fell behind a read of the word");
+    let get = step(&mut service, &handle, "get --seed 7 --limit-ms 30000");
+    assert!(get.starts_with("ok "), "{get}");
+    let last = pairs(&get)["get"].rsplit(',').next();
+    assert_eq!(last, Some(reading(101, SEED + CYCLE, 30_000).as_str()));
+    let told = step(&mut service, &handle, "status");
+    let both = format!("{before},{}", stated(&handle, "101.10"));
+    assert_eq!(pairs(&told)["session"], both);
+    let checked = check(Some(&told), SEED, CYCLE, (4, 100), Arm::Restart);
+    assert_eq!(checked, None, "{told}");
+    let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
+    assert!(attempts >= 3, "{put}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
 /// THE WORDS HOLD NO REQUEST LOGIC: which endings the word `put` submits again behind, each of the thirteen outcomes written out, in the order of their numbers. It ends on `Published`, which is its pass, and on `Stopped` and `Contained`, behind which the runtime takes no request, and it submits again behind every other one. The case rejects a word that submits behind a stop or a containment.
 #[test]
 fn the_put_word_submits_again_behind_each_ending_but_published_stopped_and_contained() {
@@ -537,7 +636,7 @@ fn the_put_word_submits_again_behind_each_ending_but_published_stopped_and_conta
     }
 }
 
-/// The session is read ahead of the submit of the request that published and behind its completion. The link's first owner publishes a second put, and behind its reply, ahead of the word's second read of the rows, that owner is relaunched and a get of the case draws the READY of its successor: the row then holds the session of an owner that published nothing of the put. The status states the put's endpoint and no session, so the start saw no change and no arm takes the run for a restart: the check reads `check:session` under `restart`.
+/// The session is read ahead of the submit of the request that published and behind its completion, and a status states a session for a put only where that session's owner published it. The link's first owner publishes a second put, and behind its reply, ahead of the word's second read of the rows, that owner is relaunched and a get of the case draws the READY of its successor: the row then holds the session of an owner that published nothing of the put. The put's limit of 1,500 ms ends inside that act, so the word makes no further attempt behind it. The status states the put's endpoint and no session, so the start saw no change and no arm takes the run for a restart: the check reads `check:session` under `restart`.
 ///
 /// The case rejects a word that states a put's owner from the row behind the reply alone: its status names the successor for a put the first owner published, and its check under `restart` passes the session and the tenure.
 #[cfg_attr(
@@ -561,25 +660,12 @@ fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_
         assert!(reply.starts_with("ok "), "{line}: {reply}");
     }
     let before = stated(&handle, "100.10");
-    let row = handle.peer().expect("a turn has finished");
-    let (taken, shard) = (row.session.activations, row.session.active.unwrap().shard);
-    // Behind the second put's reply: the relaunch, and gets of a key nothing holds until the client took the successor's READY.
-    let (relaunched, asking) = (Arc::clone(&gate), handle.clone());
-    PUBLISHED.set(Some(Box::new(move || {
-        ordered(&relaunched, Order::Relaunch(shard.get(), 2));
-        let began = Instant::now();
-        while asking.peer().map(|row| row.session.activations) == Some(taken) {
-            assert!(began.elapsed() < PROMPT, "the successor's READY comes");
-            let deadline_us = asking.now_us() + 1_000_000;
-            if let Ok(get) = asking.get([0xEE; 32], asking.now_us(), deadline_us) {
-                drop(asking.wait(get.ticket));
-            }
-        }
-    })));
+    // Behind the second put's reply: the relaunch, gets of a key nothing holds until the client took the successor's READY, and the rest of the put's limit.
+    replaced_behind_the_reply(&gate, &handle, Duration::from_millis(1_500));
     let put = step(
         &mut service,
         &handle,
-        "put --seed 7 --cycle 3 --place 1 --limit-ms 30000",
+        "put --seed 7 --cycle 3 --place 1 --limit-ms 1500",
     );
     assert!(put.starts_with("ok put=101.10:Published "), "{put}");
     // The premise: the row holds another session than the one that published.
@@ -592,6 +678,44 @@ fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_
         check(Some(&told), SEED, CYCLE, (4, 100), Arm::Restart),
         Some("check:session")
     );
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// The scene of the case above with time left behind the act: the word `put` puts again behind an attempt that published under a session it did not read, and its status states a session for the put only as the owner of an attempt that this session's owner published. The first owner publishes the second put and is replaced behind its reply, under a limit of 30 s. The reply reads `ok` with two attempts or more. The `get` behind it reads `ok` and returns the put's object whole, since the successor holds what it published, the status states the successor for the put, formed here from endpoint 0's row, and the check holds that status under `restart`.
+///
+/// The case rejects a word that names the successor from the row behind the reply with no second put: its reply counts one attempt, and the cold successor misses the object, so its `get` reads `failed` with `check:get`.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_is_put_again_and_states_the_successor_that_published_it()
+ {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
+    let before = stated(&handle, "100.10");
+    replaced_behind_the_reply(&gate, &handle, Duration::ZERO);
+    let put = step(
+        &mut service,
+        &handle,
+        "put --seed 7 --cycle 3 --place 1 --limit-ms 30000",
+    );
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
+    assert!(attempts >= 2, "the first owner's put is put again: {put}");
+    let get = step(&mut service, &handle, "get --seed 7 --limit-ms 30000");
+    assert!(get.starts_with("ok "), "{get}");
+    let last = pairs(&get)["get"].rsplit(',').next();
+    assert_eq!(last, Some(reading(101, SEED + CYCLE, 30_000).as_str()));
+    // The premise: the row holds another session than the first owner's.
+    let successor = stated(&handle, "101.10");
+    assert_ne!(successor, before.replacen("100.10", "101.10", 1));
+    let told = step(&mut service, &handle, "status");
+    assert_eq!(pairs(&told)["session"], format!("{before},{successor}"));
+    let checked = check(Some(&told), SEED, CYCLE, (4, 100), Arm::Restart);
+    assert_eq!(checked, None, "{told}");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
