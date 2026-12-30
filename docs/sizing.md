@@ -1747,6 +1747,15 @@ its place for a free run. While bodies of one unit still come, the low-unit
 mark does not mend it. Where the bodies of four units came alone the mark made
 their room, and 99 in 100 were published.
 
+One client that keeps every get of its session under way takes the volume's
+rate, and the hits of the others wait behind those commands: their count over
+the rate. In runs on a simulated device that takes 16,000 commands a second,
+a hit of another client took 2.0 ms at the median with 2 clients, 1.5 with 8
+and 0.8 with 32, for 0.36 with no such client. The plan's commands bound that
+wait at 4.3 ms. No request of another client was refused. On `nvme` the
+others wait for the owner's turn instead: with 8 clients 0.25 ms at the 99th
+percentile beside one such client and 0.4 beside two, for 0.13 with none.
+
 Where the driver keeps 48 commands, the same owner attaches once and serves
 over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
 11 puts. Where it keeps 24, the table is 24: 16 reads and 7 writes, 16 gets
@@ -1921,14 +1930,14 @@ volume that lay idle kept its rate. These are readings of two drive types.
 What the drive does inside is not known.
 
 On `nvme` a volume can write a much-read object once more in place. It starts
-with these rewrites off, and an owner whose rewrites are off counts no read
-and holds no table for it. While they are on, the owner counts, for each
-object, the 64 KiB blocks that its read commands crossed since the object's
-bytes were written, repeats and its own second reads of a failed command
-included. It is a count of reads and protects no cell of the drive. The count
-begins at the call that turns the rewrites on. Where the volume had ended a
-read or loaded an object warm by then, the owner reports the touches before
-the call as unknown and never as zero.
+with these rewrites off, no owner program turns them on, and an owner whose
+rewrites are off counts no read and holds no table for it. While they are on,
+the owner counts, for each object, the 64 KiB blocks that its read commands
+crossed since the object's bytes were written, repeats and its own second
+reads of a failed command included. It is a count of reads and protects no
+cell of the drive. The count begins at the call that turns the rewrites on.
+Where the volume had ended a read or loaded an object warm by then, the owner
+reports the touches before the call as unknown and never as zero.
 
 At 14 touches for each page of its extent, half of the first count, an object
 is written once more in place: the owner sends the record that a hit has just
@@ -1959,15 +1968,24 @@ known. A rate of small hits holds for objects read under some 60 million
 blocks a stretch since their laying.
 
 An owner starts with the rewrites off, and then its stretches come to the
-count by what is read. Four things to plan by. They rest on the readings of
-the two drive types above and on counts over recorded requests: 21 days of a
-media cache at 1,464 requests a second and eight days of a photo store. No
-drive ran for them.
+count by what is read. Five things to plan by. The second is a reading of
+drives. The others rest on the readings of the two drive types above and on
+counts over recorded requests, for which no drive ran: 21 days of a media
+cache at 1,464 requests a second and eight days of a photo store.
 
 - **A load under some eight tenths of the drive's read rate loses no rate.**
   On the media cache's requests a volume reads at 0.94 of the drive's rate on
-  the third day, 0.81 on the seventh and 0.78 on the twenty-first. Whether
-  the stops of 0.4 to 4.5 s come at a low load has not been read.
+  the third day, 0.81 on the seventh and 0.78 on the twenty-first.
+- **A load under three tenths of that rate met no stop.** The stops of 0.4 to
+  4.5 s were read on one drive about once a minute, under paced reads of one
+  and two pages at three tenths to nine tenths of its rate. Other drives were
+  read at 4 and 8 KiB, half of the reads on a stretch driven past its count.
+  On two of them, at a twentieth of the rate, none of 96 million waited a
+  millisecond. On a third, at a tenth to a half, none waited 10 ms: a few
+  waited 1 to 8.3 ms in the first minute behind the moment that the drive
+  began to mend the stretch, and none over 0.7 ms after it. So a service that
+  can take no such stop keeps its reads under three tenths of the rate, and
+  one that reads above a half has to expect them.
 - **No rate of fills keeps a read stretch under its count.** By its code the
   eviction of `nvme` leaves an object that is read where its fill wrote it
   (`crates/kestrike/src/storage/evict.rs`), and its rule of age takes only
