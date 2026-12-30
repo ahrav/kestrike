@@ -2334,7 +2334,7 @@ type Named = (Shard, Host, Namespace);
 /// directory. It creates the store directory where it is absent and syncs the state directory. It opens the
 /// shard record's file and, where one is there, syncs that file's data and reads the record. Over a store
 /// with neither shard record nor watermark it writes the watermark's first form. It then reads the
-/// watermark, writes its bytes back and syncs the file's data and the store directory, so the watermark the
+/// watermark, writes it to a new file at its name and syncs that file and the store directory, so the watermark the
 /// client works under is durable ahead of its first request. A caller that owes a status ahead of its first
 /// store read builds the client behind that status. Behind the store directory's open and ahead of the shard
 /// record's, the call takes the store directory's lock with no wait.
@@ -2687,12 +2687,12 @@ fn unguarded(
     /// watermark with marks beside a log that loads and, for a converted stage, holds the same marks in the same
     /// slot count. The sweep keeps every other entry
     /// whose name reads as a staging name of the log's, another spelling of it among them. The look holds the
-    /// entry's user to the user of the store's records and counts an entry it cannot read as kept. It syncs
-    /// nothing: the look counts a marked entry that the adjacent log accounts for as removed, and the sweep keeps the
-    /// entry behind a failed sync of the log, or where its looks behind that sync find the log's name or length
-    /// changed. A failed sync is reported once and is no state of an entry, and neither is such a change, so,
-    /// like an error of the log's load other than `InvalidData`, neither keeps a plan. In every other difference
-    /// from the sweep the look refuses a plan.
+    /// entry's user to the user of the store's records and counts an entry it cannot read as kept. It writes and
+    /// syncs nothing: the look counts a marked entry that the adjacent log accounts for as removed, and a later step
+    /// of the sweep can still keep the entry, where it fails or where it finds a change: its write-back and its
+    /// sync of the log, its looks behind that sync at the log's name and length, its last look at the entry's own
+    /// name, and its unlink of the entry. None of these is a state that the look can read, so none keeps a plan. In a
+    /// difference that it can read the look refuses a plan.
     /// [`FileLog::judged`] tells the sweep and the look whether the adjacent log accounts for the marks of an entry.
     /// Before the sweep removes a marked entry, the sweep writes the log's bytes back, syncs the log, and holds the
     /// log's name to the file it wrote and that file's length to those bytes.

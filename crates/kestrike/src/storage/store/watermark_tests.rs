@@ -94,7 +94,7 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
     );
 }
 
-/// A reload keeps the handle of the file it read for in-place raises, and returns that file's watermark as the
+/// A reload keeps the handle of the file it published for in-place raises, and returns that file's watermark as the
 /// one the path holds. A file another writer renames over the path during the reload, here at the reload's
 /// directory open, after its read, is the one a later load reads, so the reload refuses `NotFound` as a raise
 /// does once the path names another file. The control renames nothing, and the reload returns the path's
@@ -203,10 +203,11 @@ fn a_second_hard_link_to_the_log_refuses_an_in_place_raise_and_both_names_keep_t
 
 const LINKED: &str = "the watermark file has more than one hard link";
 
-/// A reload writes the file it read and keeps it for in-place raises, so the log rejects the reload of a file
-/// with a second hard link before it writes. A write-back changes the file's modification time.
+/// A reload replaces the file it read with a new one, which leaves a second name of that file its old bytes, so the
+/// log rejects the reload of a file with a second hard link before it writes. A file at the path that keeps the
+/// modification time set ahead of the reload is the file the reload read, unwritten.
 #[test]
-fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
+fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_exchange() {
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-linked-reload", 0o700);
     let (path, second) = (directory.join("mark"), directory.join("second"));
     let mut mark = Watermark::default();
@@ -1523,9 +1524,9 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
             "{case}, {length}: premise: the raise reached its sync"
         );
         let raise = raise.map_err(|error| {
-            let look = error.get_ref().and_then(|cause| cause.downcast_ref());
-            let look = look.copied().ok_or_else(|| error.to_string());
-            (error.kind(), look)
+            let kind = error.kind();
+            let look = error.downcast::<Resized>();
+            (kind, look.map_err(|error| error.to_string()))
         });
         let left = if case.ends_with("renamed") {
             &aside
