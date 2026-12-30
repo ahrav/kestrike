@@ -74,6 +74,7 @@ const MEMBER: u64 = 1 << 41;
 const PENDING: u64 = 1 << 42;
 const ANSWERS: u64 = 1 << 43;
 const LOST: u64 = 1 << 44;
+const LISTED: u64 = 1 << 45;
 const _: () = assert!(LOCATOR_START_LIMIT <= SET);
 
 /// One word a slot, which names the tail unit the slot's object joined.
@@ -114,14 +115,22 @@ impl TailPlaces<'_> {
     }
 
     pub(super) fn answer(&self, slot: usize) {
-        self.0[slot].fetch_or(ANSWERS, Ordering::Relaxed);
+        self.0[slot].fetch_or(ANSWERS | LISTED, Ordering::Relaxed);
+    }
+
+    pub(super) fn is_listed(&self, slot: usize) -> bool {
+        (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & LISTED != 0)
+    }
+
+    pub(super) fn unlist(&self, slot: usize) {
+        self.0[slot].fetch_and(!LISTED, Ordering::Relaxed);
     }
 
     pub(super) fn end_row(&self, slot: usize, place: TailPlace, landed: bool) {
         let word = self.0[slot].load(Ordering::Relaxed);
-        if word & !MEMBER == SET | ANSWERS | place.0 {
+        if word & !(MEMBER | LISTED) == SET | ANSWERS | place.0 {
             let lost = if landed { 0 } else { LOST };
-            self.0[slot].store(word & !ANSWERS | lost, Ordering::Relaxed);
+            self.0[slot].store(word & !(ANSWERS | LISTED) | lost, Ordering::Relaxed);
         }
     }
 
