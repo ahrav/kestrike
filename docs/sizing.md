@@ -1592,7 +1592,7 @@ first is the one that the volume ends on.
 
 Past the first two a request takes longer. Past the journal's room and past
 the certified end a PUT waits and then ends refused, with none of its bytes
-sent, and the caller sends it again.
+sent but those ahead of READY, and the caller sends it again.
 
 **On a volume of 16,000 operations a second with a standby, plan at most
 11,000 PUTs a second.** A standby's host is attached to the volume beside the
@@ -2717,7 +2717,7 @@ every reach:
   write commits in the store ahead of its acknowledgment, and the
   successor's fenced coverage leaves the version out. A PUT that finds the
   queue short of a record of the widest body waits ahead of its grant, as
-  it does at the reserved end, and ends `ObjectPressure` with no byte sent
+  it does at the reserved end, and ends `ObjectPressure` with no byte sent but those ahead of READY
   where the queue has not drained at the end of its wait.
   The row of an NVMe device follows runs of a simulated drive at 4,264
   blocks a second, 97,000 fills a second of a REMOVE and an INSERT each
@@ -3354,7 +3354,7 @@ journal from the first unit write of its first checkpoint pass until the
 journal opens behind that pass's publication. A PUT that arrives in that
 span waits in the same way: it is granted where the journal opens inside its
 wait, and it ends failed with status 3 (`Contended`) and none of its bytes
-sent where the wait ends first. A PUT of several extents ends so at its
+sent but those ahead of READY where the wait ends first. A PUT of several extents ends so at its
 PREPARE there. The span
 lasts the pass's unit writes and the store's calls for its publication and
 for the open. On the plan's simulated device a PUT that arrived at the

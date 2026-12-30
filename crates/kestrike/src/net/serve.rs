@@ -1176,6 +1176,11 @@ impl ServeCore {
         next_set_wrapping(&self.ready, from)
     }
 
+    pub(super) fn takes_reply(&self, peer: PeerId) -> bool {
+        let ring = self.reply_heads.get(usize::from(peer.0));
+        ring.is_some_and(|(_, len)| *len < self.config.replies)
+    }
+
     /// Queues `reply` on its peer's ring and returns whether the ring took it; a full ring, or a peer outside the core, drops it and counts the drop.
     #[inline(always)]
     fn queue_reply(&mut self, reply: Reply) -> bool {
