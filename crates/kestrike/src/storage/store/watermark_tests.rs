@@ -204,10 +204,10 @@ fn a_second_hard_link_to_the_log_refuses_an_in_place_raise_and_both_names_keep_t
 const LINKED: &str = "the watermark file has more than one hard link";
 
 /// A reload replaces the file it read with a new one, which leaves a second name of that file its old bytes, so the
-/// log rejects the reload of a file with a second hard link before it writes. A write-back changes the file's
-/// modification time.
+/// log rejects the reload of a file with a second hard link before it writes. A file at the path that keeps the
+/// modification time set ahead of the reload is the file the reload read, unwritten.
 #[test]
-fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
+fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_exchange() {
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-linked-reload", 0o700);
     let (path, second) = (directory.join("mark"), directory.join("second"));
     let mut mark = Watermark::default();

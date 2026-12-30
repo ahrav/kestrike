@@ -669,9 +669,9 @@ fn body_of_free() -> [u8; BODY] {
     free
 }
 
-/// The decode returns each mark's slot index for a file of the format this build writes in place, which a reload
-/// keeps for in-place raises, and no index for a file of the other format it reads, which a reload replaces
-/// whole. The two committed files hold the same marks. The committed file of the written format is this
+/// The decode returns each mark's slot index for a file of the format this build writes, which a reload copies
+/// and later raises write in place, and no index for a file of the other format it reads, which a reload replaces
+/// with its marks. The two committed files hold the same marks. The committed file of the written format is this
 /// build's encoding of them, as the case on that file holds, and an encoding lays its marks in key order from
 /// the first slot, so each key's index there is its place in key order.
 #[test]
@@ -3371,13 +3371,16 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_2_file() {
 /// A reload of either format holds the file it keeps to its table's length, behind its last look at the path. A
 /// file lengthened at the directory's open, behind the reload's exchange, is the kept one, and so is a file cut
 /// inside that last look, behind its pin of the path: the reload refuses it as a known state of the log, as a later
-/// load does, and holds no open file, so the log's next raise replaces the file whole. Where that
-/// file lost its name as well, the reload answers `NotFound`. A file lengthened or cut behind the decode is the
+/// load does, and holds no open file, the one of an earlier reload included, so the log's next raise replaces the
+/// file whole. A whole watermark of one slot more that another writer puts into the kept file loads, and the reload
+/// refuses that file as well. Where the
+/// file lost its name too, the reload answers `NotFound`. A file lengthened or cut behind the decode is the
 /// one the reload read, which keeps no name and that length: the exchange replaces it with a file of the marks
 /// read, so the marks return and a later load reads them.
 #[test]
 fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it_read_at_one() {
     use std::io::ErrorKind::{InvalidData, NotFound};
+    use std::os::unix::fs::FileExt;
 
     use super::{DECODED, LogReading};
     use crate::bind::PINNED;
@@ -3393,6 +3396,7 @@ fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it
         ("behind the decode", -1, Ok(true), Ok(true), true),
         ("at the open", 64, behind, Err(InvalidData), true),
         ("at the open, renamed", 64, lost, Err(NotFound), true),
+        ("at the open, whole", 128, behind, Ok(true), true),
         ("inside the last look", -1, behind, Err(InvalidData), true),
     ];
     let mut seen = Vec::new();
@@ -3406,15 +3410,22 @@ fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it
         for (case, by, ..) in rows {
             put(&path, source);
             let (from, to) = (path.clone(), aside.clone());
+            let image = case.ends_with("whole").then(|| marks.encoded(65));
             let change = move || {
                 let file = std::fs::File::options().write(true).open(&from).unwrap();
                 let length = file.metadata().unwrap().len();
                 file.set_len(length.strict_add_signed(by)).unwrap();
+                if let Some(image) = image {
+                    file.write_all_at(&image, 0).unwrap();
+                }
                 if case.ends_with("renamed") {
                     std::fs::rename(&from, &to).unwrap();
                 }
             };
             let mut log = FileLog::new(path.clone()).unwrap();
+            log.reload().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            put(&path, source);
             let read = std::fs::File::open(&path).unwrap();
             let reloaded = match case {
                 "behind the decode" => {
@@ -3484,11 +3495,13 @@ fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it
 /// converted stage's format 3. A log lengthened behind the sweep's read or at the file's sync, or cut inside the
 /// look at its name, behind that look's pin, does not load, and the stage is kept under the line for such a log. A
 /// log cut behind the read has its bytes back with the write-back, so the stage goes. The stage beside a log that
-/// lost its name as well is kept under the name's own line.
+/// lost its name as well is kept under the name's own line. A whole watermark of one slot more that another writer
+/// puts into the log loads, and the stage is kept beside it as well.
 #[test]
 fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_write_back() {
     use std::io::ErrorKind::{InvalidData, NotFound};
     use std::os::fd::AsFd;
+    use std::os::unix::fs::FileExt;
 
     use super::DECODED;
     use crate::bind::PINNED;
@@ -3514,6 +3527,7 @@ fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_writ
         ("behind the read", 4_543, Vec::new(), Err(NotFound), whole),
         ("at the sync", 4_608, unloaded(), whole, short),
         ("at the sync, renamed", 4_608, renamed, whole, Err(NotFound)),
+        ("at the sync, whole", 4_608, unloaded(), whole, whole),
         ("inside the last look", 4_543, unloaded(), whole, short),
     ];
     let mut seen = Vec::new();
@@ -3523,9 +3537,13 @@ fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_writ
         put(&path, &beside);
         put(&staged, &stage);
         let from = path.clone();
+        let image = case.ends_with("whole").then(|| encoded2(&marks, 71));
         let change = move || {
             let file = std::fs::File::options().write(true).open(&from).unwrap();
             file.set_len(length).unwrap();
+            if let Some(image) = image {
+                file.write_all_at(&image, 0).unwrap();
+            }
             if case.ends_with("renamed") {
                 std::fs::rename(&from, &aside).unwrap();
             }
