@@ -1615,6 +1615,7 @@ where
         match owed {
             Ok(Some(true)) => most = patience_us / 4 * 3,
             Ok(Some(false)) | Err(CaptureError::Unavailable) => {}
+            Ok(None) if owner.fills_unrecorded() => {}
             Ok(None) | Err(_) => break,
         }
         if at.saturating_sub(from) > most {

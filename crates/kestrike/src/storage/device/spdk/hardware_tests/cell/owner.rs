@@ -429,6 +429,18 @@ impl Shape {
         &self,
         warm: bool,
     ) -> Result<(Layout, crate::storage::ValidatedConfig, ValidatedIndex), String> {
+        let bare = || self.plan_sharing(warm, false);
+        match self.values().shared_tails {
+            true => self.plan_sharing(warm, true).or_else(|_| bare()),
+            false => bare(),
+        }
+    }
+
+    fn plan_sharing(
+        &self,
+        warm: bool,
+        shared_tails: bool,
+    ) -> Result<(Layout, crate::storage::ValidatedConfig, ValidatedIndex), String> {
         let layout = self.layout()?;
         let payload = self.payload(&layout)?;
         let largest = self.largest()?;
@@ -451,6 +463,7 @@ impl Shape {
         if values.kept_tails {
             volume.kept_bytes = values.kept_bytes;
         }
+        volume.shared_tails = shared_tails;
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
@@ -502,7 +515,7 @@ impl Shape {
                     .unwrap_or(0),
             ),
             lease_limit: lease_limit(held),
-            object_rights: (held + 1).max(8),
+            object_rights: (held + 1 + usize::from(shared_tails)).max(8),
             reader_limit: 2,
             volume,
         };
@@ -1909,10 +1922,12 @@ fn staged<D: crate::storage::Disk>(
     let staging = |refusal: StageRefusal| Cut::new(format!("checkpoint {refusal:?}"));
     let mut cut = CutCopy::new();
     for _ in 0..storage.pool().records().len() {
-        if let Some(entry) = storage.capture_next(counter).map_err(capture)? {
-            let copied = cut.push(&entry, &budget);
-            copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
-        }
+        let mut copied = Ok(());
+        let walked = storage.capture_walk(counter, 1, |entry, captured| {
+            copied = cut.push_captured(entry, captured, &budget);
+        });
+        walked.map_err(|unvisited| capture(unvisited.error))?;
+        copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
     }
     cut.save(storage.capture_saved(counter).map_err(capture)?);
     if let Some(pair) = storage.capture_key_pair() {

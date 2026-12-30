@@ -297,7 +297,7 @@ pub(crate) fn facts_modelled(model: &'static str, capacity: u64, max_transfer: u
         ..EBS
     };
     let mut facts = AttachFacts {
-        block_write: one_block.unwrap_or(BlockWrite::Atomic),
+        block_write: block_write(),
         ..facts_sized(fields, capacity / 512)
     };
     if let Some(kind) = KIND.get() {
@@ -331,6 +331,30 @@ impl Drop for OneBlock {
     fn drop(&mut self) {
         ONE_BLOCK.set(None);
     }
+}
+
+/// Runs each named case of a module once more, in a module `sealed`, over a device whose atomic unit is one 512-byte
+/// block, as a local NVMe drive reports it.
+#[cfg(test)]
+macro_rules! sealed_too {
+    ($($case:ident),+ $(,)?) => {
+        $(
+            #[test]
+            fn $case() {
+                use crate::storage::{device::BlockWrite, volume_fixture::OneBlock};
+                let _form = OneBlock::hold(BlockWrite::Sealed);
+                super::$case();
+            }
+        )+
+    };
+}
+#[cfg(test)]
+pub(crate) use sealed_too;
+
+/// The block form of the calling thread's device, which [`facts_for`] reports: the held [`OneBlock`]'s verdict, or
+/// `Atomic` while the thread holds none.
+pub(crate) fn block_write() -> BlockWrite {
+    ONE_BLOCK.get().unwrap_or(BlockWrite::Atomic)
 }
 
 thread_local! {

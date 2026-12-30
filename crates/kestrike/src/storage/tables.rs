@@ -72,7 +72,7 @@ use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
 use super::recovery::{JournalHold, JournalWords, NO_RECORD};
 use super::slot::Record;
-use super::tail_page::{TailPlaces, TailUnits, unit_words};
+use super::tail_page::{TailPlaces, TailUnits, tail_len, unit_words};
 use super::volume::VolumeWatermarks;
 use super::word;
 
@@ -723,8 +723,16 @@ impl Tables<'_> {
     }
 
     #[inline(always)]
+    pub(crate) fn may_end_apart(&self, slot: usize) -> bool {
+        tail_len(IO_UNIT as u16 + (self.tails[slot] & TAIL_BITS)).is_some()
+    }
+
+    #[inline(always)]
     pub(crate) fn tail(&self, slot: usize) -> u16 {
         let len = self.tails[slot] & TAIL_BITS;
+        if !self.may_end_apart(slot) {
+            return len;
+        }
         // SAFETY: as for `Self::blocks`; the place table holds only atomics.
         let places = unsafe { self.image.tail_places(self.control) };
         match places.ends_apart(slot) {

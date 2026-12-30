@@ -108,6 +108,12 @@ impl Drop for PoisonOnUnwind<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Framed {
+    frame: Frame,
+    place: Option<u64>,
+}
+
 pub(super) struct Unsettled<'a> {
     capture: MutexGuard<'a, Capture>,
     poisoned: bool,
@@ -334,12 +340,20 @@ impl Pool {
         &self,
         capture: &mut MutexGuard<'_, Capture>,
         removed: Option<(&Identity, Cause)>,
-    ) -> Result<Frame, SuffixRefusal> {
+        captured: Captured,
+    ) -> Result<Framed, SuffixRefusal> {
         let Capture {
             scratch, suffix, ..
         } = &mut **capture;
         let inserted = Some(&*scratch);
-        suffix.frame(Change { removed, inserted })
+        let row = super::tail_page::tail_len(scratch.tail);
+        let place = row.and(captured.place).map(|place| place.unit());
+        let frame = suffix.frame(Change {
+            removed,
+            inserted,
+            place,
+        })?;
+        Ok(Framed { frame, place })
     }
     /// Appends at `now` the record of one membership change to the open suffix under the caller's `capture` guard,
     /// before the change moves any word: `removed` is the identity the change excludes with its cause. `inserted` is
@@ -358,7 +372,7 @@ impl Pool {
         capture: &mut MutexGuard<'_, Capture>,
         now: u64,
         removed: Option<(&Identity, Cause)>,
-        inserted: Option<Frame>,
+        inserted: Option<Framed>,
     ) -> Result<(), SuffixRefusal> {
         let Capture {
             scratch, suffix, ..
@@ -366,9 +380,10 @@ impl Pool {
         let change = Change {
             removed,
             inserted: inserted.map(|_| &*scratch),
+            place: inserted.and_then(|framed| framed.place),
         };
         let frame = match inserted {
-            Some(frame) => frame,
+            Some(framed) => framed.frame,
             None => suffix.frame(change)?,
         };
         let position = suffix.record(now, change, frame)?;
@@ -380,6 +395,30 @@ impl Pool {
         }
         self.suffix_wake(suffix);
         Ok(())
+    }
+    pub(super) fn record_pending(
+        &self,
+        capture: &mut MutexGuard<'_, Capture>,
+        access: &mut super::tables::PoolAccess<'_>,
+        (id, now): (AllocationId, u64),
+    ) -> Result<bool, SuffixRefusal> {
+        let (slot, places) = (id.slot_index(), self.tail_places());
+        let stands = access.tables().owner(slot) == id && places.pends(slot);
+        if !stands {
+            return Ok(false);
+        }
+        let recording = capture.suffix.required();
+        if recording {
+            let captured = self
+                .capture_entry_into(&mut access.tables(), slot, &mut capture.scratch)
+                .map_err(|_| SuffixRefusal::Body)?;
+            let framed = self.capture_frame(capture, None, captured)?;
+            self.capture_record(capture, now, None, Some(framed))?;
+        }
+        places.unpend(slot);
+        self.capture_insert(capture, slot);
+        capture.joined(recording);
+        Ok(true)
     }
     /// Publishes when the delta writer must next look at `log`, which the caller's `capture` guard holds.
     pub(super) fn suffix_wake(&self, log: &super::recovery::suffix::SuffixLog) {
@@ -776,7 +815,7 @@ impl<P: Platform> Storage<P> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
-        capture.take_saved()
+        Ok(capture.take_saved()?.stating_places(self.tail_payload()))
     }
     /// Runs `submit` for pass `counter` while holding the `capture` mutex, so a membership change attempted during `submit` fails its nonblocking try and the unit's contents stay consistent with the pass.
     ///
