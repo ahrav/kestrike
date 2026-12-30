@@ -365,7 +365,7 @@ impl fmt::Display for OpenReason {
                 f,
                 "OpenReason::SharedPages lacks_bytes={lacks_bytes} engine_bytes has no room for the tables of the \
                  shared tail pages that hold objects of this volume; the checkpoint is kept; start under the file of \
-                 the start before, or cold"
+                 the start before"
             ),
             Self::Unread(refusal, cause, unread) => {
                 refusal.write_code(f)?;

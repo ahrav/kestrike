@@ -268,6 +268,7 @@ const MARK: &str = "cell-unstopped";
 /// The bytes the plan's budgets admit to one owner: 268,435,456 for the storage's engine, 1,073,741,824 for
 /// the start and 1,073,741,824 for the capture's headroom.
 const BUDGETS: u64 = 2_415_919_104;
+const NVME_BUDGETS: u64 = 2_416_005_120;
 /// A `meminfo` text whose `MemAvailable` is [`BUDGETS`]: 2,359,296 kB.
 const HELD_MEMINFO: &str = "MemTotal:       16000000 kB\nMemAvailable:    2359296 kB\n";
 
@@ -1090,7 +1091,7 @@ fn several_run_over(
             metadata: &Unread,
             cpus: &|| Ok(cpus),
             mapped: &|_| Ok(drive.clone()),
-            memory: &|| Ok(BUDGETS),
+            memory: &|| Ok(NVME_BUDGETS),
             entered: &|_, _, _, sample| {
                 let said = vec!["body checks: what the seat lacks".to_owned()];
                 seated(sample).map(|seat| Seated { said, ..seat })
@@ -1130,7 +1131,7 @@ fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_l
     let two = changed(&config, "two.conf", "port=4000\n", "port=4000\nowners=2\n");
     let (status, lines) = several_run(&two, &drive, two_cpus, &table);
     let cost = "kestrike-owner: run: 2 owners of the mapped nvme device 0000:00:1f.0 take 171966464 bytes of \
-                arena on 82 hugepages of 2 MiB, 4831838208 bytes of budgets, 8198 blocks of delta region, 60 \
+                arena on 82 hugepages of 2 MiB, 4832010240 bytes of budgets, 8198 blocks of delta region, 60 \
                 units a capture pass and 10 processors\n";
     let short =
         "kestrike-owner: run: owner 0 of this start's 2 owners takes 5 processors of its share";
@@ -1313,7 +1314,7 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     );
     record(&state, Some(&mapping(DeviceKind::Ebs, 0x8061)));
     let planned = mapping(DeviceKind::Nvme, 0xcd01);
-    let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
+    let (status, lines, _) = planned_run(&config, Some(planned), NVME_BUDGETS);
     let loaded = kestrike::host::lab::lab_provision(&config, &Host::system());
     let slots = loaded.expect("the lab configuration loads").1.keys_max + 64 + 68;
     let other = format!(

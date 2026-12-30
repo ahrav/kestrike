@@ -848,7 +848,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
         (
             OpenReason::SharedPages { lacks_bytes: 4_097 },
-            "OpenReason::SharedPages lacks_bytes=4097 engine_bytes has no room for the tables of the shared tail pages that hold objects of this volume; the checkpoint is kept; start under the file of the start before, or cold",
+            "OpenReason::SharedPages lacks_bytes=4097 engine_bytes has no room for the tables of the shared tail pages that hold objects of this volume; the checkpoint is kept; start under the file of the start before",
         ),
     ];
     printed
