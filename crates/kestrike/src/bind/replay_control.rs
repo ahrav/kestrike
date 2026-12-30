@@ -294,7 +294,7 @@ pub(super) fn lists(line: &str) -> bool {
     matches!(
         words[..],
         ["ip", "-V"]
-            | ["ip", "-json", "-details", "link", "show"]
+            | ["ip", "-json", "link", "show"]
             | ["ip", "-4", "-o", "route", "show", "table", "all"]
             | ["ip", "-4", "-o", "route", "show", "table", "all", "dev", _]
     )
