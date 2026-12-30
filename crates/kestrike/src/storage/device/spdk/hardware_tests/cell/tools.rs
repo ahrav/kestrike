@@ -165,18 +165,11 @@ pub(crate) fn anonymous(flags: libc::c_uint) -> io::Result<File> {
 }
 
 /// `sealed` adds the image's seals to `image` and reads them back: `Ok` means the kernel reports every one of them set.
-///
-/// Each `fcntl` call passes a third argument of the width of `unsigned long`, which musl's
-/// wrapper reads from its variable arguments for every command.
 fn sealed(image: &File) -> io::Result<()> {
-    let (added, unused) = (
-        libc::c_ulong::from(SEALS.cast_unsigned()),
-        0 as libc::c_ulong,
-    );
     // SAFETY: `image` holds its descriptor open across both calls, and `fcntl` with these commands reads and writes no memory of this process.
     let seals = unsafe {
-        match libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, added) {
-            0 => libc::fcntl(image.as_raw_fd(), libc::F_GET_SEALS, unused),
+        match libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, SEALS) {
+            0 => libc::fcntl(image.as_raw_fd(), libc::F_GET_SEALS),
             refused => refused,
         }
     };
@@ -920,13 +913,9 @@ pub(crate) fn taped(
     (rows, budget): ([u64; 3], u64),
     (clock, limit_us): Clock<'_>,
 ) -> Result<Tape, String> {
-    let tool = match inputs.composed {
-        true => "measure-composed",
-        false => "measure-tape",
-    };
     let seed = inputs.seed.to_string();
     let words: [&OsStr; 6] = [
-        tool.as_ref(),
+        "measure-tape".as_ref(),
         "tape".as_ref(),
         "--workload".as_ref(),
         inputs.workload.as_os_str(),
@@ -936,7 +925,7 @@ pub(crate) fn taped(
     let capture: Clock<'_> = (&mut *clock, limit_us);
     let (code, stage) = captured((inputs, tools), &words, (TAPE, budget), capture)?;
     if code != 0 {
-        return Err(format!("{tool} exited {code}"));
+        return Err(format!("measure-tape exited {code}"));
     }
     let tape = parsed(&stage, (rows, budget), (clock, limit_us))?;
     let header = &tape.header();

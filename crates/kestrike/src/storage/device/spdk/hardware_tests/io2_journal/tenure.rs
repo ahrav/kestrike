@@ -326,8 +326,8 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             return Err(Cut::new("state-directory"));
         }
         let dir = lock.map_or_else(|| Ok(dir.to_owned()), |lock| held_form(lock, dir))?;
-        let (device, held) = rig.device_dir().map_err(Cut::from)?;
-        if overlap(&dir, device) != Overlap::Apart {
+        let device = rig.device_dir().map_err(Cut::from)?.to_owned();
+        if overlap(&dir, &device) != Overlap::Apart {
             return Err(Cut::new("state-directory"));
         }
         let cap = rig.cap();
@@ -338,7 +338,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         admit()?;
         let authority = rig.authority().map_err(Cut::from)?;
         session = Some(authority.session().get());
-        revoke(held.as_ref(), rig.serial())
+        revoke(&device, rig.serial())
             .and_then(|()| state::retire(&dir, state::OWNER))
             .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
         // The cold tenure writes its checkpoint under the plan's layout, which its attach binds.
@@ -579,9 +579,6 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
                 .0;
         let (read, opened) = opened.map_err(|refused| Cut::new(format!("suffix {refused:?}")))?;
         self.record = Some(*read.value());
-        // The tenure's store takes no step behind the opening, so the volume counts every durable block of the
-        // log as certified: a replaced slot returns once the block of its record is written.
-        self.volume.certify_to(u64::MAX);
         match opened {
             true => Ok(()),
             false => Err(Cut::new("suffix: the log reads not open")),

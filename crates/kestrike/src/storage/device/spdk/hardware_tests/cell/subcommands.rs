@@ -20,13 +20,12 @@ pub(crate) enum Subcommand {
     KindsOwner,
     KindsStart,
     KindsStop,
-    KindsPrepare,
 }
 
 const CELL: &str = "storage::device::spdk::hardware_tests::cell";
 
 impl Subcommand {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Measure,
         Self::Merge,
         Self::Owner,
@@ -38,7 +37,6 @@ impl Subcommand {
         Self::KindsOwner,
         Self::KindsStart,
         Self::KindsStop,
-        Self::KindsPrepare,
     ];
 
     pub(crate) const fn word(self) -> &'static str {
@@ -54,7 +52,6 @@ impl Subcommand {
             Self::KindsOwner => "kinds-owner",
             Self::KindsStart => "kinds-start",
             Self::KindsStop => "kinds-stop",
-            Self::KindsPrepare => "kinds-prepare",
         }
     }
 
@@ -71,7 +68,6 @@ impl Subcommand {
             Self::KindsOwner => ("binding::kinds", "owner"),
             Self::KindsStart => ("binding::kinds", "start"),
             Self::KindsStop => ("binding::kinds", "stop"),
-            Self::KindsPrepare => ("binding::kinds", "gated_prepare"),
         }
     }
 
@@ -97,7 +93,6 @@ impl Subcommand {
             Self::KindsOwner => binding::kinds_subcommand(Kinds::Owner),
             Self::KindsStart => binding::kinds_subcommand(Kinds::Start),
             Self::KindsStop => binding::kinds_subcommand(Kinds::Stop),
-            Self::KindsPrepare => binding::kinds_subcommand(Kinds::Prepare),
         }
     }
 }
@@ -114,7 +109,6 @@ pub(crate) enum Kinds {
     Owner,
     Start,
     Stop,
-    Prepare,
 }
 
 pub(crate) fn list() -> String {

@@ -558,33 +558,14 @@ pub(crate) fn opened(
     Ok(Some((file, bytes)))
 }
 
-/// `unfollowed` pins `dir/name` with `O_PATH | O_NOFOLLOW` and reads the entry's type on the pin. It returns
-/// `ELOOP` for a symbolic link. For a regular file it returns a read-only open made through the pin's
-/// `/proc/thread-self/fd` path. For every other type it returns the pin, whose `metadata` answers and whose
-/// reads fail with `EBADF`. Only regular files receive a data open.
+/// `O_NOFOLLOW` rejects a final symlink. `O_NONBLOCK` lets the caller inspect a FIFO through the descriptor
+/// without waiting for a writer.
 pub(crate) fn unfollowed(dir: &Path, name: &str) -> io::Result<Option<fs::File>> {
-    use std::os::fd::AsRawFd;
-    let pin = libc::O_PATH | libc::O_NOFOLLOW;
-    let pinned = match (OpenOptions::new().read(true).custom_flags(pin)).open(dir.join(name)) {
-        Ok(pinned) => pinned,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let entry = pinned.metadata()?;
-    if entry.file_type().is_symlink() {
-        return Err(io::Error::from_raw_os_error(libc::ELOOP));
-    }
-    if !entry.is_file() {
-        return Ok(Some(pinned));
-    }
-    let through = format!("/proc/thread-self/fd/{}", pinned.as_raw_fd());
-    let file = (OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)).open(through)?;
-    let opened = file.metadata()?;
-    match (opened.dev(), opened.ino()) == (entry.dev(), entry.ino()) {
-        true => Ok(Some(file)),
-        false => Err(io::Error::other(format!(
-            "{name} opened as another file than the entry pinned"
-        ))),
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    match (OpenOptions::new().read(true).custom_flags(flags)).open(dir.join(name)) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -647,17 +628,13 @@ pub(crate) fn private_dir(dir: &Path, user: u32) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    if !private(&meta, user) {
+    if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} is no private directory", dir.display()),
         ));
     }
     Ok(true)
-}
-
-pub(crate) fn private(meta: &fs::Metadata, user: u32) -> bool {
-    meta.is_dir() && meta.uid() == user && meta.mode() & 0o7777 == 0o700
 }
 
 /// `Install` renames a staged directory onto its live name and returns `AlreadyExists` where an entry stands at the live name.
@@ -675,6 +652,8 @@ pub(crate) fn made_private_by(
     install: Install<'_>,
     pause: &mut dyn FnMut(),
 ) -> io::Result<()> {
+    let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let parent = parent.unwrap_or(Path::new("."));
     if !held_private(dir)? {
         let lock = lock_file(dir, fs::metadata("/proc/self")?.uid())?;
         locked_by(&lock, pause)?;
@@ -686,16 +665,11 @@ pub(crate) fn made_private_by(
         built?;
         released?;
     }
-    sync_parent(dir)?;
+    fs::File::open(parent)?.sync_all()?;
     match held_private(dir)? {
         true => Ok(()),
         false => Err(io::ErrorKind::NotFound.into()),
     }
-}
-
-pub(crate) fn sync_parent(dir: &Path) -> io::Result<()> {
-    let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
-    fs::File::open(parent.unwrap_or(Path::new(".")))?.sync_all()
 }
 
 const LOCK_TRIES: u32 = 100;

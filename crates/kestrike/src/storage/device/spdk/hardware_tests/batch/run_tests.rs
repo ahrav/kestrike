@@ -1,4 +1,4 @@
-//! Batches over the cell's simulated rig: the work line by seed, row, counts and concurrency, the two lines around the counted requests, the commands of one workload at two shapes, the one draw behind the zeroing, the ways a run is cut, and the device acts of a run beside the first tenure of the cell's five-phase run.
+//! Batches over the cell's simulated rig: the work line by seed, row, counts and concurrency, the two lines around the counted requests, the one draw behind the zeroing, the ways a run is cut, and the device acts of a run beside the first tenure of the cell's five-phase run.
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -23,9 +23,6 @@ use super::super::cell::tape::Tape;
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 pub(super) use super::super::io2::tenure_tests::{Entry, entries};
 use super::super::io2::tenure_tests::{furnished, names};
-use super::given::given;
-use super::given_tests::{EBS, EBS_SHA256, Inputs, pair};
-use super::record;
 use super::requests::{Batch, REFUSED, Row, fills, hits};
 use super::run::{Bench, Ran, Runner, Stretch, held_form, refused, sent, served};
 use super::sums::Room;
@@ -478,74 +475,6 @@ fn batch_stands_ahead_of_the_first_counted_request_and_work_behind_the_last() {
     }
 }
 
-/// One workload at two shapes. The fixture workload goes through `given` once with no shape record and once with the record of the `ebs` members, and each batch runs whole over the simulated rig, for row `fill` and for row `hit`. Ahead of a run the case clears the shape's CPUs, which keeps the fixture's CPUs 3 and 7 out of it: a plan with no pair reads the thread's permitted CPUs. It lifts the limit as well, so the reading of the clock that `given` took enters no run. The seed draws the class of 200,000 bytes for at least one key. With no record, the longest command on the payload between the two lines holds at most the default's buffer of 16,384 bytes; with the `ebs` record it holds more than that and at most that record's buffer of 262,144 bytes. The record's line of each run then states the shape the run was given: the six values of the harness's default at the workload's concurrency of 2, with no digest, and the members of the `ebs` file with the SHA-256 of its bytes. A batch that records a requested shape and runs the default fails at the second run's commands, and one that runs it and records nothing fails at its line.
-#[test]
-fn one_workload_at_two_shapes_sends_two_command_geometries_and_states_each_in_its_record() {
-    let default = serde_json::json!({
-        "read_ops": 2,
-        "read_commands": 4,
-        "read_ahead": 0,
-        "buffer_bytes": 16384,
-        "table_depth": 8,
-        "metadata_commands": 1,
-    });
-    let ebs = serde_json::json!({
-        "read_ops": 8,
-        "read_commands": 8,
-        "read_ahead": 0,
-        "buffer_bytes": 262144,
-        "table_depth": 16,
-        "metadata_commands": 1,
-        "sha256": EBS_SHA256,
-    });
-    for row in [Row::Fill, Row::Hit] {
-        let inputs = || Inputs::new("ebs").with("ROW", row.word());
-        let mut stated = Vec::new();
-        for (inputs, longest) in [
-            (inputs(), 1..=16_384u32),
-            (inputs().shaped(EBS), 16_385..=262_144),
-        ] {
-            let mut read = given(&inputs.var(), pair()).unwrap_or_else(|why| panic!("{why}"));
-            (read.batch.shape.cpus, read.batch.limit_us) = (None, u64::MAX);
-            let pattern = &read.batch.pattern;
-            let large = (0..pattern.keys).any(|key| pattern.class(key) == 1);
-            assert!(large, "premise: a key of the class of 200,000 bytes");
-            let prefix = read.batch.shape.prefix().unwrap();
-            let scratch = Scratch::new();
-            let Watched {
-                ran,
-                places,
-                sessions,
-                ..
-            } = acted(&read.batch, scratch.path(), Acts::default());
-            assert_eq!(ran.cut, None, "{row:?}: {longest:?}");
-            let [(_, ahead), (_, behind)] = places[..] else {
-                panic!("{row:?}: two printed lines: {places:?}");
-            };
-            let session = sessions.last().expect("the tenure of the counted work");
-            let payload = session[ahead..behind]
-                .iter()
-                .filter(|(_, range)| range.end() > prefix);
-            let most = payload.map(|(_, range)| range.byte_len()).max();
-            assert!(
-                most.is_some_and(|most| longest.contains(&most)),
-                "{row:?}: the longest command on the payload holds {most:?} bytes, outside {longest:?}"
-            );
-            let [batch, work] = &ran.lines[..] else {
-                panic!("{row:?}: two lines: {:?}", ran.lines);
-            };
-            let open = ran
-                .opens
-                .last()
-                .expect("the open ahead of the counted work");
-            let line = record::line(&read, open, (batch, work), false);
-            let record: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
-            stated.push(record["shape"].clone());
-        }
-        assert_eq!(stated, [default.clone(), ebs.clone()], "{row:?}");
-    }
-}
-
 /// The tape of a standing run whose load is `batch`'s fills: each key in the pattern's class under the batch's seed, with one open row and the saturation's rows of filled keys.
 fn tape_of(batch: &Batch) -> Tape {
     let class = |key: u64| batch.pattern.class(key);
@@ -596,8 +525,6 @@ fn standing(batch: &Batch, dir: &Path) -> FirstTenure {
         refill_cap_s: 1,
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
-        fills: None,
-        full: false,
     };
     let arena = batch.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &batch.shape);
@@ -1302,7 +1229,7 @@ impl<'a> CellRig<'a> for Unproven<'a> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
+    fn device_dir(&self) -> Result<&Path, Refused> {
         self.sim.device_dir()
     }
 
@@ -1954,7 +1881,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Strained<'a, '_, POLLS> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
+    fn device_dir(&self) -> Result<&Path, Refused> {
         self.sim.device_dir()
     }
 
@@ -2036,11 +1963,7 @@ fn last_open(ran: &Ran) -> (Opened, &str, Option<&str>) {
 }
 
 /// On the simulated disk, poll `WARM_POLLS` completes the warm load of the checkpoint that the 24 fills of [`hit_row`] leave.
-const WARM_POLLS: usize = 12 + MARK_TICKS;
-
-/// The mark stage takes three passes over the 24 restored entries at 16 entries a tick, and each pass after the
-/// first starts in the tick that ends the pass before it.
-const MARK_TICKS: usize = 3 * 24_usize.div_ceil(16) - 2;
+const WARM_POLLS: usize = 13;
 
 fn hit_row() -> Batch {
     batch(Row::Hit, 7, (24, 64), 8)

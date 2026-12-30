@@ -1,4 +1,4 @@
-//! The cases read the capped driver's forwards over the simulated disk: the single-reach statement on the driver, the latched loss, the loss word and the drain word on the driver and through a command table over it, the latched loss at a joined checkpoint run's success in the cell's clean stop, and a write list at the cap and past it.
+//! The cases read the capped driver's forwards over the simulated disk: the single-reach statement on the driver, the latched loss, the loss word and the drain word on the driver and through a command table over it, and the latched loss at a joined checkpoint run's success in the cell's clean stop.
 
 use super::super::cap::Capped;
 use super::super::ops::{Op, Outcome};
@@ -12,11 +12,9 @@ use crate::storage::device::sim::Captured;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena, attached, config_for};
 use crate::storage::{
-    Classification, CommandTable, CommandToken, CompletionSink, DeviceRange, Disk, EngineBudget,
-    IO_UNIT, LossWord, Operation, PollReport, PoolKind, RefusalReason, gate_fixture,
+    Classification, CommandTable, CompletionSink, DeviceRange, Disk, EngineBudget, IO_UNIT,
+    LossWord, Operation, PollReport, PoolKind, gate_fixture,
 };
-
-const UNIT: u64 = IO_UNIT as u64;
 
 #[test]
 fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {
@@ -223,91 +221,4 @@ fn a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no
     let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
     assert_eq!(second.open, Opened::Cold, "{second:?}");
     stop(&mut rig, tenure.unwrap()).unwrap();
-}
-
-/// One of the two simulated fixtures a write list is forwarded over: the simulated disk as it attaches, or the gate double over that disk with its medium open.
-#[derive(Clone, Copy)]
-enum Over {
-    Disk,
-    Gate,
-}
-
-/// The case of a write list at the cap, over the fixture `over` names. The helper makes the simulated disk and that disk's own control itself and takes no disk from its caller, so the control it reads is the one of the disk it submits to. It picks the accepted write behind the device's work, while both buffers live as the case filled them, so the device holds no command over the buffers when they drop. It returns the gate double's registry, where it made one.
-fn a_list_lands_at_the_cap_and_none_past_it(over: Over) -> Option<gate_fixture::Control> {
-    fn landed<D: Disk>(disk: D, control: &crate::storage::device::sim::SimControl) {
-        let cap = disk.geometry().capacity - UNIT;
-        let mut capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
-        let arena = arena();
-        let filled = |byte: u8| {
-            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-            buffer.bytes_mut().fill(byte);
-            buffer
-        };
-        let (first, second) = (filled(0xA1), filled(0xB2));
-        let unit = |buffer: &crate::storage::Buffer<'_>| buffer.range(UNIT as u32).unwrap();
-        let pieces = [unit(&first), unit(&second)];
-        let mut submit = |raw: u64, start: u64| {
-            let device = DeviceRange::new(start, 2 * UNIT as u32).unwrap();
-            let token = CommandToken::from_raw(raw);
-            // SAFETY: The simulated device accesses `first` and `second` only during driver and control calls on this thread. Both buffers remain live and unchanged during those calls.
-            let refused = unsafe { capped.submit_write_list(token, device, &pieces) };
-            refused.map_err(|refusal| refusal.reason)
-        };
-        assert_eq!(submit(1, cap - UNIT), Err(RefusalReason::InvalidRange));
-        assert_eq!(control.accepted(Operation::Write), 0);
-        assert_eq!(submit(2, cap - 2 * UNIT), Ok(()));
-        assert_eq!(control.accepted(Operation::Write), 1);
-        control.tick(64);
-        let expected = [[0xA1; IO_UNIT], [0xB2; IO_UNIT]].concat();
-        assert!(
-            control.device((cap - 2 * UNIT) as usize, 2 * IO_UNIT) == expected,
-            "the device holds the first piece, then the second"
-        );
-        let mut picked = Vec::with_capacity(2);
-        capped.pick_completions(&mut CompletionSink::new(&mut picked, 2));
-        let ended: Vec<(CommandToken, Classification)> = (picked.iter())
-            .map(|done| (done.token, done.status.classify(2 * UNIT as u32)))
-            .collect();
-        assert_eq!(
-            ended,
-            [(CommandToken::from_raw(2), Classification::Success)],
-            "the pick takes the one write the cap passed on, and its success"
-        );
-        let kept = |buffer: &crate::storage::Buffer<'_>, byte: u8| {
-            buffer.bytes().iter().all(|&held| held == byte)
-        };
-        assert!(
-            kept(&first, 0xA1) && kept(&second, 0xB2),
-            "both buffers hold what the case filled them with behind the pick"
-        );
-    }
-    let (disk, control) = attached(config_for(7));
-    match over {
-        Over::Disk => {
-            landed(disk, &control);
-            None
-        }
-        Over::Gate => {
-            let (disk, registry) = gate_fixture::reserving(disk);
-            landed(disk.with_medium_open(), &control);
-            Some(registry)
-        }
-    }
-}
-
-#[test]
-fn the_wrapper_forwards_a_write_list_that_ends_at_the_cap_and_refuses_one_past_it() {
-    let registry = a_list_lands_at_the_cap_and_none_past_it(Over::Disk);
-    assert!(registry.is_none(), "the plain disk makes no gate double");
-}
-
-#[test]
-fn the_gate_double_forwards_a_write_list_to_an_open_medium_and_counts_it_once() {
-    let registry = a_list_lands_at_the_cap_and_none_past_it(Over::Gate);
-    let registry = registry.expect("the gate double's registry");
-    assert_eq!(
-        registry.borrow().medium,
-        1,
-        "the double counts the one list the cap passed on"
-    );
 }

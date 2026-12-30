@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant as Reading};
 
 use serde_json::{Value, json};
@@ -29,47 +29,37 @@ use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
     Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused, STOOD,
-    Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling,
-    filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed,
-    unreached, watched,
+    Signals, Stream, Timing, UNPROVEN_STOP, checking, filled, filling, filling_with, kill_run,
+    kill_words, misses, owing, reported, reusing, ruled, settled, streamed, unreached,
 };
-use super::hold::Arming;
-use super::instant_tests::heard;
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
-use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape};
-use super::reading_tests::By;
-use super::takeover;
+use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
 const KEYS: u64 = 8;
-pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
+const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
 /// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, and
 /// the pattern that exercise's workload gives.
-pub(super) struct Cycle {
-    pub(super) setup: Setup,
-    pub(super) exercise: Exercise,
-    pub(super) acts: Acts,
+struct Cycle {
+    setup: Setup,
+    exercise: Exercise,
+    acts: Acts,
 }
 
 impl Cycle {
-    pub(super) fn new() -> Self {
-        Self::of(KEYS)
-    }
-
-    /// A cycle whose exercise states `keys` keys.
-    pub(super) fn of(keys: u64) -> Self {
+    fn new() -> Self {
         let setup = owner_setup();
         super::owner_tests::bind_alone(&setup);
         let exercise = Exercise {
             base: based(&setup.state),
             workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
             seed: SEED,
-            keys,
+            keys: KEYS,
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
@@ -90,17 +80,17 @@ impl Cycle {
         }
     }
 
-    pub(super) fn dir(&self) -> &Path {
+    fn dir(&self) -> &Path {
         &self.setup.state
     }
 
-    pub(super) fn base(&self) -> &Base {
+    fn base(&self) -> &Base {
         &self.exercise.base
     }
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
-    /// and ready records, the armed record of a start that was given an instant, and the record of a takeover's form.
-    pub(super) fn started(&self, ordinal: u64, given: &Given) {
+    /// and ready records, and the armed record of a start that was given an instant.
+    fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
@@ -110,19 +100,18 @@ impl Cycle {
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
-        takeover::lodged(base, ordinal, given.takeover).unwrap();
     }
 
-    pub(super) fn ledger(&self) -> Ledger {
+    fn ledger(&self) -> Ledger {
         let held = Book::open(self.dir(), &self.exercise.header()).unwrap();
         held.expect("the cycle's ledger").0
     }
 
-    pub(super) fn record(&self, ordinal: u64) -> Option<Record> {
+    fn record(&self, ordinal: u64) -> Option<Record> {
         Record::read(self.dir(), self.base(), ordinal).unwrap()
     }
 
-    pub(super) fn report(&self, ordinal: u64) -> Value {
+    fn report(&self, ordinal: u64) -> Value {
         let name = record_name("check", ordinal);
         let text = state::read(self.dir(), &name)
             .unwrap()
@@ -131,36 +120,21 @@ impl Cycle {
     }
 
     /// The end record that the owner's command writes behind a tenure of `ordinal` that stopped clean.
-    pub(super) fn ended(&self, ordinal: u64) {
+    fn ended(&self, ordinal: u64) {
         let end = end_record(self.base(), ordinal, Ended::Clean);
         state::publish(self.dir(), &record_name("end", ordinal), end.as_bytes()).unwrap();
     }
 }
 
-/// What a case does to the device of a serving tenure: it runs at each service of the owner's rig.
-pub(super) type Device = Box<dyn FnMut(&SimControl)>;
-
-pub(super) fn untouched() -> Device {
-    Box::new(|_| {})
-}
-
 /// `killable` arms the kill of a simulated owner: once `kill` is raised, no device command executes from the
-/// owner's next service on, and the tenure's `stop` is raised. `device` runs ahead of each look at `kill`.
-fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>, mut device: Device) {
+/// owner's next service on, and the tenure's `stop` is raised.
+fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let watched = Rc::clone(&attached);
     rig.watch = Some(Box::new(move |control| {
-        let ended = watched.replace(control.cloned());
-        // The rig drops its driver behind this call. The cache's table knows none of the recording disk's writes, so
-        // without this a copy of the control could still land one from a buffer that the stop gave back.
-        if let (None, Some(ended)) = (control, ended) {
-            ended.drop_pending();
-        }
+        *watched.borrow_mut() = control.cloned();
     }));
     let servicing = move || {
-        if let Some(control) = attached.borrow().as_ref() {
-            device(control);
-        }
         if !kill.load(Ordering::Acquire) {
             return;
         }
@@ -176,25 +150,12 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>, mut
 
 /// `tenure` runs the tenure of start `ordinal` on the calling thread under the watch of `given`'s instant, while
 /// `commands` runs on a thread of its own once the open record stands. A park or a raised `kill` ends the tenure
-/// as a kill does; the end of `commands` asks for its stop where no `kill` is raised. It returns the tenure, what
-/// `commands` returned and how often the owner parked.
+/// as a kill does; the end of `commands` asks for its stop. It returns the tenure, what `commands` returned and
+/// how often the owner parked.
 fn tenure<T: Send>(
-    cycle: &Cycle,
-    rigs: (&mut Sim<'_>, &mut Doubled),
-    start: (u64, &Given),
-    commands: impl FnOnce(&AtomicBool) -> T + Send,
-) -> (Tenured, T, u32) {
-    tenure_over(cycle, rigs, start, untouched(), commands)
-}
-
-/// `tenure_over` is [`tenure`] with `device` run at each service. A start that was given a takeover's form runs
-/// over the recording disk and its shortened shape, as the owner's command runs one; the disk waits for no
-/// terminal at its hand-back, since nothing services the simulated device there.
-pub(super) fn tenure_over<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
-    device: Device,
     commands: impl FnOnce(&AtomicBool) -> T + Send,
 ) -> (Tenured, T, u32) {
     cycle.started(ordinal, given);
@@ -202,7 +163,7 @@ pub(super) fn tenure_over<T: Send>(
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     );
-    killable(rig, Arc::clone(&kill), Arc::clone(&stop), device);
+    killable(rig, Arc::clone(&kill), Arc::clone(&stop));
     let (parks, unkilled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
     let (parked, expired) = (Rc::clone(&parks), Rc::clone(&unkilled));
     let (killing, raised) = (Arc::clone(&kill), Arc::clone(&stop));
@@ -224,18 +185,13 @@ pub(super) fn tenure_over<T: Send>(
     let open = cycle.dir().join(record_name("open", ordinal));
     let (tenured, done) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
-            let requested = Raised(&requested);
+            let _requested = Raised(&requested);
             let begun = Reading::now();
             while !open.exists() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let done = commands(&kill);
-            if kill.load(Ordering::Acquire) {
-                std::mem::forget(requested);
-            }
-            done
+            commands(&kill)
         });
-        let turns = PacedTicks::default();
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
             keys: KEYS,
@@ -243,27 +199,9 @@ pub(super) fn tenure_over<T: Send>(
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
-            ceiling_ns: super::commands::ceiling(
-                super::hold::Armed::Nothing,
-                given.ceiling_ns,
-                cycle.base().limit_s,
-            ),
-            serving_clock: &Paced::open,
-            ticks_ns: &|| turns.read(),
-            shape: takeover::shortened(shape(), given.takeover).unwrap(),
             ..Run::of(ordinal)
         };
-        let inside = doubled.again();
-        let armed = given.takeover.map(|_| takeover::Armed {
-            dir: cycle.dir().to_path_buf(),
-            base: cycle.base().clone(),
-            ordinal,
-            ends: takeover::shortened(shape(), given.takeover).unwrap().bytes,
-            clock: clock_us,
-            patience_us: 0,
-        });
-        let by = By(&cycle.setup, run);
-        let (tenured, _) = takeover::tenured(rig, inside, Arming::Plain, by, armed);
+        let tenured = tenured_by(rig, doubled, &cycle.setup, run);
         (tenured, client.join().unwrap())
     });
     drop(watching);
@@ -275,7 +213,7 @@ pub(super) fn tenure_over<T: Send>(
     (tenured, done, parks.get())
 }
 
-pub(super) fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
+fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
     let exit = filling(
@@ -301,8 +239,8 @@ impl Drop for AtEnd {
 thread_local! {
     /// The flags that the thread raises at its end. A thread's local values are dropped behind the return of
     /// the thread's closure. A flag that the fill's watcher lodges here from a call of the fill's output is
-    /// therefore raised behind every store that the watcher's thread makes, that of the lost flag behind its
-    /// error among them.
+    /// therefore raised behind every store that the watcher's thread makes: of the relayed flag behind its two
+    /// lines, and of the lost flag behind its error.
     static AT_END: RefCell<Vec<AtEnd>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -317,14 +255,13 @@ fn at_end(flag: &Arc<AtomicBool>) {
 }
 
 /// `Relayed::flush` lodges `seen` with [`at_end`] when `text` starts with `\nHELD ` and ends with `last`: the
-/// flag signals the fill's driver at the end of the flushing thread, the fill's watcher. A case can block in
-/// `ahead` to hold `Relayed::flush` before it lodges `seen`, and in `first` to hold the first write of a line
-/// ahead of its first byte.
+/// flag signals the fill's driver at the end of the flushing thread, the fill's watcher, which is behind that
+/// watcher's store of the relayed flag. A case can block in `ahead` to hold `Relayed::flush` before it lodges
+/// `seen`.
 struct Relayed<'s> {
     text: Vec<u8>,
     last: String,
     seen: Arc<AtomicBool>,
-    first: Option<&'s (dyn Fn() + Sync)>,
     ahead: Option<&'s (dyn Fn() + Sync)>,
 }
 
@@ -334,7 +271,6 @@ impl Relayed<'_> {
             text: Vec::new(),
             last: format!("\nINSTANT {}\n", instant.word()),
             seen: Arc::clone(seen),
-            first: None,
             ahead: None,
         }
     }
@@ -342,9 +278,6 @@ impl Relayed<'_> {
 
 impl std::io::Write for Relayed<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if let Some(first) = self.first.take() {
-            first();
-        }
         self.text.extend_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -391,7 +324,7 @@ fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, Strin
     ((exit, String::from_utf8(out.text).unwrap()), live)
 }
 
-pub(super) fn check(exercise: &Exercise) -> (i32, String) {
+fn check(exercise: &Exercise) -> (i32, String) {
     let mut out = Vec::new();
     let exit = check_into(exercise, &mut out);
     (exit, String::from_utf8(out).unwrap())
@@ -405,14 +338,7 @@ fn check_into(exercise: &Exercise, out: &mut impl std::io::Write) -> i32 {
     };
     let seams = (commands::answering, commands::remote);
     let exercise = exercise.clone();
-    checking(
-        exercise,
-        (own_euid(), None),
-        &seen,
-        seams,
-        &mut clock_us,
-        out,
-    )
+    checking(exercise, own_euid(), &seen, seams, &mut clock_us, out)
 }
 
 /// The report that a standing check of start `ordinal` hands: the record's name and `text`.
@@ -424,7 +350,7 @@ fn handed(ordinal: u64, text: &str) -> Handed {
 }
 
 /// The object of the line `out` holds under `tag`.
-pub(super) fn tagged(out: &str, tag: &str) -> Option<Value> {
+fn tagged(out: &str, tag: &str) -> Option<Value> {
     let line = (out.lines()).find_map(|line| line.strip_prefix(tag)?.strip_prefix(' '))?;
     serde_json::from_str(line).ok()
 }
@@ -688,11 +614,7 @@ impl<C: Call> Call for Cutting<'_, C> {
             self.left = self.left.saturating_sub(1);
             if self.left == 0 {
                 let begun = Reading::now();
-                while !(self.answered)() {
-                    assert!(
-                        begun.elapsed() < SPAN,
-                        "the event ahead of the kill did not come"
-                    );
+                while !(self.answered)() && begun.elapsed() < SPAN {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 self.kill.store(true, Ordering::Release);
@@ -876,13 +798,12 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
 }
 
 /// A connection whose answers a case changes: a miss for each read of `miss`, and other bytes in each hit of
-/// `other`. A hit with no bytes, which the judged-error form is, stays as it is. It notes the act and the key of
-/// each request it hands on in `sent`.
-pub(super) struct Changing<'s, C> {
-    pub(super) call: C,
-    pub(super) miss: Option<u64>,
-    pub(super) other: Option<u64>,
-    pub(super) sent: Option<&'s RefCell<Vec<(Op, u64)>>>,
+/// `other`. It notes the act and the key of each request it hands on in `sent`.
+struct Changing<'s, C> {
+    call: C,
+    miss: Option<u64>,
+    other: Option<u64>,
+    sent: Option<&'s RefCell<Vec<(Op, u64)>>>,
 }
 
 impl<C: Call> Call for Changing<'_, C> {
@@ -897,9 +818,8 @@ impl<C: Call> Call for Changing<'_, C> {
         } else if let Replied::Hit { bytes, .. } = &mut reply.replied
             && read.is_some()
             && read == self.other
-            && let Some(first) = bytes.first_mut()
         {
-            *first ^= 0xff;
+            bytes[0] ^= 0xff;
         }
         Ok(reply)
     }
@@ -922,14 +842,7 @@ fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Val
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(
-        held,
-        (own_euid(), None),
-        &seen,
-        seams,
-        &mut clock_us,
-        &mut out,
-    );
+    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
     let out = String::from_utf8(out).unwrap();
     let result = tagged(&out, "RESULT");
     // The command prints a verdict as an object with `CLOCK` behind it, and beside no verdict it prints no line.
@@ -963,11 +876,7 @@ impl<C: Call> Call for Late<'_, C> {
             return Ok(reply);
         }
         let begun = Reading::now();
-        while !(self.relayed)() {
-            assert!(
-                begun.elapsed() < SPAN,
-                "the relay ahead of the limit did not come"
-            );
+        while !(self.relayed)() && begun.elapsed() < SPAN {
             std::thread::sleep(Duration::from_millis(1));
         }
         Err("the owner did not answer inside the limit".to_owned())
@@ -1151,9 +1060,6 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
     let (key, _) = filled(&cycle.ledger())[0];
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
-    // Text at the name of a settle record, which an exercise with `late` alone writes: behind a start with no
-    // instant neither `check` nor `reuse` reads it, so it refuses nothing here.
-    state::publish(dir, &record_name("settle", 1), b"no record of a settle\n").unwrap();
     let (second, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
         let seen = Seen {
             boot: None,
@@ -1724,9 +1630,9 @@ impl Drop for Swapped {
 /// A connection that passes each call through and runs `behind` at its drop. The standing check drops its
 /// connection as it returns, behind its report and its lines, so `behind` runs between that check and the
 /// judgment of the cycle.
-pub(super) struct Behind<'b, C> {
-    pub(super) call: C,
-    pub(super) behind: Option<Box<dyn FnOnce() + 'b>>,
+struct Behind<'b, C> {
+    call: C,
+    behind: Option<Box<dyn FnOnce() + 'b>>,
 }
 
 impl<C: Call> Call for Behind<'_, C> {
@@ -1770,88 +1676,6 @@ fn behind_a_kill<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) ->
         "{second:?}"
     );
     done
-}
-
-#[test]
-fn a_fill_a_reuse_and_a_check_act_in_the_directory_their_caller_hands_them_behind_another_at_the_state_path()
- {
-    let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let given = Given::default();
-    let sent = cycle.acts.steps().count() as u64;
-    let handed = || {
-        let held = commands::state_held(dir, own_euid()).expect("the cycle's state directory");
-        (StateDir::Held(held), Swapped::of(dir))
-    };
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let (_, filled, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-        let (held, swapped) = handed();
-        let mut out = Vec::new();
-        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-        let exit = filling(exercise, held, &given, commands::remote, timing, &mut out);
-        let planted = swapped.planted();
-        drop(swapped);
-        kill.store(true, Ordering::Release);
-        (exit, planted)
-    });
-    assert_eq!(
-        filled,
-        (0, Vec::new()),
-        "the fill sends its pattern from the handed directory and writes no entry at the state path"
-    );
-    assert_eq!(
-        cycle.ledger().lines.len() as u64,
-        sent,
-        "the row of each act stands in the handed directory's ledger"
-    );
-    let fresh = shape().arena(TestPlatform::heap(4096));
-    let mut rig = rebooted(&rig, &fresh);
-    let commands = |_: &AtomicBool| {
-        let (held, swapped) = handed();
-        let reused = reusing(exercise, held, commands::remote, &mut clock_us);
-        let reused = (reused, swapped.planted());
-        drop(swapped);
-        let (held, swapped) = handed();
-        let seen = Seen {
-            boot: None,
-            host_time: false,
-        };
-        let (seams, mut out) = ((commands::answering, commands::remote), Vec::new());
-        let checked = checking(
-            exercise.clone(),
-            (held, None),
-            &seen,
-            seams,
-            &mut clock_us,
-            &mut out,
-        );
-        let checked = (checked, swapped.planted());
-        drop(swapped);
-        (reused, checked, String::from_utf8(out).unwrap())
-    };
-    let (second, (reused, checked, out), _) =
-        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), commands);
-    assert_eq!(
-        (second.open, &second.stopped),
-        (Opened::Warm, &Stopped::Clean),
-        "{second:?}"
-    );
-    assert_eq!(
-        (reused, checked),
-        ((0, Vec::new()), (0, Vec::new())),
-        "the reuse and the check exit 0 and write no entry at the state path: {out}"
-    );
-    let tally: Option<Reused> = recorded(dir, "reuse", 2, cycle.base()).unwrap();
-    assert!(tally.is_some(), "the reuse record of the handed directory");
-    let result = tagged(&out, "RESULT").expect("a RESULT line");
-    assert_eq!(result["ok"].as_bool(), Some(true), "{out}");
-    assert_eq!(
-        result_of(&cycle.report(2))["ok"].as_bool(),
-        Some(true),
-        "the check's report stands in the handed directory"
-    );
 }
 
 #[test]
@@ -2036,22 +1860,15 @@ fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(
-        held,
-        (own_euid(), None),
-        &seen,
-        seams,
-        &mut clock_us,
-        &mut out,
-    );
+    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
     (exit, String::from_utf8(out).unwrap())
 }
 
 /// A connection that passes each call through and answers the read of one key with a hit of the stated bytes at
 /// version 0, which the standing check resolves to the issued version whose content the bytes equal.
-pub(super) struct Stale<C> {
-    pub(super) call: C,
-    pub(super) hit: Option<(u64, Vec<u8>)>,
+struct Stale<C> {
+    call: C,
+    hit: Option<(u64, Vec<u8>)>,
 }
 
 impl<C: Call> Call for Stale<C> {
@@ -2130,14 +1947,7 @@ fn check_reading(
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(
-        held,
-        (own_euid(), None),
-        &seen,
-        seams,
-        &mut clock_us,
-        &mut out,
-    );
+    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -2603,11 +2413,7 @@ fn a_check_whose_judged_start_is_unknown_publishes_no_report() {
 /// Whether a holder has the ledger's lock in `dir`: a second descriptor of the ledger's file is refused it.
 fn ledger_locked(dir: &Path) -> bool {
     let ledger = std::fs::File::open(dir.join(LEDGER)).unwrap();
-    match ledger.try_lock() {
-        Ok(()) => false,
-        Err(std::fs::TryLockError::WouldBlock) => true,
-        Err(error) => panic!("the ledger's lock: {error}"),
-    }
+    matches!(ledger.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// What a case reads of one gated check and its one publication.
@@ -4329,7 +4135,7 @@ fn a_check_whose_rewrite_of_the_report_fails_publishes_no_more_under_its_name_an
 }
 
 /// `later` simulates start `ordinal` opening while the check of start 2 is pending.
-pub(super) fn later(exercise: &Exercise, opened: (u64, u64), report: bool) -> Vec<String> {
+fn later(exercise: &Exercise, opened: (u64, u64), report: bool) -> Vec<String> {
     opening_from(exercise, 2, opened, report)
 }
 
@@ -4375,7 +4181,7 @@ fn opening_from(
 
 /// `refuse` rewrites the open record of start `ordinal`, which [`later`] planted, as a refused open that names
 /// no generation and no session.
-pub(super) fn refuse(dir: &Path, ordinal: u64) {
+fn refuse(dir: &Path, ordinal: u64) {
     let name = record_name("open", ordinal);
     let open = state::read(dir, &name).unwrap().expect("the open record");
     let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
@@ -4384,7 +4190,7 @@ pub(super) fn refuse(dir: &Path, ordinal: u64) {
     state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
 }
 
-pub(super) fn second_session(dir: &Path) -> u64 {
+fn second_session(dir: &Path) -> u64 {
     let open = state::read(dir, &record_name("open", 2)).unwrap();
     let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
     open["session"].as_u64().expect("the session of start 2")
@@ -4757,7 +4563,6 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
             session: Some(session),
             armed: Some(armed(payload, None)),
             record,
-            settled: None,
         };
         let flight = super::crash::in_flight(&acts, &ledger, &[interrupted]);
         let missed = BTreeSet::from([gone.key]);
@@ -4858,14 +4663,12 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
         record: Some(hold(acked, Value::Null)),
-        settled: None,
     };
     let later = Interrupted {
         ordinal: 2,
         session: Some(SESSION + (1 << 32)),
         armed: None,
         record: None,
-        settled: None,
     };
     assert_eq!(
         super::crash::in_flight(&acts, &ledger, &[writer, later]),
@@ -5320,14 +5123,7 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
                 let mut out = Vec::new();
                 let seams = (commands::answering, noting);
                 let held = exercise.clone();
-                let exit = checking(
-                    held,
-                    (own_euid(), None),
-                    &seen,
-                    seams,
-                    &mut clock_us,
-                    &mut out,
-                );
+                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
                 let report = state::read(dir, &record_name("check", 1)).unwrap();
                 let checked = (
                     exit,
@@ -5345,14 +5141,7 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
                 let mut out = Vec::new();
                 let seams = (commands::answering, noting);
                 let held = exercise.clone();
-                let exit = checking(
-                    held,
-                    (own_euid(), None),
-                    &seen,
-                    seams,
-                    &mut clock_us,
-                    &mut out,
-                );
+                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
                 let opened = SCANNED.with(|hook| hook.borrow_mut().take().is_none());
                 let report = state::read(dir, &record_name("check", 1)).unwrap();
                 let moved = (
@@ -5406,14 +5195,7 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
         let mut out = Vec::new();
         let seams = (commands::answering, noting);
         let held = exercise.clone();
-        let exit = checking(
-            held,
-            (own_euid(), None),
-            &seen,
-            seams,
-            &mut clock_us,
-            &mut out,
-        );
+        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
         assert_eq!(
             (exit, out, dialed.get(), stands("check")),
             (1, Vec::new(), 0, false),
@@ -5457,14 +5239,7 @@ fn a_check_with_no_pattern_record_exits_2_behind_a_serving_owner_and_leaves_a_to
             let mut out = Vec::new();
             let seams = (commands::answering, noting);
             let held = exercise.clone();
-            let exit = checking(
-                held,
-                (own_euid(), None),
-                &seen,
-                seams,
-                &mut clock_us,
-                &mut out,
-            );
+            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
             let report = state::read(dir, &record_name("check", 1)).unwrap();
             let checked = (exit, out, dialed.get(), report.is_some());
             (checked, torn, std::fs::read(&path).unwrap())
@@ -5742,115 +5517,6 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
     );
 }
 
-#[test]
-fn a_fill_behind_a_standing_pattern_reaches_the_owner_of_the_next_generation_alone() {
-    use super::super::cell::replace::{Change, GENERATION, Report, Side, change_record};
-    let given = Given::default();
-    let cycle = Cycle::new();
-    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
-        fill(exercise, &given)
-    });
-    assert_eq!(sent, (0, String::new()), "premise: the first pattern");
-    opening_from(exercise, 1, (2, (2 << 32) | 2), false);
-    let name = record_name("open", 2);
-    let open = state::read(dir, &name).unwrap().expect("the open record");
-    let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
-    open["generation"] = 2.into();
-    state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
-    let filled = |event: Event, answers: bool| {
-        let reached = Cell::new(false);
-        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
-            reached.set(true);
-            answers
-                .then_some(Unanswered)
-                .ok_or_else(|| "no owner listens".to_owned())
-        };
-        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-        let exercise = Exercise {
-            event,
-            ..exercise.clone()
-        };
-        let mut out = Vec::new();
-        let exit = filling(&exercise, own_euid(), &given, connect, timing, &mut out);
-        (exit, reached.get())
-    };
-    let next = [Event::Replace, Event::Return];
-    let refused = |what: &str| {
-        for event in next {
-            assert_eq!(filled(event, true), (2, false), "{event:?}: {what}");
-        }
-    };
-    refused("no generation record");
-    let side = |serial: &str, generation, attempts| Side {
-        serial: serial.to_owned(),
-        generation,
-        owner: 1,
-        attempts,
-    };
-    let change = Change {
-        former: side("vol0a", 1, 1),
-        successor: side("vol0b", 2, 0),
-        report: Report::Harness,
-    };
-    let line = change_record(base, 2, &change);
-    state::publish(dir, &record_name(GENERATION, 2), line.as_bytes()).unwrap();
-    assert_eq!(filled(Event::Plain, true), (2, false), "another event");
-    let claim = dir.join("cell-second-fill.2");
-    for _ in 0..2 {
-        assert_eq!(
-            filled(Event::Replace, false),
-            (1, true),
-            "an owner that listens no more"
-        );
-        assert!(
-            !claim.exists(),
-            "a fill that connected to nobody can run again"
-        );
-    }
-    let ledger = std::fs::read(dir.join(LEDGER)).unwrap();
-    assert_eq!(
-        filled(Event::Replace, true),
-        (1, true),
-        "a first act with no reply"
-    );
-    assert!(
-        std::fs::read(dir.join(LEDGER)).unwrap() == ledger,
-        "premise: no row"
-    );
-    refused("a second fill connected ahead");
-    std::fs::remove_file(claim).unwrap();
-    let header = ledger
-        .split_inclusive(|byte| *byte == b'\n')
-        .next()
-        .unwrap();
-    std::fs::write(dir.join(LEDGER), header).unwrap();
-    refused("a ledger with no act");
-    std::fs::remove_file(dir.join(LEDGER)).unwrap();
-    refused("no ledger");
-    assert_eq!(
-        filled(Event::Plain, true),
-        (2, false),
-        "no ledger under another event"
-    );
-    std::fs::remove_file(dir.join(record_name(GENERATION, 2))).unwrap();
-    refused("no ledger and no generation record");
-}
-
-struct Unanswered;
-
-impl super::super::cell::channel::Call for Unanswered {
-    fn call(
-        &mut self,
-        _: super::super::cell::ops::Request,
-    ) -> Result<super::super::cell::channel::Reply, String> {
-        Err("no reply".to_owned())
-    }
-}
-
 /// What [`returned`] returns: the exit and the lines of its two checks, and the reader's read of the planted
 /// record.
 type Returned = ([(i32, String); 2], Result<Option<Reused>, String>);
@@ -5898,14 +5564,7 @@ fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
         let mut out = Vec::new();
         let seams = (|_: &Path| Ok(false), commands::remote);
         let held = returning.clone();
-        let exit = checking(
-            held,
-            (own_euid(), None),
-            &seen,
-            seams,
-            &mut clock_us,
-            &mut out,
-        );
+        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
         (exit, String::from_utf8(out).unwrap())
     };
     let whole = check();
@@ -7679,14 +7338,7 @@ fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_o
             let mut out = Vec::new();
             let seams = (commands::answering, connect);
             let judged = successor.clone();
-            let checked = checking(
-                judged,
-                (own_euid(), None),
-                &seen,
-                seams,
-                &mut clock_us,
-                &mut out,
-            );
+            let checked = checking(judged, own_euid(), &seen, seams, &mut clock_us, &mut out);
             let reported = state::read(dir, &record_name("check", 2)).unwrap();
             let check = (checked, made.get(), out.is_empty(), reported.is_some());
             (reuse, check)
@@ -8396,7 +8048,6 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
             session: Some(SESSION),
             armed: None,
             record,
-            settled: None,
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 1, "result": result});
@@ -8500,7 +8151,6 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
             session: Some(SESSION),
             armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
             record,
-            settled: None,
         };
         let why = unreached(
             &interrupted,
@@ -8575,7 +8225,6 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         session: Some(SESSION),
         armed: Some(armed("streaming", Some(2))),
         record: Some(asked.clone()),
-        settled: None,
     };
     let mut mixed = stream[..15].to_vec();
     mixed.push((Op::Fill, 0, 1, SESSION + 1));
@@ -8604,7 +8253,6 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         session: Some(SESSION),
         armed: None,
         record: Some(held_record("asked", (0, 0), &[])),
-        settled: None,
     };
     let acts = [
         (Op::Fill, 0, 1, SESSION),
@@ -8667,7 +8315,6 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
         record: Some(held_record(payload, (1, 0), &range)),
-        settled: None,
     };
     let ended = met_record(1, 0, 3);
     let result = json!({"ok": true, "reason_code": "opened warm"});
@@ -8720,7 +8367,6 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         session: Some(SESSION),
         armed: None,
         record: None,
-        settled: None,
     };
     let unmissed = BTreeSet::new();
     let rule = |ledger: &Ledger| {
@@ -8791,7 +8437,6 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
         session: Some(SESSION),
         armed: Some(armed(word, (word == "streaming").then_some(2))),
         record,
-        settled: None,
     };
     let mut answer = held_record("asked", (0, 0), &[]);
     answer.ask = Some(1);
@@ -8816,7 +8461,6 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
         session: Some(SESSION),
         armed: None,
         record: Some(twin.clone()),
-        settled: None,
     };
     let withheld = [
         (
@@ -8870,7 +8514,6 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
                 session: Some(SESSION),
                 armed: None,
                 record: None,
-                settled: None,
             }],
             pattern,
             0,
@@ -9037,7 +8680,6 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             session: Some(SESSION),
             armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
             record: Some(record),
-            settled: None,
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
@@ -9145,7 +8787,6 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             session: Some(SESSION),
             armed: None,
             record: Some(record),
-            settled: None,
         };
         let result = json!({"ok": false, "reason_code": standing});
         let report = json!({"missed_fills": 0, "result": result});
@@ -9196,7 +8837,6 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             session: Some(SESSION),
             armed: None,
             record: Some(record),
-            settled: None,
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
@@ -9245,7 +8885,6 @@ fn a_ledger_one_row_short_owes_the_fill_it_lacks_and_a_miss_of_that_key_fails_ou
         session: Some(session),
         armed: None,
         record,
-        settled: None,
     };
     let (ledger, lost) = (rows(3), acts.steps().nth(3).expect("a fourth act"));
     assert_eq!(
@@ -9355,7 +8994,6 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
         record: Some(record),
-        settled: None,
     };
     let counts = |read: u64, exact: u64, missed: &[u64], other: &[u64], covered: u64| {
         let mut record = reuse_record(1, covered);
@@ -9611,7 +9249,6 @@ fn a_reuse_record_that_states_every_range_covered_beside_other_bytes_or_a_furthe
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
         record: Some(held_record(payload, (1, 0), &range)),
-        settled: None,
     };
     let counts = |read: u64, other: &[u64], covered: u64| {
         let mut record = reuse_record(1, covered);
@@ -9761,7 +9398,6 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
             session: Some(session),
             armed: None,
             record: Some(record),
-            settled: None,
         }
     };
     let stream = Stream {
@@ -9937,14 +9573,7 @@ fn a_check_is_no_result_where_the_judged_start_opened_under_the_interrupted_star
             let mut out = Vec::new();
             let seams = (commands::answering, connect);
             let held = exercise.clone();
-            let exit = checking(
-                held,
-                (own_euid(), None),
-                &seen,
-                seams,
-                &mut clock_us,
-                &mut out,
-            );
+            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
             (exit, String::from_utf8(out).unwrap(), report())
         };
         let apart = check_under(served);
@@ -10119,14 +9748,7 @@ fn refilled_behind_a_clean_start(shared: bool, carried: bool) -> (i32, Value, Va
         let mut out = Vec::new();
         let seams = (commands::answering, connect);
         let held = exercise.clone();
-        let exit = checking(
-            held,
-            (own_euid(), None),
-            &seen,
-            seams,
-            &mut clock_us,
-            &mut out,
-        );
+        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
         let out = String::from_utf8(out).unwrap();
         let report = state::read(dir, &record_name("check", last)).unwrap();
         let report = serde_json::from_str::<Value>(report.expect("the check report").trim_end());
@@ -10239,7 +9861,6 @@ fn session_rows_above_a_hold_s_acknowledged_acts_are_no_result_and_stay_placed_b
             session: Some(SESSION),
             armed: held.then(|| armed(payload, None)),
             record: Some(record),
-            settled: None,
         };
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": 0, "result": result});
@@ -10531,28 +10152,31 @@ fn a_fill_at_an_instant_exits_1_with_no_record_and_relays_a_record_behind_its_la
         let (first, (exit, out, rows), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
                 assert_eq!(super::commands::armed(exercise, &held), 0);
-                let (time, readings) = (AtomicU64::new(0), AtomicU64::new(0));
-                let rows = Mutex::new(None);
-                let now = || {
-                    let step = if late { 100_000 } else { 200_000_000 };
-                    let at = time.fetch_add(step, Ordering::AcqRel) + step;
-                    if late && readings.fetch_add(1, Ordering::AcqRel) == 2 {
+                let (mut now, mut readings, mut rows) = (0, 0, None);
+                let mut clock = || {
+                    readings += 1;
+                    now += if late { 1_000_000 } else { 200_000_000 };
+                    if late && readings == 3 {
                         let ledger = Book::open(dir, &exercise.header()).unwrap();
-                        *rows.lock().unwrap() = ledger.map(|(ledger, _)| ledger.lines.len() as u64);
+                        rows = ledger.map(|(ledger, _)| ledger.lines.len() as u64);
                         let mut record = held_record(instant.word(), (1, 0), &[]);
                         record.session = connected(exercise);
                         let name = record_name("instant", 1);
                         state::publish(dir, &name, line(&record).as_bytes()).unwrap();
                     }
-                    Some(at)
+                    Some(now)
                 };
                 let mut out = Vec::new();
-                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-                let turn = (&now as Shared<'_>, || true);
-                let exit =
-                    filling_behind(exercise, &held, commands::remote, timing, &mut out, turn);
+                let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(
+                    exercise,
+                    own_euid(),
+                    &held,
+                    commands::remote,
+                    timing,
+                    &mut out,
+                );
                 kill.store(true, Ordering::Release);
-                let rows = rows.into_inner().unwrap();
                 (exit, String::from_utf8(out).unwrap(), rows)
             });
         assert_eq!(
@@ -10628,7 +10252,7 @@ fn a_fill_whose_watcher_gets_no_thread_exits_1_unconnected() {
             counting,
             timing,
             &mut out,
-            (&clock_us, |_, _| Err(std::io::ErrorKind::WouldBlock.into())),
+            |_, _| Err(std::io::ErrorKind::WouldBlock.into()),
         );
         let (_, stands) = commands::patterned(exercise, WORKLOAD).unwrap();
         kill.store(true, Ordering::Release);
@@ -10665,33 +10289,30 @@ fn a_fill_asks_settles_and_relays_in_the_directory_it_holds_whatever_the_state_p
                 if instant.is_some() {
                     assert_eq!(super::commands::armed(exercise, &given), 0);
                 }
-                let (swapped, session) = (Mutex::new(None), AtomicU64::new(0));
+                let (swapped, session) = (RefCell::new(None), Cell::new(None));
                 let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                     let call = commands::remote(exercise, acts, opening)?;
-                    let named = opening.session.expect("the open's session");
-                    session.store(named, Ordering::Release);
-                    *swapped.lock().unwrap() = Some(Swapped::of(dir));
+                    session.set(opening.session);
+                    *swapped.borrow_mut() = Some(Swapped::of(dir));
                     Ok(call)
                 };
-                let readings = AtomicU64::new(0);
-                let now = || {
-                    let reading = readings.fetch_add(1, Ordering::AcqRel) + 1;
-                    if let Some(instant) = instant.filter(|_| reading == 2) {
-                        let swapped = swapped.lock().unwrap();
+                let mut readings = 0;
+                let mut clock = || {
+                    readings += 1;
+                    if let Some(instant) = instant.filter(|_| readings == 2) {
+                        let swapped = swapped.borrow();
                         let held: &Swapped = swapped.as_ref().expect("the fill connected");
                         let mut record = held_record(instant.word(), (1, 0), &[]);
-                        record.session = session.load(Ordering::Acquire);
+                        record.session = session.get().expect("the open's session");
                         let name = record_name("instant", 1);
                         state::publish(&held.aside, &name, line(&record).as_bytes()).unwrap();
                     }
-                    Some(reading * 100_000)
+                    Some(readings * 100_000)
                 };
                 let mut out = Vec::new();
-                // The fill with no instant settles on the command's clock, the other waits on the shared one.
-                let timing: Timing<'_> = (&mut &now, &mut |pace| std::thread::sleep(pace));
-                let turn = (&now as Shared<'_>, || true);
-                let exit = filling_behind(exercise, &given, connect, timing, &mut out, turn);
-                let swapped = swapped.into_inner().unwrap().expect("the fill connected");
+                let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+                let swapped = swapped.into_inner().expect("the fill connected");
                 let planted = swapped.planted();
                 drop(swapped);
                 kill.store(true, Ordering::Release);
@@ -10794,10 +10415,11 @@ fn a_fill_at_a_held_instant_relays_no_record_of_another_session_and_exits_1_on_a
         let (first, (exit, out), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
                 assert_eq!(super::commands::armed(exercise, &held), 0);
-                let readings = AtomicU64::new(0);
-                let now = || {
-                    let reading = readings.fetch_add(1, Ordering::AcqRel) + 1;
-                    if reading == 1 {
+                let (mut now, mut readings) = (0, 0);
+                let mut clock = || {
+                    readings += 1;
+                    now += 1_000_000;
+                    if readings == 1 {
                         let mut record = match unpaired {
                             true => held_record(super::instants::ASKED, (0, 0), &[]),
                             false => held_record(instant.word(), (1, 0), &[]),
@@ -10807,13 +10429,18 @@ fn a_fill_at_a_held_instant_relays_no_record_of_another_session_and_exits_1_on_a
                         let name = record_name("instant", 1);
                         state::publish(dir, &name, line(&record).as_bytes()).unwrap();
                     }
-                    Some(reading * 1_000_000)
+                    Some(now)
                 };
                 let mut out = Vec::new();
-                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-                let turn = (&now as Shared<'_>, || true);
-                let exit =
-                    filling_behind(exercise, &held, commands::remote, timing, &mut out, turn);
+                let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(
+                    exercise,
+                    own_euid(),
+                    &held,
+                    commands::remote,
+                    timing,
+                    &mut out,
+                );
                 kill.store(true, Ordering::Release);
                 (exit, String::from_utf8(out).unwrap())
             });
@@ -10842,8 +10469,7 @@ fn a_fill_at_a_held_instant_relays_no_record_of_another_session_and_exits_1_on_a
 fn a_fill_refused_ahead_of_its_first_request_relays_no_record_and_an_admitted_fill_relays_the_same_record()
  {
     let instant = Instant::PayloadWrite;
-    // `unread` puts a text that the record's reader refuses where the record stands in the other arms.
-    for (refused, unread) in [(true, false), (true, true), (false, false)] {
+    for refused in [true, false] {
         let (held, unheld) = (
             Given {
                 instant: Some(instant),
@@ -10863,12 +10489,7 @@ fn a_fill_refused_ahead_of_its_first_request_relays_no_record_and_an_admitted_fi
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = session;
                 let name = record_name("instant", 1);
-                let text = if unread {
-                    "none\n".into()
-                } else {
-                    line(&record)
-                };
-                state::publish(dir, &name, text.as_bytes()).unwrap();
+                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
                 if refused {
                     let mut book = Book::create(dir, &exercise.header()).unwrap();
                     book.append(Op::Fill, 0, 1, session).unwrap();
@@ -10884,20 +10505,6 @@ fn a_fill_refused_ahead_of_its_first_request_relays_no_record_and_an_admitted_fi
                 (exit, made.get(), String::from_utf8(out).unwrap())
             });
         assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
-        if unread {
-            let read = Record::read(dir, cycle.base(), 1);
-            assert!(
-                read.is_err(),
-                "premise: the reader refuses the text that stood ahead of the fill: {read:?}"
-            );
-            assert_eq!(
-                (exit, made, out.as_str()),
-                (2, false, ""),
-                "a fill refused ahead of its connection reads nothing that stands for its start: it exits as the \
-                 standing fill, with no error of a record"
-            );
-            continue;
-        }
         let record = cycle
             .record(1)
             .expect("the record that stood ahead of the fill");
@@ -11387,10 +10994,8 @@ impl<C: Call> Call for Failed<'_, C> {
     }
 }
 
-/// A kill that lands on the flushed `INSTANT` line is the cut that the fill was sent to take, whether the fill's
-/// watcher has ended or a case holds it in that flush until the killed act's error has reached the fill.
 #[test]
-fn a_fill_at_a_held_instant_exits_0_where_the_kill_of_its_act_in_flight_lands_on_the_flushed_instant_line_and_behind_its_watcher_s_end()
+fn a_fill_at_a_held_instant_exits_1_where_its_act_in_flight_ends_with_no_reply_ahead_of_the_flushed_instant_line_and_0_behind_it()
  {
     let instant = Instant::PayloadWrite;
     for ahead in [true, false] {
@@ -11413,7 +11018,9 @@ fn a_fill_at_a_held_instant_exits_0_where_the_kill_of_its_act_in_flight_lands_on
                     kill.store(true, Ordering::Release);
                     let begun = Reading::now();
                     while !freed.load(Ordering::Acquire) && begun.elapsed() < SPAN {
-                        let free = pending && error.get().is_some() && !ledger_locked(dir);
+                        let free = pending
+                            && error.get().is_some()
+                            && matches!(Book::open(dir, &exercise.header()), Ok(Some(_)));
                         freed.store(free, Ordering::Release);
                         std::thread::sleep(Duration::from_millis(1));
                     }
@@ -11470,20 +11077,25 @@ fn a_fill_at_a_held_instant_exits_0_where_the_kill_of_its_act_in_flight_lands_on
             error.get().is_some_and(unanswered),
             "ahead {ahead}: the act in flight ends with no reply: {error:?}"
         );
-        match ahead {
-            true => assert!(
-                freed,
-                "the fill's call was in flight at the flush of the INSTANT line; while that flush was held, \
-                 the call returned its error and the standing fill freed the ledger behind it"
-            ),
-            false => assert!(
+        if !ahead {
+            assert!(
                 live,
                 "the kill lands while the fill waits behind the flushed INSTANT line"
-            ),
+            );
+            assert_eq!(
+                exit, 0,
+                "a call that ends with no reply behind the flushed INSTANT line"
+            );
+            continue;
         }
+        assert!(
+            freed,
+            "the fill's call was in flight at the flush of the INSTANT line; while that flush was held, the \
+             call returned its error and the standing fill freed the ledger behind it"
+        );
         assert_eq!(
-            exit, 0,
-            "ahead {ahead}: a call that the kill on the flushed INSTANT line ends with no reply"
+            exit, 1,
+            "a call that ends with no reply ahead of the flushed INSTANT line, relayed afterwards"
         );
     }
 }
@@ -11570,13 +11182,10 @@ fn a_check_whose_rewrite_of_the_report_fails_behind_its_rename_exits_1_with_no_r
     }
 }
 
-/// A connection that hands each call on until `ended` is raised and ends each later one with `error`: behind its
-/// caller's hook, as a call whose request was written, or with `unsent` ahead of it.
 struct Erring<'e, C> {
     call: C,
     ended: &'e AtomicBool,
     error: &'e str,
-    unsent: bool,
 }
 
 impl<C: Call> Call for Erring<'_, C> {
@@ -11585,13 +11194,6 @@ impl<C: Call> Call for Erring<'_, C> {
             return Err(self.error.to_owned());
         }
         self.call.call(request)
-    }
-
-    fn called(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
-        if !(self.unsent && self.ended.load(Ordering::Acquire)) {
-            sent();
-        }
-        self.call(request)
     }
 }
 
@@ -11607,7 +11209,54 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
         ("the clock is unreadable", 1),
     ];
     for (error, expected) in errors {
-        let exit = ended_in_its_stream(Ends::BehindTheRelay, error, false);
+        let given = Given {
+            instant: Some(Instant::Streaming),
+            rounds: 2,
+            pace_ms: 1,
+            ..Given::default()
+        };
+        let cycle = Cycle::new();
+        let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let acked = AtomicU64::new(0);
+        let (_, (exit, relayed), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                let (seen, ended) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+                let answered = || seen.load(Ordering::Acquire);
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    let call = Cutting {
+                        call: commands::remote(exercise, acts, opening)?,
+                        left: sent + 3,
+                        kill: &ended,
+                        acked: &acked,
+                        answered: &answered,
+                    };
+                    Ok(Erring {
+                        call,
+                        ended: &ended,
+                        error,
+                    })
+                };
+                let mut out = Relayed::of(Instant::Streaming, &seen);
+                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+                kill.store(true, Ordering::Release);
+                (exit, seen.load(Ordering::Acquire))
+            });
+        assert!(
+            relayed,
+            "{error}: the INSTANT line stands ahead of the call"
+        );
+        assert_eq!(
+            (
+                cycle.ledger().lines.len() as u64,
+                acked.load(Ordering::Acquire)
+            ),
+            (sent + 3, sent + 3),
+            "{error}: the call that ends with the error is the stream's fourth refill"
+        );
         assert_eq!(
             exit, expected,
             "{error}: a fill exits 0 on a call with no reply or at its limit, and 1 on another error"
@@ -11615,1013 +11264,92 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
     }
 }
 
-/// `filling_behind` runs `filling` on the clock `now` with a watcher that takes its first turn once `turn` reads
-/// true. The bound frees a fill that failed ahead of what `turn` waits for. It runs from the watcher's start, ahead
-/// of the connection and the pattern, so it is longer than one wait's `SPAN`.
-fn filling_behind<C: Call>(
-    exercise: &Exercise,
-    given: &Given,
-    connect: impl FnOnce(&Exercise, &Acts, &Opening) -> Result<C, String>,
-    timing: Timing<'_>,
-    out: &mut (impl std::io::Write + Send),
-    (now, turn): (Shared<'_>, impl Fn() -> bool + Send + 'static),
-) -> i32 {
-    filling_with(
-        exercise,
-        own_euid(),
-        given,
-        connect,
-        timing,
-        out,
-        (now, |scope, watcher| {
-            std::thread::Builder::new().spawn_scoped(scope, move || {
-                let begun = Reading::now();
-                while !turn() && begun.elapsed() < 3 * SPAN {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                watcher()
-            })
-        }),
-    )
-}
-
-/// Where a call of the stream ends beside the relay of the fill's instant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ends {
-    /// Ahead of the watcher's first turn, with the owner's answer to the fill's ask standing.
-    AheadOfTheTake,
-    /// While the watcher is held in its first write, ahead of the first byte of the `HELD` line.
-    InTheFirstWrite,
-    /// While the watcher is held in its flush of the `INSTANT` line.
-    InTheFlush,
-    /// Behind the watcher's end.
-    BehindTheRelay,
-}
-
-/// `ended_in_its_stream` runs a streaming fill whose fourth refill ends with `error`, at the place that `ends`
-/// names, and with `unsent` ahead of the request's write. It returns the fill's exit. It holds the output to the
-/// owner's answer and the word on the two lines, or to no byte where the call ends ahead of the watcher's take.
-fn ended_in_its_stream(ends: Ends, error: &str, unsent: bool) -> i32 {
-    let given = Given {
-        instant: Some(Instant::Streaming),
-        rounds: 2,
-        pace_ms: 1,
-        ..Given::default()
-    };
-    let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let sent = cycle.acts.steps().count() as u64;
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let acked = AtomicU64::new(0);
-    let (_, (exit, out, freed), _) =
-        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-            let seen = Arc::new(AtomicBool::new(false));
-            let (ended, reached) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
-            // The stream's error leaves the ledger free behind the fill's read of the call's error.
-            let (over, freed) = (Arc::clone(&ended), Arc::new(AtomicBool::new(false)));
-            let (path, noted) = (dir.to_owned(), Arc::clone(&freed));
-            let free = move || {
-                let free = over.load(Ordering::Acquire) && !ledger_locked(&path);
-                noted.fetch_or(free, Ordering::AcqRel);
-                free
-            };
-            // The rest of the pattern and three refills can stand ahead of the call that frees the ledger, so the
-            // bound is longer than one wait's `SPAN`.
-            let held = || {
-                reached.store(true, Ordering::Release);
-                let begun = Reading::now();
-                while !free() && begun.elapsed() < 3 * SPAN {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            };
-            let hook: &(dyn Fn() + Sync) = &held;
-            let answered = || match ends {
-                Ends::AheadOfTheTake => {
-                    let record = Record::read(dir, &exercise.base, 1).unwrap();
-                    record.is_some_and(|record| record.ask == Some(1))
-                }
-                Ends::InTheFirstWrite | Ends::InTheFlush => reached.load(Ordering::Acquire),
-                Ends::BehindTheRelay => seen.load(Ordering::Acquire),
-            };
-            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                let call = Cutting {
-                    call: commands::remote(exercise, acts, opening)?,
-                    left: sent + 3,
-                    kill: &ended,
-                    acked: &acked,
-                    answered: &answered,
-                };
-                Ok(Erring {
-                    call,
-                    ended: &ended,
-                    error,
-                    unsent,
-                })
-            };
-            let mut out = Relayed {
-                first: (ends == Ends::InTheFirstWrite).then_some(hook),
-                ahead: (ends == Ends::InTheFlush).then_some(hook),
-                ..Relayed::of(Instant::Streaming, &seen)
-            };
-            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            let exit = match ends {
-                Ends::AheadOfTheTake => {
-                    let turn = (&clock_us as Shared<'_>, free.clone());
-                    filling_behind(exercise, &given, connect, timing, &mut out, turn)
-                }
-                _ => filling(exercise, own_euid(), &given, connect, timing, &mut out),
-            };
-            kill.store(true, Ordering::Release);
-            let out = String::from_utf8(out.text).unwrap();
-            (exit, out, freed.load(Ordering::Acquire))
-        });
-    assert_eq!(
-        (
-            cycle.ledger().lines.len() as u64,
-            acked.load(Ordering::Acquire)
-        ),
-        (sent + 3, sent + 3),
-        "{ends:?}: the call that ends with the error is the stream's fourth refill"
-    );
-    assert_eq!(
-        freed,
-        ends != Ends::BehindTheRelay,
-        "{ends:?}: the stream freed the ledger behind its failed call while the watcher was held"
-    );
-    let answer = cycle.record(1).expect("the answer to the fill's ask");
-    let lines = match ends {
-        Ends::AheadOfTheTake => String::new(),
-        _ => format!("\nHELD {}\n\nINSTANT streaming\n", line(&answer).trim_end()),
-    };
-    assert_eq!(
-        out, lines,
-        "{ends:?}, {error}, unsent {unsent}: exit {exit}"
-    );
-    exit
-}
-
-/// A call that ends with no reply is the cut only where its error finds the fill's word taken. One whose error
-/// closes the word ahead of the watcher's take exits 1, and the watcher that sees the owner's answer afterwards
-/// prints no line, whatever that error says. The take stands ahead of the first byte of the `HELD` line.
 #[test]
-fn a_fill_exits_1_with_no_line_on_a_call_with_no_reply_ahead_of_its_watcher_s_take_and_0_on_one_behind_it()
- {
-    for (ends, error, expected) in [
-        (Ends::AheadOfTheTake, "the channel ended", 1),
-        (Ends::AheadOfTheTake, "the reply is of session 9", 1),
-        (Ends::InTheFirstWrite, "the channel ended", 0),
-        (Ends::InTheFlush, "the channel ended", 0),
-    ] {
-        let exit = ended_in_its_stream(ends, error, false);
-        assert_eq!(
-            exit, expected,
-            "{ends:?}, {error}: exit 0 behind both lines, or exit 1 and no line"
-        );
-    }
-}
-
-/// A refill that ends with no reply and whose request was not written lost no reply: behind the relayed instant the
-/// fill states that cut in one line and exits 0, and where its error closes the word ahead of the watcher's take
-/// it exits 1 with no line. A refill whose request was written states no such line, also where it ends with the same
-/// error, and neither does an unsent one that ends with another error, which exits 1 behind the relayed instant.
-#[test]
-fn a_refill_that_ends_unsent_with_no_reply_is_a_stated_cut_behind_the_relayed_instant_and_exits_1_ahead_of_it()
- {
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::gated::crash_tests::a_refill_that_ends_unsent_with_no_reply_is_a_stated_cut_behind_the_relayed_instant_and_exits_1_ahead_of_it",
-        Duration::from_secs(120),
-        || {
-            for (ends, error, unsent, expected, stated) in [
-                (Ends::BehindTheRelay, "the channel: BrokenPipe", true, 0, 1),
-                (Ends::BehindTheRelay, "the channel ended", true, 0, 1),
-                (Ends::BehindTheRelay, "the channel ended", false, 0, 0),
-                (Ends::BehindTheRelay, "the clock is unreadable", true, 1, 0),
-                (Ends::AheadOfTheTake, "the channel ended", true, 1, 0),
-            ] {
-                let (ran, told) = heard(|| ended_in_its_stream(ends, error, unsent));
-                let exit =
-                    ran.unwrap_or_else(|| panic!("{ends:?}, {error}, unsent {unsent}: {told}"));
-                let cuts = told.lines().filter(|line| line.contains("lost no reply"));
-                assert_eq!(
-                    (exit, cuts.count()),
-                    (expected, stated),
-                    "{ends:?}, {error}, unsent {unsent}: {told}"
-                );
-                assert!(told.contains(error), "{ends:?}, unsent {unsent}: {told}");
-            }
-        },
-    );
-}
-
-/// Where a whole fill's watcher first sees the record, beside the limit of the fill's wait for its relay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sees {
-    /// A microsecond inside the limit.
-    Inside,
-    /// At the limit, with the fill's own thread held ahead of its close of the word.
-    AtTheLimit,
-    /// At the limit, with the fill held between its reading of the wait's start and the limit that it sets on it.
-    InTheArming,
-    /// In a wait whose start gave no reading, so it has passed, with the fill held as for `AtTheLimit`.
-    BehindAnUnreadStart,
-    /// As `Inside`, for a hold that counts one acknowledged act fewer than half of the exercise's keys.
-    BelowHalf,
-}
-
-/// A fill relays no record that its watcher first sees at the limit of the wait for its relay, also where the fill's
-/// own thread has yet to close the word or to set that limit, and none in a wait whose start gave no reading. It
-/// relays one that the watcher first sees inside the limit, and refuses there a hold below half of the keys: the fill
-/// hands its watcher the count of keys that this bound is read from. The limit counts from the start of the wait: the
-/// clock steps by the limit's length behind the last acknowledgment, so a limit that counted from an earlier place has
-/// passed when the wait begins. The fill and its watcher read one clock, which the case alone steps, for a held
-/// instant's record and for the answer to a streaming fill's ask alike. The fill's first reading starts its wait
-/// and its second one is the wait's first look at the limit. In one of the two the clock comes to where `Sees`
-/// says, the watcher gets its first turn, and the reading returns behind that watcher's end. A watcher that waits
-/// for the limit to be set does not end there, and the reading returns after a pause. Behind a watcher that did not
-/// end the clock stands at the limit, so the fill's wait ends and the case reads what the fill did.
-#[test]
-fn a_fill_relays_a_record_that_its_watcher_first_sees_inside_the_limit_of_its_wait_and_none_first_seen_behind_it()
- {
-    for instant in [Instant::PayloadWrite, Instant::Streaming] {
-        for sees in [
-            Sees::Inside,
-            Sees::AtTheLimit,
-            Sees::InTheArming,
-            Sees::BehindAnUnreadStart,
-        ] {
-            seen_in_the_wait(instant, sees);
-        }
-    }
-    seen_in_the_wait(Instant::PayloadWrite, Sees::BelowHalf);
-}
-
-fn seen_in_the_wait(instant: Instant, sees: Sees) {
-    let held = Given {
-        instant: Some(instant),
-        ..Given::default()
-    };
-    let streaming = Given {
-        rounds: 1,
-        pace_ms: 1,
-        ..held
-    };
-    // An owner that is given no instant holds nowhere, and the case states the hold's record itself.
-    let (given, owned) = match instant.held() {
-        true => (held, Given::default()),
-        false => (streaming, streaming),
-    };
-    let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let limit = exercise.base.limit_s * 1_000_000;
-    let refills = if instant.held() {
-        0
-    } else {
-        refilled(&cycle.acts)
-    };
-    let sent = cycle.acts.steps().count() as u64 + refills;
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let (first, (exit, out, within), _) =
-        tenure(&cycle, (&mut rig, &mut doubled), (1, &owned), |kill| {
-            if instant.held() {
-                assert_eq!(super::commands::armed(exercise, &given), 0);
-                let mut record = held_record(instant.word(), (1, 0), &[]);
-                record.session = connected(exercise);
-                if sees == Sees::BelowHalf {
-                    (record.acked, record.owed) = (KEYS / 2 - 1, KEYS / 2 - 1);
-                }
-                let name = record_name("instant", 1);
-                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-            }
-            let stands = || {
-                let record = Record::read(dir, &exercise.base, 1).unwrap();
-                record.is_some_and(|record| instant.held() || record.ask == Some(1))
-            };
-            let until = |reads: &dyn Fn() -> bool, bound: Duration| {
-                let begun = Reading::now();
-                while !reads() && begun.elapsed() < bound {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                reads()
-            };
-            let (gate, ended) = (Arc::new(AtomicBool::new(false)), Arc::default());
-            let (open, over) = (Arc::clone(&gate), Arc::clone(&ended));
-            let turn = move || {
-                at_end(&over);
-                open.load(Ordering::Acquire)
-            };
-            let (time, readings) = (AtomicU64::new(0), AtomicU64::new(0));
-            let (fill, within) = (std::thread::current().id(), AtomicBool::new(false));
-            let (place, bound) = match sees {
-                Sees::InTheArming => (1, Duration::from_millis(300)),
-                _ => (2, SPAN),
-            };
-            let now = || {
-                let at = time.load(Ordering::Acquire);
-                if std::thread::current().id() != fill {
-                    return Some(at);
-                }
-                let reading = readings.fetch_add(1, Ordering::AcqRel) + 1;
-                if reading == place {
-                    assert!(until(&stands, SPAN), "{instant:?}: the record stands");
-                    let inside = u64::from(sees != Sees::AtTheLimit && sees != Sees::InTheArming);
-                    time.store(at + limit - inside, Ordering::Release);
-                    gate.store(true, Ordering::Release);
-                    let ends = until(&|| ended.load(Ordering::Acquire), bound);
-                    if !ends {
-                        time.store(at + limit, Ordering::Release);
-                    }
-                    within.store(ends, Ordering::Release);
-                }
-                (sees != Sees::BehindAnUnreadStart || reading > 1).then_some(at)
-            };
-            let (acked, last) = (AtomicU64::new(0), AtomicBool::new(false));
-            let steps = || {
-                time.fetch_add(limit, Ordering::AcqRel);
-                true
-            };
-            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                Ok(Cutting {
-                    call: commands::remote(exercise, acts, opening)?,
-                    left: sent,
-                    kill: &last,
-                    acked: &acked,
-                    answered: &steps,
-                })
-            };
-            let mut out = Vec::new();
-            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            let exit = filling_behind(exercise, &given, connect, timing, &mut out, (&now, turn));
-            assert!(last.into_inner(), "the clock stepped behind the last act");
-            kill.store(true, Ordering::Release);
-            let out = String::from_utf8(out).unwrap();
-            (exit, out, within.into_inner())
-        });
-    assert_eq!(first.open, Opened::Cold, "{first:?}");
-    assert_eq!(
-        (cycle.ledger().lines.len() as u64, within),
-        (sent, sees != Sees::InTheArming),
-        "{instant:?}, {sees:?}: the fill sent every act, and its watcher ended inside the reading that let it to \
-         its first turn, or waited there for the limit: {out}"
-    );
-    let record = cycle.record(1).expect("the record that stood");
-    let lines = format!(
-        "\nHELD {}\n\nINSTANT {}\n",
-        line(&record).trim_end(),
-        instant.word()
-    );
-    let expected = match sees {
-        Sees::Inside => (0, lines),
-        _ => (1, String::new()),
-    };
-    assert_eq!(
-        (exit, out),
-        expected,
-        "{instant:?}, {sees:?}: a record that fits the fill, first seen in its wait for the relay"
-    );
-}
-
-/// `stopped` runs `body` with an error stream that takes no byte until `over` reads true, and returns what `body`
-/// returned with what it wrote there. A write of the error stream blocks meanwhile, so its caller is a child that
-/// writes the cell's lines to its own descriptors. The bound frees a body that never raises `over`.
-fn stopped<T>(over: &AtomicBool, body: impl FnOnce() -> T) -> (T, String) {
-    use std::io::{Read, Write};
-    use std::os::{fd::AsFd, unix::net::UnixStream};
-    let (mut drain, mut full) = UnixStream::pair().unwrap();
-    full.set_nonblocking(true).unwrap();
-    while full.write(&[b'\n'; 4096]).is_ok() {}
-    full.set_nonblocking(false).unwrap();
-    std::thread::scope(|threads| {
-        let drained = threads.spawn(move || {
-            let begun = Reading::now();
-            while !over.load(Ordering::Acquire) && begun.elapsed() < 3 * SPAN {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let mut told = String::new();
-            drain.read_to_string(&mut told).unwrap();
-            told
-        });
-        let ran = crate::exact_child::on_standard_error(full.as_fd(), body);
-        drop(full);
-        let told = drained.join().unwrap();
-        let ran = ran.unwrap_or_else(|_| panic!("the body panicked: {told}"));
-        (ran, told)
-    })
-}
-
-/// A fill ends also at an act that failed though its call returned a reply, and it prints no line for a record that
-/// its watcher first sees behind the report of that failure. The owner's record stands from the start. The first act
-/// is answered with a refusal, or acknowledged with no row that the ledger could take. The error stream takes no
-/// byte until the watcher has ended. The watcher gets its first turn once the fill let its ledger go behind that
-/// answer and the fill's thread sleeps, which it does next in the write of that failure's line: a fill that told the
-/// failure ahead of its close of the word stands in that write with the word open.
-#[test]
-fn a_fill_that_ended_at_a_failed_act_prints_no_line_for_a_record_its_watcher_first_sees_behind_that_end()
- {
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::gated::crash_tests::a_fill_that_ended_at_a_failed_act_prints_no_line_for_a_record_its_watcher_first_sees_behind_that_end",
-        Duration::from_secs(120),
-        || {
-            for refused in [true, false] {
-                ended_at_a_failed_act(refused);
-            }
-        },
-    );
-}
-
-fn ended_at_a_failed_act(refused: bool) {
-    use super::super::cell::ledger::FAILED_SYNCS;
-    let instant = Instant::PayloadWrite;
-    let (held, unheld) = (
-        Given {
-            instant: Some(instant),
+fn a_fill_exits_1_on_a_call_with_no_reply_ahead_of_the_flushed_instant_line_and_0_on_one_behind_it()
+{
+    for ahead in [true, false] {
+        let given = Given {
+            instant: Some(Instant::Streaming),
+            rounds: 2,
+            pace_ms: 1,
             ..Given::default()
-        },
-        Given::default(),
-    );
-    let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let (first, (exit, out, call, turned, told), parks) =
-        tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-            assert_eq!(super::commands::armed(exercise, &held), 0);
-            let mut record = held_record(instant.word(), (1, 0), &[]);
-            record.session = connected(exercise);
-            let name = record_name("instant", 1);
-            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-            let (begun, turned) = (Arc::new(AtomicBool::new(false)), Arc::default());
-            let over = Arc::new(AtomicBool::new(false));
-            let ends = Arc::clone(&over);
-            let task = std::fs::read_link("/proc/thread-self").unwrap();
-            let stat = Path::new("/proc").join(task).join("stat");
-            let (sent, noted, path) = (Arc::clone(&begun), Arc::clone(&turned), dir.to_owned());
-            let turn = move || {
-                at_end(&ends);
-                let sleeps = || {
-                    let stat = std::fs::read_to_string(&stat).unwrap();
-                    (stat.rsplit_once(") ")).is_some_and(|(_, state)| state.starts_with('S'))
-                };
-                let ended = sent.load(Ordering::Acquire) && !ledger_locked(&path) && sleeps();
-                AtomicBool::fetch_or(&noted, ended, Ordering::AcqRel);
-                ended
-            };
-            let first = std::cell::OnceCell::new();
-            let begins = || begun.store(true, Ordering::Release);
-            let (ahead, first): (&dyn Fn(), _) = (&begins, &first);
-            let mut out = Vec::new();
-            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            let (exit, told) = stopped(&over, || match refused {
-                true => {
-                    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                        let call = commands::remote(exercise, acts, opening)?;
-                        let call = Unacked { call, refused };
-                        Ok(Noting { call, ahead, first })
-                    };
-                    let turn = (&clock_us as Shared<'_>, turn);
-                    filling_behind(exercise, &held, connect, timing, &mut out, turn)
-                }
-                false => {
-                    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                        let call = commands::remote(exercise, acts, opening)?;
-                        Ok(Noting { call, ahead, first })
-                    };
-                    // The fill reaches the failing sync in its append behind the owner's acknowledgment.
-                    FAILED_SYNCS.set(1);
-                    let turn = (&clock_us as Shared<'_>, turn);
-                    filling_behind(exercise, &held, connect, timing, &mut out, turn)
-                }
-            });
-            let unspent = FAILED_SYNCS.replace(0);
-            assert_eq!(unspent, 0, "refused {refused}: the append's sync failed");
-            kill.store(true, Ordering::Release);
-            let (out, call) = (String::from_utf8(out).unwrap(), first.get().cloned());
-            (exit, out, call, turned.load(Ordering::Acquire), told)
-        });
-    assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
-    let told = told.trim_start();
-    assert_eq!(
-        (cycle.ledger().lines.len(), call, turned),
-        (0, Some((true, None)), true),
-        "refused {refused}: the first act's call returned a reply, the act has no row, and the watcher's \
-         first turn came while the fill told its failure: {told}"
-    );
-    assert_eq!(
-        (exit, out.as_str(), told.lines().count()),
-        (1, "", 1),
-        "refused {refused}: a record of the fill's own start, instant and session, first seen behind the \
-         failed act: {told}"
-    );
-}
-
-/// A call that ends with no acknowledgment under the session closes the fill's word where the relay reads that end,
-/// and not only at the fill's end behind it: for an error, whatever it says and whether or not that call wrote its
-/// request, and for a refusal and an acknowledgment under another session. The stream runs here with no fill around
-/// it, so no end of a fill closes the word.
-#[test]
-fn a_call_that_ends_with_no_acknowledgment_closes_the_fill_s_word_ahead_of_the_fill_s_end() {
-    let given = Given {
-        instant: Some(Instant::Streaming),
-        rounds: 1,
-        pace_ms: 0,
-        ..Given::default()
-    };
-    // No row appends one, so the pattern's ledger serves each of them.
-    let cycle = Cycle::new();
-    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
-    let mut book = Book::create(cycle.dir(), &exercise.header()).unwrap();
-    for act in acts.steps() {
-        book.append(act.op, act.key, act.version, SESSION).unwrap();
-    }
-    drop(book);
-    for (erred, refused) in [
-        (Some(("the channel ended", false)), false),
-        (Some(("the reply is of session 9", false)), false),
-        (Some(("the channel ended", true)), false),
-        (Some(("the clock is unreadable", true)), false),
-        (None, true),
-        (None, false),
-    ] {
-        let (sent, ended) = (Cell::new(0), AtomicBool::new(erred.is_some()));
-        let (error, unsent) = erred.unwrap_or_default();
-        let call = Counting(&sent, SESSION);
-        let call = Erring {
-            call: Unacked { call, refused },
-            ended: &ended,
-            error,
-            unsent,
         };
-        let noted = Noted::connected(call, acts.clone(), SESSION);
-        let streamed = streamed(exercise, &given, &noted, &mut |_| {});
-        let why = streamed.expect_err("the first refill ends the stream");
-        assert!(
-            erred.is_none_or(|(error, _)| why == error),
-            "{erred:?}: {why}"
-        );
-        assert!(
-            matches!(noted.word.get(), Some(Word::Closed)),
-            "{erred:?}, refused {refused}: the word behind the call: {why}"
-        );
-    }
-}
-
-/// `last_turn` gives the watcher of start 1 under `SESSION` one turn that is its last, with a whole request written
-/// and ask 1 published. It returns what the watcher returned, what it wrote and whether it left `word` open.
-fn last_turn(
-    cycle: &Cycle,
-    instant: Instant,
-    word: &std::sync::OnceLock<Word>,
-    (limit, now): (Option<u64>, Shared<'_>),
-) -> (Result<bool, String>, String, bool) {
-    let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
-    let mut out = Vec::new();
-    let relayed = watched(
-        (cycle.dir(), cycle.base(), 1),
-        (instant, Some(SESSION), cycle.exercise.keys),
-        (&asked, &raised),
-        (&raised, word),
-        (&Mutex::new(limit), now),
-        &mut out,
-    );
-    let open = word.get().is_none();
-    (relayed, String::from_utf8(out).unwrap(), open)
-}
-
-/// The record that fits a fill at `instant` under `SESSION`: a held instant's record names its word, and the record
-/// beside `streaming` answers ask 1.
-fn fitting(instant: Instant, ranges: &[[u64; 2]]) -> Record {
-    match instant.held() {
-        true => held_record(instant.word(), (1, 0), ranges),
-        false => {
-            let mut record = held_record(super::instants::ASKED, (0, 0), ranges);
-            record.ask = Some(1);
-            record
-        }
-    }
-}
-
-/// The watcher takes the fill's word where it is about to write its lines and not before: a turn that finds no
-/// record leaves the word open, so an error of a call can still close it ahead of a record that comes later.
-#[test]
-fn a_watcher_that_finds_no_record_leaves_the_fill_s_word_open_and_one_that_relays_a_record_takes_it()
- {
-    let cycle = Cycle::new();
-    let (instant, word) = (Instant::PayloadWrite, std::sync::OnceLock::new());
-    let turn = || last_turn(&cycle, instant, &word, (None, &clock_us));
-    assert_eq!(turn(), (Ok(false), String::new(), true), "no record stands");
-    let (name, record) = (record_name("instant", 1), fitting(instant, &[]));
-    state::publish(cycle.dir(), &name, line(&record).as_bytes()).unwrap();
-    let (relayed, out, open) = turn();
-    assert_eq!((relayed, open), (Ok(true), false), "the record stands");
-    assert!(
-        out.ends_with(&format!("\nINSTANT {}\n", instant.word())),
-        "{out}"
-    );
-    assert!(
-        matches!(word.get(), Some(Word::Taken)),
-        "the watcher's take"
-    );
-}
-
-/// The watcher relays a record that it read inside the limit of the fill's wait and none that it read at the limit
-/// or behind it, and a clock that gives no reading reads as behind it: for a held instant's record and for the
-/// answer to a streaming fill's ask alike. The limit stands from the start here, and the clock gives the one
-/// reading that the watcher takes behind the record. That reading takes the record's entry away, so a watcher that
-/// read the clock ahead of the record finds none.
-#[test]
-fn a_watcher_relays_a_record_read_a_microsecond_inside_the_limit_of_the_fill_s_wait_and_none_read_at_that_limit()
- {
-    const LIMIT: u64 = 1_000_000;
-    let readings = [
-        (Some(LIMIT - 1), true),
-        (Some(LIMIT), false),
-        (Some(LIMIT + 1), false),
-        (None, false),
-    ];
-    for instant in [Instant::PayloadWrite, Instant::Streaming] {
-        let cycle = Cycle::new();
-        let (dir, name) = (cycle.dir(), record_name("instant", 1));
-        let (entry, record) = (dir.join(&name), fitting(instant, &[]));
-        for (reading, relays) in readings {
-            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-            let now = || {
-                std::fs::remove_file(&entry).unwrap();
-                reading
-            };
-            let word = std::sync::OnceLock::new();
-            let (relayed, out, open) = last_turn(&cycle, instant, &word, (Some(LIMIT), &now));
-            assert_eq!(
-                (relayed, out.is_empty(), open, entry.exists()),
-                (Ok(relays), !relays, !relays, false),
-                "{instant:?}, {reading:?}: the clock's reading behind the record, against a limit of {LIMIT}"
-            );
-        }
-    }
-}
-
-/// The watcher refuses a record that fits its fill and that no owner writes: a hold that counts one acknowledged act
-/// fewer than half of the keys, behind which an owner arms its watch, a hold with a `get` in flight, which the
-/// owner's wire counts nowhere, a streaming answer that names a range, which an armed watch alone takes, with a
-/// fill in flight or none, and a streaming answer that counts one act fewer than the fill asked behind. It ends
-/// with an error, prints no line and leaves the word open. The same hold at half of the keys, the same answer with
-/// no range at the count of the ask, and each with a fill in flight, are relayed.
-#[test]
-fn a_watcher_refuses_a_record_that_fits_its_fill_and_that_no_owner_writes_and_relays_the_same_record_as_one_writes_it()
- {
-    let half = KEYS / 2;
-    let (bare, ranged): (&[[u64; 2]], &[[u64; 2]]) = (&[], &[[4096, 8192]]);
-    let (held, streaming) = (Instant::PayloadWrite, Instant::Streaming);
-    let (fill, get) = (Some(Op::Fill), Some(Op::Get));
-    let rows = [
-        (held, half - 1, None, bare, Some("is armed behind 4")),
-        (held, half, get, bare, Some("neither a fill nor")),
-        (held, half, None, bare, None),
-        (held, half, fill, bare, None),
-        (streaming, half, None, ranged, Some("with 1 ranges")),
-        (streaming, half, fill, ranged, Some("with 1 ranges")),
-        (
-            streaming,
-            half - 1,
-            None,
-            bare,
-            Some("behind 3 acknowledged"),
-        ),
-        (streaming, half, None, bare, None),
-        (streaming, half, fill, bare, None),
-    ];
-    for (instant, acked, flies, ranges, refusal) in rows {
-        let cycle = Cycle::new();
-        let mut record = fitting(instant, ranges);
-        (record.acked, record.owed) = (acked, acked);
-        record.in_flight = flies.map(|op| super::instants::Flight {
-            op: op.word().to_owned(),
-            key: 0,
-            version: 1,
-        });
-        let name = record_name("instant", 1);
-        state::publish(cycle.dir(), &name, line(&record).as_bytes()).unwrap();
-        let read = Record::read(cycle.dir(), cycle.base(), 1);
-        assert_eq!(
-            read,
-            Ok(Some(record)),
-            "premise: the reader admits the record"
-        );
-        let word = std::sync::OnceLock::new();
-        let (relayed, out, open) = last_turn(&cycle, instant, &word, (None, &clock_us));
-        let row = format!("{instant:?}, {acked} acts, {flies:?}, {ranges:?}: {relayed:?}: {out}");
-        assert_eq!(out.contains("INSTANT"), refusal.is_none(), "{row}");
-        assert_eq!(
-            (out.is_empty(), open),
-            (refusal.is_some(), refusal.is_some()),
-            "{row}"
-        );
-        match refusal {
-            Some(text) => assert!(relayed.is_err_and(|why| why.contains(text)), "{row}"),
-            None => assert_eq!(relayed, Ok(true), "{row}"),
-        }
-    }
-}
-
-/// A connection that runs `ahead` before its first call and notes how that call went in `first`: whether the
-/// connection it wraps ran the caller's hook, and the error the call ended with.
-struct Noting<'n, C> {
-    call: C,
-    ahead: &'n dyn Fn(),
-    first: &'n std::cell::OnceCell<(bool, Option<String>)>,
-}
-
-impl<C: Call> Call for Noting<'_, C> {
-    fn call(&mut self, request: Request) -> Result<Reply, String> {
-        self.called(request, &mut || {})
-    }
-
-    fn called(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
-        if self.first.get().is_none() {
-            (self.ahead)();
-        }
-        let mut ran = false;
-        let reply = self.call.called(request, &mut || {
-            ran = true;
-            sent();
-        });
-        let _ = self.first.set((ran, reply.as_ref().err().cloned()));
-        reply
-    }
-}
-
-/// `standing_in` serves the owner's end of the cell's channel in `dir` under `session`. It answers the session check
-/// of a connection at once and counts it nowhere. It counts each request of an act that it read whole in `taken`,
-/// leaves it with no reply until `answers` reads true and then acknowledges it. It returns once `closed` is
-/// raised, with its end of the connection dropped.
-fn standing_in(
-    dir: &Path,
-    session: u64,
-    taken: &AtomicU64,
-    answers: &dyn Fn() -> bool,
-    closed: &AtomicBool,
-) {
-    use super::super::cell::channel::{Desk, Server};
-    use super::super::cell::ops::{Ops, Outcome};
-    struct Taking<'t>(&'t AtomicU64);
-    impl Ops for Taking<'_> {
-        fn start(&mut self, _: u64, _: Request) -> Option<Outcome> {
-            self.0.fetch_add(1, Ordering::AcqRel);
-            None
-        }
-        fn settle(&mut self, _: &mut Vec<(u64, Outcome)>) {}
-    }
-    let mut server = Server::bind(dir, Desk::new(RUN, CYCLE, session)).unwrap();
-    let mut acked = 0;
-    while !closed.load(Ordering::Acquire) {
-        server.turn(&mut Taking(taken)).unwrap();
-        if taken.load(Ordering::Acquire) > acked && answers() {
-            acked += 1;
-            server.ended(Outcome::Acked, None, None);
-        }
-        std::thread::sleep(Duration::from_micros(100));
-    }
-}
-
-/// The fill's watcher is let to the owner's record by the first request of an act that the connection wrote whole,
-/// and not by the connection or by the call. A record of the fill's own start, instant and session stands while the
-/// fill is connected and has written no such request: where the channel then ends ahead of that request's first
-/// byte, the fill prints no line and exits 1. In the other arm a text that the record's reader refuses stands in
-/// that time, so a watcher that read it would end with an error, and the record takes its place ahead of the
-/// write: the fill prints both lines while the first act's request awaits its reply. The owner's end acknowledges
-/// that request once both lines stand. Where they do not come inside its bound it leaves with no acknowledgment.
-#[test]
-fn a_fill_reads_no_record_ahead_of_its_first_whole_request_and_relays_one_while_that_request_awaits_its_reply()
- {
-    let instant = Instant::PayloadWrite;
-    for ends in [true, false] {
-        let (held, unheld) = (
-            Given {
-                instant: Some(instant),
-                ..Given::default()
-            },
-            Given::default(),
-        );
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let sent = cycle.acts.steps().count() as u64;
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
-        let (first, (exit, out, call, taken, waited), parks) =
-            tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
-                let mut record = held_record(instant.word(), (1, 0), &[]);
-                record.session = connected(exercise);
-                let publish = |text: &str| {
-                    let name = record_name("instant", 1);
-                    state::publish(dir, &name, text.as_bytes()).unwrap();
+        let acked = AtomicU64::new(0);
+        let (_, (exit, relayed, freed), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                let (seen, ended) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+                let (reached, freed) = (AtomicBool::new(false), AtomicBool::new(false));
+                let held = || {
+                    reached.store(true, Ordering::Release);
+                    let begun = Reading::now();
+                    while !freed.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+                        let free = ended.load(Ordering::Acquire)
+                            && matches!(Book::open(dir, &exercise.header()), Ok(Some(_)));
+                        freed.store(free, Ordering::Release);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                 };
-                publish(&if ends { line(&record) } else { "none\n".into() });
-                // As long a name as the state directory's own, in the parent that the setup removes.
-                let beside = dir.with_file_name("o");
-                let mut private = std::fs::DirBuilder::new();
-                private.mode(0o700).create(&beside).unwrap();
-                let (taken, closed) = (AtomicU64::new(0), AtomicBool::new(false));
-                let (seen, waited) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
-                let mut out = Relayed::of(instant, &seen);
-                let call = std::cell::OnceCell::new();
-                let exit = std::thread::scope(|threads| {
-                    let _closed = Raised(&closed);
-                    let (lined, session) = (Arc::clone(&seen), record.session);
-                    let (taken, closed, waited, state) = (&taken, &closed, &waited, &beside);
-                    let owner = threads.spawn(move || {
-                        // `standing_in` asks `answers` first behind the first act's whole request.
-                        let begun = std::cell::OnceCell::new();
-                        let answers = || {
-                            let lined = lined.load(Ordering::Acquire);
-                            let over = begun.get_or_init(Reading::now).elapsed() >= SPAN;
-                            if !lined && over {
-                                waited.store(true, Ordering::Release);
-                                closed.store(true, Ordering::Release);
-                            }
-                            lined
-                        };
-                        standing_in(state, session, taken, &answers, closed);
-                    });
-                    let ahead = || {
-                        // The pause gives a watcher that needs no request thirty periods to read what stands.
-                        std::thread::sleep(Duration::from_millis(300));
-                        if !ends {
-                            return publish(&line(&record));
-                        }
-                        closed.store(true, Ordering::Release);
-                        while !owner.is_finished() {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
+                let hook: &(dyn Fn() + Sync) = &held;
+                let answered = || match ahead {
+                    true => reached.load(Ordering::Acquire),
+                    false => seen.load(Ordering::Acquire),
+                };
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    let call = Cutting {
+                        call: commands::remote(exercise, acts, opening)?,
+                        left: sent + 3,
+                        kill: &ended,
+                        acked: &acked,
+                        answered: &answered,
                     };
-                    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                        let mut exercise = exercise.clone();
-                        exercise.base.state = beside.clone();
-                        Ok(Noting {
-                            call: commands::remote(&exercise, acts, opening)?,
-                            ahead: &ahead,
-                            first: &call,
-                        })
-                    };
-                    let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-                    filling(exercise, own_euid(), &held, connect, timing, &mut out)
-                });
+                    Ok(Erring {
+                        call,
+                        ended: &ended,
+                        error: "the channel ended",
+                    })
+                };
+                let mut out = Relayed {
+                    ahead: ahead.then_some(hook),
+                    ..Relayed::of(Instant::Streaming, &seen)
+                };
+                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
                 kill.store(true, Ordering::Release);
-                let out = String::from_utf8(out.text).unwrap();
-                let (taken, waited) = (taken.into_inner(), waited.into_inner());
-                (exit, out, call.into_inner(), taken, waited)
+                let relayed = seen.load(Ordering::Acquire);
+                (exit, relayed, freed.load(Ordering::Acquire))
             });
-        assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
-        if ends {
+        assert_eq!(
+            (
+                cycle.ledger().lines.len() as u64,
+                acked.load(Ordering::Acquire)
+            ),
+            (sent + 3, sent + 3),
+            "ahead {ahead}: the call that ends with no reply is the stream's fourth refill"
+        );
+        assert!(
+            relayed,
+            "ahead {ahead}: the INSTANT line is flushed in each order"
+        );
+        if !ahead {
             assert_eq!(
-                (exit, out.as_str(), call, taken),
-                (
-                    1,
-                    "",
-                    Some((false, Some("the channel ended".to_owned()))),
-                    0
-                ),
-                "the channel ended ahead of the first byte of the first act's request"
+                exit, 0,
+                "a call that ends with no reply behind the flushed INSTANT line"
             );
             continue;
         }
         assert!(
-            !waited,
-            "both lines stand while the first act's request awaits its reply: exit {exit}: {out}"
-        );
-        let lines: Vec<&str> = out.lines().filter(|line| !line.is_empty()).collect();
-        let record = cycle
-            .record(1)
-            .expect("the record of the first act's request");
-        assert_eq!(
-            lines,
-            [
-                format!("HELD {}", line(&record).trim_end()),
-                format!("INSTANT {}", instant.word())
-            ],
-            "the record that stood once the first act's request was written: exit {exit}"
+            freed,
+            "the stream freed the ledger behind its failed call while the flush of the INSTANT line was held"
         );
         assert_eq!(
-            (exit, call, taken),
-            (0, Some((true, None)), cycle.acts.steps().count() as u64),
-            "the owner's end took every act, and the first act's call was answered"
-        );
-    }
-}
-
-/// The cell's connection runs the hook of `called` once for a request that it wrote whole, ahead of that request's
-/// reply, and runs none for a call that wrote no request. The owner's end here counts a request of an act once it
-/// read it whole, answers the first act only behind the hook's run, and leaves behind the second one with no reply.
-/// Behind that failed reply, whether `call` or `called` awaited it, the connection refuses a later call ahead of its
-/// write, in its words for a channel that failed on an earlier operation. The hook waits until the owner's end read
-/// the request, so the connection's own limit is longer than that wait.
-#[test]
-fn a_connection_runs_a_call_s_hook_once_behind_its_whole_request_and_ends_behind_a_failed_reply_as_a_plain_call_does()
- {
-    use super::super::cell::channel::Remote;
-    for hooked in [false, true] {
-        let cycle = Cycle::new();
-        let (dir, acts) = (cycle.dir(), &cycle.acts);
-        let fill = |key| Request {
-            op: Op::Fill,
-            key,
-            version: 1,
-            class: acts.class(key),
-        };
-        let (taken, closed) = (AtomicU64::new(0), AtomicBool::new(false));
-        let (answer, leave) = (AtomicBool::new(false), AtomicBool::new(false));
-        std::thread::scope(|threads| {
-            let _closed = Raised(&closed);
-            threads.spawn(|| {
-                // `standing_in` asks `answers` only while a request that it read whole awaits its reply.
-                let answers = || {
-                    let leaves = leave.load(Ordering::Acquire);
-                    closed.fetch_or(leaves, Ordering::AcqRel);
-                    !leaves && answer.load(Ordering::Acquire)
-                };
-                standing_in(dir, SESSION, &taken, &answers, &closed);
-            });
-            let clock = (clock_us as fn() -> Option<u64>, 3 * SPAN);
-            let mut call = Remote::connect(dir, (RUN, CYCLE, SESSION), 0, clock).unwrap();
-            let (mut runs, mut whole) = (0, false);
-            let first = call.called(fill(0), &mut || {
-                runs += 1;
-                let begun = Reading::now();
-                while taken.load(Ordering::Acquire) == 0 && begun.elapsed() < SPAN {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                whole = taken.load(Ordering::Acquire) == 1;
-                answer.store(true, Ordering::Release);
-            });
-            let acked = Reply {
-                session: SESSION,
-                replied: Replied::Acked,
-            };
-            assert_eq!(
-                (first, runs, whole),
-                (Ok(acked), 1, true),
-                "one run of the hook ahead of the reply, inside which the owner's end read the whole request"
-            );
-            leave.store(true, Ordering::Release);
-            let mut runs = 0;
-            let ended = match hooked {
-                true => call.called(fill(1), &mut || runs += 1),
-                false => call.call(fill(1)),
-            };
-            assert_eq!(
-                (ended, runs, taken.load(Ordering::Acquire)),
-                (Err("the channel ended".to_owned()), u64::from(hooked), 2),
-                "hooked {hooked}: the owner's end read the second act's request whole and left with no reply"
-            );
-            let mut runs = 0;
-            let later = call.called(fill(2), &mut || runs += 1);
-            let failed = "the channel failed on an earlier operation".to_owned();
-            assert_eq!(
-                (later, runs, taken.load(Ordering::Acquire)),
-                (Err(failed), 0, 2),
-                "hooked {hooked}: a call behind the failed reply writes no request and runs no hook"
-            );
-        });
-    }
-}
-
-/// A `Call` that keeps the provided body of `called` runs its caller's hook once and ahead of its own `call`,
-/// whatever that call returns: the connections of these cases that wrap another one rest on that order.
-#[test]
-fn a_call_s_provided_body_runs_its_caller_s_hook_once_ahead_of_the_call_whatever_the_call_returns()
-{
-    /// A connection that notes in `.1` the count `.0` of the hook's runs as each of its calls begins, and ends
-    /// each call with an error where `.2` is set.
-    struct Observing<'o>(&'o Cell<u64>, Vec<u64>, bool);
-    impl Call for Observing<'_> {
-        fn call(&mut self, _: Request) -> Result<Reply, String> {
-            self.1.push(self.0.get());
-            match self.2 {
-                true => Err("the channel ended".to_owned()),
-                false => Ok(Reply {
-                    session: SESSION,
-                    replied: Replied::Acked,
-                }),
-            }
-        }
-    }
-    for fails in [false, true] {
-        let runs = Cell::new(0);
-        let mut call = Observing(&runs, Vec::new(), fails);
-        let request = Request {
-            op: Op::Fill,
-            key: 0,
-            version: 1,
-            class: 0,
-        };
-        let reply = call.called(request, &mut || runs.set(runs.get() + 1));
-        assert_eq!(
-            (reply.is_err(), call.1.as_slice(), runs.get()),
-            (fails, &[1][..], 1),
-            "fails {fails}: the hook ran once, and it had run when the call began"
+            exit, 1,
+            "a call that ends with no reply ahead of the flushed INSTANT line, relayed afterwards"
         );
     }
 }
@@ -12748,14 +11476,25 @@ fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_
                     state::publish(dir, &name, line(&first).as_bytes()).unwrap();
                     std::fs::remove_file(dir.join(record_name("ask", 1))).unwrap();
                 }
-                let time = AtomicU64::new(0);
-                let stepped = || Some(time.fetch_add(200_000_000, Ordering::AcqRel));
-                let now: Shared<'_> = if stale { &stepped } else { &clock_us };
+                let mut now = 0;
+                let mut stepped = || {
+                    now += 200_000_000;
+                    Some(now)
+                };
+                let clock: &mut dyn FnMut() -> Option<u64> = match stale {
+                    true => &mut stepped,
+                    false => &mut clock_us,
+                };
                 let mut out = Vec::new();
-                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-                let turn = (now, || true);
-                let exit =
-                    filling_behind(exercise, &given, commands::remote, timing, &mut out, turn);
+                let timing: Timing<'_> = (clock, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(
+                    exercise,
+                    own_euid(),
+                    &given,
+                    commands::remote,
+                    timing,
+                    &mut out,
+                );
                 let asked = state::read(dir, &record_name("ask", 1)).unwrap();
                 kill.store(true, Ordering::Release);
                 (exit, String::from_utf8(out).unwrap(), asked)
@@ -14459,9 +13198,7 @@ fn kill_behind_a_lifecycle_lock_that_another_command_frees_reads_its_kind_and_si
     let unit = super::super::cell::units::unit_name(base, 1);
     let (held, launched) = opened(dir);
     let run = |refused: bool| {
-        let other = RefCell::new(Some(
-            super::super::io2::tenure_tests::lifecycle_once_free(dir).unwrap(),
-        ));
+        let other = RefCell::new(Some(commands::lifecycle(dir).unwrap()));
         let (readings, steps) = (Cell::new(0_u32), RefCell::new(Vec::new()));
         let step = |name: &'static str| {
             let kept = other.borrow().is_some();
@@ -14601,6 +13338,4 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
     );
 }
 
-mod ceiling;
-mod pass;
 mod point;

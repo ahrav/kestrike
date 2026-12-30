@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
 use super::super::cell::measure::{Stopped, clock_us};
-use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, Verified, content, key_bytes};
+use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, content, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
@@ -326,7 +326,7 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
     let local = |seen: &&Seen| matches!(seen, Seen::Refused(_) | Seen::Late(_));
     let locals: Vec<_> = log.borrow().iter().filter(local).copied().collect();
     assert_eq!(locals, [Seen::Refused(Op::Invalidate)], "an empty interval");
-    let refused = Seen::Uploaded(UploadOutcome::Failed(Status::Covered));
+    let refused = Seen::Uploaded(UploadOutcome::Failed(Status::Contended));
     assert!(log.borrow().contains(&refused), "{:?}", log.borrow());
 
     let (tenured, replies) = served(
@@ -1582,7 +1582,7 @@ fn a_reply_landing_at(op: Op, early_us: u64) -> (Vec<Replied>, Vec<Seen>, bool) 
     let ticks = jumping(Rc::clone(&jump), Rc::clone(&shown));
     let (kind, bound_us) = match op {
         Op::Fill => (Kind::PutResult, WAIT_US + ops::BACKSTOP_US),
-        Op::Get => (Kind::Data, WAIT_US + ops::BACKSTOP_US),
+        Op::Get => (Kind::Complete, WAIT_US + ops::BACKSTOP_US),
         Op::Invalidate => (Kind::Invalidated, WAIT_US),
     };
     let landed = Rc::new(Cell::new(false));
@@ -1851,7 +1851,7 @@ fn a_stop_request_read_at_a_turn_s_start_counts_its_drain_from_the_reading_behin
 }
 
 #[test]
-fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_serves_that_fill()
+fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_misses_that_fill()
 {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -1891,11 +1891,7 @@ fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure
     assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
     let seen = replied(&replies);
     assert_eq!(hit(&seen[0]), Some(&bytes(4, 1, 0)[..]));
-    assert_eq!(
-        hit(&seen[1]),
-        Some(&bytes(5, 1, 0)[..]),
-        "the teardown behind the unfinished drain writes the journal's open block: {seen:?}"
-    );
+    assert_eq!(seen[1], Replied::Miss, "{seen:?}");
 }
 
 #[test]
@@ -2344,7 +2340,7 @@ fn an_upload_that_ends_unknown_reads_error() {
 fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
     let memory = ops::Memory::new().unwrap();
     let pool = memory.pool().unwrap();
-    let (near, _far, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
+    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
     let shard = crate::net::ownership::Shard::new(1).unwrap();
     let classes = shape().classes;
     let ends = (near, net);
@@ -2375,7 +2371,7 @@ fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
 fn an_invalidation_of_a_class_past_the_wire_s_lengths_is_sent() {
     let memory = ops::Memory::new().unwrap();
     let pool = memory.pool().unwrap();
-    let (near, _far, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
+    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
     let shard = crate::net::ownership::Shard::new(1).unwrap();
     let wide = super::super::cell::ops::Class {
         metadata: 64,
@@ -2496,7 +2492,7 @@ fn recorded(setup: &Setup, ordinal: u64) -> Vec<Line> {
 
 /// The armed twin of the script around one key. The record holds one line for each fill and each invalidation,
 /// in the order of their ends, and no line for a get. Each of the two fills the owner refused reads `failed`
-/// with the owner's status 30 at `begin`, where its reply reads `refused`; the invalidation the client refused
+/// with the owner's status 3 at `begin`, where its reply reads `refused`; the invalidation the client refused
 /// reads `unsent`, where its reply reads `error`; the second fill of version 2 is that request's second arrival.
 #[test]
 fn an_armed_tenure_leaves_one_line_for_each_fill_and_invalidation_of_the_script_in_the_order_of_their_ends()
@@ -2542,11 +2538,11 @@ fn an_armed_tenure_leaves_one_line_for_each_fill_and_invalidation_of_the_script_
         [
             ("fill", 1, 1, 1, "published", None, Some("data")),
             ("invalidate", 1, 1, 1, "acked", None, None),
-            ("fill", 1, 0, 1, "failed", Some(30), Some("begin")),
+            ("fill", 1, 0, 1, "failed", Some(3), Some("begin")),
             ("fill", 1, 2, 1, "published", None, Some("data")),
             ("invalidate", 1, 0, 1, "unsent", None, None),
             ("invalidate", 1, 2, 1, "acked", None, None),
-            ("fill", 1, 2, 2, "failed", Some(30), Some("begin")),
+            ("fill", 1, 2, 2, "failed", Some(3), Some("begin")),
             ("fill", 1, 3, 1, "published", None, Some("data")),
         ]
     );
@@ -2994,73 +2990,4 @@ fn a_latched_record_s_cause_is_told_once_on_the_owner_s_error_stream() {
             assert_eq!(told.matches(cause).count(), 1, "{told}");
         },
     );
-}
-
-#[test]
-fn a_read_refused_at_its_integrity_check_takes_the_judged_error_form_behind_late_and_nowhere_else()
-{
-    let ended = |fetched: Fetched, late: bool| {
-        let (outcome, verified) = ops::ended((fetched, late), (true, false), vec![7]);
-        (
-            outcome,
-            verified.map(|verified| (verified.version, verified.bytes)),
-        )
-    };
-    let refused = [
-        Fetched::Failed(Status::IntegrityError),
-        Fetched::Incomplete(Status::IntegrityError),
-    ];
-    for fetched in refused {
-        assert!(ops::refuted(fetched));
-        assert_eq!(
-            ended(fetched, true),
-            (Outcome::Error, Some((0, vec![]))),
-            "behind late the refused read is an error with an empty verified body: {fetched:?}"
-        );
-        assert_eq!(
-            ended(fetched, false),
-            (Outcome::Error, None),
-            "behind every other start it is the bare error: {fetched:?}"
-        );
-    }
-    // Every other end reads behind late as it does behind any other start: a timeout, a cancelled, short or
-    // failed device read and a refusal under pressure stay bare errors, a miss a miss and a hit a hit.
-    let others = [
-        Fetched::Failed(Status::TimedOut),
-        Fetched::Incomplete(Status::TimedOut),
-        Fetched::Failed(Status::Cancelled),
-        Fetched::Failed(Status::DeviceError),
-        Fetched::Incomplete(Status::Short),
-        Fetched::Failed(Status::OwnerUnavailable),
-        Fetched::Pressure(Status::ReadOpsPressure),
-    ];
-    for fetched in others {
-        assert!(!ops::refuted(fetched));
-        for late in [true, false] {
-            assert_eq!(ended(fetched, late), (Outcome::Error, None), "{fetched:?}");
-        }
-    }
-    for late in [true, false] {
-        assert_eq!(ended(Fetched::Missing, late), (Outcome::Miss, None));
-        assert_eq!(
-            ended(Fetched::Complete, late),
-            (Outcome::Hit, Some((0, vec![7])))
-        );
-        let whole = |(outcome, verified): (Outcome, Option<Verified>)| {
-            let verified = verified.map(|verified| (verified.version, verified.bytes));
-            (outcome, verified)
-        };
-        let gapped = ops::ended((Fetched::Complete, late), (false, false), vec![7]);
-        let over = ops::ended((Fetched::Complete, late), (true, true), vec![7]);
-        assert_eq!(
-            whole(gapped),
-            (Outcome::Error, None),
-            "a hit whose fragments came out of order stays a bare error, with no verified body"
-        );
-        assert_eq!(
-            whole(over),
-            (Outcome::Error, Some((0, vec![]))),
-            "a hit past the caps keeps its judged-error form"
-        );
-    }
 }

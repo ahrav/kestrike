@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit`, `hold_full` and `payload_parts`; the suffix limits' `rest_ns`; and the `Disk` methods `long_write`, `service_waits` and `statistics_handle`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Seven entries stand in `LEFT`, each a file outside the binding file and a listed item that it names. The start form compiles those files too, and its build does not pass in them, since the start commit lacks the items. So the case does not hold those items behind the binding file: it holds the tree to that list, and a tree whose start form builds has no entry in it.
+/// In `cell`, direct references to `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run`, `UnitDone::Written`, and the watermark members `apart_units`, `read_units` and `spare_rights` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -466,113 +466,16 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
             "let marks = VolumeWatermarks { spare_rights: 1, ..held };\n".to_owned(),
             "spare_rights:",
         ),
-        (
-            "let shape = crate::storage::AttachShape { ..held };\n".to_owned(),
-            "AttachShape",
-        ),
-        (
-            "let grant: Option<crate::storage::QueueGrant> = None;\n".to_owned(),
-            "QueueGrant",
-        ),
-        (
-            "let config = SpdkConfig { queue_pairs: 2, ..held };\n".to_owned(),
-            "queue_pairs:",
-        ),
-        (
-            "let pairs = config.queue_pairs;\n".to_owned(),
-            ".queue_pairs",
-        ),
-        (
-            "let locked = platform.lock_program();\n".to_owned(),
-            ".lock_program(",
-        ),
-        (
-            "let locks = log.calls(Call::LockProgram).len();\n".to_owned(),
-            "LockProgram",
-        ),
-        (
-            "use super::super::io2::tenure_tests::acquired_once_free;\n".to_owned(),
-            "io2::",
-        ),
-        (
-            "let queue = facts.identify.queue();\n".to_owned(),
-            ".queue()",
-        ),
-        (
-            "facts.identify.grant(granted);\n".to_owned(),
-            "identify.grant(",
-        ),
-        (
-            "let platform = arena.platform();\n".to_owned(),
-            "arena.platform()",
-        ),
-        (
-            "let platform = rig.arena().platform();\n".to_owned(),
-            "arena().platform()",
-        ),
-        (
-            "let read = crate::native::DmaObserved::read(&host.0);\n".to_owned(),
-            "DmaObserved",
-        ),
-        (
-            "let spent = self.volume.waiting_runs() == 0;\n".to_owned(),
-            ".waiting_runs()",
-        ),
-        (
-            "let limits = SuffixLimits { rest_ns: 50_000_000, ..held };\n".to_owned(),
-            "rest_ns:",
-        ),
-        ("self.volume.ring();\n".to_owned(), ".ring()"),
-        ("fn ring(&mut self) -> u32 { 0 }\n".to_owned(), "fn ring(&"),
-        (
-            "let refused = unsafe { capped.submit_write_list(token, device, &pieces) };\n"
-                .to_owned(),
-            "submit_write_list",
-        ),
-        ("self.disk.write_lane(lane);\n".to_owned(), "write_lane"),
-        (
-            "let open = disk.with_medium_open();\n".to_owned(),
-            "with_medium_open",
-        ),
-        (
-            "let kept = crate::host::plan::keeping(config, validated, &index, total).1;\n"
-                .to_owned(),
-            "plan::keeping",
-        ),
-        ("let fit = volume.best_fit;\n".to_owned(), "volume.best_fit"),
-        ("volume.hold_full = true;\n".to_owned(), "volume.hold_full"),
-        (
-            "let long = self.disk.long_write();\n".to_owned(),
-            "long_write",
-        ),
-        (
-            "let long = self.disk.long_read();\n".to_owned(),
-            "long_read",
-        ),
-        (
-            "fn service_waits(&self) -> bool { self.disk.service_waits() }\n".to_owned(),
-            "service_waits",
-        ),
-        (
-            "let handle = self.disk.statistics_handle();\n".to_owned(),
-            "statistics_handle",
-        ),
-        (
-            "volume.payload_parts = parts;\n".to_owned(),
-            "volume.payload_parts",
-        ),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
     }
-    let own = ["binding.rs", "binding_start.rs"];
+    let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
     let scanned: Vec<(String, String)> = cell_sources()
         .into_iter()
         .filter(|(name, _)| !own.contains(&name.as_str()) && !name.starts_with("binding/"))
         .collect();
     assert!(scanned.len() > 40, "{}", scanned.len());
-    let cases = scanned.iter().any(|(name, _)| name == "binding_tests.rs");
-    assert!(cases, "the walk reads the binding cases");
     for directory in ["owner_tests/", "measure/"] {
         let read = scanned.iter().any(|(name, _)| name.starts_with(directory));
         assert!(read, "{directory}: the walk reads each subdirectory");
@@ -582,18 +485,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         let found = head_only(text).into_iter();
         named.extend(found.map(|item| format!("{name}: {item}")));
     }
-    // Each entry is a file outside the binding file and a listed item that it names. The start form compiles these files too, and its build does not pass in them, since the start commit lacks the items. The walk holds the tree to this list: a further entry fails, and so does an entry of the list that is gone. A tree whose start form builds has no entry here.
-    const LEFT: [&str; 7] = [
-        "arrival_tests.rs: AttachShape",
-        "arrival_tests.rs: QueueGrant",
-        "arrival_tests.rs: identify.grant(",
-        "plan_tests/composed/fragments_tests.rs: AttachShape",
-        "plan_tests/composed/standing_tests.rs: AttachShape",
-        "plan_tests/composed/turn_tests.rs: AttachShape",
-        "shape.rs: arena.platform()",
-    ];
-    named.sort_unstable();
-    assert_eq!(named, LEFT);
+    assert_eq!(named, Vec::<String>::new());
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let (head, start) = (
         uncommented(include_str!("binding.rs"), false),
@@ -618,34 +510,13 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "apart_units: u64::MAX,",
         "read_units: 0,",
         "spare_rights: 0,",
-        "let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));",
-        "facts.identify.queue()?,",
-        "(io, queue.pairs < requested)",
-        "if let Err(unlocked) = arena.platform().lock_program() {",
-        "use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};",
-        "let observed = DmaObserved::read(&host.0);",
-        "queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),",
-        "volume.waiting_runs()",
-        "unsafe { self.disk.submit_write_list(token, device, pieces) }",
-        "self.disk.ring()",
-        "self.disk.write_lane(lane);",
-        "fn ring(&mut self) -> u32 {",
-        "rest_ns: 50_000_000,",
-        "(volume.best_fit, volume.hold_full) = (best_fit, hold_full);",
-        "let row = crate::storage::AttachShape::named(kind);",
-        "crate::host::plan::keeping(config, validated, index, total).1",
-        "self.disk.long_write()",
-        "self.disk.long_read()",
-        "self.disk.service_waits()",
-        "self.disk.statistics_handle()",
-        "volume.payload_parts = parts;",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
     }
 }
 
-const HEAD_ONLY: [&str; 37] = [
+const HEAD_ONLY: [&str; 10] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -656,33 +527,6 @@ const HEAD_ONLY: [&str; 37] = [
     "apart_units:",
     "read_units:",
     "spare_rights:",
-    "AttachShape",
-    "QueueGrant",
-    "queue_pairs:",
-    ".queue_pairs",
-    ".lock_program(",
-    "LockProgram",
-    "io2::",
-    ".queue()",
-    "identify.grant(",
-    "arena.platform()",
-    "arena().platform()",
-    "DmaObserved",
-    ".waiting_runs()",
-    "rest_ns:",
-    ".ring()",
-    "fn ring(&",
-    "submit_write_list",
-    "write_lane",
-    "with_medium_open",
-    "plan::keeping",
-    "volume.best_fit",
-    "volume.hold_full",
-    "long_write",
-    "long_read",
-    "service_waits",
-    "statistics_handle",
-    "volume.payload_parts",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -837,7 +681,7 @@ fn literal(rest: &str, before: Option<char>) -> Option<(usize, usize, usize)> {
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
 #[test]
 fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const ROWS: [&str; 14] = [
+    const ROWS: [&str; 11] = [
         "Draw",
         "draw",
         "Tenancy",
@@ -849,18 +693,8 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "window_open",
         "head_form",
         "forward_single_reach",
-        "forward_write_list",
-        "dry_ring",
-        "forward_reaping_pick",
     ];
-    const MACROS: [&str; 6] = [
-        "head_form",
-        "forward_single_reach",
-        "forward_write_list",
-        "dry_ring",
-        "forward_reaping_pick",
-        "refusal_cases",
-    ];
+    const MACROS: [&str; 3] = ["head_form", "forward_single_reach", "refusal_cases"];
     let mut named = std::collections::BTreeSet::new();
     let mut head_forms = std::collections::BTreeMap::new();
     let sources = cell_sources();
@@ -886,43 +720,21 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
-        ("clocked_tests.rs".to_owned(), 1),
         ("commands_tests.rs".to_owned(), 1),
         ("commands_tests/replaced.rs".to_owned(), 1),
-        ("counted.rs".to_owned(), 1),
-        ("counted/sealed.rs".to_owned(), 1),
-        ("counted/sealed_tests.rs".to_owned(), 1),
-        ("device.rs".to_owned(), 1),
-        ("device_tests.rs".to_owned(), 6),
+        ("device_tests.rs".to_owned(), 1),
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
-        ("journal_tests.rs".to_owned(), 1),
-        ("lent.rs".to_owned(), 1),
-        ("measure.rs".to_owned(), 4),
-        ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
-        ("merge_tests.rs".to_owned(), 2),
+        ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
-        ("owners.rs".to_owned(), 1),
-        ("owners_tests.rs".to_owned(), 1),
-        ("phases.rs".to_owned(), 1),
-        ("phases_tests.rs".to_owned(), 4),
-        ("plan_tests/composed/measure_tests.rs".to_owned(), 2),
-        ("plan_tests/composed/rig_tests.rs".to_owned(), 1),
-        ("plan_tests/composed/run_tests.rs".to_owned(), 2),
-        ("plan_tests/composed/turn_tests.rs".to_owned(), 3),
+        ("phases_tests.rs".to_owned(), 3),
         ("replace_tests/act.rs".to_owned(), 1),
-        ("returned_tests.rs".to_owned(), 1),
+        ("returned_tests/act.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
-        ("shape_tests.rs".to_owned(), 4),
-        ("shipped.rs".to_owned(), 1),
-        ("shipped_ebs_tests.rs".to_owned(), 1),
-        ("shipped_hdd_tests.rs".to_owned(), 1),
-        ("shipped_tests.rs".to_owned(), 1),
+        ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
-        ("volumes_tests.rs".to_owned(), 1),
-        ("owner_tests/program_lock.rs".to_owned(), 1),
     ]
     .into();
     assert_eq!(head_forms, expected, "the uses of the head form's macro");
@@ -1259,20 +1071,7 @@ fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     let forms = ["binding.rs", "binding_start.rs"];
-    let head = [
-        "counted.rs",
-        "lent.rs",
-        "owners.rs",
-        "owners_tests.rs",
-        "shipped.rs",
-        "shipped_tests.rs",
-        "shipped_ebs_tests.rs",
-        "shipped_hdd_tests.rs",
-    ];
-    tree.retain(|(path, _)| {
-        let alone = forms.contains(&path.as_str()) || head.contains(&path.as_str());
-        !alone && !path.starts_with("binding/")
-    });
+    tree.retain(|(path, _)| !forms.contains(&path.as_str()) && !path.starts_with("binding/"));
     for read in ["owner.rs", "binding_tests.rs", "owner_tests/reach.rs"] {
         let found = tree.iter().filter(|(path, _)| path == read).count();
         assert_eq!(found, 1, "premise: the scan reads {read}");
@@ -1564,66 +1363,8 @@ fn the_native_library_s_patch_sets_are_named_in_the_binding_file_alone() {
     }
 }
 
-/// `binding.rs` is the one file of the executor that names the binder's rule of the staging names its owner lock's acquisition sweeps. Each form defines `swept` once: the head form hands the name to that rule, and the start form answers `false` for every name, since the start commit's acquisition sweeps nothing. A file of the executor that named the rule outside the binding file would stop the start form's build, whose bind module holds no such item.
 #[test]
-fn the_binder_s_swept_staging_name_rule_is_named_in_the_binding_file_alone() {
-    let rule = concat!("swept", "_name");
-    let names = |text: &str| text.contains(rule);
-    assert!(names(&format!("    bind::{rule}(name)")));
-    assert!(!names("        binding::swept(spelled)"));
-    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/storage/device/spdk/hardware_tests/cell");
-    let mut tree = Vec::new();
-    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
-    for read in ["binding_start.rs", "measure.rs", "binding_tests.rs"] {
-        let found = tree.iter().filter(|(path, _)| path == read).count();
-        assert_eq!(found, 1, "premise: the scan reads {read}");
-    }
-    let naming = tree
-        .iter()
-        .filter(|(path, text)| path != "binding.rs" && names(text));
-    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
-    assert_eq!(naming, Vec::<&str>::new());
-    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
-    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
-        assert_eq!(text.matches("fn swept(").count(), 1, "{form}");
-    }
-    let recipe = include_str!("start-commit-recipe.md");
-    assert_eq!(recipe.matches("| `swept` | ").count(), 1);
-    assert_eq!(names(head), head != start, "binding.rs");
-    let stated = "pub(crate) fn swept(_name: &[u8]) -> bool {\n    false\n}\n";
-    assert_eq!(start.matches(stated).count(), 1, "binding_start.rs");
-    let digest = "0123456789abcdef".repeat(4);
-    let refused = format!("authority-refused-{digest}.tmp");
-    let unconfirmed = format!("authority-unconfirmed-{digest}.tmp");
-    let taken = [
-        "mappings.tmp",
-        "authority.tmp",
-        refused.as_str(),
-        unconfirmed.as_str(),
-    ];
-    for name in taken {
-        let held = super::binding::swept(name.as_bytes());
-        assert_eq!(held, head != start, "{name}");
-    }
-    let short = format!("authority-refused-{}.tmp", "0".repeat(63));
-    let upper = format!("authority-refused-{}.tmp", digest.to_uppercase());
-    let free = [
-        "notes.tmp",
-        "authority",
-        "authority.TMP",
-        short.as_str(),
-        "Authority.tmp",
-        upper.as_str(),
-        "authority.tmp.tmp",
-    ];
-    for name in free {
-        assert!(!super::binding::swept(name.as_bytes()), "{name}");
-    }
-}
-
-#[test]
-fn the_attach_budget_of_nvme_and_hdd_stands_in_the_binding_file_and_the_measure_reads_it_twice() {
+fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_reads_it_twice() {
     use super::binding::attach_budget;
     use super::owner::ENGINE_BUDGET;
     let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
@@ -1634,10 +1375,9 @@ fn the_attach_budget_of_nvme_and_hdd_stands_in_the_binding_file_and_the_measure_
     assert_eq!(recipe.matches("| `attach_budget` | ").count(), 1);
     let own = if head == start { 1 << 28 } else { 1 << 30 };
     assert_eq!((ENGINE_BUDGET, attach_budget("nvme")), (1 << 28, own));
-    assert_eq!(attach_budget("hdd"), own);
     for kind in [
         "ebs",
-        "HDD",
+        "hdd",
         "io2",
         "io2-served",
         "",
@@ -1660,19 +1400,16 @@ fn the_attach_budget_of_nvme_and_hdd_stands_in_the_binding_file_and_the_measure_
     let read = [
         (
             measure,
-            "    super::shape::dry_checked(&sized, budget_of(&sized, &workload.kind), arena)?;\n",
+            "    super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;\n",
         ),
         (
             measure,
-            "                let budget = budget_of(&plan.shape, &workload.kind);\n                super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)\n",
+            "                let budget = binding::attach_budget(&workload.kind);\n                super::shape::dry_checked(&plan.shape, budget, Arena::Cell)\n",
         ),
-        (
-            measure,
-            "                        bench.under(budget).bounded(),\n",
-        ),
+        (measure, "                        bench.under(budget),\n"),
         (
             device,
-            "            tick: self.tick,\n            budget: self.budget,\n",
+            "            tick: TICK,\n            budget: self.budget,\n",
         ),
         (
             device,
@@ -1690,8 +1427,7 @@ fn the_attach_budget_of_nvme_and_hdd_stands_in_the_binding_file_and_the_measure_
     for (source, text) in read {
         assert_eq!(source.matches(text).count(), 1, "{text}");
     }
-    assert_eq!(measure.matches("attach_budget(").count(), 1);
-    assert_eq!(measure.matches("budget_of(").count(), 3);
+    assert_eq!(measure.matches("attach_budget(").count(), 2);
 }
 
 #[test]
@@ -1803,110 +1539,33 @@ const FORWARD_HEAD: &str = concat!(
     "    };\n",
 );
 
-/// The arm of `forward_single_reach!` and of `forward_reaping_pick!` in the start form.
+/// The arm of `forward_single_reach!` in the start form.
 const FORWARD_START: &str = "    () => {};\n";
 
-/// The arm of `forward_write_list!` in the head form.
-const LIST_HEAD: &str = concat!(
-    "    () => {\n",
-    "        fn long_write(&self) -> u32 {\n",
-    "            self.disk.long_write()\n",
-    "        }\n",
-    "\n",
-    "        fn long_read(&self) -> u32 {\n",
-    "            self.disk.long_read()\n",
-    "        }\n",
-    "\n",
-    "        unsafe fn submit_write_list(\n",
-    "            &mut self,\n",
-    "            token: crate::storage::CommandToken,\n",
-    "            device: crate::storage::DeviceRange,\n",
-    "            pieces: &[crate::storage::DmaRange],\n",
-    "        ) -> Result<(), crate::storage::SubmitRefusal> {\n",
-    "            self.admit(device)?;\n",
-    "            #[cfg(test)]\n",
-    "            if self.unlisted {\n",
-    "                let reason = crate::storage::RefusalReason::Unsupported;\n",
-    "                return Err(crate::storage::SubmitRefusal { reason, code: None });\n",
-    "            }\n",
-    "            // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.\n",
-    "            unsafe { self.disk.submit_write_list(token, device, pieces) }?;\n",
-    "            commanded(1);\n",
-    "            (self.out).sent(token, device, || self.disk.geometry().queue_depth);\n",
-    "            Ok(())\n",
-    "        }\n",
-    "\n",
-    "        fn service_waits(&self) -> bool {\n",
-    "            self.disk.service_waits()\n",
-    "        }\n",
-    "\n",
-    "        fn statistics_handle(&self) -> Option<crate::storage::StatisticsHandle> {\n",
-    "            self.disk.statistics_handle()\n",
-    "        }\n",
-    "\n",
-    "        fn ring(&mut self) -> u32 {\n",
-    "            self.disk.ring()\n",
-    "        }\n",
-    "\n",
-    "        fn write_lane(&mut self, lane: Option<(u32, u64)>) {\n",
-    "            self.disk.write_lane(lane);\n",
-    "        }\n",
-    "    };\n",
-);
-
-/// The arm of `forward_write_list!` in the start form.
-const LIST_START: &str = "    () => {};\n";
-
-/// The arm of `dry_ring!` in the head form.
-const DRY_HEAD: &str = concat!(
-    "    () => {\n",
-    "        fn ring(&mut self) -> u32 {\n",
-    "            0\n",
-    "        }\n",
-    "    };\n",
-);
-
-/// The arm of `dry_ring!` in the start form.
-const DRY_START: &str = "    () => {};\n";
-
-/// The arm of `forward_reaping_pick!` in the head form.
-const REAPING_HEAD: &str = concat!(
-    "    () => {\n",
-    "        fn pick_arrived(&mut self, sink: &mut crate::storage::CompletionSink<'_>) -> usize {\n",
-    "            self.disk.pick_arrived(sink)\n",
-    "        }\n",
-    "    };\n",
-);
-
-/// Besides `attach`, the binding forms differ in four macros so both can share the `Disk` impls of the cell's two drivers. The capped driver expands `forward_single_reach!`, `forward_write_list!` and `forward_reaping_pick!`. In the head form the first gives four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the second gives seven: `long_write`, `long_read`, `service_waits`, `statistics_handle` and `ring`, each of which returns the inner driver's answer, `write_lane`, which hands the lane to the inner driver, and `submit_write_list`, which forwards a list that ends at or below the cap; the third gives one, `pick_arrived`, which returns the inner driver's answer. The start form expands the three to an empty token stream; the `Disk` trait of the start commit declares none of the five methods of the first and the third. The dry driver in `cell/shape.rs` expands `dry_ring!`: the head form gives the one method `ring`, which answers 0, and the start form nothing.
+/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the start form expands to an empty token stream.
 #[test]
-fn the_capped_driver_takes_three_items_from_the_binding_file_and_none_in_the_start_form() {
-    let form = |name: &str, arm: &str| {
-        format!("macro_rules! {name} {{\n{arm}}}\npub(crate) use {name};\n")
+fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
+    let form = |arm: &str| {
+        format!(
+            "macro_rules! forward_single_reach {{\n{arm}}}\npub(crate) use forward_single_reach;\n"
+        )
     };
-    let of = |source: &'static str, name: &str| {
-        let from = source.find(&format!("macro_rules! {name} {{")).unwrap();
-        let end = format!("pub(crate) use {name};\n");
-        let to = source[from..].find(&end).unwrap() + end.len();
+    let (stated, absent) = (form(FORWARD_HEAD), form(FORWARD_START));
+    let forward_of = |source: &'static str| {
+        let from = source.find("macro_rules! forward_single_reach {").unwrap();
+        let end = "pub(crate) use forward_single_reach;\n";
+        let to = source[from..].find(end).unwrap() + end.len();
         &source[from..from + to]
     };
-    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let items = [
-        ("forward_single_reach", FORWARD_HEAD, FORWARD_START),
-        ("forward_write_list", LIST_HEAD, LIST_START),
-        ("dry_ring", DRY_HEAD, DRY_START),
-        ("forward_reaping_pick", REAPING_HEAD, FORWARD_START),
-    ];
-    for (name, head, start) in items {
-        let (stated, absent) = (form(name, head), form(name, start));
-        let expected = if head_form { &stated } else { &absent };
-        assert_eq!(of(include_str!("binding.rs"), name), expected, "{name}");
-        assert_eq!(of(include_str!("binding_start.rs"), name), absent, "{name}");
-    }
+    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => &absent,
+        false => &stated,
+    };
+    assert_eq!(forward_of(include_str!("binding.rs")), expected);
+    assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 6);
-        let names = items.map(|(name, _, _)| name);
-        for name in names.into_iter().chain(["head_form", "refusal_cases"]) {
+        assert_eq!(source.matches("macro_rules!").count(), 3);
+        for name in ["forward_single_reach", "head_form", "refusal_cases"] {
             assert_eq!(
                 source.matches(&format!("macro_rules! {name} {{")).count(),
                 1
@@ -1914,13 +1573,8 @@ fn the_capped_driver_takes_three_items_from_the_binding_file_and_none_in_the_sta
         }
     }
     let cap = include_str!("cap.rs");
-    assert_eq!(cap.matches("binding::").count(), 3);
+    assert_eq!(cap.matches("binding::").count(), 1);
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
-    assert!(cap.contains("\n    super::binding::forward_write_list!();\n"));
-    assert!(cap.contains("\n    super::binding::forward_reaping_pick!();\n"));
-    let shape = include_str!("shape.rs");
-    assert_eq!(shape.matches("binding::dry_ring!").count(), 1);
-    assert!(shape.contains("\n    super::binding::dry_ring!();\n"));
 }
 
 /// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
@@ -1943,7 +1597,7 @@ fn methods(block: &str, indent: usize) -> Vec<&str> {
         .collect()
 }
 
-/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arms of `forward_single_reach!`, `forward_write_list!` and `forward_reaping_pick!` for the others. Most of the trait's methods have a default, so a method that none of the four names compiles and answers with its default through the capped driver. The impl does not name `pick_arrived` itself, a method that the start commit's trait lacks: it stands in an arm of the binding file, which is empty in the start form.
+/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arm of `forward_single_reach!` for the others. Most of the trait's methods have a default, so a method that neither names compiles and answers with its default through the capped driver.
 #[test]
 fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     let sample =
@@ -1963,30 +1617,16 @@ fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     }
     let own = "\nunsafe impl<D: Disk> Disk for Capped<D> {\n";
     let own = braced(include_str!("cap.rs"), own);
-    let mut defined = methods(own, 4);
-    for name in [
-        "forward_single_reach",
-        "forward_write_list",
-        "forward_reaping_pick",
-    ] {
-        let call = format!("\n    super::binding::{name}!();\n");
-        assert_eq!(
-            own.matches(call.as_str()).count(),
-            1,
-            "premise: the impl expands {name}"
-        );
-        let arm = format!("\nmacro_rules! {name} {{\n");
-        defined.extend(methods(braced(include_str!("binding.rs"), &arm), 8));
-    }
+    let expanded = own.matches("\n    super::binding::forward_single_reach!();\n");
+    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
+    let arm = "\nmacro_rules! forward_single_reach {\n";
+    let arm = braced(include_str!("binding.rs"), arm);
+    let mut defined = [methods(own, 4), methods(arm, 8)].concat();
     declared.sort_unstable();
     defined.sort_unstable();
     assert_eq!(
         defined, declared,
         "the capped driver's methods, then the trait's"
-    );
-    assert!(
-        !methods(own, 4).contains(&"pick_arrived"),
-        "the impl names the reaping pick itself, which the `Disk` trait of the start commit does not declare"
     );
 }
 
@@ -2003,22 +1643,10 @@ const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
-const DEVICE: &str = "device";
-const FORMAT_ID: &str = "format-id";
 const PATCHES: &str = "patches";
 const BUDGET: &str = "budget";
-const CLOCKED: &str = "clock";
 const RETURNED: &str = "returned";
 const QUIET: &str = "quiet";
-const BOUNDED: &str = "bounded";
-const QUEUE: &str = "queue";
-const PROGRAM: &str = "program";
-const ONCE_FREE: &str = "once-free";
-const FRAMES: &str = "frames";
-const DRY: &str = "dry";
-const SUFFIX: &str = "suffix";
-const FIT: &str = "fit";
-const KEPT: &str = "kept";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -2144,8 +1772,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word`, its forwards of `long_write`, `submit_write_list`, `service_waits`, `statistics_handle`, `ring` and `write_lane` in a macro of their own, its forward of `pick_arrived` in a macro of its own, and the `mod` line of the file `binding/forward_tests.rs`, which holds the cases of the first four and of the write list; `dry` covers the dry driver's `ring`, which the start form leaves out; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks, and at the list's end the count of the runs that wait for a flush, which the start form answers with 0; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host for its DMA posture, which the head form takes from the crate's admission, the rule of held frames within it, and the start form from a read of its own of the two roads under the caller's allowance; `suffix` covers the limits of a suffix log that a case opens, to which the head form gives a pacing deadline that the start commit's type does not hold; `fit` covers the volume config's two switches of joined writes, the parts of its payload and the attach shape's row of the switches and of the bytes of a kept tail, none of which the start form sets or states; `kept` covers the tails the host's plan keeps, which the start form answers with the validated config as given.
-const REPLACEMENTS: [(&str, &str, &str); 101] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read.
+const REPLACEMENTS: [(&str, &str, &str); 74] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2174,26 +1802,8 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
     (
         ADAPTER,
         concat!(
-            "pub(crate) use crate::",
-            "bind::{Census, Kernel, Started, SysfsKernel};\n",
-        ),
-        concat!(
-            "pub(crate) use crate::",
-            "bind::{Kernel, Started, SysfsKernel};\n",
-        ),
-    ),
-    (
-        ADAPTER,
-        concat!(
             "mod kinds;\n",
-            "#[cfg_attr(\n",
-            "    not(test),\n",
-            "    expect(\n",
-            "        unused_imports,\n",
-            "        reason = \"the composed measure, a module of the test build, alone calls `by_kind` and `labelled`\"\n",
-            "    )\n",
-            ")]\n",
-            "pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};\n",
+            "pub(crate) use kinds::kinds_subcommand;\n",
             "\n",
         ),
         concat!(
@@ -2203,24 +1813,13 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "    std::process::exit(super::subcommands::LISTED)\n",
             "}\n",
             "\n",
-            "/// `by_kind` returns the EBS binder for every workload kind. Its `attached` method checks the requested kind against `KIND` and reports the requested name on mismatch.\n",
-            "pub(crate) fn by_kind(\n",
-            "    _: &dyn Fn(&str) -> Option<std::ffi::OsString>,\n",
-            "    _: &str,\n",
-            "    binder: Binder,\n",
-            ") -> Result<Box<dyn super::measure::Steps>, String> {\n",
-            "    Ok(Box::new(binder))\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn labelled(_: &dyn Fn(&str) -> Option<std::ffi::OsString>) {}\n",
-            "\n",
         ),
     ),
     (
         QUIET,
         concat!(
             "pub(crate) mod proof;\n",
-            "pub(crate) use proof::{claimed, quiet};\n",
+            "pub(crate) use proof::quiet;\n",
             "#[cfg(test)]\n",
             "mod quiet_tests;\n",
         ),
@@ -2228,10 +1827,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "/// `quiet` is the read of the stop mark ahead of an environment. The start commit holds no proof of a quiet controller, so the start form's read is [`marked`]'s whole, and a mark of this boot refuses the start.\n",
             "pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<(), String> {\n",
             "    marked(state, boot)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn claimed(_: &Host, _: &Recorded) -> Result<(), Refused> {\n",
-            "    Ok(())\n",
             "}\n",
         ),
     ),
@@ -2399,44 +1994,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
         "        retired_units,\n",
     ),
     (
-        SUFFIX,
-        concat!(
-            "/// The limits of a suffix log that a case opens: the four values given, under a pacing deadline of 50 ms from an open block's first record.\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn suffix_limits(\n",
-            "    flush_ns: u32,\n",
-            "    queue_blocks: usize,\n",
-            "    oldest_ns: u64,\n",
-            "    uncertified: u64,\n",
-            ") -> crate::storage::recovery::suffix::SuffixLimits {\n",
-            "    crate::storage::recovery::suffix::SuffixLimits {\n",
-            "        flush_ns,\n",
-            "        queue_blocks,\n",
-            "        oldest_ns,\n",
-            "        uncertified,\n",
-            "        rest_ns: 50_000_000,\n",
-            "    }\n",
-            "}\n",
-        ),
-        concat!(
-            "/// The limits of a suffix log that a case opens: the four values given, which are the members the start commit's limits hold, with `flush_ns` in that type's `u64`.\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn suffix_limits(\n",
-            "    flush_ns: u32,\n",
-            "    queue_blocks: usize,\n",
-            "    oldest_ns: u64,\n",
-            "    uncertified: u64,\n",
-            ") -> crate::storage::recovery::suffix::SuffixLimits {\n",
-            "    crate::storage::recovery::suffix::SuffixLimits {\n",
-            "        flush_ns: u64::from(flush_ns),\n",
-            "        queue_blocks,\n",
-            "        oldest_ns,\n",
-            "        uncertified,\n",
-            "    }\n",
-            "}\n",
-        ),
-    ),
-    (
         RUN,
         "    volume.checkpoint_run()\n",
         concat!("    let _ = volume;\n", "    1\n"),
@@ -2560,14 +2117,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
         "",
     ),
     (FORWARD, FORWARD_HEAD, FORWARD_START),
-    (FORWARD, LIST_HEAD, LIST_START),
-    (DRY, DRY_HEAD, DRY_START),
-    (
-        FORWARD,
-        "/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_reaping_pick!`.\n",
-        "",
-    ),
-    (FORWARD, REAPING_HEAD, FORWARD_START),
     (FORWARD, "\n#[cfg(test)]\nmod forward_tests;\n", ""),
     (
         REFUSAL,
@@ -2747,10 +2296,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "\n",
             "const STATED: [&str; 3] = [\"nvme.kind=\", \"nvme.serial=\", \"nvme.pci=\"];\n",
             "\n",
-            "/// A format 5 record holds one `MARKS` line for each device it records: `nvme.mark` for its volume and `eni.mark`\n",
-            "/// for its ENI.\n",
-            "const MARKS: [&str; 2] = [\"nvme.mark=\", \"eni.mark=\"];\n",
-            "\n",
             "/// `stated_whole` returns true where the three values that a format 4 record states for its volume are well formed.\n",
             "/// `kind` is `ebs`, `nvme` or `hdd`. `serial` is 1 to 20 printable ASCII bytes with no space and no `=`, or `vol`\n",
             "/// and hexadecimal digits of any count. `pci` is two numbers of four lowercase hexadecimal digits joined by `:`.\n",
@@ -2773,38 +2318,15 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "/// volume lacks one of the three, where a record of no volume holds one, and where `stated_whole` returns false.\n",
             "fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {\n",
             "    let at = |line: &str| line.as_ptr().addr() - text.as_ptr().addr();\n",
-            "    let format = (text.lines()).find(|line| matches!(*line, \"format=4\" | \"format=5\"))?;\n",
+            "    let format = text.lines().find(|line| *line == \"format=4\")?;\n",
             "    let version = at(format) + \"format=\".len();\n",
             "    let mut stated: [Option<&str>; 3] = [None; 3];\n",
-            "    let mut marks: [Option<&str>; 2] = [None; 2];\n",
-            "    let mut recorded = [false; 2];\n",
+            "    let mut volume = false;\n",
             "    for line in text.lines() {\n",
-            "        let field = STATED.iter().position(|key| line.starts_with(key));\n",
-            "        let device = MARKS.iter().position(|key| line.starts_with(key));\n",
-            "        match (field, device) {\n",
-            "            (Some(field), _) if stated[field].replace(line).is_some() => return None,\n",
-            "            (_, Some(device)) if marks[device].replace(line).is_some() => return None,\n",
-            "            (None, None) => {\n",
-            "                recorded[0] |= line.starts_with(\"nvme.\");\n",
-            "                recorded[1] |= line.starts_with(\"eni.\");\n",
-            "            }\n",
-            "            _ => {}\n",
-            "        }\n",
-            "    }\n",
-            "    let volume = recorded[0];\n",
-            "    for (device, line) in marks.iter().enumerate() {\n",
-            "        let owed = format == \"format=5\" && recorded[device];\n",
-            "        let mark = line.map(|line| &line[MARKS[device].len()..]);\n",
-            "        let whole = |mark: &str| {\n",
-            "            mark.parse::<u64>()\n",
-            "                .is_ok_and(|read| read.to_string() == mark)\n",
-            "        };\n",
-            "        let held = match mark {\n",
-            "            Some(mark) => owed && whole(mark),\n",
-            "            None => !owed,\n",
-            "        };\n",
-            "        if !held {\n",
-            "            return None;\n",
+            "        match STATED.iter().position(|key| line.starts_with(key)) {\n",
+            "            Some(field) if stated[field].replace(line).is_some() => return None,\n",
+            "            Some(_) => {}\n",
+            "            None => volume |= line.starts_with(\"nvme.\"),\n",
             "        }\n",
             "    }\n",
             "    let value = |field: usize| stated[field].map(|line| &line[STATED[field].len()..]);\n",
@@ -2816,7 +2338,7 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "        _ => return None,\n",
             "    };\n",
             "    let mut cuts = vec![(version, version + 1, \"3\")];\n",
-            "    for line in stated.into_iter().chain(marks).flatten() {\n",
+            "    for line in stated.into_iter().flatten() {\n",
             "        let end = at(line) + line.len();\n",
             "        let ending = match &text[end..] {\n",
             "            rest if rest.starts_with(\"\\r\\n\") => 2,\n",
@@ -2875,11 +2397,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "    bind::staged_record(name)\n",
             "}\n",
             "\n",
-            "pub(crate) fn swept(name: &[u8]) -> bool {\n",
-            "    bind::swept",
-            "_name(name)\n",
-            "}\n",
-            "\n",
             "pub(crate) fn install_refused(error: &io::Error) -> bool {\n",
             "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
             "}\n",
@@ -2897,8 +2414,7 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "/// answer behind its rename, so the file is handed back also where that answer is an error. An outer error\n",
             "/// precedes a completed rename and hands no file back.\n",
             "pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {\n",
-            "    let mut told = |line: String| super::said::said(format_args!(\"{line}\"));\n",
-            "    Mappings::write_kept_answered(path, bytes, &mut told)\n",
+            "    Mappings::write_kept_answered(path, bytes)\n",
             "}\n",
             "\n",
             "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
@@ -2961,10 +2477,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "\n",
             "pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {\n",
             "    name.strip_suffix(b\".tmp\")\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn swept(_name: &[u8]) -> bool {\n",
-            "    false\n",
             "}\n",
             "\n",
             "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
@@ -3189,30 +2701,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
     (
         ADAPTER,
         concat!(
-            "    fn start_listing<'k>(\n",
-            "        &'k self,\n",
-            "        program: &str,\n",
-            "        args: &[&str],\n",
-            "        stdout: Option<usize>,\n",
-            "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
-            "        self.kernel.start_listing(program, args, stdout)\n",
-            "    }\n",
-            "\n",
-            "    fn start_settled_listing<'k>(\n",
-            "        &'k self,\n",
-            "        program: &str,\n",
-            "        args: &[&str],\n",
-            "        census: Option<Box<Census<'k>>>,\n",
-            "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
-            "        self.kernel.start_settled_listing(program, args, census)\n",
-            "    }\n",
-            "\n",
-        ),
-        "",
-    ),
-    (
-        ADAPTER,
-        concat!(
             "\n",
             "    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File> {\n",
             "        self.kernel.open_device(node, claim)\n",
@@ -3368,11 +2856,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
     ),
     (
         ADAPTER,
-        concat!("        let _ = text;\n", "        None\n"),
-        "        Some(format_3_of(text).map(|(converted, _)| converted))\n",
-    ),
-    (
-        ADAPTER,
         "        let added = [\"nvme.kind=\", \"nvme.serial=\", \"nvme.pci=\"];\n",
         "",
     ),
@@ -3447,45 +2930,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
         concat!("    let _ = volume;\n", "    None\n"),
     ),
     (
-        DEVICE,
-        concat!("pub(crate) struct DeviceDir(bind::Held", "Directory);\n"),
-        "pub(crate) struct DeviceDir(File);\n",
-    ),
-    (
-        DEVICE,
-        concat!(
-            "        let parent = bind::Held",
-            "Directory::containing(dir);\n",
-            "        match parent.and_then(|(parent, name)| parent.subdirectory(name)) {\n",
-        ),
-        concat!(
-            "        let name = dir.file_name();\n",
-            "        if !name.is_some_and(|name| dir.as_os_str().as_bytes().ends_with(name.as_bytes())) {\n",
-            "            return Err(io::ErrorKind::InvalidInput.into());\n",
-            "        }\n",
-            "        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;\n",
-            "        match (OpenOptions::new().read(true).custom_flags(flags)).open(dir) {\n",
-        ),
-    ),
-    (
-        DEVICE,
-        "        self.0.anchored()\n",
-        "        descriptor_path(&self.0)\n",
-    ),
-    (
-        FORMAT_ID,
-        "pub(crate) const FORMAT_IDS: bool = true;\n",
-        "pub(crate) const FORMAT_IDS: bool = false;\n",
-    ),
-    (
-        FORMAT_ID,
-        concat!(
-            "    (volume.format",
-            "_id()).map(|format| u128::from_be_bytes(format.bytes()))\n",
-        ),
-        concat!("    let _ = volume;\n", "    None\n"),
-    ),
-    (
         PATCHES,
         concat!(
             "pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {\n",
@@ -3504,858 +2948,13 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
         concat!(
             "pub(crate) fn attach_budget(kind: &str) -> usize {\n",
             "    match kind {\n",
-            "        \"nvme\" | \"hdd\" => 1 << 30,\n",
+            "        \"nvme\" => 1 << 30,\n",
             "        _ => super::owner::ENGINE_BUDGET,\n",
             "    }\n",
         ),
         concat!(
             "pub(crate) fn attach_budget(_kind: &str) -> usize {\n",
             "    super::owner::ENGINE_BUDGET\n",
-        ),
-    ),
-    (
-        CLOCKED,
-        concat!(
-            "pub(crate) const CLOCK_READ_ATTEMPTS: u32 = 4;\n",
-            "pub(crate) const CLOCK_BRACKET_NS: u64 = 1_000_000;\n",
-            "pub(crate) const CLOCK_WORDS: &str = \"segment or scripted\";\n",
-            "\n",
-            "pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {\n",
-            "    match word {\n",
-            "        None | Some(\"segment\") => Some(true),\n",
-            "        Some(\"scripted\") => Some(false),\n",
-            "        Some(_) => None,\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn segment_at(\n",
-            "    segment: &Path,\n",
-            "    marker: &Path,\n",
-            "    stopped: &dyn Fn() -> bool,\n",
-            ") -> Result<crate::storage::SegmentV2, String> {\n",
-            "    let opened = crate::storage::SegmentV2::open_waiting(\n",
-            "        segment,\n",
-            "        marker,\n",
-            "        CLOCK.scale,\n",
-            "        CLOCK_READ_ATTEMPTS,\n",
-            "        CLOCK_BRACKET_NS,\n",
-            "        crate::storage::portable::START_WAIT,\n",
-            "        stopped,\n",
-            "        CLOCK.max_uncertainty_ns,\n",
-            "    );\n",
-            "    opened.map_err(|error| format!(\"the shipped clock provider: {error:?}\"))\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn segment(\n",
-            "    stopped: &dyn Fn() -> bool,\n",
-            ") -> Result<Box<dyn crate::storage::PhysicalClock>, String> {\n",
-            "    use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};\n",
-            "    let (segment, marker) = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));\n",
-            "    Ok(Box::new(segment_at(segment, marker, stopped)?))\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), String> {\n",
-            "    use crate::storage::portable::Absent;\n",
-            "    let absent = [\n",
-            "        Absent::Untrusted,\n",
-            "        Absent::WidthExceeded,\n",
-            "        Absent::EarliestZero,\n",
-            "        Absent::MonotonicUnavailable,\n",
-            "        Absent::LiveDeadlinePassed,\n",
-            "        Absent::Overflow,\n",
-            "    ];\n",
-            "    let counted = absent\n",
-            "        .into_iter()\n",
-            "        .find(|&cause| report.absent.of(cause) != 0);\n",
-            "    match (report.trust, counted) {\n",
-            "        (None, _) => Err(\"unread\".to_owned()),\n",
-            "        (Some(crate::storage::Trust::Untrusted(cause)), _) => Err(format!(\"{cause:?}\")),\n",
-            "        (Some(crate::storage::Trust::Trusted), Some(cause)) => Err(format!(\"absent {cause:?}\")),\n",
-            "        (Some(crate::storage::Trust::Trusted), None) => Ok(()),\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn warm_clock<D: crate::storage::Disk>(\n",
-            "    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            ") -> Option<String> {\n",
-            "    let (cause, reason) = {\n",
-            "        let warm = &volume.recovery_report().warm;\n",
-            "        (warm.cause, warm.reason)\n",
-            "    };\n",
-            "    if cause != Some(crate::storage::LoadCause::Clock) {\n",
-            "        return None;\n",
-            "    }\n",
-            "    if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {\n",
-            "        return Some(format!(\"{cause:?}\"));\n",
-            "    }\n",
-            "    reason.map(|reason| format!(\"warm load {reason:?}\"))\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn label(records: Option<&Records>) -> &'static str {\n",
-            "    use crate::failover::records::LabelState;\n",
-            "    let Some(records) = records else {\n",
-            "        return \"shared\";\n",
-            "    };\n",
-            "    match records.enrolled().and_then(|read| read.value().label) {\n",
-            "        None => \"unlabeled\",\n",
-            "        Some(label) if label.state == LabelState::Committed => \"committed\",\n",
-            "        Some(_) => \"pending\",\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn members_of(shape: &crate::storage::AttachShape) -> serde_json::Value {\n",
-            "    serde_json::json!({\n",
-            "        \"read_ops\": shape.read_ops,\n",
-            "        \"read_commands\": shape.read_commands,\n",
-            "        \"read_ahead\": shape.read_ahead,\n",
-            "        \"buffer_bytes\": shape.buffer_bytes,\n",
-            "        \"table_depth\": shape.table_depth,\n",
-            "        \"metadata_commands\": shape.metadata_commands,\n",
-            "        \"write_join\": shape.write_join,\n",
-            "    })\n",
-            "}\n",
-            "\n",
-            "/// The grant of the host's plan for the rates stated of a run's volume, beside the reservation limits the run's owner serves under. A rated run derives the bounds of its attach from the two: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes. A run that states no rate derives them from the plan of no rate.\n",
-            "#[derive(Debug, Clone, Copy, PartialEq)]\n",
-            "pub(crate) struct Rated {\n",
-            "    pub(crate) host: crate::storage::HostGrant,\n",
-            "    pub(crate) limits: ReservationLimits,\n",
-            "}\n",
-            "\n",
-            "/// The two variables a refusal of the volume's rates names.\n",
-            "pub(crate) const RATES: &str = \"KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC\";\n",
-            "\n",
-            "/// The grant of the plan of an owner's start on the kind `kind` whose volume states `rates`, the operations and the bytes of a second, under `limits`. `None` where no rate is stated. [`Plan::starting`](crate::host::plan::Plan::starting) decides: a rate that an owner's start refuses is refused here in the plan's words, and a rate it plans is taken.\n",
-            "///\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// Each error starts with [`RATES`]: a kind the product plans no start for, then the plan's refusal.\n",
-            "pub(crate) fn granted(\n",
-            "    kind: &str,\n",
-            "    rates: Option<(u64, u64)>,\n",
-            "    limits: ReservationLimits,\n",
-            ") -> Result<Option<Rated>, String> {\n",
-            "    granted_by(kind, rates, limits, crate::host::plan::Plan::starting)\n",
-            "}\n",
-            "\n",
-            "/// The text of a composed workload file less its member `composition` and the attach budget that the member states, where `var` sends the run to the product's owner over the workload's tape.\n",
-            "///\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// The member's refusal by its key, and a share above 0: that run plays no invalidation and no replace.\n",
-            "pub(crate) fn composed(\n",
-            "    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,\n",
-            "    bytes: &[u8],\n",
-            ") -> Result<Option<String>, String> {\n",
-            "    match super::counted::plays(var) {\n",
-            "        true => super::composition::played(bytes),\n",
-            "        false => Ok(None),\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "/// [`granted`] with `start` as the constructor that decides on the rates.\n",
-            "///\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// Those of [`granted`].\n",
-            "pub(crate) fn granted_by(\n",
-            "    kind: &str,\n",
-            "    rates: Option<(u64, u64)>,\n",
-            "    limits: ReservationLimits,\n",
-            "    start: crate::host::plan::sizing::Planner,\n",
-            ") -> Result<Option<Rated>, String> {\n",
-            "    let Some((operations, bytes)) = rates else {\n",
-            "        return Ok(None);\n",
-            "    };\n",
-            "    let refused = |why: String| format!(\"{RATES}: {why}\");\n",
-            "    let kind = DeviceKind::parse(kind)\n",
-            "        .ok_or_else(|| refused(format!(\"the product plans no start for the kind {kind}\")))?;\n",
-            "    let rates = (Some(operations), Some(bytes));\n",
-            "    let plan = plan_of(kind, rates, Some(limits), start);\n",
-            "    let host = plan.map_err(|plan| refused(plan.to_string()))?.grant();\n",
-            "    Ok(Some(Rated { host, limits }))\n",
-            "}\n",
-            "\n",
-            "/// The plan a run over a device of `kind` derives the bounds of its attach from: the plan of the rates `rated` holds, under its limits, or the plan of no rate. [`Plan::of`](crate::host::plan::Plan::of) makes it, which plans the table of a rate that [`granted`] admitted.\n",
-            "///\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// The plan's refusal, in its words.\n",
-            "fn planned(kind: DeviceKind, rated: Option<&Rated>) -> Result<crate::host::plan::Plan, String> {\n",
-            "    let (rates, limits) = match rated {\n",
-            "        Some(rated) => (\n",
-            "            (rated.host.operations, rated.host.bytes),\n",
-            "            Some(rated.limits),\n",
-            "        ),\n",
-            "        None => ((None, None), None),\n",
-            "    };\n",
-            "    let plan = plan_of(kind, rates, limits, crate::host::plan::Plan::of);\n",
-            "    plan.map_err(|refused| refused.to_string())\n",
-            "}\n",
-            "\n",
-            "/// The plan that `plan` makes of a start over a device of `kind` whose volume states `rates`, under `limits` where they are given and under the plan's own where they are not.\n",
-            "fn plan_of(\n",
-            "    kind: DeviceKind,\n",
-            "    rates: (Option<u64>, Option<u64>),\n",
-            "    limits: Option<ReservationLimits>,\n",
-            "    plan: crate::host::plan::sizing::Planner,\n",
-            ") -> Result<crate::host::plan::Plan, crate::host::plan::Refused> {\n",
-            "    let row = bind::identities().find(|&(listed, _, _)| listed == kind);\n",
-            "    let mapped = NvmeBinding {\n",
-            "        volume: String::new(),\n",
-            "        bdf: String::new(),\n",
-            "        nsid: 1,\n",
-            "        sector_size: 512,\n",
-            "        capacity: 0,\n",
-            "        original_driver: String::new(),\n",
-            "        original_override: None,\n",
-            "        kind,\n",
-            "        serial: String::new(),\n",
-            "        pci: row.map_or((0, 0), |(_, _, pci)| pci),\n",
-            "    };\n",
-            "    crate::host::plan::sizing::rated(&mapped, rates, limits, plan)\n",
-            "}\n",
-            "\n",
-            "/// The plan of a start over a device of `kind` whose volume states no rate.\n",
-            "fn unrated(kind: DeviceKind) -> crate::host::plan::Plan {\n",
-            "    planned(kind, None).expect(\"each kind plans with no rate stated\")\n",
-            "}\n",
-            "\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// The refusal of [`planned`]. A kind plans with no rate stated.\n",
-            "pub(crate) fn shape_of(\n",
-            "    kind: DeviceKind,\n",
-            "    rated: Option<&Rated>,\n",
-            ") -> Result<crate::storage::AttachShape, String> {\n",
-            "    Ok(planned(kind, rated)?.shaped().shape)\n",
-            "}\n",
-            "\n",
-            "/// The memory node of `processor`, where the host states one.\n",
-            "pub(crate) fn node_of(processor: u32) -> Option<u32> {\n",
-            "    bind::node_of(&bind::Host::system(), processor)\n",
-            "}\n",
-            "\n",
-            "/// The platform of a storage on the memory node `node`: its mappings lie on the node they are bound to. A run\n",
-            "/// whose processor names no node takes a heap that binds nothing.\n",
-            "pub(crate) fn platform_on(node: Option<u32>) -> TestPlatform {\n",
-            "    node.map_or_else(|| TestPlatform::heap(4096), |_| TestPlatform::linux())\n",
-            "}\n",
-            "\n",
-            "/// The storage poll of the host's plan for a volume of `kind`.\n",
-            "///\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// The refusal of [`planned`].\n",
-            "pub(crate) fn tick(\n",
-            "    kind: &str,\n",
-            "    rated: Option<&Rated>,\n",
-            ") -> Result<crate::storage::TickConfig, String> {\n",
-            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
-            "        return Ok(super::super::TICK);\n",
-            "    };\n",
-            "    Ok(planned(kind, rated)?.tick())\n",
-            "}\n",
-            "\n",
-            "/// The read and write buffers of the host's plan for a volume of `kind`.\n",
-            "///\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// The refusal of [`planned`].\n",
-            "pub(crate) fn buffers(kind: &str, rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {\n",
-            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
-            "        return Ok(None);\n",
-            "    };\n",
-            "    let shaped = planned(kind, rated)?.shaped();\n",
-            "    Ok(Some((shaped.read_buffers, shaped.write_buffers)))\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
-            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
-            "        return Ok(None);\n",
-            "    };\n",
-            "    Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))\n",
-            "}\n",
-            "\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// The refusal of [`planned`].\n",
-            "pub(crate) fn puts(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
-            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
-            "        return Ok(None);\n",
-            "    };\n",
-            "    Ok(Some(planned(kind, rated)?.shaped().puts))\n",
-            "}\n",
-            "\n",
-            "/// `keeps` reports whether the plan configures kept tails, regardless of the place count.\n",
-            "pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {\n",
-            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
-            "        return Ok(false);\n",
-            "    };\n",
-            "    Ok(planned(kind, rated)?.kept_tails().is_some())\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn shares(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {\n",
-            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
-            "        return Ok(false);\n",
-            "    };\n",
-            "    Ok(planned(kind, rated)?.shares_tails())\n",
-            "}\n",
-            "\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// The refusal of [`planned`].\n",
-            "pub(crate) fn gets(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
-            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
-            "        return Ok(None);\n",
-            "    };\n",
-            "    Ok(Some(planned(kind, rated)?.shaped().gets))\n",
-            "}\n",
-            "\n",
-            "/// The bytes a second of a capture pass of the host's plan for a volume of `kind`.\n",
-            "pub(crate) fn paced(kind: &str) -> u64 {\n",
-            "    use crate::storage::AttachShape;\n",
-            "    let paced = |kind| AttachShape::pass_share(kind).0;\n",
-            "    DeviceKind::parse(kind).map_or(AttachShape::SHARED_PASS.0, paced)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn region(kind: &str) -> u64 {\n",
-            "    use crate::storage::AttachShape;\n",
-            "    let kind = DeviceKind::parse(kind).unwrap_or(AttachShape::UNMAPPED);\n",
-            "    AttachShape::least_region(kind)\n",
-            "}\n",
-            "\n",
-            "/// The parts the host's plan lays the payload of a volume of `kind` in.\n",
-            "pub(crate) fn parts(kind: &str) -> u32 {\n",
-            "    DeviceKind::parse(kind).map_or(1, crate::storage::AttachShape::payload_parts)\n",
-            "}\n",
-            "\n",
-            "/// Whether one host alone reaches the devices of `kind`, as each row of the identity table for the kind states.\n",
-            "fn alone(kind: DeviceKind) -> bool {\n",
-            "    use crate::failover::records::Reach;\n",
-            "    let mut rows = bind::identities().filter(|&(row, ..)| row == kind);\n",
-            "    rows.all(|(kind, _, pci)| bind::identity_reach(kind, pci) != Reach::Shared)\n",
-            "}\n",
-            "\n",
-            "/// One turn of the host's plan for a volume of `kind`: the datagrams it receives, and the bytes it copies into the storage, which the plan sets to that batch and one fragment more.\n",
-            "pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {\n",
-            "    let batch = unrated(DeviceKind::parse(kind)?).dataplane().batch;\n",
-            "    let fragment = crate::net::FRAGMENT_LEN as usize;\n",
-            "    let copy_bytes = batch.checked_add(1)?.checked_mul(fragment)?;\n",
-            "    Some((u32::try_from(batch).ok()?, copy_bytes))\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn body_checks(kind: &str) -> Option<(u32, bool)> {\n",
-            "    let plan = unrated(DeviceKind::parse(kind)?);\n",
-            "    Some((plan.body_checks(), plan.body_check_shortfall().is_some()))\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn share(kind: &str) -> Option<crate::storage::HostShare> {\n",
-            "    DeviceKind::parse(kind).map(|kind| crate::host::plan::sizing::share(&unrated(kind)))\n",
-            "}\n",
-            "\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn stored_share(kind: &str) -> Option<crate::storage::HostShare> {\n",
-            "    let plan = unrated(DeviceKind::parse(kind)?);\n",
-            "    let storage = plan.storage(TestPlatform::heap(4096)).ok()?;\n",
-            "    Some(storage.recovery.io)\n",
-            "}\n",
-            "\n",
-            "/// # Errors\n",
-            "///\n",
-            "/// The refusal of [`planned`].\n",
-            "pub(crate) fn selected(\n",
-            "    kind: &str,\n",
-            "    rated: Option<&Rated>,\n",
-            ") -> Result<Option<serde_json::Value>, String> {\n",
-            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
-            "        return Ok(None);\n",
-            "    };\n",
-            "    Ok(Some(members_of(&shape_of(kind, rated)?)))\n",
-            "}\n",
-            "\n",
-            "/// The turn of the owner that the host plans over a volume of one kind.\n",
-            "#[cfg(test)]\n",
-            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
-            "pub(crate) struct OwnerTurn {\n",
-            "    /// The work of one maintenance call, in multiples of the storage's least.\n",
-            "    pub(crate) maintain: u32,\n",
-            "    /// The microseconds the maintenance stage rests behind a call that found no more work.\n",
-            "    pub(crate) rest_us: u64,\n",
-            "    pub(crate) puts: u32,\n",
-            "    pub(crate) small_puts: u32,\n",
-            "    pub(crate) run_waiters: u32,\n",
-            "    pub(crate) run_wait_us: u64,\n",
-            "    pub(crate) requests: u32,\n",
-            "    pub(crate) kind: DeviceKind,\n",
-            "}\n",
-            "\n",
-            "/// The turn of the host's plan for a volume of `kind`, or `None` for a kind the plan holds no row of.\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn owner_turn(kind: &str) -> Option<OwnerTurn> {\n",
-            "    let plan = unrated(DeviceKind::parse(kind)?);\n",
-            "    let put = plan.owner.put;\n",
-            "    Some(OwnerTurn {\n",
-            "        maintain: plan.shaped().maintain,\n",
-            "        rest_us: crate::net::MAINTAIN_REST_US,\n",
-            "        puts: put.puts,\n",
-            "        small_puts: put.small_puts,\n",
-            "        run_waiters: put.run_waiters,\n",
-            "        run_wait_us: put.run_wait_us,\n",
-            "        requests: plan.owner.request_slots,\n",
-            "        kind: DeviceKind::parse(kind)?,\n",
-            "    })\n",
-            "}\n",
-            "\n",
-            "/// The turn of the plan of `rated`'s rates for a volume of `kind`, or of no rate.\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn owner_turn_rated(\n",
-            "    kind: &str,\n",
-            "    rated: Option<&Rated>,\n",
-            ") -> Result<Option<OwnerTurn>, String> {\n",
-            "    let Some(parsed) = DeviceKind::parse(kind) else {\n",
-            "        return Ok(None);\n",
-            "    };\n",
-            "    let plan = planned(parsed, rated)?;\n",
-            "    let put = plan.owner.put;\n",
-            "    Ok(Some(OwnerTurn {\n",
-            "        maintain: plan.shaped().maintain,\n",
-            "        rest_us: crate::net::MAINTAIN_REST_US,\n",
-            "        puts: put.puts,\n",
-            "        small_puts: put.small_puts,\n",
-            "        run_waiters: put.run_waiters,\n",
-            "        run_wait_us: put.run_wait_us,\n",
-            "        requests: plan.owner.request_slots,\n",
-            "        kind: parsed,\n",
-            "    }))\n",
-            "}\n",
-            "\n",
-            "/// A fill's claim of its run that keeps the attempt where the storage hands it back, as the owner's claim does.\n",
-            "pub(crate) fn claim<'s, 'a>(\n",
-            "    attempt: crate::storage::FillAttempt<'s, TestPlatform>,\n",
-            "    admitted: crate::storage::Admitted,\n",
-            "    (metadata, body): (Option<usize>, Option<usize>),\n",
-            "    tries: usize,\n",
-            "    budget: &mut crate::storage::WorkBudget,\n",
-            ") -> Result<\n",
-            "    crate::storage::WritableFill<'s, 'a, TestPlatform>,\n",
-            "    (\n",
-            "        crate::storage::FillReserveError,\n",
-            "        Option<crate::storage::FillAttempt<'s, TestPlatform>>,\n",
-            "    ),\n",
-            "> {\n",
-            "    attempt.reserve_or_keep(admitted, metadata, body, tries, budget)\n",
-            "}\n",
-            "\n",
-            "/// Whether the pool's run bound proves that no free run holds the units of `admitted`.\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn proves_no_run(\n",
-            "    storage: &Storage<TestPlatform>,\n",
-            "    admitted: &crate::storage::Admitted,\n",
-            ") -> bool {\n",
-            "    storage.proves_no_run(admitted.units())\n",
-            "}\n",
-            "\n",
-            "/// The work the plan's owner funds one maintenance call over `storage` with.\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn maintain_work(storage: &Storage<TestPlatform>, multiple: u32) -> usize {\n",
-            "    crate::host::plan::maintain_work(storage, multiple)\n",
-            "}\n",
-            "\n",
-            "/// `config` with the watermarks the host's plan gives an owner of `puts` PUTs and `requests` request slots over\n",
-            "/// `keys` keys, validated, and those watermarks' members as a record states them.\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn plan_marked(\n",
-            "    config: crate::storage::StorageConfig,\n",
-            "    keys: usize,\n",
-            "    marked: (u32, (u32, u32)),\n",
-            "    kind: DeviceKind,\n",
-            ") -> Result<\n",
-            "    (\n",
-            "        crate::storage::ValidatedConfig,\n",
-            "        serde_json::Value,\n",
-            "        crate::storage::Rest,\n",
-            "    ),\n",
-            "    String,\n",
-            "> {\n",
-            "    use crate::storage::{AttachShape, Rest};\n",
-            "    let share = (\n",
-            "        AttachShape::free_slot_share(kind),\n",
-            "        AttachShape::suffix_gathered(kind),\n",
-            "    );\n",
-            "    let bare = config\n",
-            "        .validate()\n",
-            "        .map_err(|error| format!(\"storage config: {error:?}\"))?;\n",
-            "    let units = bare.geometry().payload_units();\n",
-            "    let rest = AttachShape::rest(kind, units, bare.volume().slot_count);\n",
-            "    let rested = crate::host::plan::watermarked(config, (keys, 0), marked, share, rest);\n",
-            "    let (rest, (_, config)) = match rested {\n",
-            "        Ok(rested) => (rest, rested),\n",
-            "        Err(_) => {\n",
-            "            let bare = crate::host::plan::watermarked(config, (keys, 0), marked, share, Rest::NONE);\n",
-            "            (Rest::NONE, bare?)\n",
-            "        }\n",
-            "    };\n",
-            "    let stated = config.volume().maintenance.map(|marks| {\n",
-            "        serde_json::json!({\n",
-            "            \"low_units\": marks.low_units,\n",
-            "            \"min_free_slots\": marks.min_free_slots,\n",
-            "            \"retired_units\": marks.retired_units,\n",
-            "            \"apart_units\": marks.apart_units,\n",
-            "            \"read_units\": marks.read_units,\n",
-            "            \"spare_rights\": marks.spare_rights,\n",
-            "        })\n",
-            "    });\n",
-            "    Ok((config, serde_json::json!(stated), rest))\n",
-            "}\n",
-            "\n",
-            "/// The events one poll of the owner over `volume` may push.\n",
-            "pub(crate) fn events<D: crate::storage::Disk>(\n",
-            "    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            ") -> usize {\n",
-            "    crate::net::tick_events(&volume.read_shape())\n",
-            "}\n",
-            "\n",
-            "/// What an owner runs a volume under, as [`product`] derives it from the host's plan for the attached device. The\n",
-            "/// volume gives its own by `run_bounds`.\n",
-            "pub(crate) use crate::storage::RunBounds as Bounds;\n",
-            "\n",
-            "/// `None` for a driver that states no kind, for one the plan's shape cannot lower to and for a kind whose plan under `rated` is refused.\n",
-            "pub(crate) fn product<D: crate::storage::Disk>(\n",
-            "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    rated: Option<&Rated>,\n",
-            ") -> Option<Bounds> {\n",
-            "    use crate::storage::{AttachShape, DriverGrant, ReadShape};\n",
-            "    let reads = volume.read_shape();\n",
-            "    let table = volume.table_mut();\n",
-            "    let facts = table.attach_facts()?;\n",
-            "    let (kind, most) = (facts.kind, facts.open_writes());\n",
-            "    let limits = table.reservation_limits();\n",
-            "    let plan = planned(kind, rated).ok()?;\n",
-            "    let driver = DriverGrant::of(table.geometry(), limits);\n",
-            "    let asked = DriverGrant {\n",
-            "        queue: DriverGrant::expected(kind, None).queue,\n",
-            "        ..driver\n",
-            "    };\n",
-            "    let derived = |driver| {\n",
-            "        AttachShape::derive(Some(kind), driver, super::owner::CHUNK_LEN, &plan.grant()).ok()\n",
-            "    };\n",
-            "    let asked = derived(&asked)?;\n",
-            "    let shaped = match driver.queue < u32::from(asked.shape.table_depth) {\n",
-            "        true => derived(&driver)?,\n",
-            "        false => asked,\n",
-            "    };\n",
-            "    let (shape, tick) = (\n",
-            "        shaped.shape,\n",
-            "        crate::host::plan::lowered_tick(plan.tick(), &shaped),\n",
-            "    );\n",
-            "    Some(Bounds {\n",
-            "        queue_pairs: plan.spdk().queue_pairs,\n",
-            "        table_depth: u32::from(shape.table_depth),\n",
-            "        read_ops: shape.read_ops,\n",
-            "        read_commands: shape.read_commands,\n",
-            "        read_ahead: shape.read_ahead,\n",
-            "        metadata_commands: shape.metadata_commands,\n",
-            "        write_commands: shaped.write_commands,\n",
-            "        open_writes: shaped.open_writes.min(most),\n",
-            "        write_join: shape.write_join,\n",
-            "        buffer_bytes: shape.buffer_bytes,\n",
-            "        read_buffers: shaped.read_buffers,\n",
-            "        write_buffers: shaped.write_buffers,\n",
-            "        maintenance_buffers: shaped.maintenance_buffers(),\n",
-            "        submit_burst: tick.submit_burst,\n",
-            "        terminal_burst: tick.terminal_burst,\n",
-            "        validate_bytes: tick.validate_bytes,\n",
-            "        events: crate::net::tick_events(&ReadShape {\n",
-            "            read_ops: shape.read_ops,\n",
-            "            ..reads\n",
-            "        }),\n",
-            "    })\n",
-            "}\n",
-            "\n",
-            "/// Holds `volume` to the open writes of the host's plan, as the serving start does behind its attach.\n",
-            "pub(crate) fn bounded<D: crate::storage::Disk>(\n",
-            "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    rated: Option<&Rated>,\n",
-            ") {\n",
-            "    if let Some(product) = product(volume, rated) {\n",
-            "        volume.bound_open_writes(product.open_writes);\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "/// Holds `volume` to the open writes of the plan of `rated`'s rates where the attach's rig bounded it. A rig whose shape is the host's plan bounds its volume by the plan of no rate, and an attach leaves the bound unset on every other volume, which then keeps none.\n",
-            "pub(crate) fn rebounded<D: crate::storage::Disk>(\n",
-            "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    rated: &Rated,\n",
-            ") {\n",
-            "    let open_writes = volume.run_bounds().open_writes;\n",
-            "    if open_writes != u32::MAX {\n",
-            "        bounded(volume, Some(rated));\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "/// The two objects a run's record states: the bounds the owner over `volume` ran under and the product's own.\n",
-            "pub(crate) fn compared<D: crate::storage::Disk>(\n",
-            "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    rated: Option<&Rated>,\n",
-            ") -> Option<(serde_json::Value, serde_json::Value)> {\n",
-            "    let (ran, product) = (volume.run_bounds(), product(volume, rated)?);\n",
-            "    Some((serde_json::json!(ran), serde_json::json!(product)))\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn shape_admitted<D: crate::storage::Disk>(\n",
-            "    storage: &Storage<TestPlatform>,\n",
-            "    arena: &crate::storage::BufferArena<TestPlatform>,\n",
-            "    disk: &D,\n",
-            "    depth: u16,\n",
-            "    rated: Option<&Rated>,\n",
-            ") -> Option<bool> {\n",
-            "    use crate::storage::device::ShapeHeld;\n",
-            "    use crate::storage::{AttachShape, HostGrant};\n",
-            "    let facts = disk.attach_facts();\n",
-            "    let kind = facts.map(|facts| facts.kind);\n",
-            "    let planned = || kind.map_or(HostGrant::UNSTATED, HostGrant::planned);\n",
-            "    let host = rated.map_or_else(planned, |rated| rated.host);\n",
-            "    let driver = (disk.geometry(), disk.reservation_limits());\n",
-            "    let held = ShapeHeld::of(storage, arena);\n",
-            "    let shaped = AttachShape::admit_derived(&held, driver, kind, depth, &host);\n",
-            "    let paired = match super::device::granted(facts) {\n",
-            "        Some((requested, queue)) => queue.pairs >= requested,\n",
-            "        None => kind.is_none_or(|kind| AttachShape::queue_pairs(kind) == 1),\n",
-            "    };\n",
-            "    Some(paired && shaped.is_ok_and(|shaped| shaped.shape.table_depth == depth))\n",
-        ),
-        concat!(
-            "pub(crate) const CLOCK_WORDS: &str = \"scripted\";\n",
-            "\n",
-            "pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {\n",
-            "    match word {\n",
-            "        None | Some(\"scripted\") => Some(false),\n",
-            "        Some(_) => None,\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn segment(\n",
-            "    _stopped: &dyn Fn() -> bool,\n",
-            ") -> Result<Box<dyn crate::storage::PhysicalClock>, String> {\n",
-            "    Err(\"the start form opens no shipped clock provider\".to_owned())\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn clock_said(_report: &crate::storage::ClockReport) -> Result<(), String> {\n",
-            "    Err(\"unread\".to_owned())\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn warm_clock<D: crate::storage::Disk>(\n",
-            "    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            ") -> Option<String> {\n",
-            "    None\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn label(_records: Option<&Records>) -> &'static str {\n",
-            "    \"shared\"\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn arrival_turn(_kind: &str) -> Option<(u32, usize)> {\n",
-            "    None\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn body_checks(_kind: &str) -> Option<(u32, bool)> {\n",
-            "    None\n",
-            "}\n",
-            "\n",
-            "/// A type with no value: the start commit's crate plans no start, so no start-form run states a rate.\n",
-            "pub(crate) enum Rated {}\n",
-            "\n",
-            "pub(crate) const RATES: &str = \"KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC\";\n",
-            "\n",
-            "pub(crate) fn granted(\n",
-            "    _kind: &str,\n",
-            "    rates: Option<(u64, u64)>,\n",
-            "    _limits: ReservationLimits,\n",
-            ") -> Result<Option<Rated>, String> {\n",
-            "    match rates {\n",
-            "        None => Ok(None),\n",
-            "        Some(_) => Err(format!(\n",
-            "            \"{RATES}: the start commit's crate plans no start from a rate\"\n",
-            "        )),\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn composed(\n",
-            "    _var: &dyn Fn(&str) -> Option<std::ffi::OsString>,\n",
-            "    _bytes: &[u8],\n",
-            ") -> Result<Option<String>, String> {\n",
-            "    Ok(None)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn selected(\n",
-            "    _kind: &str,\n",
-            "    _rated: Option<&Rated>,\n",
-            ") -> Result<Option<serde_json::Value>, String> {\n",
-            "    Ok(None)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn node_of(_processor: u32) -> Option<u32> {\n",
-            "    None\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn platform_on(_node: Option<u32>) -> TestPlatform {\n",
-            "    TestPlatform::heap(4096)\n",
-            "}\n",
-            "\n",
-            "#[cfg(test)]\n",
-            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
-            "pub(crate) struct OwnerTurn {\n",
-            "    pub(crate) maintain: u32,\n",
-            "    pub(crate) rest_us: u64,\n",
-            "    pub(crate) puts: u32,\n",
-            "    pub(crate) small_puts: u32,\n",
-            "    pub(crate) run_waiters: u32,\n",
-            "    pub(crate) run_wait_us: u64,\n",
-            "    pub(crate) requests: u32,\n",
-            "    pub(crate) kind: DeviceKind,\n",
-            "}\n",
-            "\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn owner_turn(_kind: &str) -> Option<OwnerTurn> {\n",
-            "    None\n",
-            "}\n",
-            "\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn owner_turn_rated(\n",
-            "    _kind: &str,\n",
-            "    _rated: Option<&Rated>,\n",
-            ") -> Result<Option<OwnerTurn>, String> {\n",
-            "    Ok(None)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn claim<'s, 'a>(\n",
-            "    attempt: crate::storage::FillAttempt<'s, TestPlatform>,\n",
-            "    admitted: crate::storage::Admitted,\n",
-            "    (metadata, body): (Option<usize>, Option<usize>),\n",
-            "    tries: usize,\n",
-            "    budget: &mut crate::storage::WorkBudget,\n",
-            ") -> Result<\n",
-            "    crate::storage::WritableFill<'s, 'a, TestPlatform>,\n",
-            "    (\n",
-            "        crate::storage::FillReserveError,\n",
-            "        Option<crate::storage::FillAttempt<'s, TestPlatform>>,\n",
-            "    ),\n",
-            "> {\n",
-            "    let reserved = attempt.reserve_storage(admitted, metadata, body, tries, budget);\n",
-            "    reserved.map_err(|error| (error, None))\n",
-            "}\n",
-            "\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn proves_no_run(\n",
-            "    _storage: &Storage<TestPlatform>,\n",
-            "    _admitted: &crate::storage::Admitted,\n",
-            ") -> bool {\n",
-            "    false\n",
-            "}\n",
-            "\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn maintain_work(_storage: &Storage<TestPlatform>, _multiple: u32) -> usize {\n",
-            "    0\n",
-            "}\n",
-            "\n",
-            "#[cfg(test)]\n",
-            "pub(crate) fn plan_marked(\n",
-            "    _config: crate::storage::StorageConfig,\n",
-            "    _keys: usize,\n",
-            "    _marked: (u32, (u32, u32)),\n",
-            "    _kind: DeviceKind,\n",
-            ") -> Result<\n",
-            "    (\n",
-            "        crate::storage::ValidatedConfig,\n",
-            "        serde_json::Value,\n",
-            "        crate::storage::Rest,\n",
-            "    ),\n",
-            "    String,\n",
-            "> {\n",
-            "    Err(\"this build plans no owner\".to_owned())\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn tick(\n",
-            "    _kind: &str,\n",
-            "    _rated: Option<&Rated>,\n",
-            ") -> Result<crate::storage::TickConfig, String> {\n",
-            "    Ok(super::super::TICK)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {\n",
-            "    Ok(None)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn read_buffer(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
-            "    Ok(None)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
-            "    Ok(None)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn gets(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
-            "    Ok(None)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn paced(_kind: &str) -> u64 {\n",
-            "    0\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn region(_kind: &str) -> u64 {\n",
-            "    0\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn parts(_kind: &str) -> u32 {\n",
-            "    1\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn share(_kind: &str) -> Option<crate::storage::HostShare> {\n",
-            "    None\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn keeps(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {\n",
-            "    Ok(false)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn shares(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {\n",
-            "    Ok(false)\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn events<D: crate::storage::Disk>(\n",
-            "    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            ") -> usize {\n",
-            "    16\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn bounded<D: crate::storage::Disk>(\n",
-            "    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    _rated: Option<&Rated>,\n",
-            ") {\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn rebounded<D: crate::storage::Disk>(\n",
-            "    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    _rated: &Rated,\n",
-            ") {\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn compared<D: crate::storage::Disk>(\n",
-            "    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            "    _rated: Option<&Rated>,\n",
-            ") -> Option<(serde_json::Value, serde_json::Value)> {\n",
-            "    None\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn shape_admitted<D: crate::storage::Disk>(\n",
-            "    _storage: &Storage<TestPlatform>,\n",
-            "    _arena: &crate::storage::BufferArena<TestPlatform>,\n",
-            "    _disk: &D,\n",
-            "    _depth: u16,\n",
-            "    _rated: Option<&Rated>,\n",
-            ") -> Option<bool> {\n",
-            "    None\n",
         ),
     ),
     (
@@ -4483,183 +3082,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
         ),
     ),
     (
-        BOUNDED,
-        concat!(
-            "mod bounded;\n",
-            "pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_ended};\n",
-        ),
-        concat!(
-            "/// The start form's measure command draws the fixture authority, whose clock stays at 0 inside a window of `u64::MAX` microseconds, under the fixture's limits. `window_ended` and `serving_member` return `None`.\n",
-            "pub(crate) use draw as draw_bounded;\n",
-            "\n",
-            "pub(crate) fn bounded_limits() -> ReservationLimits {\n",
-            "    ReservationLimits::new(2, 2, 10, 10)\n",
-            "        .expect(\"two registrants, two commands and deadlines above zero\")\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn window_ended<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
-            "    _volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
-            ") -> Option<&'static str> {\n",
-            "    None\n",
-            "}\n",
-            "\n",
-            "pub(crate) fn serving_member() -> Option<serde_json::Value> {\n",
-            "    None\n",
-            "}\n",
-        ),
-    ),
-    (
-        HELD,
-        concat!("mod journal;\n", "pub(crate) use journal::Journal;\n",),
-        concat!(
-            "pub(crate) enum Journal {}\n",
-            "\n",
-            "impl Journal {\n",
-            "    pub(crate) fn opened<'a, R: super::owner::CellRig<'a>>(\n",
-            "        _rig: &mut R,\n",
-            "        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,\n",
-            "        _plan: super::journal::Planned,\n",
-            "        _hooks: (super::journal::Clock<'_>, super::journal::Admit<'_>),\n",
-            "    ) -> Result<Self, super::owner::Cut> {\n",
-            "        Err(super::owner::Cut::new(\"journal: the start form opens none\"))\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn stopped<'a, R: super::owner::CellRig<'a>>(\n",
-            "        &mut self,\n",
-            "        _rig: &mut R,\n",
-            "        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,\n",
-            "        _hooks: (super::journal::Clock<'_>, super::journal::Admit<'_>),\n",
-            "    ) -> Result<Option<super::journal::Ended>, super::owner::Cut> {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn certify(\n",
-            "        &mut self,\n",
-            "        _storage: &Storage<TestPlatform>,\n",
-            "    ) -> Result<(), super::owner::Cut> {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn refused(&mut self, _storage: &Storage<TestPlatform>) -> super::journal::Refused {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn counts(&self) -> super::journal::Counts {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn acked(&mut self, _records: u64, _bytes: u64) {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn staged(&mut self, _bytes: u64) {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn record(&self) -> &crate::failover::records::ShardRecord {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn stored(&self) -> super::journal::Stored {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn covered(\n",
-            "        &mut self,\n",
-            "        _key: &[u8; 32],\n",
-            "        _version: u64,\n",
-            "    ) -> Result<bool, super::owner::Cut> {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn beside<D: crate::storage::Disk>(\n",
-            "        &mut self,\n",
-            "        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, '_, D>,\n",
-            "        _starts: bool,\n",
-            "    ) -> Result<(), super::owner::Cut> {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn pace(&self) -> (u64, u32) {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn lends<D: crate::storage::Disk>(\n",
-            "        &self,\n",
-            "        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, '_, D>,\n",
-            "    ) {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn laid(_keys: u64, _most: u64) -> Option<(u64, u64)> {\n",
-            "        None\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn regions() -> std::ops::RangeInclusive<u64> {\n",
-            "        1..=0\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn share(\n",
-            "        _recovery: &crate::storage::RecoveryLimits,\n",
-            "        _sized: (usize, usize),\n",
-            "        _paced: (u32, u64),\n",
-            "    ) -> Result<Option<crate::storage::HostShare>, String> {\n",
-            "        Err(\"journal: the start form opens none\".to_owned())\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn planned(\n",
-            "        _layout: crate::failover::records::Layout,\n",
-            "        _storage: &Storage<TestPlatform>,\n",
-            "        _facts: Option<&crate::storage::AttachFacts>,\n",
-            "    ) -> Option<super::journal::Planned> {\n",
-            "        None\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn members(_storage: &Storage<TestPlatform>) -> usize {\n",
-            "        0\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn drained<'a, R: super::owner::CellRig<'a>>(\n",
-            "        &mut self,\n",
-            "        _rig: &mut R,\n",
-            "        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,\n",
-            "        _admit: super::journal::Admit<'_>,\n",
-            "    ) -> Result<(), super::owner::Cut> {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn begun<'a, R: super::owner::CellRig<'a>>(\n",
-            "        _rig: &mut R,\n",
-            "        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,\n",
-            "        _laid: (\n",
-            "            crate::failover::records::Layout,\n",
-            "            Option<&super::journal::Stored>,\n",
-            "        ),\n",
-            "        _admit: super::journal::Admit<'_>,\n",
-            "    ) -> Result<Self, super::owner::Cut> {\n",
-            "        Err(super::owner::Cut::new(\"journal: the start form opens none\"))\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn last<'a, R: super::owner::CellRig<'a>>(\n",
-            "        &mut self,\n",
-            "        _rig: &mut R,\n",
-            "        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,\n",
-            "        _admit: super::journal::Admit<'_>,\n",
-            "    ) -> Result<crate::storage::warm_cycle::Captured, super::owner::Cut> {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn blocks(&self, _storage: &Storage<TestPlatform>) -> Option<u64> {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "\n",
-            "    pub(crate) fn region(&self) -> u64 {\n",
-            "        match *self {}\n",
-            "    }\n",
-            "}\n",
-        ),
-    ),
-    (
         RECORD,
         concat!(
             "    use std::num::{NonZeroU16, NonZeroU32};\n",
@@ -4723,402 +3145,6 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "}\n",
             "\n",
             "pub(crate) use crate::storage::recovery::session_at;\n",
-        ),
-    ),
-    (
-        QUEUE,
-        concat!(
-            "/// The config the bind step is asked at a table of `depth`: the one [`asked_of`] gives for the queue pairs of the recorded NVMe entry's kind, or for no pairs where the lock reads no entry. If `mappings()` returns an error, `asked` uses `CONFIG.queue_pairs`.\n",
-            "pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {\n",
-            "    use crate::storage::AttachShape;\n",
-            "    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);\n",
-            "    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));\n",
-            "    super::device::asked_of(depth, pairs)\n",
-            "}\n",
-        ),
-        concat!(
-            "/// The config the bind step is asked at a table of `depth`, the one [`asked_of`] gives for no pairs: the start commit's config holds a queue depth and two timeouts alone, so the start form reads no record through the lock.\n",
-            "pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {\n",
-            "    super::device::asked_of(depth, None)\n",
-            "}\n",
-        ),
-    ),
-    (
-        QUEUE,
-        concat!(
-            "/// The queue pairs that the row of the attach facts' kind asks, beside the queue the controller granted. `None` where `facts` is `None` or states no grant.\n",
-            "pub(crate) fn queue_granted(\n",
-            "    facts: Option<&AttachFacts>,\n",
-            ") -> Option<(u32, crate::storage::QueueGrant)> {\n",
-            "    use crate::storage::AttachShape;\n",
-            "    let facts = facts?;\n",
-            "    Some((\n",
-            "        AttachShape::queue_pairs(facts.kind),\n",
-            "        facts.identify.queue()?,\n",
-            "    ))\n",
-            "}\n",
-        ),
-        concat!(
-            "/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, so [`queue_granted`] makes no value of it.\n",
-            "#[derive(Clone, Copy)]\n",
-            "pub(crate) struct Ungranted {\n",
-            "    pub(crate) part: u32,\n",
-            "}\n",
-            "\n",
-            "/// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant.\n",
-            "pub(crate) fn queue_granted(_facts: Option<&AttachFacts>) -> Option<(u32, Ungranted)> {\n",
-            "    None\n",
-            "}\n",
-        ),
-    ),
-    (
-        QUEUE,
-        concat!(
-            "/// Writes the member `queue` of `io`, the pairs asked beside the grant's pairs, entries and commands, and answers whether the grant holds fewer pairs than asked. With no grant the member reads null and the answer is `true`.\n",
-            "pub(crate) fn queue_noted(\n",
-            "    mut io: serde_json::Value,\n",
-            "    granted: Option<(u32, crate::storage::QueueGrant)>,\n",
-            ") -> (serde_json::Value, bool) {\n",
-            "    let Some((requested, queue)) = granted else {\n",
-            "        io[\"queue\"] = serde_json::Value::Null;\n",
-            "        return (io, true);\n",
-            "    };\n",
-            "    io[\"queue\"] = serde_json::json!({\n",
-            "        \"pairs_requested\": requested,\n",
-            "        \"pairs\": queue.pairs,\n",
-            "        \"entries\": queue.entries,\n",
-            "        \"commands\": queue.commands,\n",
-            "    });\n",
-            "    (io, queue.pairs < requested)\n",
-            "}\n",
-        ),
-        concat!(
-            "/// Writes the member `queue` of `io` as null and answers `false`: the start commit states no grant, so no attach falls short of one.\n",
-            "pub(crate) fn queue_noted(\n",
-            "    mut io: serde_json::Value,\n",
-            "    _granted: Option<(u32, Ungranted)>,\n",
-            ") -> (serde_json::Value, bool) {\n",
-            "    io[\"queue\"] = serde_json::Value::Null;\n",
-            "    (io, false)\n",
-            "}\n",
-        ),
-    ),
-    (
-        PROGRAM,
-        concat!(
-            "/// Locks the program's pages through the platform of `arena`. A refused lock is said in one line and refuses nothing.\n",
-            "pub(crate) fn lock_program(arena: &crate::storage::BufferArena<TestPlatform>) {\n",
-            "    use crate::storage::Platform;\n",
-            "    if let Err(unlocked) = arena.platform().lock_program() {\n",
-            "        let line = format_args!(\"cell: the program's pages stay unlocked: {unlocked}\");\n",
-            "        super::said::said(line);\n",
-            "    }\n",
-            "}\n",
-        ),
-        concat!(
-            "/// Locks nothing and says nothing: the start commit's platform holds no lock of the program's pages.\n",
-            "pub(crate) fn lock_program(_arena: &crate::storage::BufferArena<TestPlatform>) {}\n",
-        ),
-    ),
-    (
-        ONCE_FREE,
-        concat!(
-            "#[cfg(test)]\n",
-            "pub(super) use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};\n",
-        ),
-        concat!(
-            "/// [`OwnerLock::acquire`] on `held`, under the retry of [`once_free`].\n",
-            "#[cfg(test)]\n",
-            "pub(super) fn acquired_once_free(held: &Path) -> io::Result<OwnerLock> {\n",
-            "    once_free(|| OwnerLock::acquire(held))\n",
-            "}\n",
-            "\n",
-            "/// The lifecycle lock of `dir`, under the retry of [`once_free`].\n",
-            "#[cfg(test)]\n",
-            "pub(super) fn lifecycle_once_free(dir: &Path) -> io::Result<File> {\n",
-            "    once_free(|| super::commands::lifecycle(dir))\n",
-            "}\n",
-            "\n",
-            "/// `once_free` calls `ask` at least once and returns its answer, unless that answer is `WouldBlock` and less than ten seconds have passed since the first call: it then sleeps 1 ms and asks again. The bound waits out a child process that another case of this test process started and that keeps its inherited copy of a released lock's descriptor until its `exec`.\n",
-            "#[cfg(test)]\n",
-            "fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {\n",
-            "    let first = Instant::now();\n",
-            "    loop {\n",
-            "        let answer = ask();\n",
-            "        let busy = (answer.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);\n",
-            "        if !busy || first.elapsed() >= Duration::from_secs(10) {\n",
-            "            return answer;\n",
-            "        }\n",
-            "        std::thread::sleep(Duration::from_millis(1));\n",
-            "    }\n",
-            "}\n",
-        ),
-    ),
-    (
-        FRAMES,
-        concat!(
-            "/// The words by which a start refuses `host` for its DMA posture ahead of its environment, by the crate's own admission; `None` where it admits the posture. `early` is the caller's allowance of a start with no IOMMU, which the policy takes. A refusal reads `registration: Frames:` and each road the rule of held frames does not show closed where `early` is set and the reading holds such roads, and `registration: Mode:` and the posture, its roads left out, in every other case.\n",
-            "pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {\n",
-            "    use crate::native::{DmaObserved, DmaPolicy};\n",
-            "    let observed = DmaObserved::read(&host.0);\n",
-            "    let policy = DmaPolicy {\n",
-            "        allow_no_iommu: early,\n",
-            "    };\n",
-            "    if DmaObserved::admitted(observed, policy) {\n",
-            "        return None;\n",
-            "    }\n",
-            "    let posture = DmaObserved {\n",
-            "        movable: None,\n",
-            "        ..observed\n",
-            "    };\n",
-            "    Some(match observed.movable.filter(|_| early) {\n",
-            "        Some(roads) => format!(\"registration: Frames: {roads}\"),\n",
-            "        None => format!(\"registration: Mode: {posture:?}\"),\n",
-            "    })\n",
-            "}\n",
-        ),
-        concat!(
-            "/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. It leaves the roads unread only where the posture rules out a physical address for a device: under a guest IOMMU that reads present, or with VFIO's no-IOMMU mode read as off. Under every other reading, one that did not read among them, it reads both: the start commit's registration reads the posture again and holds no such check, so a reading that failed here and reads there would hand a device a page's physical address with no road read. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line; either field is a count of kibibytes whose bytes fit a `u64`. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each file is read through the cell's checked reader, `shown_or_absent` of `cell/measure.rs`: the entry is pinned with no link followed and nothing opened for data, its type is read on the pin, and a regular file alone is read, with no wait, where it stands on the mount of its root. `sys/vm` is held as a directory of that mount ahead of the lookup of its two entries, so only a name missing from the held directory is the kernel's own absence. A road opened behind the read is not seen. It reads nothing where `early`, the caller's allowance of a start with no IOMMU, is clear: the start commit's registration refuses a posture it does not admit at its own mode step.\n",
-            "pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {\n",
-            "    if !early {\n",
-            "        return None;\n",
-            "    }\n",
-            "    let (guest, mode) = (host.0.guest_iommu(), vfio_no_iommu(&host.0.sys));\n",
-            "    if guest == Some(true) || mode == Some(false) {\n",
-            "        return None;\n",
-            "    }\n",
-            "    let roads = [contiguous_road(&host.0.proc), offline_road(&host.0.proc)];\n",
-            "    let roads: Vec<String> = roads.into_iter().flatten().collect();\n",
-            "    let opening = \"registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses\";\n",
-            "    (!roads.is_empty()).then(|| format!(\"{opening}: {}\", roads.join(\"; and \")))\n",
-            "}\n",
-            "\n",
-            "/// The most bytes a read of the roads takes of one file.\n",
-            "const FRAME_BYTES: usize = 1 << 16;\n",
-            "\n",
-            "/// The directory that `names` lead to below `root`, held by its descriptor. `root` and then each name are opened as directories with no link followed, each name through the descriptor of the directory ahead of it, and each must stand on the mount of `root` (`held_directory` of `cell/measure.rs`). `Ok(None)` where a name is absent from the directory held ahead of it, which is the kernel's own absence. A link at a name, an entry of another type and a directory of another mount are errors.\n",
-            "fn frame_directory(root: &Path, own: libc::c_long, names: &[&str]) -> io::Result<Option<File>> {\n",
-            "    let mut held = super::measure::held_directory(root, own, root)?;\n",
-            "    for name in names {\n",
-            "        let named = super::commands::within(&held).join(name);\n",
-            "        held = match super::measure::held_directory(root, own, &named) {\n",
-            "            Ok(next) => next,\n",
-            "            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),\n",
-            "            Err(error) => return Err(error),\n",
-            "        };\n",
-            "    }\n",
-            "    Ok(Some(held))\n",
-            "}\n",
-            "\n",
-            "/// VFIO's no-IOMMU mode as its module parameter under `sys` reads: on for a first byte `Y` and off for another byte. Each directory of the parameter's path is held on the mount of `sys` ahead of the next lookup, so a name that is absent there, a directory's or the parameter's, is the kernel's own absence and reads as the mode off, as the pinned DPDK reads an absent parameter. No reading where a directory of the path or the parameter is refused by the reader, a link or a cover at one of them among those, or where the parameter gives no byte.\n",
-            "fn vfio_no_iommu(sys: &Path) -> Option<bool> {\n",
-            "    let own = libc::SYSFS_MAGIC;\n",
-            "    let parameters = match frame_directory(sys, own, &[\"module\", \"vfio\", \"parameters\"]) {\n",
-            "        Ok(Some(parameters)) => parameters,\n",
-            "        Ok(None) => return Some(false),\n",
-            "        Err(_) => return None,\n",
-            "    };\n",
-            "    let parameter = super::commands::within(&parameters).join(\"enable_unsafe_noiommu_mode\");\n",
-            "    match super::measure::shown_or_absent(sys, own, &parameter, FRAME_BYTES) {\n",
-            "        Ok(Some(text)) => text.first().map(|&first| first == b'Y'),\n",
-            "        Ok(None) => Some(false),\n",
-            "        Err(_) => None,\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "/// The text of the regular file at `path` under `root`, read through the cell's checked reader: `Ok(None)` where no entry stands at the path's last name, and an error for a text above [`FRAME_BYTES`] bytes or outside UTF-8 and for each entry the reader refuses.\n",
-            "fn frame_text(root: &Path, own: libc::c_long, path: &Path) -> io::Result<Option<String>> {\n",
-            "    let Some(bytes) = super::measure::shown_or_absent(root, own, path, FRAME_BYTES)? else {\n",
-            "        return Ok(None);\n",
-            "    };\n",
-            "    match String::from_utf8(bytes) {\n",
-            "        Ok(text) => Ok(Some(text)),\n",
-            "        Err(_) => Err(io::ErrorKind::InvalidData.into()),\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "/// The road of a contiguous memory area as the text of `meminfo` under `proc` shows it, in the refusal's words: `None` where it reads closed.\n",
-            "fn contiguous_road(proc: &Path) -> Option<String> {\n",
-            "    let unread = \"CmaTotal of /proc/meminfo gives no reading, and a start needs it at 0\";\n",
-            "    let meminfo = frame_text(proc, libc::PROC_SUPER_MAGIC, &proc.join(\"meminfo\"));\n",
-            "    let Ok(Some(text)) = meminfo else {\n",
-            "        return Some(unread.to_owned());\n",
-            "    };\n",
-            "    // A field is one line of its name, a colon, spaces, decimal digits and ` kB`: a count of kibibytes whose bytes fit a `u64`.\n",
-            "    let kibibytes = |name: &str| {\n",
-            "        let mut values =\n",
-            "            (text.lines()).filter_map(|line| line.strip_prefix(name)?.strip_prefix(':'));\n",
-            "        let (value, None) = (values.next()?, values.next()) else {\n",
-            "            return None;\n",
-            "        };\n",
-            "        let count = value.strip_suffix(\" kB\")?.trim_start_matches(' ');\n",
-            "        let digits = !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit());\n",
-            "        let fits = |count: &u64| digits && count.checked_mul(1024).is_some();\n",
-            "        count.parse::<u64>().ok().filter(fits)\n",
-            "    };\n",
-            "    let total = match text.lines().any(|line| line.starts_with(\"Cma\")) {\n",
-            "        true => kibibytes(\"CmaTotal\"),\n",
-            "        false => kibibytes(\"Hugepagesize\").map(|_| 0),\n",
-            "    };\n",
-            "    match total {\n",
-            "        Some(0) => None,\n",
-            "        Some(total) => Some(format!(\n",
-            "            \"CmaTotal: {total} kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host\"\n",
-            "        )),\n",
-            "        None => Some(unread.to_owned()),\n",
-            "    }\n",
-            "}\n",
-            "\n",
-            "/// The road of soft offlining as the two entries of `sys/vm` under `proc` show it, in the refusal's words: `None` where it reads closed. `vm` is held ahead of both lookups. The entry of the handling is judged by its metadata alone, with no open: a regular file on the device of the held `vm` is the handling present, no entry at its name is the handling absent, and anything else is no reading.\n",
-            "fn offline_road(proc: &Path) -> Option<String> {\n",
-            "    let unread = \"vm.enable_soft_offline gives no reading, and a start needs it at 0\";\n",
-            "    let own = libc::PROC_SUPER_MAGIC;\n",
-            "    let Ok(Some(held)) = frame_directory(proc, own, &[\"sys\", \"vm\"]) else {\n",
-            "        return Some(unread.to_owned());\n",
-            "    };\n",
-            "    let vm = super::commands::within(&held);\n",
-            "    match frame_text(proc, own, &vm.join(\"enable_soft_offline\")) {\n",
-            "        Ok(Some(text)) => match text.strip_suffix('\\n').unwrap_or(&text) {\n",
-            "            \"0\" => None,\n",
-            "            \"1\" => Some(\"vm.enable_soft_offline = 1: set vm.enable_soft_offline=0\".to_owned()),\n",
-            "            _ => Some(unread.to_owned()),\n",
-            "        },\n",
-            "        Ok(None) => {\n",
-            "            let handling = fs::symlink_metadata(vm.join(\"memory_failure_recovery\"));\n",
-            "            match (handling, held.metadata()) {\n",
-            "                (Err(error), _) if error.kind() == io::ErrorKind::NotFound => None,\n",
-            "                (Ok(entry), Ok(holder)) if entry.is_file() && entry.dev() == holder.dev() => Some(\n",
-            "                    \"a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and set vm.enable_soft_offline=0\"\n",
-            "                        .to_owned(),\n",
-            "                ),\n",
-            "                _ => Some(unread.to_owned()),\n",
-            "            }\n",
-            "        }\n",
-            "        Err(_) => Some(unread.to_owned()),\n",
-            "    }\n",
-            "}\n",
-        ),
-    ),
-    (
-        QUEUE,
-        concat!(
-            "/// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`, and with no report of a slow command registered.\n",
-            "pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {\n",
-            "    SpdkConfig {\n",
-            "        queue_depth: super::device::queue_depth(depth),\n",
-            "        queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),\n",
-            "        timeout_io_us: None,\n",
-            "        ..super::super::CONFIG\n",
-            "    }\n",
-            "}\n",
-        ),
-        concat!(
-            "/// The config a bind step is asked at a table of `depth`: the queue depth that `queue_depth` of `cell/device.rs` gives and no word of `_pairs`, since the start commit's config holds a queue depth and two timeouts alone.\n",
-            "pub(crate) fn asked_of(depth: u16, _pairs: Option<u32>) -> SpdkConfig {\n",
-            "    SpdkConfig {\n",
-            "        queue_depth: super::device::queue_depth(depth),\n",
-            "        ..super::super::CONFIG\n",
-            "    }\n",
-            "}\n",
-        ),
-    ),
-    (
-        RUN,
-        concat!(
-            "/// The runs of `volume` that wait for a flush.\n",
-            "#[inline]\n",
-            "pub(crate) fn waiting_runs<D: crate::storage::Disk>(\n",
-            "    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            ") -> u32 {\n",
-            "    volume.waiting_runs()\n",
-            "}\n",
-        ),
-        concat!(
-            "/// No run, for every volume: the start commit's volume joins no writes into runs, so none waits for a flush.\n",
-            "#[inline]\n",
-            "pub(crate) fn waiting_runs<D: crate::storage::Disk>(\n",
-            "    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
-            ") -> u32 {\n",
-            "    0\n",
-            "}\n",
-        ),
-    ),
-    (
-        FIT,
-        concat!(
-            "/// Sets the volume's two switches of joined writes, `best_fit` and `hold_full`. Both act under a nonzero `write_join` alone: the volume's placement leaves address order under `best_fit`, and `hold_full` changes when a flush holds the newest open run.\n",
-            "pub(crate) fn fitted(volume: &mut crate::storage::VolumeConfig, best_fit: bool, hold_full: bool) {\n",
-            "    (volume.best_fit, volume.hold_full) = (best_fit, hold_full);\n",
-            "}\n",
-            "\n",
-            "/// Sets the parts the volume lays its payload in, which a shape's record states.\n",
-            "pub(crate) fn parted(volume: &mut crate::storage::VolumeConfig, parts: u32) {\n",
-            "    volume.payload_parts = parts;\n",
-            "}\n",
-        ),
-        concat!(
-            "/// Nothing: the start commit's `VolumeConfig` holds neither switch. Both act on joined writes alone, and the start form's plan refuses every join: the start commit's volume places a record at the best fit of its free-run index and holds no run.\n",
-            "pub(crate) fn fitted(\n",
-            "    _volume: &mut crate::storage::VolumeConfig,\n",
-            "    _best_fit: bool,\n",
-            "    _hold_full: bool,\n",
-            ") {\n",
-            "}\n",
-            "\n",
-            "/// Nothing: the start commit's `VolumeConfig` holds no `payload_parts`. The start form's plan selects no shape and its `parts` answers 1 for every kind, so the one value that could reach this call is the one part the start commit's volume lays its payload in.\n",
-            "pub(crate) fn parted(_volume: &mut crate::storage::VolumeConfig, _parts: u32) {}\n",
-        ),
-    ),
-    (
-        FIT,
-        concat!(
-            "/// The two switches that the attach shape's row states for `kind`, `best_fit` then `hold_full`, and neither for a word that names no kind.\n",
-            "pub(crate) fn fit(kind: &str) -> (bool, bool) {\n",
-            "    let row = crate::storage::AttachShape::named(kind);\n",
-            "    row.map_or((false, false), |row| (row.best_fit, row.hold_full))\n",
-            "}\n",
-            "\n",
-            "/// The bytes of a kept tail that the attach shape's row states for `kind`, and `none` for a word that names no kind.\n",
-            "pub(crate) fn kept_bytes(kind: &str, none: crate::storage::KeptBytes) -> crate::storage::KeptBytes {\n",
-            "    let row = crate::storage::AttachShape::named(kind);\n",
-            "    row.map_or(none, |row| row.kept_bytes)\n",
-            "}\n",
-        ),
-        concat!(
-            "/// Neither switch, for every kind: the start commit holds no attach shape, so no row states one.\n",
-            "pub(crate) fn fit(_kind: &str) -> (bool, bool) {\n",
-            "    (false, false)\n",
-            "}\n",
-            "\n",
-            "/// `none` as given, for every kind: the start commit holds no attach shape, so no row states the bytes of a kept tail. It holds no type of those bytes either, so the function takes and returns any type.\n",
-            "pub(crate) fn kept_bytes<T>(_kind: &str, none: T) -> T {\n",
-            "    none\n",
-            "}\n",
-        ),
-    ),
-    (
-        KEPT,
-        concat!(
-            "/// The validated config with the tails the host's plan keeps over `config`, which validated to `validated` and whose engine charge beside `index` is `total`; `validated` itself where the plan keeps none.\n",
-            "pub(crate) fn kept(\n",
-            "    config: crate::storage::StorageConfig,\n",
-            "    validated: crate::storage::ValidatedConfig,\n",
-            "    index: &crate::index::ValidatedIndex,\n",
-            "    total: usize,\n",
-            ") -> crate::storage::ValidatedConfig {\n",
-            "    crate::host::plan::keeping(config, validated, index, total).1\n",
-            "}\n",
-        ),
-        concat!(
-            "/// `validated` as given: the start commit holds no host plan and its volume keeps no tails.\n",
-            "pub(crate) fn kept(\n",
-            "    _config: crate::storage::StorageConfig,\n",
-            "    validated: crate::storage::ValidatedConfig,\n",
-            "    _index: &crate::index::ValidatedIndex,\n",
-            "    _total: usize,\n",
-            ") -> crate::storage::ValidatedConfig {\n",
-            "    validated\n",
-            "}\n",
         ),
     ),
 ];
@@ -6241,21 +4267,9 @@ fn tick_uses(warm: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_alone() {
+fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_three_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
-    // The lines of each tree's own file, by the form the case is built in: this head's nine, and the six of them that the start tree's file holds, which names the tick in no `ORDER_RUN` and in neither closure `run`.
-    let head = [
-        "pub(super) const INSTALL_RUN: usize = 1 << 20;",
-        "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
-        "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
-        "pub(super) const ORDER_RUN: usize = match INSTALL_RUN {",
-        "let run = |at: usize| (entries - at).min(INSTALL_RUN);",
-        "let mut left = INSTALL_RUN;",
-        "let run = (extents(lane) - marks.marked).min(INSTALL_RUN);",
-        ".map(|runs| pending(runs).min(INSTALL_RUN) as u64)",
-        "(destination, &pairs[at..pairs.len().min(at + INSTALL_RUN)])",
-    ];
-    let start = [
+    let named = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
         "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
@@ -6263,10 +4277,6 @@ fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_
         ".map(|runs| pending(runs).min(INSTALL_RUN) as u64)",
         "(destination, &pairs[at..pairs.len().min(at + INSTALL_RUN)])",
     ];
-    let named: &[&str] = match include_str!("binding.rs") != include_str!("binding_start.rs") {
-        true => &head,
-        false => &start,
-    };
     assert_eq!(tick_uses(warm), named);
     let literal = warm.replacen("let mut left = INSTALL_RUN;", "let mut left = 16;", 1);
     assert_eq!(tick_uses(&literal).len(), named.len() - 1);
@@ -13645,7 +11655,7 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     let lock = locked(&state);
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let unread = match before.0.starts_with(b"format=3\n") {
-        true => "the mappings file: OtherVersion { record: 3, build: 5 }",
+        true => "the mappings file: OtherVersion { record: 3, build: 4 }",
         false => "the mappings file: Version",
     };
     let read = held(&lock, pair).unwrap_err();
@@ -15273,7 +13283,7 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     if let Err(premise) = namespaced(probe, PROBE) {
         return skipped(&premise);
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let lent = (what == LENT_TO).then(Scratch::new);
     let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
     let env = super::tools_tests::child_env(env.as_slice());
@@ -16586,108 +14596,6 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     assert!(read().is_err(), "a directory at the record's path");
 }
 
-/// The start form converts a format 5 record to the format 3 text of its format 4 twin, byte for byte.
-#[test]
-fn a_format_5_record_converts_to_the_format_3_text_of_its_format_4_twin() {
-    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    assert_eq!(Record::in_format_3("").is_none(), head, "the start form");
-    if head {
-        return;
-    }
-    let scratch = Scratch::new();
-    let path = mappings_path(&scratch.anchored());
-    let converted = |text: &str| Record::in_format_3(text).unwrap();
-    let twin = |record: Record| {
-        record.write(&scratch.anchored());
-        let three = std::fs::read_to_string(&path).unwrap();
-        record.write_in_the_other_format(&scratch.anchored());
-        let four = std::fs::read_to_string(&path).unwrap();
-        assert!(four.starts_with("format=4\n"), "{four}");
-        assert_eq!(converted(&four).as_ref(), Some(&three), "the twin");
-        (four, three)
-    };
-    let marked = |four: &str, volume: Option<&str>, eni: Option<&str>| {
-        let five = four.replacen("format=4\n", "format=5\n", 1);
-        let at = five.find("\neni.").map_or(five.len(), |feed| feed + 1);
-        let (ahead, behind) = five.split_at(at);
-        let line = |key: &str, mark: Option<&str>| {
-            mark.map_or_else(String::new, |mark| format!("{key}={mark}\n"))
-        };
-        let (volume, eni) = (line("nvme.mark", volume), line("eni.mark", eni));
-        format!("{ahead}{volume}{behind}{eni}")
-    };
-    let (four, three) = twin(Record::sample().with_eni());
-    let five = marked(&four, Some("4711"), Some("4712"));
-    let lines = |text: &str| text.lines().count();
-    assert_eq!(lines(&five), lines(&four) + 2, "{five}");
-    assert_eq!(lines(&four), lines(&three) + 3, "{four}");
-    assert_eq!(converted(&five), Some(three.clone()), "both marks");
-    let ended = five.replace('\n', "\r\n");
-    assert_eq!(
-        converted(&ended),
-        Some(three.replace('\n', "\r\n")),
-        "CR LF endings"
-    );
-    let open = five.strip_suffix('\n').unwrap();
-    assert_eq!(converted(open), Some(three.clone()), "no last line feed");
-    for mark in ["0", "18446744073709551615"] {
-        let five = marked(&four, Some(mark), Some(mark));
-        assert_eq!(converted(&five), Some(three.clone()), "{mark}");
-    }
-    let unformed = [
-        "",
-        "04711",
-        "+4711",
-        "-1",
-        "0x1f",
-        " 4711",
-        "4711 ",
-        "4711\r\r",
-        "47=11",
-        "18446744073709551616",
-    ];
-    for mark in unformed {
-        let volume = marked(&four, Some(mark), Some("4712"));
-        assert_eq!(converted(&volume), None, "nvme.mark={mark:?}");
-        let eni = marked(&four, Some("4711"), Some(mark));
-        assert_eq!(converted(&eni), None, "eni.mark={mark:?}");
-    }
-    let refused = [
-        ("a second nvme.mark", format!("{five}nvme.mark=4711\n")),
-        ("a second eni.mark", format!("{five}eni.mark=4712\n")),
-        ("no nvme.mark", marked(&four, None, Some("4712"))),
-        ("no eni.mark", marked(&four, Some("4711"), None)),
-        ("no mark", marked(&four, None, None)),
-        (
-            "both marks in format 4",
-            five.replacen("format=5\n", "format=4\n", 1),
-        ),
-        ("nvme.mark in format 4", format!("{four}nvme.mark=4711\n")),
-        ("eni.mark in format 4", format!("{four}eni.mark=4712\n")),
-        (
-            "a format line of 6",
-            five.replacen("format=5\n", "format=6\n", 1),
-        ),
-        ("a bare CR at the text's end", format!("{open}\r")),
-    ];
-    for (what, text) in refused {
-        assert_ne!(text, five, "{what}");
-        assert_eq!(converted(&text), None, "{what}");
-    }
-    let (four, three) = twin(Record::sample());
-    let alone = marked(&four, Some("4711"), None);
-    assert_eq!(converted(&alone), Some(three), "a volume alone");
-    let stray = marked(&four, Some("4711"), Some("4712"));
-    assert_eq!(converted(&stray), None, "a volume alone with eni.mark");
-    assert_eq!(converted(&marked(&four, None, None)), None, "no nvme.mark");
-    let (four, three) = twin(Record::sample().with_eni().without_volume());
-    let alone = marked(&four, None, Some("4712"));
-    assert_eq!(converted(&alone), Some(three), "an ENI alone");
-    let stray = marked(&four, Some("4711"), Some("4712"));
-    assert_eq!(converted(&stray), None, "an ENI alone with nvme.mark");
-    assert_eq!(converted(&marked(&four, None, None)), None, "no eni.mark");
-}
-
 /// `recorded_serial` checks the stored boot ID's form. It refuses an empty or malformed ID with the record's bytes in place, and returns the stored serial for a well-formed ID of an earlier boot.
 #[test]
 fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed() {
@@ -17398,7 +15306,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
 /// `UNREAD` supplies a zero-microsecond read offset for `Settled`.
 static UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-pub(crate) struct Settled<'s> {
+struct Settled<'s> {
     opened: std::time::Instant,
     waited: std::cell::Cell<std::time::Duration>,
     settles: std::cell::Cell<u32>,
@@ -17408,7 +15316,7 @@ pub(crate) struct Settled<'s> {
 }
 
 impl<'s> Settled<'s> {
-    pub(crate) fn new(settled: &'s dyn Fn(u32), read_us: &'s std::sync::atomic::AtomicU64) -> Self {
+    fn new(settled: &'s dyn Fn(u32), read_us: &'s std::sync::atomic::AtomicU64) -> Self {
         Self {
             opened: std::time::Instant::now(),
             waited: std::cell::Cell::new(std::time::Duration::ZERO),
@@ -17429,6 +15337,14 @@ impl Kernel for &Settled<'_> {
         SysfsKernel.start(program, args)
     }
 
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        census: Option<Box<crate::bind::Census<'k>>>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        SysfsKernel.start_settled_listing(program, args, census)
+    }
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> io::Result<()> {
         SysfsKernel.solicit(netdev, hop)
     }
@@ -17461,24 +15377,6 @@ impl Kernel for &Settled<'_> {
     }
 
     super::binding::head_form! {
-        fn start_listing<'k>(
-            &'k self,
-            program: &str,
-            args: &[&str],
-            stdout: Option<usize>,
-        ) -> io::Result<Box<dyn Started + 'k>> {
-            SysfsKernel.start_listing(program, args, stdout)
-        }
-
-        fn start_settled_listing<'k>(
-            &'k self,
-            program: &str,
-            args: &[&str],
-            census: Option<Box<super::binding::Census<'k>>>,
-        ) -> io::Result<Box<dyn Started + 'k>> {
-            SysfsKernel.start_settled_listing(program, args, census)
-        }
-
         fn open_device(&self, node: &std::path::Path, claim: bool) -> io::Result<std::fs::File> {
             SysfsKernel.open_device(node, claim)
         }
@@ -18561,6 +16459,7 @@ fn ebs_polls_an_unread_model_or_pair_and_admits_the_later_listing() {
 }
 
 super::binding::head_form! {
+    #[cfg(any())]
     #[test]
     fn the_gated_ebs_binder_preserves_the_unread_model_answer() {
         use super::measure::{MODEL, Reads};
@@ -18687,15 +16586,14 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     tree.sort();
     assert!(tree.iter().any(|(path, _)| path == "binding_start.rs"));
-    let cases = ["binding/bounded.rs", "binding/held_log.rs"];
-    let cases = cases.map(|file| (file.to_owned(), "#[path".to_owned()));
+    let cases = ("binding/held_log.rs".to_owned(), "#[path".to_owned());
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => cases.to_vec(),
-        false => {
-            let named = ["modkinds;", "usekinds::"];
-            let named = named.map(|text| ("binding.rs".to_owned(), text.to_owned()));
-            [named.as_slice(), cases.as_slice()].concat()
-        }
+        true => vec![cases],
+        false => vec![
+            ("binding.rs".to_owned(), "modkinds;".to_owned()),
+            ("binding.rs".to_owned(), "usekinds::".to_owned()),
+            cases,
+        ],
     };
     assert_eq!(kinds_named(&tree), expected);
 

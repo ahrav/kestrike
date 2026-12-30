@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::channel::{Call, Desk, Replied, Reply, Server, Stamp};
 use super::inputs::{Base, Reader, Workload};
-use super::ledger::{Book, Header, Ledger, Line};
+use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
 use super::owner::{
     CellRig, Cpus, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
@@ -70,29 +70,62 @@ successor.
 check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
 arm that judged it (event or control), the RESULT object and the count of filled keys that missed behind a
 start with no clean stop on record; a check whose report cannot be published exits 1 and prints no RESULT.
-Under the event replace, a start of the gated owner of the kinds nvme and hdd in the test build puts another
-disk in the former's place, where the identity record is of this run, cycle and size and names another serial
-than the device's. The device's node name decides nothing, and a device below KESTRIKE_CELL_BYTES and one
-block is refused as at any start. The start changes no generation: the zone loop alone does, in the case
-gated_loop, which hardware_tests/gated/guide.md states. Ahead of its bind, under the lifecycle lock and the
-owner lock, start exits 2 with no record of the cycle added or changed unless each of these holds: no
-cell-generation record stands, and no entry at the staging name of the identity record or of this start's
-cell-intent record; the probe reads no mappings record and no custody mark of this boot; the last start's open
-record reads warm or cold, its end record reads status 0 and its tenure record stands; the device's kind states
-its volume ahead of the bind, as nvme and hdd do; the state directory holds the store directory; and the
-store's shard record states single reach, this host as owner, a committed label, the cache's name as its active
-volume and the generation and attempts of that open record's session. The store's client reads that record, and
-its open can seed a missing watermark and sweep staging files of the store. start then publishes
-cell-intent.<ordinal>: the run, the cycle, both serials, and the former's generation, owner, attempts, active
-volume and label. It reads the identity record once more, exits 1 and leaves it where it names another serial
-than the former's, and else replaces it with the device's. Its owner opens the disk under the cache's name.
-While such a record stands with no cell-generation record of its former disk, each fill and check exits 2, a
-start under the event replace on the intent's disk goes on with no new record ahead of its bind, and each other
-start exits 2; stop reads no such record. Every other start under replace on another disk exits 2, the fixture
-owner's among them: its open publishes no entry for the zone loop to read.
+Under the event replace, a start in the test build changes the generation once for a state directory, where
+the identity record is of this run, cycle and size and names another serial than the device's. The device's
+node name decides nothing, and a device below KESTRIKE_CELL_BYTES and one block is refused as at any start.
+Ahead of its bind, under the lifecycle lock and the owner lock, start exits 2 with no record of the cycle
+added or changed unless each of these holds: no cell-generation record stands, and no entry at the staging
+name of the identity record, of the cell-generation record or of this start's cell-intent record; the probe
+reads no mappings record and no custody mark of this boot; the last start's open record reads warm or cold,
+its end record reads status 0 and its tenure record stands; the device's kind states its volume ahead of
+the bind, as nvme and hdd do; the state directory holds the store directory; and the store's shard record
+states single reach, this host as owner, a committed label, another active volume than the successor's and
+the generation and attempts of that open record's session. The store's client reads that record, and its
+open can seed a missing watermark and sweep staging files of the store. Ahead of the replacement's first
+record start publishes cell-intent.<ordinal>: the run, the cycle, both serials, the successor's volume, and
+the former's generation, owner, attempts, active volume and label. While such a record stands with no
+cell-generation record of its two serials, each fill and check exits 2; stop reads neither record. A later
+start goes on under that intent, with no new record ahead of its bind, where the event is replace, the
+device and the identity record are the intent's successor, the two cache names are the intent's, no start
+from the intent's ordinal on left an open record or a tenure record, as behind a refused bind, and the
+shard record still names the intent's former generation, owner, attempts, active volume and label. Each
+other start under such an intent exits 2, and that cuts the cycle. A start whose bind is refused behind the
+generation record leaves its start record alone, and the next start opens the successor one ordinal later,
+under the intent's successor volume where the kind states a serial.
+A kind with a stated serial, nvme and hdd of a directly attached disk, observes the loss. Each of its starts
+under replace requires KESTRIKE_CELL_SUCCESSOR_VOLUME, the cache's name a new disk takes, and exits 2 without
+it; KESTRIKE_CELL_VOLUME stays the cache's name, which the shard record must name active. Behind the intent
+record start replaces the identity record with the device's and runs a first owner on the device under the
+cache's name, as a start with its own ordinal and OPEN line. That owner's open reads refused BlankDevice
+where the device carries no valid root under the shard record's committed label, a disk of other bytes
+included: it is no reading of zero bytes and no sight of the former disk's absence. A disk that another
+record labelled reads refused OtherDevice. Where the first owner's start exits other than 1, prints no
+refused open or fails its unwind, start ends with that exit. Else start takes both locks again and exits 2
+with the generation unchanged unless the state directory is the one that start held, that start is the
+last and no start from the intent's ordinal to it reached an owner, its intent record stands as written,
+its open record is of that start's launch and reads refused
+BlankDevice, its end record reads status 1, its tenure record stands, no mappings record and no custody
+mark of this boot stands, and the shard record names the intent's generation, active volume and label and
+the attempts of that open record's session. It hands the
+store's successor step the report of that open. The step writes the shard record at the next generation, the
+successor's volume record and its attach event, and start writes none of the three. A step that retains the
+tenure is exit 2. A step that ends in an error is exit 1, and its writes may stand. start then publishes
+cell-generation.<ordinal> under the next ordinal, by a create that keeps an entry at that name: the run, the
+cycle, each device's serial with the generation, owner and attempts the shard record named for it, report
+open, observed true and the open's ordinal, code and elapsed_us, the microseconds from the first owner's
+start record to start's reading behind its end, null where a reading is missing. The first pass's time stands
+in that member alone. A failed publication is exit 1. start then runs a second start under the successor's
+cache name, and its exit is that start's.
+An st1 volume's serial is its volume ID, so no owner opens the new volume under the former's. There start
+exits 2 unless the shard record's active volume is the identity record's serial in its volume form, and
+plays the report behind its intent record: an opened BlankDevice report over the shard record's own tenure
+and label, which no reader of the former device made. Behind the step it publishes cell-generation.<ordinal>
+under its own ordinal with report harness, observed false and open null, and then replaces the identity
+record with the device's; a failure of either write is exit 1. Each replacement of the identity record
+reads it once more, and where it names another serial than the former's, start exits 1 and leaves it.
 Behind a generation change, a fill whose event is replace or return writes the cycle's second pattern once:
 where cell-generation.<ordinal> stands with a successor generation one above its former's and no successor
-attempt, the cycle's pattern record stands, the last start's open is accepted under that
+attempt, the cycle's pattern record stands, the last start's open is the fixture owner's, accepted under that
 successor generation, and the ledger holds a prefix of the first pattern's acts, all under earlier generations.
 The second pattern starts one version above the highest among those rows and the first pattern's next act,
 and its rows go to the same ledger under the open's session. Every other ledger that holds an act is exit 2,
@@ -113,26 +146,23 @@ start; a failed replacement is exit 1. It writes no generation record and no rec
 cell-generation.<ordinal> keeps naming the former disk and its successor, the identity record names the
 former disk from then on, and a later start on the successor in that directory is refused.
 Under another event and in the measure binary, start refuses a device of another serial as a state directory
-of another identity.
+of another identity, and the measure binary reads no KESTRIKE_CELL_SUCCESSOR_VOLUME. A build of the start
+form refuses the change itself with exit 2.
 A check of a replace reads the open record of the start before the judged one and cell-generation.<ordinal>
 of the judged start, or of the first of the starts ahead of it that left neither an open record nor a
-tenure record, ahead of its connect, and exits 2 where either stands and is refused, or where one of those
-starts holds no start record. It reads the generation
-record's nine members by name and value, and the record may hold further members. In either arm check
+tenure record, ahead of its connect, and exits 2 where either stands and is refused. It reads the generation
+record's nine members by name and value, and the record may hold further members. In the event arm check
 exits 2 ahead of its first request where cell-check.<ordinal> of the judged start stands, so a start is
-checked once and the first report stays, and in the event arm where the ledger does not hold the pattern's
-whole fill, holds a row under a session that no accepted open of the cycle names, or leaves no key invalidated or no key live. Each key whose last ledger line is
+checked once and the first report stays, and where the ledger does not hold the pattern's whole fill or
+leaves no key invalidated or no key live. Each key whose last ledger line is
 an invalidation and whose first read missed is read once more behind the last refill, and rules 1 and 2
 judge a hit there. In the event arm the check reads check:4 where rules 1 to 4 hold and one of these does:
 the generation record is absent; its successor generation is not its former generation and one, its
 successor attempts are not 0, its two owners differ or its two serials are equal; its former generation and
 attempts are not that open record's generation and session; its successor generation is not the judged
 open's, or the judged open's session is not the first of that generation; the identity record names another
-serial than its successor's; under report open that open record is not the start the record names, or is not
-refused with the code the record names, or that code is not the loss the record states: BlankDevice, or
-OtherDevice where the record names the volume whose label the disk carries, each behind MetadataOutcome:: in a
-record of the gated owner, whose refused open names the tenure ahead of its own bump; under report harness that
-open record does not read warm or cold; a key's first read answers a hit and
+serial than its successor's; under report open that open record is not the start the record names, refused
+BlankDevice, and under report harness it does not read warm or cold; a key's first read answers a hit and
 the ledger holds no fill of that key under the judged open's session, so the new disk did not start empty;
 or a key whose last ledger line is a fill answers no intact hit at that version behind its refill. The
 control arm reads both records and judges none of these. Under the fixture
@@ -179,23 +209,31 @@ is. A takeover and a foreign holder need a writer of the store or of the device'
 that a gated cell has not got. A flip has one in the gated case replace, which runs in a cycle of the event
 replace on a volume that several hosts can reach; hardware_tests/gated/guide.md states it.
 Behind a generation change the store refuses the former disk's draw ahead of a session and of the attach: its
-shard record names the successor's volume active. The gated owner reads the same record as its role and ends its
-open refused, ahead of its connect; its open record names the tenure of the shard record, which is the
-successor's.
-Rule 5 takes store-superseded as the fixture owner's second code of a return, and no start of this build
-records it. The gated owner's code of a returned disk is Exit::Retired. Behind a generation change the
-event arm of a check of a return passes one history alone: the judged open reads its owner's code with the
-former's generation and session, or for the gated owner with those of the successor's accepted open, the identity record names the generation record's former serial, the first start at
+shard record names the successor's volume active. The store's text,
+`soak store: shard <n> names <volume>, not <volume>`, stands on the owner's stream and in no record. The
+fixture owner in the test build records that refusal as store-superseded, whatever event its start named,
+where the refused draw's own text names the kind's stated volume as the one it refused,
+cell-generation.<ordinal> names the owner's disk former with a successor generation one above and no
+successor attempt, the intent record of that change names the stated volume the former's and the text's
+active volume the successor's, and the store's shard record reads whole with that active volume at the
+generation and attempts of the session of the successor's accepted open, read from an open record of any launch.
+A store-superseded open draws no session: its record states the generation g and the session
+g * 2^32 + 2 * attempts of the generation record's former side, the last tenure of generation g. On a disk
+with a serial of its own that is the successor's blank first open under the former's name, and on a network
+volume the former's own. Every other refused draw reads store with no session: a retirement mark, a later
+draw, a shard record or a watermark that does not read, a text that names another volume and a store set
+back inside the successor generation among them.
+Rule 5 takes store-superseded as the fixture owner's second code of a return. Behind a generation change the
+event arm of a check of a return passes one history alone: the judged open reads store-superseded with that
+generation and session, the identity record names the generation record's former serial, the first start at
 or behind the record's ordinal left an accepted open at the successor generation and each later one a refused
-open of that code, the first pattern stands whole in the ledger under the session of the last
+open of the code store-superseded, the first pattern stands whole in the ledger under the session of the last
 accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind it under the
 session of the successor's open. A start is passed over in these readings where its start record reads whole
-and it left no tenure, open, ready, took, end, endings, pending, fence, overwrite, readback, instant,
-loaded, successor, returned or gated record, no gated owner's record of its last status and no hold record of the
-fixture owner's, as a start refused at its bind does. RESULT then
+and it left no tenure, open, ready, took or end record, as a start refused at its bind does. RESULT then
 reads order shown. Every other check of a return behind a generation change reads check:5, whatever rule
 fails: an accepted open of the former disk, a hit beside its refusal and a pass under StaleSession among them.
-That arm exits 2 where no pattern record stands behind a generation change. An open refused by that code with no
+That arm exits 2 where no pattern record stands behind a generation change. A store-superseded open with no
 generation record reads check:5 as well. The return's start exits 1, and so does the stop behind it. On a disk
 that holds a label, a store that lost its records draws a session and its open answers OtherDevice ahead of
 the comparison of sessions, so StaleSession is no code of a return there. A run on a host reads no byte of the
@@ -277,10 +315,7 @@ Required variables:
                              directory it opened there, and states the identifier as the member launch
                              of its open record and its ready record. start's wait refuses a ready or
                              an open record of another launch or of none; fill, check and stop read the
-                             records of any launch. The owner's entry holds the owner lock through its
-                             tenure record, and takes the one step that its command gave it ahead of that
-                             record: a gated owner leaves the record of its takeover's form there, and no
-                             other owner gives a step.
+                             records of any launch.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -375,8 +410,8 @@ Optional:
                              acknowledgment, or null; the successor's session is null; and the record
                              holds neither the detach, the listings nor the invalidations. check takes
                              it with the event successor and no peer, on the owner's own cell, and
-                             exits 2 where it is given beside a peer, is another text than the highest
-                             cell-boundary.<ordinal> at or below the last start in the state directory, names
+                             exits 2 where it is given beside a peer, is another text than
+                             cell-boundary.<ordinal> of the last start in the state directory, names
                              another run, cycle or former cell than this cell's and this host, a
                              successor session, another code or another variant, or holds no reply and
                              no word silent; where the state directory's mappings record names another
@@ -393,14 +428,11 @@ Optional:
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. There the owner starts its environment only where
                              every hugepage of the host stands in a reserved pool: it refuses, with a reason
                              that starts with hugepages, an overcommit setting or a size's overcommit or
-                             surplus count that reads above 0 or as no count. There it also refuses, with
-                             a reason that starts with registration: Frames:, a host whose kernel can move
-                             a huge page by itself: a host with no IOMMU needs cma=0 with no numa_cma= on
-                             its kernel's command line and vm.enable_soft_offline=0. Behind a stop that
-                             exits 1 there, the next start of the boot is admitted over the standing
-                             binding, and its owner starts only behind its proof that the volume's
-                             controller is quiet while it cannot write memory; where the proof is refused,
-                             reboot the host before the next bind.
+                             surplus count that reads above 0 or as no count. Behind a stop that exits 1
+                             there, the next start of the boot is admitted over the standing binding, and
+                             its owner starts only behind its proof that the volume's controller is quiet
+                             while it cannot write memory; where the proof is refused, reboot the host
+                             before the next bind.
 Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
   KESTRIKE_CELL_WORKLOAD_SHA256
@@ -458,9 +490,8 @@ A clean stop also publishes, ahead of cell-owner-scope, the device's authorizati
 the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
 serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
 names it; any other owner file that passes those checks and fits the shape's layout opens cold as the fallback with
-the reason Unauthorized, and an unreadable line refuses the open (owner-file). A device directory that is no
-directory of mode 0700 of the cell's user refuses an open, a clean stop and a zeroing alike (device-directory).
-A state directory at, inside or holding the device directory is
+the reason Unauthorized, and an unreadable line, or a device directory that is no directory of mode 0700 of the
+cell's user, refuses the open (owner-file). A state directory at, inside or holding the device directory is
 refused (state-directory), by its spelling or by its resolved path, or by its device and inode where a bind mount
 gives one directory two names, as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>, and each
 command refuses such a KESTRIKE_CELL_STATE ahead of any act. These checks read the two directories and their
@@ -474,36 +505,13 @@ Every tenure must see the host's device directory: an open, a clean stop or a ze
 (device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
 1's root, by its mount id. A device directory that is a symbolic link, or that holds an entry that is itself a
 directory, is refused the same
-way (device-directory). An open, a clean stop and a zeroing each open the device directory once, with no link
-followed at its name, read its type, owner and mode on that descriptor, and read, remove and write the line
-through it. The open's descriptor lives as long as its tenure, and the tenure's first fill or invalidation
-revokes the line through it. A directory put at /var/lib/kestrike-cell behind such an open answers no read and
-takes no removal and no write of that open, stop or zeroing. A device directory that is moved away between two
-tenures takes its line along, and the next open goes cold (Unauthorized). A directory that was moved away or
-replaced must not be put back once a tenure or a zeroing ran without it: that tenure or zeroing revoked nothing
-in it, and the line it kept would name an owner file of an earlier tenure again. The holds cover an exchange
-during one open, clean stop, zeroing or tenure, and no time between two tenures. One that is moved away or replaced
-between a tenure's open and its clean stop cuts the stop (`device-directory moved`) ahead of the owner file's
-retirement and of the checkpoint's writes: the owner file, its scope line and the line stay as they stood, and
-the stop writes no line elsewhere. A clean stop makes the device directory only where its tenure's open found
-none and none stands at the stop. The operator's precondition: /var/lib and its ancestors stay in place and
-visible during each tenure and between successive tenures of the device, across reboots too, with no host mount
-that redirects or hides /var/lib or the device directory. The cell does not detect a breach of that precondition,
+way (device-directory). The operator's precondition: the same device directory and /var/lib stay in place and
+visible during each tenure and between successive tenures of the device, across reboots too, with no change of an
+ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
 and the claim holds only while it is kept. Every build that runs a tenure on the device must hold the
 authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first
 directory's next open then attempts a warm load behind it; the load's own checks of the session and of the
-checkpoint it reads from the medium decide whether that open is warm, with its check of the format's ID. A clean
-stop writes into the owner line the ID of its volume's format, 16 random bytes that each format draws and writes
-into both root blocks, and a warm open compares that ID with the one its volume read. Another ID, or a device
-that holds none, shuts the warm volume and opens cold as the fallback with the reason OtherDevice, on a volume of
-the kind ebs as on nvme and hdd, whose root gate answers that word for another label. The ID states which format
-of the volume wrote the line, and so which run, since each measured run zeroes its device first; the session and
-the checkpoint state which tenure of that format. An owner line without the ID, as an earlier build wrote it,
-opens cold once with the reason Unauthorized, and the clean stop behind it writes a line with the ID. A build of
-the binding file's start form writes no ID and compares none; it loads a line that states one by the line's
-digest, which holds the ID. A load that its root gate or its checkpoint refuses keeps that refusal's reason,
-whatever ID its volume read. A build ahead of the ID reads a line that states one as no canonical owner line
-and opens cold as the fallback with the reason OwnerFile. The first clean stop creates the device
+checkpoint it reads from the medium decide whether that open is warm. The first clean stop creates the device
 directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
 the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
 only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
@@ -567,9 +575,7 @@ act (a cycle's pattern is written once, and a cut fill leaves its cycle to check
 refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
 record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
-open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, loaded, successor, returned
-or gated record, a gated owner's record of its last status or a hold record of the fixture owner's above the
-last start; the last start's start, open, tenure or ready
+open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
@@ -594,7 +600,7 @@ pair of the function at the recorded address to the record's pair, reads the
 hugepage counts, opens the function by its config file, refuses a function that has a function-level reset,
 opens the function's device file through its group, at which the kernel clears bus mastering, reads the
 command register and the controller's registers, disables an enabled controller and reads the disable back
-with bus mastering still clear and no request of the function pending, and closes every descriptor. That proof alone removes the mark, by its bytes:
+with bus mastering still clear, and closes every descriptor. That proof alone removes the mark, by its bytes:
 no variable, option or word does. Where a step is refused the owner refuses with the mark kept, nothing mapped
 and no environment, in a line that names the step, and the host is rebooted, by a platform reset and no kexec,
 before the next bind; a release, a bind and a measure under the mark stay refused. The proof undoes no write that the controller
@@ -623,10 +629,7 @@ id of another boot, is removed ahead of an owner's install and ahead of the writ
 whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
-tenure, took, ready, endings, pending, fence, overwrite, readback, instant, loaded, successor, returned and gated
-records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure
-record, the open
-record of each ready, pending, fence, overwrite and readback record, and the last start's
+tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
 end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
@@ -875,7 +878,7 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
     let serial = value["serial"].as_str().ok_or("the identity record")?;
     let recorded = value["namespace"].as_str().ok_or("the identity record")?;
     if super::record::identity(base, serial, recorded) != text {
-        return Err("the state directory is of another run, cycle or size".to_owned());
+        return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
     Ok(serial.to_owned())
 }
@@ -917,50 +920,14 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-/// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
-/// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
-/// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
-/// return; the endings record, which a gated owner whose start's words arm it creates behind its open
-/// record, at the first fill or invalidation it ends; the pending, fence, overwrite and readback records
-/// ([`DISK`]), which a gated owner's recording disk writes when a command asks, behind an accepted open; the
-/// instant record, which a serving gated owner writes at its hold or at a command's ask; the loaded record, which
-/// each gated owner writes ahead of its accepted open, with the checkpoint that its warm load was given; the successor
-/// record, which an owner that takes a volume over or restarts behind that takeover writes ahead of its open record; the
-/// returned record of an owner whose volume another host took over, behind its tenure's return; the gated record,
-/// which a gated owner first writes ahead of its open record; the status record, a gated owner's record of its
-/// last status, which a thread of that owner writes inside its tenure from the status that a turn takes ahead of
-/// its look for an accepted open, and which the owner writes once more at its tenure's end, behind a refused open
-/// too, so it shows an entered tenure and no more; and the hold record, which the fixture owner alone writes, at
-/// the state of a fill that its start's words name, behind an accepted open. An entry at such a name counts by its
-/// presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the
-/// same sixteen beside the tenure record.
-pub(crate) const OWNED: [&str; 16] = [
-    "open",
-    "ready",
-    "took",
-    "end",
-    "endings",
-    "pending",
-    "fence",
-    "overwrite",
-    "readback",
-    "instant",
-    "loaded",
-    "successor",
-    "returned",
-    "gated",
-    "status",
-    "hold",
-];
-
-/// The kinds of the recording disk's records, four of [`OWNED`]. Only a tenure that was given a takeover's form
-/// can leave one.
-pub(crate) const DISK: [&str; 4] = ["pending", "fence", "overwrite", "readback"];
-
 /// `ordinals` counts every directory entry toward `SCAN_ENTRIES`, including staging entries and entries with
 /// unrelated names.
 pub(crate) const SCAN_ENTRIES: usize = 16_384;
 
+/// `START_RESERVE` budgets 64 state-directory entries for one start and the commands behind it: the identity
+/// record, the start record and its staging name, the mappings file, the owner's `OWNER_RESERVE`, one
+/// `FILL_RESERVE` and one `CHECK_RESERVE`. A start that changes the generation adds five: the intent record,
+/// the generation record, a staging name for each, and the identity record's staging name.
 pub(crate) const START_RESERVE: usize = 64;
 /// `FILL_RESERVE` budgets 8 state-directory entries for `fill`: the ledger, the pattern record and that record's
 /// staging name.
@@ -1284,12 +1251,7 @@ pub(crate) fn held(
         .and_then(|line| serde_json::from_str(line).ok())
         .filter(|value: &Value| format!("{value}\n") == text)
         .ok_or(format!("{name} is no record"))?;
-    let form = value["form"].as_u64();
-    let formed = match kind {
-        "gated" => GATED_MEMBERS.iter().any(|&(of, _)| form == Some(of)),
-        _ => form == Some(FORM),
-    };
-    let own = formed
+    let own = value["form"].as_u64() == Some(FORM)
         && value["ordinal"].as_u64() == Some(ordinal)
         && value["run"].as_str() == Some(&base.run)
         && value["cycle"].as_u64() == Some(base.cycle);
@@ -1386,17 +1348,9 @@ pub(crate) fn opening(
     Ok(Some((opening, line)))
 }
 
-/// Each pair is a form of a gated start's record and its count of members. Form 2 holds thirteen: `form`, `run`,
-/// `cycle`, `ordinal`, `owner`, `why`, `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed`, `keys` and
-/// `queue`. Form 1 holds the first twelve. Form 3 holds fifteen: the thirteen of form 2 with `ceiling_ns` and
-/// `recovery`.
-const GATED_MEMBERS: [(u64, usize); 3] = [(1, 12), (2, 13), (3, 15)];
-
-/// A start record's `queue` object holds exactly these keys, each with a `u64` value.
-const QUEUE_MEMBERS: [&str; 4] = ["pairs_requested", "pairs", "entries", "commands"];
-
-/// A start record's `recovery` object holds exactly these keys, each with a `u64` value.
-const RECOVERY_MEMBERS: [&str; 3] = ["installed", "omitted", "replayed"];
+/// A gated start's record holds twelve members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
+/// `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed` and `keys`.
+const GATED_MEMBERS: usize = 12;
 
 /// `Gated` is what a whole gated start's record states: the owner it names, whether the store named a checkpoint
 /// as the start began, whether the record names the turn of a committed first Publish, and the seed and key
@@ -1415,14 +1369,10 @@ struct Gated {
 ///
 /// `gated` returns `held`'s error for the record. It returns an error for a record that holds another count of
 /// members than `GATED_MEMBERS`; whose `owner` is no string; whose `why` is no nonempty string; whose
-/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; whose `seed`, `keys` or, in
-/// form 3, `ceiling_ns` is no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause`
-/// with the string `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a
-/// record whose `owner` is another word than the cache's own.
-///
-/// In forms 2 and 3, `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value
-/// for each key. Only forms 2 and 3 define `queue`. Only form 3 defines `ceiling_ns`, a `u64`, and `recovery`, null
-/// or an object with exactly the keys in `RECOVERY_MEMBERS` and a `u64` value for each key.
+/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; whose `seed` or `keys` is
+/// no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause` with the string
+/// `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a record whose
+/// `owner` is another word than the cache's own.
 fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
     let name = record_name("gated", ordinal);
     let Some(value) = held(dir, "gated", ordinal, base)? else {
@@ -1448,41 +1398,7 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         }
         _ => None,
     };
-    let counts = |member: &str, keys: &[&str]| match value.get(member) {
-        Some(Value::Null) => true,
-        Some(Value::Object(stated)) => {
-            let counted = |key: &&str| stated.get(*key).is_some_and(Value::is_u64);
-            stated.len() == keys.len() && keys.iter().all(counted)
-        }
-        _ => false,
-    };
-    let form = value["form"].as_u64();
-    let queue = match value.get("queue") {
-        None => form == Some(1),
-        Some(Value::Null) => matches!(form, Some(2 | 3)),
-        Some(Value::Object(queue)) => {
-            let stated = |member: &&str| queue.get(*member).is_some_and(Value::is_u64);
-            matches!(form, Some(2 | 3))
-                && queue.len() == QUEUE_MEMBERS.len()
-                && QUEUE_MEMBERS.iter().all(stated)
-        }
-        _ => false,
-    };
-    let ceiling = match value.get("ceiling_ns") {
-        None => matches!(form, Some(1 | 2)),
-        Some(ceiling) => form == Some(3) && ceiling.is_u64(),
-    };
-    let recovery = match value.get("recovery") {
-        None => matches!(form, Some(1 | 2)),
-        Some(_) => form == Some(3) && counts("recovery", &RECOVERY_MEMBERS),
-    };
-    let members = value.as_object().map_or(0, serde_json::Map::len);
-    let whole = GATED_MEMBERS
-        .iter()
-        .any(|&(of, count)| form == Some(of) && members == count)
-        && queue
-        && ceiling
-        && recovery
+    let whole = (value.as_object()).is_some_and(|members| members.len() == GATED_MEMBERS)
         && value["why"].as_str().is_some_and(|why| !why.is_empty())
         && strings("seeded")
         && strings("played");
@@ -1591,55 +1507,6 @@ pub(crate) fn unopened(dir: &Path, ordinal: u64, base: &Base) -> String {
     }
 }
 
-/// `accepted_opens` lists every accepted open of the cycle up to start `last`, the judged start's among them:
-/// each start whose open record reads warm or cold and names a session, with that session, by rising ordinal.
-///
-/// # Errors
-///
-/// `accepted_opens` returns the failure of the listing, the refusal of an open record it reads, and an error
-/// for an open record that the listing named and that is absent at its read.
-pub(crate) fn accepted_opens(
-    dir: &Path,
-    base: &Base,
-    last: u64,
-) -> Result<Vec<(u64, u64)>, String> {
-    let any_launch = Base {
-        launch: None,
-        ..base.clone()
-    };
-    let unlisted = |error: std::io::Error| format!("the open records: {:?}", error.kind());
-    let mut listed = ordinals(dir, "open").map_err(unlisted)?;
-    listed.retain(|ordinal| *ordinal <= last);
-    listed.sort_unstable();
-    listed.dedup();
-    let mut opens = Vec::new();
-    for ordinal in listed {
-        let Some((open, _)) = opening(dir, ordinal, &any_launch)? else {
-            return Err(format!(
-                "{} left its name behind the listing of the open records",
-                record_name("open", ordinal)
-            ));
-        };
-        if let (Opened::Warm | Opened::Cold, Some(session)) = (open.open, open.session) {
-            opens.push((ordinal, session));
-        }
-    }
-    Ok(opens)
-}
-
-/// `unbound` names the first ledger row that stands under a session that no start of `opens` names, where one
-/// stands: `opens` lists the accepted opens of the cycle, as [`accepted_opens`] reads them. The sender of a row
-/// labels it with the session it connected under, which an accepted open names, so such a row is no row of a
-/// command of the cycle, and no rule places it against a start's record.
-pub(crate) fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
-    let named = |line: &&Line| !opens.iter().any(|&(_, session)| session == line.session);
-    let line = ledger.lines.iter().find(named)?;
-    Some(format!(
-        "the ledger holds a row under session {}, which no accepted open of the cycle names",
-        line.session
-    ))
-}
-
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {
     let value = held(dir, "start", ordinal, base)?.ok_or("no start record stands")?;
     let reading = |key: &str| value.get(key).is_some_and(|v| v.is_null() || v.is_u64());
@@ -1700,11 +1567,8 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 ///
 /// # Errors
 ///
-/// `clean` returns an error if a visited start has no start record of its ordinal, if an entry stands at the name
-/// of a visited start's open, ready, took, end, endings, pending, fence, overwrite, readback, instant, loaded, successor,
-/// returned or gated record, of a gated owner's record of its last status or of the fixture owner's hold record
-/// while its tenure record does not, or if a visited end record reads status 0 while the open record of its
-/// ordinal is refused or missing.
+/// `clean` returns an error if a visited open, tenure or end record has no start record of its ordinal, or if a
+/// visited end record reads status 0 while the open record of its ordinal is refused or missing.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
         return Ok(true);
@@ -1714,13 +1578,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 
 /// `preceding` returns the tenure before `ordinal` with the status of its end record: the latest earlier start
 /// whose open record reads warm or cold. The search passes a start with a refused open and a start with neither
-/// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone. It visits each
-/// earlier start that a start record, a tenure record or a record that only an owner writes behind its tenure
-/// record names: the open, ready, took and end records, a gated owner's endings, instant, loaded, successor, returned and
-/// gated records and its record of its last status, the pending, fence, overwrite and readback records of its
-/// recording disk, and the fixture owner's hold record. Such a record with no tenure record of its start is what
-/// stands of a tenure whose own record is gone, so the search refuses it and passes no start it names, also where
-/// that record leaves its name behind the listing.
+/// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone.
 ///
 /// # Errors
 ///
@@ -1730,41 +1588,26 @@ pub(crate) fn preceding(
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<(u64, Option<i64>)>, String> {
-    preceding_in(dir, &named_below(dir, ordinal)?, base)
-}
-
-/// The starts that a directory's records name, each with the first kind of an owner's record that the listing found
-/// for it, or none where its start record alone names it.
-type Named = std::collections::BTreeMap<u64, Option<&'static str>>;
-
-pub(super) fn named_below(dir: &Path, ordinal: u64) -> Result<Named, String> {
-    let mut named = Named::new();
-    for kind in ["start"].into_iter().chain(OWNED).chain(["tenure"]) {
-        let listed = ordinals(dir, kind);
-        let listed = listed.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
-        for start in listed.into_iter().filter(|&start| start < ordinal) {
-            let owned = named.entry(start).or_default();
-            *owned = owned.or((kind != "start").then_some(kind));
-        }
+    let listed = |kind| {
+        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
+    };
+    let mut before = listed("open")?;
+    for kind in ["start", "tenure", "end", "ready", "took"] {
+        before.extend(listed(kind)?);
     }
-    Ok(named)
-}
-
-/// `preceding_in` is [`preceding`]'s search through the starts `named`.
-pub(super) fn preceding_in(
-    dir: &Path,
-    named: &Named,
-    base: &Base,
-) -> Result<Option<(u64, Option<i64>)>, String> {
-    for (&before, &owned) in named.iter().rev() {
+    before.retain(|&before| before < ordinal);
+    before.sort_unstable_by(|a, b| b.cmp(a));
+    before.dedup();
+    for before in before {
         started(dir, before, base)?;
         let tenured = entered(dir, before, base)?;
+        let owned = ["open", "ready", "took", "end"].into_iter().find(|kind| {
+            let record = std::fs::symlink_metadata(dir.join(record_name(kind, before)));
+            !matches!(record, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        });
         if let (false, Some(kind)) = (tenured, owned) {
             let name = record_name(kind, before);
-            return Err(match kind {
-                "tenure" => format!("{name} was listed and its read found no record"),
-                _ => format!("{name} stands with no tenure record of its start"),
-            });
+            return Err(format!("{name} stands with no tenure record of its start"));
         }
         let (ended, claimed) = ending(dir, before, base)?
             .map_or((None, false), |(status, claimed)| (Some(status), claimed));
@@ -2202,7 +2045,7 @@ pub(crate) fn judged_under(
                     version,
                     bytes,
                     at_us,
-                    judged_error,
+                    ..
                 } => {
                     let at_us = at_us.filter(|at| {
                         exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
@@ -2211,7 +2054,7 @@ pub(crate) fn judged_under(
                         (Some(issued), 0) => resolved(pattern, &issued[key as usize], key, &bytes)?,
                         _ => version,
                     };
-                    Answer::hit(pattern, key, version, &bytes, at_us).judged(judged_error)
+                    Answer::hit(pattern, key, version, &bytes, at_us)
                 }
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),

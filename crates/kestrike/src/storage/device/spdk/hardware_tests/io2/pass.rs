@@ -94,7 +94,6 @@ pub(super) struct Pass<'s> {
     /// The reading a span counts from behind the pass's start: the later of the reading the start was handed and the clock's first reading behind the storage's start, which [`start`](Self::start) takes itself. It stands past every reading where the clock gave none there, so such a pass counts nothing.
     started_us: Option<u64>,
     span: Option<Span>,
-    kept: Units,
 }
 
 /// The least whole number of microseconds that, taken once for each of `units` unit writes, sums past `outlast_us`.
@@ -158,7 +157,6 @@ impl<'s> Pass<'s> {
             cut: false,
             started_us: None,
             span: None,
-            kept: Units::new(),
         })
     }
 
@@ -397,7 +395,7 @@ impl<'s> Pass<'s> {
             Ok(reservation) => reservation,
             Err(refusal) => return self.early(format!("capture-reserve {refusal:?}"), None),
         };
-        let kept = &mut self.kept;
+        let kept = &mut Units::new();
         match StagedCheckpoint::encode(seal, reservation, (cut, kept), &EngineBudget::unlimited()) {
             Ok(staged) => {
                 self.encoded_at = Some(now_us);
@@ -491,10 +489,7 @@ impl<'s> Pass<'s> {
 
     /// Ends the stage unpublished over the set, then the pass in the storage; a busy capture mutex keeps the pass's end for a later step. A storage that refuses the end otherwise ends the pass early, so a pass that read intact stands only where the storage ended it.
     fn finish(&mut self, staged: Option<StagedCheckpoint>) -> Stage {
-        if let Some(mut staged) = staged {
-            let mut units = staged.take_units();
-            units.append(&mut self.kept);
-            self.kept = units;
+        if let Some(staged) = staged {
             staged.abandon(&mut self.possible);
         }
         match (self.storage).finish_capture(&mut self.policy, self.counter) {

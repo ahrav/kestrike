@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use super::subcommands::{LISTED, Started, Subcommand, chosen, entered, lane, list, started};
 use super::units;
 
-const WORDS: [&str; 12] = [
+const WORDS: [&str; 11] = [
     "measure",
     "merge",
     "owner",
@@ -15,7 +15,6 @@ const WORDS: [&str; 12] = [
     "kinds-owner",
     "kinds-start",
     "kinds-stop",
-    "kinds-prepare",
 ];
 
 fn words(given: &[&str]) -> Vec<OsString> {
@@ -38,7 +37,6 @@ fn each_word_names_its_subcommand_and_that_subcommand_names_the_case_of_its_comm
         "binding::kinds::owner",
         "binding::kinds::start",
         "binding::kinds::stop",
-        "binding::kinds::gated_prepare",
     ];
     for (sub, case) in Subcommand::ALL.into_iter().zip(cases) {
         assert_eq!(chosen(&words(&[sub.word()])), Ok(sub), "{}", sub.word());

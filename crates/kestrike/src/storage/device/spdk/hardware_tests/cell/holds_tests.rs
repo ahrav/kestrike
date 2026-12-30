@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use super::binding::{Binder, Host};
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server, parse_reply, request_line};
 use super::commands::Owner;
-use super::commands::{Seen, owned, readied};
+use super::commands::{Seen, readied};
 use super::commands_tests::{euid, state_scratch};
 use super::exercise::{Exercise, open_record, record_name, start_record, tenure_record};
 use super::exercise_tests::{base, shape};
@@ -94,16 +94,12 @@ struct Ran {
     /// `whole` counts writes the device accepted from the `sent_at` snapshot through the final scripted reply.
     whole: Option<usize>,
     reopened: Option<(Opened, bool)>,
-    /// Whether the tenure record of the start 1 and its hold record stood at the hold's reading of the clock, which
-    /// it takes ahead of its record's first write.
-    first: Option<(bool, bool)>,
     session: u64,
     dir: std::path::PathBuf,
     _scratch: Scratch,
 }
 
-/// `ran` enters the start 1 through the cell's entry and serves the held act's script over the simulated device, under
-/// a hold at `instant` when one is given.
+/// `ran` serves the held act's script over the simulated device, under a hold at `instant` when one is given.
 /// With `halted`, the device executes no command from the held fill's request on.
 fn ran(instant: Option<Instant>, halted: bool) -> Ran {
     ran_over(instant, halted, Device::Serves)
@@ -162,7 +158,6 @@ enum Device {
 
 /// [`ran`] over a device that does `device` behind the held fill's request.
 fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
-    let _quiet = quiet();
     let scratch = state_scratch();
     let arena = match device {
         Device::RefusesOnce => tight_arena(),
@@ -170,9 +165,6 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
     };
     let mut rig = Sim::new(&arena, shape().bytes);
     let (dir, shape) = (scratch.path().to_owned(), shape());
-    let own = base(&dir);
-    let start = start_record(&own, 1, B1, (1_000_000, None, None), true);
-    state::publish(&dir, &record_name("start", 1), start.as_bytes()).unwrap();
     let storages: &'static Storages = Box::leak(Box::new(Storages::default()));
     let (_, tenure) = open(&mut rig, &dir, &shape, storages, &mut || Ok(()));
     let tenure = tenure.unwrap();
@@ -186,7 +178,6 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
     let at_clock = Rc::new(Cell::new(counts(&control)));
     let turns = Rc::new(RefCell::new(Vec::new()));
     let stood = Rc::new(RefCell::new(None));
-    let first = Rc::new(Cell::new(None));
     let replies = Rc::new(RefCell::new(Vec::new()));
     let ended_at = Rc::new(Cell::new(None::<Counts>));
 
@@ -213,16 +204,11 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
             *stood.borrow_mut() = Some((standing.clone(), read));
             std::panic::resume_unwind(Box::new(Parked));
         };
-        let (dir, first) = (dir.clone(), Rc::clone(&first));
-        let clock = move || {
-            let stands = |kind| dir.join(record_name(kind, 1)).is_file();
-            first.set(Some((stands("tenure"), stands("hold"))));
-            Some(7_000_000)
-        };
+        let clock = Box::new(|| Some(7_000_000));
         holds::installed(
             (instant, script[2]),
-            (&own, 1),
-            Box::new(clock),
+            (&base(&dir), 1),
+            clock,
             Box::new(park),
         )
     });
@@ -299,22 +285,16 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
     let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let limits = (clock, || true, 60);
         let run = ("made-run-1", 4);
-        let mut ended = None;
-        owned(&own, 1, None, |_lock| {
-            let served = super::exercise::serve(
-                &mut rig,
-                &dir,
-                (&shape, SEED),
-                run,
-                tenure,
-                requested,
-                limits,
-            );
-            let clean = served.is_ok();
-            ended = Some(served.map(drop).map_err(|cut| cut.what));
-            clean
-        });
-        ended.expect("the owner enters the start 1")
+        let served = super::exercise::serve(
+            &mut rig,
+            &dir,
+            (&shape, SEED),
+            run,
+            tenure,
+            requested,
+            limits,
+        );
+        served.map(drop).map_err(|cut| cut.what)
     }));
     match served {
         Ok(served) if matches!(device, Device::Lost(_)) => {
@@ -351,7 +331,6 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
         turns: turns.take(),
         whole,
         reopened,
-        first: first.take(),
         session,
         dir,
         _scratch: scratch,
@@ -406,21 +385,6 @@ fn data_begun_holds_behind_the_first_accepted_write_and_ahead_of_the_next_poll()
     );
     assert!(!read.published);
     assert_eq!((standing.owed, read.received.len()), (None, 0));
-}
-
-/// The readers of a start's owner records take an entry at the hold record's name as an entered tenure of its start,
-/// so the start's tenure record has to stand at the hold record's first write. The owner enters the start 1 through
-/// the cell's entry and serves the held fill. At each of the six states the hold reads its clock ahead of that write
-/// and finds the tenure record and no hold record. An entry that published the tenure record behind the owner's tenure
-/// would leave the hold record with none.
-#[test]
-fn the_hold_record_finds_its_start_s_tenure_record_at_its_first_write() {
-    for instant in Instant::ALL {
-        let ran = ran(Some(instant), instant == Instant::DataSent);
-        let word = instant.word();
-        assert_eq!(ran.first, Some((true, false)), "{word}");
-        assert!(ran.dir.join(record_name("hold", 1)).is_file(), "{word}");
-    }
 }
 
 /// A receive that submits the fill's first write and returns `PoolExhausted` for the next segment's buffer
@@ -502,21 +466,21 @@ fn a_device_that_ends_every_write_inside_one_poll_passes_data_sent_unheld() {
 
 /// Each entry gives the expected device counts at one clock reading when the held act's script runs unheld.
 const UNHOOKED: [Counts; 15] = [
-    (52, 2, 2),
-    (53, 2, 2),
-    (61, 9, 9),
-    (68, 15, 15),
-    (69, 15, 15),
-    (70, 15, 15),
-    (71, 15, 15),
-    (72, 15, 15),
-    (80, 22, 22),
-    (87, 28, 28),
-    (87, 28, 28),
-    (87, 28, 28),
-    (87, 28, 28),
-    (87, 28, 28),
-    (90, 29, 29),
+    (30, 11, 11),
+    (31, 11, 11),
+    (39, 18, 18),
+    (46, 24, 24),
+    (47, 24, 24),
+    (48, 24, 24),
+    (49, 24, 24),
+    (50, 24, 24),
+    (58, 31, 31),
+    (65, 37, 37),
+    (65, 37, 37),
+    (65, 37, 37),
+    (65, 37, 37),
+    (65, 37, 37),
+    (68, 38, 38),
 ];
 
 /// Each entry gives the expected device counts at one clock reading when `binding.rs` matches `binding_start.rs`.
@@ -552,10 +516,7 @@ fn with_no_word_the_tenure_makes_the_device_calls_of_the_tree_ahead_of_the_hooks
         true => &UNHOOKED,
         false => &UNHOOKED_START,
     };
-    assert_eq!(
-        ran.turns, unhooked,
-        "the first count of each turn is the driver's calls, 18 of them for the nine reads of the open's second reading of its delta region"
-    );
+    assert_eq!(ran.turns, unhooked);
 }
 
 #[test]
@@ -1259,7 +1220,7 @@ fn fill_and_check_hold_the_word_to_the_six_behind_a_fixture_open_and_leave_it_un
 fn gated_noted(stood: &Stood, ordinal: u64) {
     let base = &stood.exercise.base;
     let noted = serde_json::json!({
-        "form": 3,
+        "form": 1,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
@@ -1271,9 +1232,6 @@ fn gated_noted(stood: &Stood, ordinal: u64) {
         "first_publish": {"cause": "time-ceiling", "turn_us": 7},
         "seed": SEED,
         "keys": KEYS,
-        "queue": null,
-        "ceiling_ns": 1_000_000,
-        "recovery": null,
     });
     stood.put("gated", ordinal, &format!("{noted}\n"));
 }

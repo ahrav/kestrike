@@ -10,7 +10,7 @@ use std::path::Path;
 use super::binding::without_eni;
 use super::inputs::{Inputs, Reader, Workload};
 use super::measure::handed_closed;
-use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables, with_shell};
+use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, held_on};
@@ -25,7 +25,7 @@ pub(crate) fn fifo(path: &Path) {
 }
 
 pub(crate) fn admitted(scratch: &Scratch) -> HashMap<String, String> {
-    let mut whole = with_shell(variables(&scratch.path().join("state")), scratch);
+    let mut whole = variables(&scratch.path().join("state"));
     let workload = scratch.path().join("workload.json");
     std::fs::write(&workload, WORKLOAD).unwrap();
     let workload = workload.to_str().unwrap().to_owned();
@@ -157,12 +157,6 @@ fn each_variable_is_read_once() {
         "KESTRIKE_CELL_ADMITTED_SERIAL".to_owned(),
         "vol0a".to_owned(),
     );
-    for (name, rate) in [
-        ("VOLUME_IOPS", "256000"),
-        ("VOLUME_BYTES_PER_SEC", "4194304000"),
-    ] {
-        whole.insert(format!("KESTRIKE_CELL_{name}"), rate.to_owned());
-    }
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
@@ -174,7 +168,6 @@ fn each_variable_is_read_once() {
     assert_eq!(read.shape, Some("/s.json".into()));
     assert_eq!((read.step, read.hugepages), (Some((3, 4)), Some(9)));
     assert_eq!(read.admitted_serial.as_deref(), Some("vol0a"));
-    assert_eq!(read.volume_rates, Some((256_000, 4_194_304_000)));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
@@ -644,20 +637,6 @@ fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
     let refused = "the tape: its load rows charge 16517 units and the new keys of its open rows 0, and a tenure's payload offers 16291";
     assert_eq!(loaded(63), Err(refused.to_owned()));
     assert_eq!(loaded(0), Ok(plan.clone()));
-}
-
-#[test]
-fn a_full_volume_s_plan_holds_a_key_for_each_object_it_lays_and_none_for_the_tape_s_new_keys() {
-    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
-    let fresh = workload.plan("made-run-1", 1 << 30, u64::MAX);
-    let full = Plan {
-        full: true,
-        ..fresh.clone()
-    };
-    let new: Vec<(u64, usize)> = (0..9).map(|at| (8 + at, 1)).collect();
-    let tape = taped(&[1; 8], 3, &new, &[(7, 1); 8]);
-    let keys = [&fresh, &full].map(|plan| workload.sized(plan, &tape).unwrap().shape.keys);
-    assert_eq!(keys, [8 + 9, 8]);
 }
 
 #[test]
@@ -1602,68 +1581,9 @@ fn an_admitted_serial_of_another_form_is_refused_by_its_name() {
     assert!(!scratch.path().join("state").exists());
 }
 
-/// If either rate fails the digits-only check of 1 to 18446744073709551615 or is no UTF-8, or exactly one rate is set, validation names both rate variables before state-directory creation. If both are unset, `Inputs::read` returns no rate.
-#[test]
-fn a_rate_of_another_form_or_one_without_the_other_is_refused_by_name_and_neither_reads_as_no_rate()
-{
-    let scratch = Scratch::new();
-    let whole = admitted(&scratch);
-    let names = ["VOLUME_IOPS", "VOLUME_BYTES_PER_SEC"];
-    for (name, other) in [(names[0], names[1]), (names[1], names[0])] {
-        for rate in [
-            "",
-            "0",
-            "x",
-            "-1",
-            "+1",
-            " 1",
-            "1.5",
-            "18446744073709551616",
-        ] {
-            let rule = "a whole number of digits alone, 1 to 18446744073709551615: \
-                        KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two \
-                        rates a volume is provisioned for";
-            let named = Some(format!("KESTRIKE_CELL_{name}: {rate}: {rule}"));
-            let refused = refusal(&whole, &[(name, rate), (other, "4096")]);
-            assert_eq!(refused, named, "{name} {rate:?}");
-        }
-        let beside = given(&whole, &[(other, "4096")]);
-        let torn = on_low_cpus(|| {
-            let read = cell_checked(
-                &|word| match word.strip_prefix("KESTRIKE_CELL_") == Some(name) {
-                    true => Some(OsString::from_vec(vec![b'1', 0xff])),
-                    false => beside.get(word).cloned().map(Into::into),
-                },
-            );
-            read.err()
-        });
-        let named = format!(
-            "KESTRIKE_CELL_{name}: 1\u{fffd}: a value in UTF-8: KESTRIKE_CELL_VOLUME_IOPS and \
-             KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two rates a volume is provisioned for"
-        );
-        assert_eq!(torn, Some(named), "{name}: no UTF-8");
-        let lone = format!(
-            "KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are set together or not at all, and KESTRIKE_CELL_{name} alone is set: they are the two rates a volume is provisioned for"
-        );
-        assert_eq!(refusal(&whole, &[(name, "4096")]), Some(lone), "{name}");
-    }
-    let read = |changes: &[(&str, &str)]| {
-        let changed = given(&whole, changes);
-        Inputs::read(&|name| changed.get(name).cloned().map(Into::into)).unwrap()
-    };
-    assert_eq!(read(&[]).volume_rates, None);
-    let both = [(names[0], "256000"), (names[1], "4194304000")];
-    assert_eq!(read(&both).volume_rates, Some((256_000, 4_194_304_000)));
-    assert!(!scratch.path().join("state").exists());
-}
-
 const NUMBER: Option<&str> = Some("a whole number of digits alone, at most 18446744073709551615");
 const ABSOLUTE: Option<&str> = Some("an absolute path");
-const COUNT: Option<&str> = Some("a whole number of digits alone, 1 to 18446744073709551615");
-const RATE: Option<&str> = Some(
-    "a whole number of digits alone, 1 to 18446744073709551615: KESTRIKE_CELL_VOLUME_IOPS and KESTRIKE_CELL_VOLUME_BYTES_PER_SEC are the two rates a volume is provisioned for",
-);
-pub(crate) const EMPTIED: [(&str, Option<&str>); 20] = [
+pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
     ("RUN", Some("1 to 64 of A-Z a-z 0-9 . _ -")),
     ("CYCLE", NUMBER),
     (
@@ -1696,24 +1616,14 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 20] = [
             "<go>,<ready>: two different descriptor numbers, each 3 to 2147483647 in digits alone with no leading zero",
         ),
     ),
-    ("HUGEPAGES", COUNT),
+    (
+        "HUGEPAGES",
+        Some("a whole number of digits alone, 1 to 18446744073709551615"),
+    ),
     (
         "ADMITTED_SERIAL",
         Some("1 to 20 printable ASCII characters with no space and no ="),
     ),
-    ("VOLUME_IOPS", RATE),
-    ("VOLUME_BYTES_PER_SEC", RATE),
-];
-
-const BEHIND: [(&str, &str); 8] = [
-    ("OWNER", "the one word is product"),
-    ("COMPARE", "whole or edges"),
-    ("ENDS", "saturation"),
-    ("CLOCK", super::binding::CLOCK_WORDS),
-    (super::measure::FILLS, super::measure::FILLS_RULE),
-    (super::measure::GETS, super::measure::FILLS_RULE),
-    ("JOURNAL", super::journal::WORDS),
-    (super::arrival::Word::VARIABLE, super::arrival::Word::RULE),
 ];
 
 /// `Inputs::read` reports the first empty variable in `USAGE` order.
@@ -1727,18 +1637,9 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
             Some(&named[..end.unwrap_or(named.len())])
         })
         .collect();
-    let read: Vec<&str> = EMPTIED.iter().map(|(name, _)| *name).collect();
-    let behind: Vec<&str> = BEHIND.iter().map(|(name, _)| *name).collect();
-    assert_eq!(listed, [read, behind].concat());
+    assert_eq!(listed, EMPTIED.map(|(name, _)| name));
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
-    for (at, (first, rule)) in BEHIND.into_iter().enumerate() {
-        let emptied: Vec<(&str, &str)> = (listed[EMPTIED.len() + at..].iter())
-            .map(|name| (*name, ""))
-            .collect();
-        let refused = format!("KESTRIKE_CELL_{first}: : {rule}");
-        assert_eq!(refusal(&whole, &emptied), Some(refused), "{first}");
-    }
     for (at, (first, rule)) in EMPTIED.into_iter().enumerate() {
         let emptied: Vec<(&str, &str)> = listed[at..].iter().map(|name| (*name, "")).collect();
         let changed = given(&whole, &emptied);

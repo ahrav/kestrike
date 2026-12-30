@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{self, Host, OwnerLock};
-use super::super::cell::inputs::{Inputs, USAGE, Workload};
+use super::super::cell::inputs::{Inputs, Reader, USAGE, Workload};
 use super::super::cell::json;
 use super::super::cell::measure::{
     Checked, MARK_PAUSE, Reads, Stopped as Custody, checked, clock_us, collides, custody_begun,
-    custody_ended, inside, mark_written, marked as mark_refused, node_serial, queued, regular,
-    sealing_inputs, settled, shown_attribute, state_rule, tagged,
+    custody_ended, device, fitted, inside, mark_written, marked as mark_refused, node_serial,
+    queued, regular, sealing_inputs, settled, shown_attribute, state_rule, tagged,
 };
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{Binding, Ended, IDENTITY, LOAD_SOURCE, membered};
@@ -24,10 +24,9 @@ use super::super::cell::tools::{
     limits_as_errors, relayed, sha256_of, sha256_within, tool,
 };
 use super::admission::admitted;
-use super::cell_form::{device, fitted, path_of, refused, unresolved};
 use super::measure::{
     AdmittedDir, GUARDED_ELSEWHERE, aliased_input, colliding_input, load, locked_input, reread,
-    reserved, reserved_input, serial_named, serial_reader, stepped, unmarked,
+    reserved, reserved_input, stepped, unmarked,
 };
 use super::relay::{CAPTURED, SUFFIX, clipped, renamed};
 use super::tenure::identity;
@@ -132,12 +131,6 @@ and no other, so with no KESTRIKE_CELL_TARGETS, and with
                              measure-judge fio takes the output of fio 3.32 alone, which it reads behind
                              the run: a fio of another release fills the span and yields no line
 The shared input check runs whole, so a shape or a CPU set it refuses for the cache is refused here as well.
-KESTRIKE_CELL_ADMITTED_SERIAL holds in the baseline's executor as well, whose shared text does not name it: the
-serial the caller admitted for the volume, 1 to 20 printable ASCII characters with no space and no =. A value
-of another form is refused by that name ahead of the state directory. The device probe refuses by
-KESTRIKE_CELL_DEVICE, ahead of every tool, a node whose serial reads otherwise. It compares the serial at that
-one reading, so the operator's duty below on the node's name stands. Unset, it compares nothing, and the run
-takes the volume at the device's name.
 KESTRIKE_CELL_LIMIT_S is refused at or below the seconds of the raw run's five timed sections, three of
 durations.steady_s and two of durations.saturation_s; the job that fills the span ahead of them takes its own
 time on top, so set the limit well above that sum. Ahead of fio-run the limit is read once: a run that has
@@ -179,9 +172,9 @@ in the directory the lock holds, the run is refused by KESTRIKE_CELL_STATE, so a
 that reaches one of the two under another spelling than the state path's is refused by that variable and
 not by its own.
 The reserved entries of the state directory are cell-record, cell-samples, cell-samples-capture,
-cell-identity, mappings, cell-unstopped, cell-owner, cell-owner-scope, cell-release, cell-discard,
-soak-store, soak-store.kept, soak-store.removed, soak-store.retiring and soak-store.keeping, each also with
-.tmp behind its name; mappings, mappings.tmp and
+cell-identity, mappings, cell-unstopped, cell-owner, cell-owner-scope, cell-release, soak-store,
+soak-store.kept, soak-store.removed, soak-store.retiring and soak-store.keeping, each also with .tmp behind
+its name; mappings, mappings.tmp and
 bind.lock inside cell-release; every entry inside soak-store, soak-store.kept and soak-store.removed, the
 store's records; and every entry whose name ahead of its first dot is soak-store. An input with
 a level that cannot be read, otherwise than as a missing entry, or whose path leads through more than forty
@@ -375,7 +368,7 @@ pub(super) fn fio_of(
 ) -> Result<(PathBuf, String), String> {
     let path = fio_named(var)?;
     fio_placed(state, &path)?;
-    let refused = |rule: &str| refused("FIO", &path.display().to_string(), rule);
+    let refused = |rule: &str| Reader::refused("FIO", &path.display().to_string(), rule);
     match executable_sha256(&path, &mut || inside(clock(), limit_us)) {
         Some(Hashed::Whole(sha256)) => Ok((path, sha256)),
         Some(Hashed::Late) => {
@@ -390,8 +383,9 @@ pub(super) fn fio_of(
 
 /// Whether fio's program at `path` stands clear of the state directory `state`: at or below no name the cell's run writes there, which that check holds as taken where it cannot read it, and at or below neither name of the measure case's capture samples, by the entry of any level of the path or of a link's target it leads through. A path that is not clear is refused by fio's variable, and a state directory that cannot be resolved by the state's. The driver asks it of the state path ahead of the lock and again of the directory the lock holds.
 pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
-    let named = std::fs::canonicalize(state).map_err(|error| unresolved(state, error.kind()))?;
-    let refused = |rule: &str| Err(refused("FIO", &path.display().to_string(), rule));
+    let unresolved = |error: std::io::Error| Reader::misplaced(state, Some(error.kind()));
+    let named = std::fs::canonicalize(state).map_err(unresolved)?;
+    let refused = |rule: &str| Err(Reader::refused("FIO", &path.display().to_string(), rule));
     match collides(&named, path) {
         Ok(true) => {
             refused("a path at or below no name the cell's run writes in the state directory")
@@ -445,7 +439,9 @@ fn compared(
     };
     match taken(&placed) {
         None => Ok(()),
-        Some("KESTRIKE_CELL_WORKLOAD") => Err(refused("FIO", &fio.display().to_string(), rule)),
+        Some("KESTRIKE_CELL_WORKLOAD") => {
+            Err(Reader::refused("FIO", &fio.display().to_string(), rule))
+        }
         Some(name) => Err(name.to_owned()),
     }
 }
@@ -518,13 +514,13 @@ pub(super) fn fio_named_by(
     fio_listed(var, regular(list))
 }
 
-/// The driver checks `fio-run`'s path requirements before writing its mark because `Writer::Exited` classifies a runner refusal as an unproven writer end. `fio_listed` requires an absolute UTF-8 `KESTRIKE_CELL_FIO` path and a readable mount list. It propagates the error of `cell_form::path_of` for a path that is unset, not UTF-8 or not absolute, and returns a `cell_form::refused` error if the mount list cannot be read, the path contains `=` (which `/usr/bin/env` interprets as an assignment), or `through_procfs` encounters a listed `proc` device. A metadata or link read error ends the walk and yields `Ok(path)`.
+/// The driver checks `fio-run`'s path requirements before writing its mark because `Writer::Exited` classifies a runner refusal as an unproven writer end. `fio_listed` requires an absolute UTF-8 `KESTRIKE_CELL_FIO` path and a readable mount list. It propagates the error of `Reader::path` for a path that is unset, not UTF-8 or not absolute, and returns a `Reader::refused` error if the mount list cannot be read, the path contains `=` (which `/usr/bin/env` interprets as an assignment), or `through_procfs` encounters a listed `proc` device. A metadata or link read error ends the walk and yields `Ok(path)`.
 pub(super) fn fio_listed(
     var: &dyn Fn(&str) -> Option<OsString>,
     list: std::io::Result<Vec<u8>>,
 ) -> Result<PathBuf, String> {
-    let path = path_of(var, "FIO")?;
-    let refused = |rule: &str| refused("FIO", &path.display().to_string(), rule);
+    let path = Reader(var).path("FIO")?;
+    let refused = |rule: &str| Reader::refused("FIO", &path.display().to_string(), rule);
     let unlisted = |error: std::io::Error| {
         let kind = error.kind();
         refused(&format!(
@@ -1346,8 +1342,6 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     if let Some(refusal) = stepped(var) {
         return Err(refusal.to_owned());
     }
-    let serial = serial_named(var)?;
-    let var = &serial_reader(var, serial.as_deref());
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let Checked {
         inputs,
@@ -1406,9 +1400,7 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     // After the checks by path, `aliased` compares the shared inputs and fio's program by device and inode under the owner lock, which catches a hard link of a reserved entry in the held directory.
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     // The cell's own probe reads the volume under the lock: its node, its serial and what the state directory records of a binding. The stop mark is read through the lock's descriptor ahead of it, as the case `measure` reads it: over the start commit's cell the probe takes the mark at the path the lock resolved, which can lead to another directory by then.
-    let read = unmarked(binder.host(), |lock| {
-        device(serial.as_deref(), &inputs, &binder, lock)
-    });
+    let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));
     let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
     volume_admitted((device.step, device.size), inputs.bytes)?;
     // The node that `fio-run` is handed by its name is held to the probed volume ahead of every tool, and its number is kept for the receipt's device and for the check behind `fio-run`.
