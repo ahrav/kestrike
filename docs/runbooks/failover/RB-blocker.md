@@ -330,7 +330,10 @@ with the agent, which keeps it in memory.
   `observed_at_us`, and take each of its rows as the Action takes a listed row. Where it is empty as well,
   escalate to
   `{escalation_owner}` with the alarm record and both documents' records, and stop: no shard goes to step 2 on a
-  guess. Where no new document has arrived at the Timeout
+  guess. Read `complete.volumes` of each document whose list is empty first. Where it reads false, that list says
+  nothing of a volume, and the alarm's run goes on through such a status by its guard: read on, one document at a
+  time, to the first that reads it true, four at the most, and take that document's list by this rule. Where no new
+  document has arrived at the Timeout
   ([the status-absent window](RB-control-plane.md#the-status-absent-window)), record that no document that
   differs from the last one was read inside the window,
   escalate to `{escalation_owner}` with the alarm record and the one document's record, and open
