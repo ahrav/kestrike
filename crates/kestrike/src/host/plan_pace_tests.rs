@@ -125,7 +125,7 @@ pub(super) struct UnitCommands {
     open: Vec<(u64, bool, u64)>,
     most_open: usize,
     busy_us: u64,
-    written: u64,
+    pub(super) written: u64,
     read: u64,
     read_under_write: u32,
 }

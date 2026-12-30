@@ -1960,7 +1960,7 @@ fn a_restart_asked_inside_the_pass_at_an_nvme_owner_s_open_ends_planned_behind_t
 #[test]
 fn a_restart_asked_with_more_than_its_deadline_of_a_pass_left_resumes_with_fills_open_and_a_kill_behind_it_starts_warm()
  {
-    const DEADLINE_US: u32 = 2_000;
+    const DEADLINE_US: u32 = 100;
     let left = restart_requested(DEADLINE_US, false);
     assert_eq!(
         (left.started, left.resumed),

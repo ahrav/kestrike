@@ -81,6 +81,10 @@ impl Deadline {
             u64::from(requested.get()).min(self.cap_us())
         })
     }
+
+    pub fn waits(deadline_us: u64) -> u64 {
+        deadline_us - deadline_us / 5
+    }
 }
 
 /// The exit a machine runs.
@@ -409,9 +413,12 @@ impl Planned {
     }
 
     fn takes_standing(&self) -> bool {
-        let requested = matches!(self.kind, ExitKind::Transfer { .. } | ExitKind::Restart);
-        let own = (self.received).is_some_and(|(named, _)| named.session == self.session);
-        self.standing && requested && own
+        self.standing
+            && (self.received).is_some_and(|(named, _)| match self.kind {
+                ExitKind::Restart => true,
+                ExitKind::Transfer { .. } => named.session == self.session,
+                ExitKind::Roll { .. } => false,
+            })
     }
 
     pub fn skips_capture(&self) -> bool {
