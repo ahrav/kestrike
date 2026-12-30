@@ -27,7 +27,7 @@ use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
-use super::declarations::{Depths, balanced, enclosed, outermost};
+use super::declarations::{Depths, balanced, blank, enclosed, outermost};
 use super::generated;
 use super::walk::{Walk, interpreter_runs_on, run_on};
 
@@ -36,6 +36,18 @@ pub(super) const LIMIT: u64 = 8 << 20;
 const MARK: char = '\u{feff}';
 static INCLUDE: LazyLock<regex::Regex> =
     LazyLock::new(|| compiled(r#"(?m)^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);"#));
+/// A word of masked code by which a root can give a name of a relative `include!` call to
+/// something else than the standard library's macro: `include` with no call's `!` behind it, as
+/// a macro's definition and an import write it, `core` or `std` with no path behind it, as a
+/// module and an alias of the name are written, and `macro_use`, which brings in names that the
+/// root does not spell.
+static SHADOWING: LazyLock<regex::Regex> = LazyLock::new(|| {
+    compiled(r"\bmacro_use\b|\binclude\b\s*(?:[^\s!]|\z)|\b(?:core|std)\b\s*(?:[^\s:]|\z)")
+});
+/// The alias of an `extern crate` that takes the name `core` or `std`, which a call that opens
+/// with `::` then names. Between its tokens stand the lexer's blanks.
+static ALIASING: LazyLock<regex::Regex> =
+    LazyLock::new(|| compiled(&format!(r"\bas{}+(?:r#)?(?:core|std)\b", blank())));
 /// The token `mod` in masked code.
 static MODULE: LazyLock<regex::Regex> = LazyLock::new(|| compiled(r"\bmod\b"));
 
@@ -431,7 +443,10 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// the sibling. At the root's own scope a sibling's module declarations are read, as the
 /// shared module tree of a crate's roots needs. A strict walk also leaves an include whose
 /// literal holds a backslash as written: Rust decodes the escape, so the written spelling can
-/// name another file.
+/// name another file. It leaves a call as written where the root's masked code can give the
+/// call's name to another macro, for which the build reads no file: a relative call,
+/// `include!`, `core::include!` or `std::include!`, where that code matches [`SHADOWING`], and
+/// a call that opens with `::` where it matches [`ALIASING`].
 ///
 /// The walk over a package's roots splices an include inside any brace, and on every walk an
 /// include that carries an outer attribute inside a group of [`enclosed`], the parentheses and
@@ -500,6 +515,8 @@ pub(super) fn spliced_with(
         package: package.to_owned(),
         root: root.to_owned(),
         strict: walk.strict(),
+        shadowed: false,
+        aliased: false,
         reads: Rc::default(),
     };
     let (text, inserted) = siblings.expanded(text, false, opened)?;
@@ -540,6 +557,11 @@ pub(crate) struct Siblings {
     /// The root's file, which a refusal of the root's own names.
     root: PathBuf,
     strict: bool,
+    /// Whether the masked code of the root matches [`SHADOWING`] and whether it matches
+    /// [`ALIASING`]. The splice of the root's own scope sets both for a strict walk, ahead of the
+    /// splice of each of its inline modules.
+    shadowed: bool,
+    aliased: bool,
     reads: Rc<RefCell<Reads>>,
 }
 
@@ -689,6 +711,10 @@ impl Siblings {
         opened: &mut dyn FnMut(&Path),
     ) -> Result<(String, Inserted), PathError> {
         let masked = code(text);
+        if self.strict && !module {
+            self.shadowed = SHADOWING.is_match(&masked);
+            self.aliased = ALIASING.is_match(&masked);
+        }
         let groups = LazyCell::new(|| enclosed(&masked));
         let mut depths = Depths::new(&masked);
         let mut whole = String::new();
@@ -699,7 +725,11 @@ impl Siblings {
             if masked.as_bytes()[call.end() - 1] != b';' {
                 continue;
             }
-            if self.strict && (found[1].contains('\\') || depths.at(call.start()) != Some(0)) {
+            let rooted = call.as_str().trim_start().starts_with("::");
+            let renamed = if rooted { self.aliased } else { self.shadowed };
+            if self.strict
+                && (renamed || found[1].contains('\\') || depths.at(call.start()) != Some(0))
+            {
                 continue;
             }
             let Some(sibling) = self.sibling(&found[1], opened)? else {

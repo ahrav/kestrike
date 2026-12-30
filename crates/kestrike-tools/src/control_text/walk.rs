@@ -273,7 +273,8 @@ pub(super) fn scopes_with(
 /// `crate_name` that is `*`, that holds a NUL or that is no one name of a directory entry, and for
 /// a target that holds a NUL or is no such name: a lookup from one root reads one literal package.
 /// `InvalidData` with the file's path for a root, a sibling file the root includes or a module
-/// file that holds a carriage return with no line feed behind it, with the flat file's path
+/// file that holds a carriage return with no line feed behind it or whose interpreter line opens
+/// a comment or a literal that ends below it, with the flat file's path
 /// for a module declared with no path attribute whose flat file and `mod.rs` both stand, and
 /// with the file of the scope for a declaration or a scope whose attributes `gate` has no
 /// meaning for: the sibling file for a declaration inside the text of a sibling that the
@@ -428,6 +429,10 @@ fn unread(source: &Path, words: String) -> PathError {
     PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
 }
 
+/// Whether `text`, a file's source, opens with an interpreter line on which a comment or a
+/// literal starts that ends below it. The compiler discards the line ahead of its lexer, so a
+/// mask of such a text shows other code below the line than the compiler reads: a place that
+/// the build holds can be blank in it, and a comment's text can stand as code.
 pub(super) fn interpreter_runs_on(text: &str) -> bool {
     if !interpreted(text) {
         return false;
@@ -594,8 +599,10 @@ pub(super) fn listing_walk(
 ///
 /// `gated_listing_walk` returns `InvalidData` with the module file's path and line for a
 /// carriage return at the end of the file or directly before a byte other than a line feed,
-/// and with the flat file's path for a module declared with no path attribute whose flat file
-/// and `mod.rs` both stand. At module depth 128, and for a walk that enqueues more than 65,536
+/// with the file's path for one whose interpreter line opens a comment or a literal that ends
+/// below it, and with the flat file's path for a module declared with no path attribute whose
+/// flat file and `mod.rs` both stand. At module depth 128, and for a walk that enqueues more
+/// than 65,536
 /// states, it returns `InvalidData` with the scope's file path, and with the file of the
 /// declaring scope for a declaration whose attributes `gate` has no meaning for. A fault
 /// checking or reading a module file reports its path. The count of [`counted`] covers this
@@ -753,7 +760,7 @@ fn walked(
                 ),
             ));
         }
-        if listing && opens_file && interpreter_runs_on(&body) {
+        if walk.strict() && opens_file && interpreter_runs_on(&body) {
             return Err(run_on(&source));
         }
         if listing && names.is_empty() && body.contains("/*") {

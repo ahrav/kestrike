@@ -11,6 +11,8 @@ use super::lane::Mode;
 use super::placement::{Place, Resolved};
 use super::quint_cases_tests::{case, listing};
 use super::quint_declaration::QuintDeclaration;
+use crate::control_text::Start;
+use crate::control_text::built_tests::{Strict, rows};
 use crate::json::{self, Integer, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -1904,6 +1906,59 @@ fn a_target_at_another_file_of_src_is_read_from_its_own_file() {
     let files = [("Cargo.toml", rooted.as_str()), files[1], files[2]];
     assert_eq!(far("unit", &files, "library"), Ok(Vec::new()));
     assert_eq!(far("unit", &files, "unit"), lacking("unit"));
+}
+
+/// The admission judges a control by the function that the compiler builds, or refuses it, in
+/// each source form of the rows that the strict read is held to. A control on the text that
+/// the compiler does not apply is admitted in none of the crates. A control on the compiler's
+/// text is admitted where the read gives the function, and refused where it takes none. A read
+/// that ends in a fault ends the judgment with the fault's words, whatever the control says.
+#[test]
+fn a_control_on_a_text_the_compiler_does_not_apply_is_admitted_in_no_source_form() {
+    for row in rows() {
+        let (target, table) = match row.start {
+            Start::Binary => ("tool", ""),
+            Start::Target(target) => (target, ""),
+            Start::Source(file) => (
+                file.trim_end_matches(".rs"),
+                "\n[[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n",
+            ),
+            Start::Library | Start::Roots => ("far", ""),
+        };
+        // The binary has a name of its own: Cargo gives an inferred one the library's.
+        let binary = if row.files.iter().any(|(file, _)| *file == "src/main.rs") {
+            "\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n"
+        } else {
+            ""
+        };
+        let manifest = format!("[package]\nname = \"far\"\n{binary}{table}");
+        let named: Vec<(String, &str)> = row
+            .files
+            .iter()
+            .map(|(file, text)| (format!("crates/far/{file}"), text.as_str()))
+            .chain([("crates/far/Cargo.toml".to_owned(), manifest.as_str())])
+            .collect();
+        let mut sources = ROOTED_SOURCES[..2].to_vec();
+        sources.extend(named.iter().map(|(file, text)| (file.as_str(), *text)));
+        let inventory = FAR.replace("TARGET", target).replace("c::t", row.id);
+        let inventory = json::parse(&inventory).unwrap();
+        let form = &row.form;
+        for (violation, admitted) in [("decoy", false), ("built", row.strict == Strict::Built)] {
+            let records = [cites("a", &[row.id], &[control(row.id, violation)])];
+            match (judging(&sources, &inventory, &records), row.strict) {
+                (Err(fault), Strict::Fault(words)) => {
+                    let fault = fault.to_string();
+                    assert!(fault.contains(words), "{form}: {fault}");
+                }
+                (Ok(found), Strict::Built | Strict::Absent) => {
+                    let found = of_record(&found, "a");
+                    let refused = found.iter().any(|(code, _)| code == "missing-violation");
+                    assert_eq!(refused, !admitted, "{form}, {violation}: {found:?}");
+                }
+                (found, strict) => panic!("{form}: {strict:?} is stated, and it is {found:?}"),
+            }
+        }
+    }
 }
 
 fn held(files: &[(&str, &str)], call: &str) -> Result<Vec<(String, String)>, Fault> {

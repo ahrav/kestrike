@@ -27,7 +27,9 @@
 //! check of witness sources, and neither decides an admission.
 //!
 //! What a strict lookup refuses, by the two ways of the paragraph above. With the file's
-//! path: a source with a carriage return and no line feed behind it; a module with no path
+//! path: a source with a carriage return and no line feed behind it; a source whose
+//! interpreter line opens a comment or a literal that ends below it, since the compiler
+//! discards the line and what it opens; a module with no path
 //! attribute for which both of its default files stand; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of
 //! states or of bytes; a sibling file that a root includes at a scope the lookup takes
@@ -53,7 +55,8 @@
 //! file holds the token `mod`, where it stands inside another delimiter than the brace of
 //! an inline module, where its sibling leaves a block comment open at its end, where its
 //! file name holds a backslash, which the lookup's pattern for an include takes and a
-//! strict splice leaves, and where it is written in a form that pattern does not take: a
+//! strict splice leaves, where the root can give the call's name to another macro than the
+//! standard library's, and where it is written in a form that pattern does not take: a
 //! call that does not open its line, a call written otherwise than `include!("<name>");`
 //! behind an optional `::`, `core::` or `std::`, and a file name that holds a `/`. A test
 //! that such a file alone declares is refused as one that its target does not declare. An
@@ -61,6 +64,8 @@
 //! module: in a module that the build leaves out, or that the cited name's way does not
 //! enter, the sibling is not opened and refuses nothing.
 
+#[cfg(test)]
+pub(crate) mod built_tests;
 mod cases;
 mod cfg;
 #[cfg(test)]

@@ -14,19 +14,24 @@
 //! above it is not read. `const` or `extern "C"` on a line of its own is such code; `pub` and
 //! `async` on a line of their own belong to the header, so the attributes above them are read.
 //!
-//! The text is the reader's. A root holds each included sibling that the reader splices in the
-//! place of its `include!` call, with no mark of where the file starts or ends: an attribute on
-//! the call reads as one of the file's first function where no other code stands between them,
-//! the file's own interpreter line is blank in the root, as the compiler discards the first
-//! line of an included file that opens with `#!` and no `[`, so nothing spelled on it is read
-//! and nothing it opens runs on, and a
-//! line comment that ends the file with no line feed runs on
-//! through the rest of the call's line in the walk over a package's roots, where a read from
-//! one root refuses such a file. A carriage return with no line feed behind it, of a root
-//! or a module file, stands in the text as a line feed, where the compiler ends no line comment
-//! at one. The read rests on the case
-//! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return`, which fails where a
-//! Rust source below `crates` holds such a byte. The case also fails where a `#[path]` attribute
+//! The text is the reader's. A lookup from one root, which an admission rests on, refuses a
+//! file whose text it cannot hold as the compiler reads it: one with a carriage return that no
+//! line feed follows, and one whose interpreter line opens a comment or a literal that ends
+//! below it. It takes a module's file and an included sibling where it reads the name as the
+//! compiler does, and otherwise takes no function through them. A root holds each sibling that
+//! the reader splices in the place of its `include!` call. The sibling's own interpreter line is
+//! blank there, as the compiler discards the first line of an included file that opens with `#!`
+//! and no `[`, so nothing spelled on it is read, and an outer attribute on the call refuses the
+//! root.
+//!
+//! The walk over a package's roots refuses none of those files, and what it gives rests on the
+//! sources it reads. A carriage return with no line feed behind it, of a root or a module file,
+//! stands in its text as a line feed, where the compiler ends no line comment at one, and a line
+//! comment that ends a sibling with no line feed runs on through the rest of the call's line.
+//! The case
+//! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return` holds the premise for
+//! the workspace. It fails where a Rust source below `crates` holds such a byte. The case also
+//! fails where a `#[path]` attribute
 //! of such a source names another file than a `.rs` file below `crates` or spells its path with
 //! a backslash, which the compiler can decode and the reader takes as written, where a Rust
 //! source other than the root of a crate opens with an interpreter line, where the interpreter
@@ -104,13 +109,15 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// below in that mask alone. Behind such a line the read masks the text again and blanks the
 /// line, which then holds no attribute and ends the run. The interpreter line of an included
 /// file is blank in its root's text, where the splice blanks it as the compiler discards it,
-/// so the read finds no attribute on it and no comment or literal that it opens; the
-/// case of the workspace's sources fails where a Rust source that is no root of a crate opens
-/// with one. It gives what the one
+/// so the read finds no attribute on it and no comment or literal that it opens. It gives
+/// what the one
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does, and
-/// where the search for the body ends with none behind macro syntax ([`Body::Unresolved`]). The
-/// reader selects the item in its own mask. Behind an interpreter line the read also gives
+/// where the search for the body ends with none behind macro syntax ([`Body::Unresolved`]).
+///
+/// A lookup from one root refuses a file whose interpreter line runs on below it, so its two
+/// masks agree below the line. The walk over a package's roots takes such a file, and the
+/// reader selects the item in its own mask. Behind an interpreter line the read therefore gives
 /// [`ExpectedPanic::Unreadable`] where the two masks differ on the item from its header on, or
 /// where the run of attributes ends at code that the reader's mask shows blank in a part, from
 /// the last `;`, `{`, `}` or `]` ahead of it on: the function
@@ -120,11 +127,9 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// the other blanks: such a keyword can open a place of the function or a module on the way
 /// to it that the reader did not take or took alone, and the word can open an `include!` call
 /// of a root that the reader did not take. A call that the reader took is spliced ahead of this
-/// read and leaves the word in neither mask, so a call that the reader alone takes is not seen
-/// here. The read
-/// holds the text of the selected
-/// scope: a place that such a line hides in the text of a module above it, behind a `mod` line
-/// or an `include!` call there, is not seen here.
+/// read and leaves the word in neither mask, so in that walk a call that the reader alone takes
+/// is not seen here, and neither is a place that such a line hides in the text of a module above
+/// the selected scope, behind a `mod` line or an `include!` call there.
 /// The rule of a file's head holds for a `source` that opens a file, which `opens_file` says:
 /// the body of an inline module opens none, so the compiler discards no line of it.
 pub(super) fn expected_panic(

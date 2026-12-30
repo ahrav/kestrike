@@ -19,7 +19,7 @@ use super::{ExpectedPanic, Reader};
 use crate::classes::{compiled, is_word};
 use crate::paths::tests::Scratch;
 use crate::rust_text::{self, Lexeme};
-use crate::rust_tokens::{interpreted, shebang_end};
+use crate::rust_tokens::{interpreted, is_white, shebang_end};
 
 /// A checkout that holds each of `files`, a path of plain names below `crates` and its text.
 ///
@@ -1026,16 +1026,11 @@ fn raw_paths(source: &str) -> Vec<usize> {
     real.collect()
 }
 
-/// White space between two tokens as the compiler takes it, which the two directional marks
-/// are as well; in the masked code a blanked comment is such space.
-fn gap(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\u{200e}' | '\u{200f}')
-}
-
-/// Whether white space stands behind the `#` at `at` of `text`, and the text behind the two.
+/// Whether white space, as the compiler's lexer takes it, stands behind the `#` at `at` of
+/// `text`, and the text behind the two. In masked code a blanked comment is such space.
 fn behind_sign(text: &str, at: usize) -> (bool, &str) {
     let all = &text[at + 1..];
-    let rest = all.trim_start_matches(gap);
+    let rest = all.trim_start_matches(is_white);
     (rest.len() < all.len(), rest)
 }
 
@@ -1094,9 +1089,10 @@ fn spliced_root(path: &Path) -> Option<String> {
 /// compiler's; and a link to a directory, which the scan
 /// does not enter. Each line opens with the path below `directory`. A link to a file is read.
 /// A line also names each `include!` call of a source whose literal holds a backslash, with the
-/// literal: the compiler decodes an escape of the literal where the reader splices the file
-/// that the literal spells, where that file stands as a sibling, so the two can read two files. The line refuses such a call in
-/// these sources and changes nothing of the reader, which still splices the spelled file.
+/// literal: the compiler decodes an escape of the literal where the walk over a package's roots
+/// splices the file that the literal spells, where that file stands as a sibling, so the two
+/// can read two files. The line refuses such a call in
+/// these sources and changes nothing of that walk.
 /// A line names each `#[path]` attribute whose value is a raw literal, whatever the literal
 /// holds, in the spelling the walk's pattern takes, with white space alone between its tokens,
 /// with the attribute's offset: the walk's pattern can end such a literal ahead of its
@@ -1169,22 +1165,24 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
     (read, held)
 }
 
-/// The read takes the text of a root and of a module file as the reader holds it, where a
-/// carriage return with no line feed behind it stands as a line feed. The compiler ends no line
-/// comment at such a byte, so behind one the two would part: the reader's text would show the
+/// The walk over a package's roots takes the text of a root and of a module file with a line
+/// feed in the place of a carriage return that no line feed follows. The compiler ends no line
+/// comment at such a byte, so behind one the two would part: the walk's text would show the
 /// comment's tail as code, a `should_panic` spelled there as an attribute, and a comment between
-/// an attribute and its `fn` as the end of the run. The read rests on what this case holds: no
+/// an attribute and its `fn` as the end of the run. What that walk gives rests on what this case
+/// holds, and no admission rests on that walk: a lookup from one root refuses each form below or
+/// reads it as the compiler does, which the rows of `built_tests` hold on made crates. No
 /// Rust source below `crates` of this checkout holds such a byte, and a root or a module file
 /// that those sources name is such a source, since no `#[path]` attribute of theirs names
-/// another file and no link to a directory stands there. The read also takes the interpreter
-/// line of an included file for a line of its root, so the case holds that no Rust source there
-/// but the root of a crate opens with one. The reader masks a root with its interpreter line,
+/// another file and no link to a directory stands there. The case also holds that no Rust
+/// source there but the root of a crate opens with an interpreter line. The walk masks a root
+/// with its interpreter line,
 /// which the compiler discards, so the case also holds that no root's interpreter line opens a
 /// comment or a literal that runs on below it, in its own text or in the text with its included
 /// siblings spliced, where a literal that the line opens can end inside a sibling: there the
 /// walk, the splice and the selection
 /// would read another text than the compiler. A root's `include!` call names its sibling by a
-/// literal whose escapes the compiler decodes and the reader does not: the reader still splices
+/// literal whose escapes the compiler decodes and the walk does not: it still splices
 /// the file that the literal spells, another file than the compiler's where both stand, so the
 /// case holds that no call of those sources in the touching spelling `include!`, the one the
 /// splice takes, spells a backslash in its literal; a call whose `!` stands apart from the
