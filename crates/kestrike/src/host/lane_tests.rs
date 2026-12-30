@@ -725,6 +725,7 @@ fn store_jobs_complete_while_a_listing_s_call_runs_on_the_lister_s_thread() {
     let owner = cpus();
     let one = CpuSet::from_cpus(&[owner.cpus().next().expect("a CPU")]).unwrap();
     let store = seeded();
+    let confirm = confirm(&store);
     started_on(&store, one, |lane| {
         let (first, begun, release) = listing();
         lane.list(first).expect("the first listing");
@@ -736,7 +737,7 @@ fn store_jobs_complete_while_a_listing_s_call_runs_on_the_lister_s_thread() {
         );
         assert_eq!((lane.outstanding(), lane.is_idle()), (0, false));
         lane.submit(view()).unwrap();
-        lane.submit(confirm(&store)).unwrap();
+        lane.submit(confirm).unwrap();
         for wanted in ["view", "confirm"] {
             let done = lane.wait().expect("a completion beside the listing");
             assert_eq!(named(&done), wanted);
