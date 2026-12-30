@@ -2239,8 +2239,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   `serve: a single-reach tenure found a foreign format and requests no flip` (`SINGLE_REACH_FOREIGN` in
   `host/serve.rs`). For that fault the owner hands over no final status, as for every bring-up that held or
   faulted at an end the item on the report below does not list, so no entry of a host report reads
-  `entries.ended` `fault` for that end; the supervisor's part is the exit label, which the next incarnation's
-  first status carries. Escalate to `{escalation_owner}` with that exit text and the shard row; step M3 serves
+  `entries.ended` `fault` for that end; the supervisor sets which exit label the next incarnation's
+  first status carries, and it sets no entry for that end. Escalate to `{escalation_owner}` with the shard row, and with that exit text where it was read; step M3 serves
   no request for it. The zone loop reads an owner
   entry of `foreign-format` as a retirement request only on a shard of shared reach, and there only while the entry carries an `entries.serving` state other
   than `withdrawn` or `closed`: the shard's state and blocker then read `RetirementRequested`, and the loop plans no
@@ -2693,8 +2693,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   one short of `Live`, whose entry names the bring-up's own tenure. ONE-EXIT in `host/incarnation.rs` states the
   parks on a refusal's status, the park of a restart refused for want of a holder among them, whose entry carries
   that refusal and names no tenure ([its section](#a-restart-that-finds-nobody-holding)). So for a bring-up
-  that held or faulted at another end the supervisor, which stands in a lab build alone and ships on no tree ([production reach](README.md#production-reach-on-this-tree)), sets which exit label reaches the host
-  report, in the next incarnation's first status; it sets no entry for an end that hands over no final status. The
+  that held or faulted at another end the supervisor, which stands in a lab build alone and ships on no tree ([production reach](README.md#production-reach-on-this-tree)), sets which exit label the next incarnation's
+  first status carries; it sets no entry for an end that hands over no final status. The
   parked statuses with an entry are six, which the park behind the end offers as it begins and again ahead of
   each status period: the two of a retirement request (`fresh_request_status` and `short_request_status`), and
   four of a refusal, those of a shared-reach restart refused on a shard record that no host can complete on
