@@ -10,16 +10,21 @@ use crate::storage::IO_UNIT;
 use crate::storage::device::Operation;
 use crate::storage::device::sim::Captured;
 use crate::storage::seeded::SplitMix64;
+use crate::storage::volume_fixture::RateOf;
 
 const KIB: u64 = 1 << 10;
 
-const BYTES_A_SECOND: u64 = 500_000_000;
+const ST1_VOLUME: u64 = 12_800 << 30;
+
+const HALF: u64 = 257_000_000;
+
+const NINE_TENTHS: u64 = 462_000_000;
 
 const BODIES: [(u64, usize); 4] = [(40, 8_192), (20, 15_743), (25, 241_011), (15, 8_076)];
 
-const WARM_ROUNDS: u64 = 2_000;
+const WARM_ROUNDS: u64 = 6_000;
 
-const ROUNDS: u64 = 8_000;
+const ROUNDS: u64 = 12_000;
 
 /// A command of any size can start an operation. A command of at least 32 KiB joins the preceding operation if it starts at that operation's end and brings the total to at most 1 MiB.
 #[derive(Default)]
@@ -65,7 +70,8 @@ struct Paced {
     outside: u64,
 }
 
-fn paced(seed: u64, answer_us: u64) -> Paced {
+fn paced(seed: u64, answer_us: u64, bytes_a_second: u64) -> Paced {
+    let _rate = RateOf::hold(ST1_VOLUME);
     let classed = classed_hdd();
     let payload_from = classed.2.layout().units * IO_UNIT as u64;
     let places = classed.2.owner.put.peer_puts as usize;
@@ -78,7 +84,7 @@ fn paced(seed: u64, answer_us: u64) -> Paced {
     let mut stream = SplitMix64::new(seed);
     let mut uploads = vec![vec![(None, 0_u32, 0_usize); places]; 2];
     let mut waiting = [VecDeque::new(), VecDeque::new()];
-    let mut ends = VecDeque::<u64>::new();
+    let mut ends = VecDeque::<(u64, bool)>::new();
     let (mut free, mut head) = (0_u64, 0_u64);
     let (mut rounds, mut due_ns, mut arrived) = (0_u64, 0_u64, 0_u32);
     let mut paced = Paced::default();
@@ -88,6 +94,9 @@ fn paced(seed: u64, answer_us: u64) -> Paced {
         if !open {
             let log = round.storage.with_suffix(|log| log.is_open());
             open = opened(&classed.3) && log.unwrap_or(false);
+            return;
+        }
+        if rounds == ROUNDS {
             return;
         }
         rounds += 1;
@@ -110,19 +119,23 @@ fn paced(seed: u64, answer_us: u64) -> Paced {
             let (start, len) = (device.start(), u64::from(device.byte_len()));
             free = free.max(now) + 456 * len / (256 * KIB) + if start == head { 10 } else { 310 };
             head = start + len;
+            let payload = *operation == Operation::Write && start >= payload_from;
             if (WARM_ROUNDS..ROUNDS).contains(&rounds) && *operation == Operation::Write {
                 operations.takes(start, len);
                 match start < payload_from {
                     true => paced.outside += 1,
-                    false if len < 252 * KIB => paced.out_at_short.push(ends.len()),
+                    false if len < 252 * KIB => {
+                        let out = ends.iter().filter(|&&(_, payload)| payload).count();
+                        paced.out_at_short.push(out);
+                    }
                     false => {}
                 }
-                paced.payload.extend((start >= payload_from).then_some(len));
+                paced.payload.extend(payload.then_some(len));
             }
-            ends.push_back(free + answer_us);
+            ends.push_back((free + answer_us, payload));
         }
         round.control.clear_capture();
-        while ends.front().is_some_and(|&end| end <= now) {
+        while ends.front().is_some_and(|&(end, _)| end <= now) {
             ends.pop_front();
             round.control.tick(1);
         }
@@ -136,7 +149,7 @@ fn paced(seed: u64, answer_us: u64) -> Paced {
             let &(_, len) = body.expect("the shares sum to 100");
             waiting[arrived as usize % 2].push_back((arrived, len));
             arrived += 1;
-            due_ns += stream.below(2 * mean * 1_000_000_000 / BYTES_A_SECOND);
+            due_ns += stream.below(2 * mean * 1_000_000_000 / bytes_a_second);
         }
         for (peer, client) in round.clients.iter_mut().enumerate() {
             for (upload, key, len) in uploads[peer].iter_mut() {
@@ -170,31 +183,58 @@ fn paced(seed: u64, answer_us: u64) -> Paced {
     paced
 }
 
+fn stated(paced: &Paced) -> String {
+    let bytes: u64 = paced.payload.iter().sum();
+    let commands = paced.payload.len() as u64;
+    format!(
+        "{} uploads, {commands} commands of {} KiB in the mean, {} short, {} operations for {} whole ones, {} \
+         writes outside the payload",
+        paced.published,
+        bytes / commands / KIB,
+        paced.out_at_short.len(),
+        paced.operations,
+        bytes.div_ceil(1_024 * KIB),
+        paced.outside
+    )
+}
+
 #[test]
-fn an_hdd_owner_at_nine_tenths_of_its_rate_fills_its_commands_and_sends_a_short_one_below_two_writes_out_alone()
+fn an_hdd_owner_at_nine_tenths_of_its_rate_fills_its_commands_and_sends_a_short_one_behind_no_write_alone()
  {
     let _memory = holding_mib(640);
     for (seed, answer_us) in [(7, 1_300), (11, 2_000)] {
-        let paced = paced(seed, answer_us);
+        let paced = paced(seed, answer_us, NINE_TENTHS);
+        let stated = format!("seed {seed}, {answer_us} us: {}", stated(&paced));
+        println!("{stated}");
         let bytes: u64 = paced.payload.iter().sum();
         let (commands, whole) = (paced.payload.len() as u64, bytes.div_ceil(1_024 * KIB));
-        let stated = format!(
-            "seed {seed}, {answer_us} us: {} uploads, {commands} commands of {} KiB in the mean, {} short, {} \
-             operations for {whole} whole ones, {} writes outside the payload",
-            paced.published,
-            bytes / commands / KIB,
-            paced.out_at_short.len(),
-            paced.operations,
-            paced.outside
-        );
-        println!("{stated}");
-        assert!(paced.published > 4_000, "{stated}");
+        assert!(paced.published > 6_000, "{stated}");
         assert!(bytes >= 252 * KIB * commands, "{stated}");
         assert!(
-            paced.out_at_short.iter().all(|&out| out < 2),
+            paced.out_at_short.iter().all(|&out| out == 0),
             "{stated}: {:?}",
             paced.out_at_short
         );
         assert!(paced.operations * 100 <= whole * 108, "{stated}");
+    }
+}
+
+#[test]
+fn an_hdd_owner_at_half_of_its_rate_sends_a_short_command_beside_one_write_and_beside_no_second_one()
+ {
+    let _memory = holding_mib(640);
+    for (seed, answer_us) in [(7, 1_300), (11, 2_000)] {
+        let paced = paced(seed, answer_us, HALF);
+        let stated = format!("seed {seed}, {answer_us} us: {}", stated(&paced));
+        println!("{stated}");
+        assert!(paced.published > 3_000, "{stated}");
+        let beside = |out| paced.out_at_short.iter().filter(|&&at| at == out).count();
+        assert_eq!(
+            beside(0) + beside(1),
+            paced.out_at_short.len(),
+            "{stated}: {:?}",
+            paced.out_at_short
+        );
+        assert!(beside(1) > 100, "{stated}: {} beside one", beside(1));
     }
 }

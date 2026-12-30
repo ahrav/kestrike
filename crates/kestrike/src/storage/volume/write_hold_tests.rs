@@ -3,10 +3,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::super::super::fill;
 use super::super::super::record::RecordConfig;
 use super::super::super::volume_fixture::OfKind;
+use super::super::pace::HOLD_WRITES;
 use super::super::volume_tests::{
     ATTEMPT, ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting, sized_units, storage_edited,
 };
-use super::super::write::{HOLD_WAIT_US, HOLD_WRITES, RunState};
+use super::super::write::{HOLD_WAIT_US, RunState};
 use super::*;
 use crate::bind::DeviceKind;
 
