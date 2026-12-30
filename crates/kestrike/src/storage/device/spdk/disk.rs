@@ -3243,6 +3243,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
                 let standing = self.staging().reading();
                 Cut::at_most(whole, shares.most(whole, self.part, standing))
             }
+            (Data::Read, None) if self.lane.is_some() => Cut::at_most(whole, self.part),
             (Data::Read, None) => fine(self.read_part),
             (Data::Write, Some(_)) => Cut::at_most(whole, limits.transfer),
             (Data::Write, None) => fine(self.write_part),

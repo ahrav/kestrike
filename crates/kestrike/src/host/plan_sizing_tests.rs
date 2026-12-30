@@ -5177,6 +5177,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(u64::from(AttachShape::facts(DeviceKind::Hdd).write_join)),
         writes / of(write)
     ));
+    page.states(&format!(
+        "A warm start reads its checkpoint and its journal in up to {} parts a command.",
+        of(AttachShape::part_bytes(DeviceKind::Hdd).unwrap())
+    ));
     page.states(
         "On one `st1` volume of 12,800 GiB, 90 of 100 raw reads of 241,011 bytes ended within 7.24 ms in 8 pieces \
          and within 9.66 ms in 4, at half of its rate and at nine tenths.",
