@@ -128,8 +128,9 @@ slot of the zone states a hand. So the floor of a rollback behind a build of thi
 an artifact whose declared row for the checkpoint unit reads version 3, and the build that reads versions 0 to 3
 and writes version 2 is the first such: an artifact that reads through version 2 alone refuses a
 slot that states a hand at unit 0's content check and loads nothing from it. Where the conditions of
-[the cold fallback](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) hold, that artifact's
-refusing tenure drops the checkpoint and the next bootstrap that an incarnation of it reaches is cold. The floor is a build of the commit
+[the cold fallback](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) hold and the clear of that
+artifact's refusing tenure commits, a bootstrap that an incarnation of it reaches over the cleared record is cold. The
+floor is a build of the commit
 that brought the read of version 3, or of a later commit. Between
 builds that read through version 2 alone, the floor of the keyed form stands: a build that reads version 2 and
 states no pair that its storage drew declares writes of versions 0 to 2, since a storage that opened warm from a
@@ -159,9 +160,9 @@ composition calls the fallback and its conditions hold, the refusing tenure, who
 `LoadRefusal::StaleWrite cause=Saved`, clears the checkpoint, the cut and
 the suffixes from the shard record. Where the next incarnation reaches its bootstrap and opens, it opens cold with an
 empty index: its entry reads
-`open`, with `stale-write` and `saved` beside it or with neither. The record then
+`open`, with the refusal and the cause of the last drop that its recovery status recorded beside it, `stale-write` and `saved` for this one, or with neither. The record then
 names no checkpoint for any build, until a tenure publishes a checkpoint of its own: a build at or above the floor that starts behind the clear opens cold as
-well, so a return to the later build brings back nothing of the warm set, and the index refills from the
+well where it opens, so a return to the later build brings back nothing of the warm set, and the index refills from the
 origin. Where no entry is at hand, read the checkpoint of `kestrike-record 'shard#<shard>'`. Where the artifact's composition holds, each of its starts refuses the same way and the shard record
 keeps the checkpoint's name.
 

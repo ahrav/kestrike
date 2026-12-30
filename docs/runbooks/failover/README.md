@@ -1611,7 +1611,7 @@ step that needs one stops.
 | `{standby_wait}`, `{owner_wait}` | Two waits of RB-client-key: for a restarted standby to wait again, and for the shard of a restarted owner to serve again. | site |
 | `{limit_ms}` | The deadline of a `kestrike-client` request word's request, in milliseconds (`--limit-ms`). The word itself waits up to one minute longer. | site |
 | `{principal}`, `{seed}` | The number of the principal whose key is revoked, and the number that gives a `kestrike-client` request word its keys (`--seed`). | run |
-| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, and the zone's shard records, with the instance id and the launch time of the owner's host for each record of `Instance` reach and the time of the provider listing that gave them. | record |
+| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, its coverage, its resolved selector and its scope, and the zone's shard records, with the instance id and the launch time of the owner's host for each record of `Instance` reach and the time of the provider listing that gave them. | record |
 
 `{hold_file}` stands on a local file system that survives a boot, outside
 every directory that a cleaner empties, in a directory that root alone can

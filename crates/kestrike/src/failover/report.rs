@@ -1932,13 +1932,13 @@ impl VolumeEntry {
 
     /// Whether this is the diagnostic entry of a restart held after a bump that the store client returned as unknown
     /// (HELD-RESTART): role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, the recovery
-    /// part of [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state,
-    /// flip, exit request, count or duration. Its tenure is [`held_tenure`] of the `(g, owner, E)` the restart read:
-    /// the shard record stands at `E` or, when the bump committed, at `E + 1`. That tenure names no session of the held
-    /// incarnation and can equal the tenure of the earlier session whose bump set `E`, so a reader that keys a series
-    /// or a join on an entry's tenure tells this entry apart by this predicate. A decoded entry of phase `Held` beside
-    /// that recovery part and a tenure meets it, since [`VolumeEntry::decode`] refuses that phase, recovery part and
-    /// tenure in any other shape.
+    /// part of [`Recovery::unknown_bump_hold`], and every other field but the ended exit of an earlier run absent or
+    /// unavailable, so no serving state, flip, exit request, count or duration. Its tenure is [`held_tenure`] of the
+    /// `(g, owner, E)` the restart read: the shard record stood at `E` or, when the bump committed, at `E + 1`, until
+    /// another write moved it. That tenure names no session of the held incarnation and can equal the tenure of the
+    /// earlier session whose bump set `E`, so a reader that keys a series or a join on an entry's tenure tells this
+    /// entry apart by this predicate. A decoded entry of phase `Held` beside that recovery part and a tenure meets
+    /// it, since [`VolumeEntry::decode`] refuses that phase, recovery part and tenure in any other shape.
     pub fn held_restart(&self) -> bool {
         self.held_shape() == Some(HeldShape::BumpUnknown)
     }
