@@ -526,6 +526,7 @@ fn standing(batch: &Batch, dir: &Path) -> FirstTenure {
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
         fills: None,
+        full: false,
     };
     let arena = batch.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &batch.shape);
@@ -1230,7 +1231,7 @@ impl<'a> CellRig<'a> for Unproven<'a> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 
@@ -1882,7 +1883,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Strained<'a, '_, POLLS> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 

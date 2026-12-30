@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
@@ -129,6 +129,14 @@ impl Doubled {
             at_connect: None,
         }
     }
+
+    /// A double whose drivers state `limits`.
+    pub(super) fn limited(limits: ReservationLimits) -> Self {
+        Self {
+            limits,
+            ..Self::new()
+        }
+    }
 }
 
 pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
@@ -227,6 +235,7 @@ pub(super) fn widened(shape: &Shape) -> Wide<'_> {
     Wide {
         shape,
         width: shape.concurrency,
+        cut: None,
     }
 }
 
@@ -350,9 +359,11 @@ pub(super) struct Pace {
 
 impl Pace {
     pub(super) fn read(&self, clock: u64, cap: u64) -> u64 {
-        if !self.begun.swap(true, Ordering::AcqRel) {
+        if !self.begun.load(Ordering::Acquire) {
             self.first.store(clock, Ordering::Release);
             self.last.store(clock, Ordering::Release);
+            // The release store to `begun` publishes the initialized `last` to a `spent` whose acquire load reads `true`.
+            self.begun.store(true, Ordering::Release);
         }
         let was = self.last.swap(clock, Ordering::AcqRel);
         let counted = self.counted.load(Ordering::Acquire);
@@ -471,6 +482,7 @@ where
     let wide = Wide {
         width: run.width.unwrap_or(shape.concurrency),
         shape: &shape,
+        cut: None,
     };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
     // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
@@ -666,6 +678,30 @@ fn a_pace_spends_its_capped_advances_and_the_whole_span_since_its_last_reading()
     assert_eq!(pace.read(1_254, 10), 1_014, "an advance below the cap");
 }
 
+/// `spent(CLOCK)` returns 0 before the first `read` and 0 after `read(CLOCK, _)`, so a concurrent call during
+/// that `read` returns 0.
+#[test]
+fn a_thread_beside_a_pace_s_first_reading_reads_nothing_spent_at_that_reading_s_clock() {
+    const CLOCK: u64 = 1 << 40;
+    let paces: Vec<Pace> = (0..1 << 18).map(|_| Pace::default()).collect();
+    let read = AtomicUsize::new(0);
+    let most = std::thread::scope(|threads| {
+        let beside = threads.spawn(|| {
+            let mut most = 0;
+            while let Some(pace) = paces.get(read.load(Ordering::Acquire)) {
+                most = most.max(pace.spent(CLOCK));
+            }
+            most
+        });
+        for (index, pace) in paces.iter().enumerate() {
+            pace.read(CLOCK, PACE_US);
+            read.store(index + 1, Ordering::Release);
+        }
+        beside.join().unwrap()
+    });
+    assert_eq!(most, 0, "the most a thread beside a first reading read");
+}
+
 struct Counted(BootClock, Rc<Cell<u32>>);
 
 impl ServingClock for Counted {
@@ -830,11 +866,11 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(record(&setup, "cell-gated.1"), start);
     assert_eq!(record(&setup, "cell-open.1"), open);
     let expected = serde_json::json!({
-        "form": 1, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
+        "form": 2, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
-        "seed": SEED, "keys": KEYS,
+        "seed": SEED, "keys": KEYS, "queue": null,
     });
     assert_eq!(start, expected);
     let turn = start["first_publish"]["turn_us"].as_u64();
@@ -1517,7 +1553,10 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let connect = body(owner, opens, "\n    };\n");
     let handed = "_=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
                   started.map(|disk|(disk,Attacher::Rig))}};matchstarted{\
-                  Ok((capped,attacher))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+                  Ok((capped,attacher))=>{\
+                  let(stated,_)=queued(json!({}),granted(capped.attach_facts()));\
+                  *scope.queue.lock().unwrap_or_else(PoisonError::into_inner)=stated[\"\"].clone();\
+                  letcapped=inside.borrow_mut().wrap(capped,pair);\
                   Ok((Relayed::tapped(capped,tap),pair,attacher))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
@@ -1587,21 +1626,21 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (freshes, inner_freshes),
-        (5, 3),
-        "the fresh start: the trait's, the device adapter's, and the three adapters that hand on their inner \
+        (6, 4),
+        "the fresh start: the trait's, the device adapter's, and the four adapters that hand on their inner \
          adapter's"
     );
     assert_eq!(
         (restarts, inner_restarts),
-        (5, 3),
-        "the restart's start: the trait's, the device adapter's, and the three adapters that hand on their \
+        (6, 4),
+        "the restart's start: the trait's, the device adapter's, and the four adapters that hand on their \
          inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (5, 3),
-        "the trait's method, the device adapter's, and the recording, the reading and the returned owner's \
-         adapters', which hand on their inner adapter's"
+        (6, 4),
+        "the trait's method, the device adapter's, and the recording, the reading, the returned owner's and \
+         the held history's adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
@@ -1617,6 +1656,9 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
                      letmapped=mappings.nvme.filter(alone);\
                      Ok(mapped.map(|mapped|admitting(mapped,local,rig.depth)))";
     assert_eq!(direct.matches(admission).count(), 1, "{direct}");
+    let entry = "letpairs=AttachShape::queue_pairs(held.2.kind);\
+                 let(limits,config)=(self.limits,asked_of(rig.depth,Some(pairs)));";
+    assert_eq!(direct.matches(entry).count(), 1, "{direct}");
     let fresh = "letstarted=connected(rig,FRESH_REFUSED,|host,lock,registration|{\
                  connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)});\
                  shaped(rig,started?,storage)";
@@ -1628,6 +1670,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let admitting = body(owner, "\npub(crate) fn admitting<'s>(\n", "\n}\n");
     let admit = "letadmit=Box::new(move|reach|{admit_fresh(host,lock,metadata,config,reach)";
     assert_eq!(admitting.matches(admit).count(), 1, "{admitting}");
+    let kind = "letconfig=asked_of(depth,Some(AttachShape::queue_pairs(mapped.kind)));";
+    assert_eq!(admitting.matches(kind).count(), 1, "{admitting}");
     let connected = body(owner, "\nfn connected<'a, 'l>(\n", "\n}\n");
     let steps = [
         "letregistered=ArenaRegistration::register(rig.env,rig.arena,policy);",
@@ -1858,6 +1902,7 @@ fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_k
         let wide = Wide {
             shape: &shape,
             width,
+            cut: None,
         };
         sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout
     };
@@ -6023,6 +6068,135 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
     );
 }
 
+/// What a tenure's end takes for its committed first Publish, by the pointer the store names there. The tenure
+/// is stopped at its first serving turn, behind its accepted open and ahead of any Publish of its own, and the
+/// hook at the lane's end, which runs ahead of the end's read of the shard record, writes a pointer into that
+/// record through the file store. A pointer of the tenure's session that names no unit is one no Publish
+/// submits, so the start's record states no first Publish; under the session's comparison alone the record
+/// states one, with the turn of the end's reading. A pointer of another session is another tenure's. A pointer
+/// of the tenure's session with one unit reads as a Publish of the tenure leaves it, so the first pointer is
+/// refused for its units and for no session the case states wrongly. Each start's record must hold the member
+/// `first_publish`: a record without it fails the case and does not read as one that states none. The
+/// values are compared whole, the third with the turn its own record states, which must be a number.
+///
+/// A fourth tenure is not stopped at its first turn and runs to its first Publish. A serving turn sees that
+/// Publish and hands the open to the writer, whose first update of the start record the case refuses once; the
+/// tenure ends on that, and the hook then lays the pointer of the tenure's session with no unit over the record
+/// that names the Publish. The end's read answers that no first Publish stands there, and the start's record
+/// still states the one the turn saw, as the object the refused update held, with that turn: the end writes the
+/// record again from the turn's observation. An end that takes its read alone for the answer leaves the member
+/// null for a Publish the tenure saw committed.
+#[test]
+fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_publish() {
+    use crate::failover::records::{NamedCheckpoint, Record};
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut stated, mut refusals) = (Vec::new(), Vec::new());
+    let rows = [
+        (true, 0, false),
+        (false, 1, false),
+        (true, 1, false),
+        (true, 0, true),
+    ];
+    for (own, units, seen) in rows {
+        let what = format!(
+            "a pointer of the tenure's session {own} with {units} units, behind a Publish a turn saw {seen}"
+        );
+        let setup = Rc::new(owner_setup());
+        let (mut rig, _) = rig(&arena);
+        let stop = Rc::new(AtomicBool::new(false));
+        let raised = Rc::clone(&stop);
+        if !seen {
+            super::owner::DOMAIN.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |_| raised.store(true, Ordering::Release)));
+            });
+        }
+        let named_ahead = Rc::new(Cell::new(None));
+        let (held, ahead) = (Rc::clone(&setup), Rc::clone(&named_ahead));
+        super::owner::LANE_ENDS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let read = shard_read(&held);
+                let record = *read.value();
+                ahead.set(Some(record.checkpoint));
+                let attempts = record.attempts + u32::from(!own);
+                let named = NamedCheckpoint {
+                    slot: 0,
+                    session: crate::net::ownership::session_of(
+                        record.generation.get() as u32,
+                        attempts * 2,
+                    ),
+                    capture: record.checkpoint.map_or(1, |named| named.capture + 1),
+                    units,
+                };
+                let written = ShardRecord {
+                    checkpoint: Some(named),
+                    ..record
+                };
+                let key = Key::Shard(record.shard);
+                crate::soak::planted(&held.lock, key, read.version(), written.encode());
+            }));
+        });
+        // The writer's first update of the start record that names a Publish is refused where a turn saw one,
+        // and what it stated is kept.
+        let refused = std::sync::Mutex::new(None);
+        let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+            let mut refused = refused.lock().unwrap();
+            if seen && refused.is_none() && names_a_publish(name, bytes) {
+                let start: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                *refused = Some(start["first_publish"].clone());
+                return Err(io::Error::other("the writer's first update"));
+            }
+            put(dir, name, bytes, form)
+        };
+        let run = Run {
+            stop: Some(&stop),
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        super::owner::DOMAIN.with(|hook| drop(hook.borrow_mut().take()));
+        super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
+        let published = (named_ahead.get())
+            .map(|named| named.is_some_and(|named: NamedCheckpoint| named.units != 0));
+        assert_eq!(
+            published,
+            Some(seen),
+            "premise: the lane ended once, over a record that named a Publish where a turn saw one and no \
+             checkpoint else: {tenured:?}"
+        );
+        assert_eq!(
+            shard_record(&setup).checkpoint.map(|named| named.units),
+            Some(units),
+            "premise: the store names the written pointer: {what}"
+        );
+        assert_eq!(tenured.open, Opened::Refused, "{what}: {tenured:?}");
+        let start = record(&setup, "cell-gated.1");
+        let Some(first) = start.get("first_publish") else {
+            panic!("{what}: the record lacks the member: {start}");
+        };
+        stated.push(first.clone());
+        refusals.push(refused.into_inner().unwrap());
+    }
+    let turn = stated[2]["turn_us"].clone();
+    assert!(turn.is_u64(), "the turn of the end's reading: {stated:?}");
+    let object = serde_json::json!({"cause": "cold-open", "turn_us": turn});
+    let seen = refusals.pop().flatten();
+    let seen = seen.expect("premise: the writer's first update of the fourth start was refused");
+    assert!(
+        seen["turn_us"].is_u64(),
+        "the turn that saw the Publish: {seen}"
+    );
+    assert_eq!(
+        stated,
+        [
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            object,
+            seen
+        ],
+        "the first publish each start's record states, by the pointer written"
+    );
+}
+
 /// An accepted tenure whose store lane's end unwound is no clean tenure, through the tenure's own result. The
 /// flag takes the store client the incarnation returned, which is what a lane whose end unwound leaves. A
 /// tenure served to its stop request, whose open record was written, ends naming the lane and nothing else. A
@@ -7599,7 +7773,7 @@ impl<'a> CellRig<'a> for Replanned<'a> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 

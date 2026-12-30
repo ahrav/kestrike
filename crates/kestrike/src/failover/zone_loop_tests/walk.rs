@@ -261,6 +261,7 @@ impl Walk {
             let heard = senders.contains(&records[0].owner);
             let inputs = Inputs {
                 statuses: &statuses[at],
+                other_version_statuses: 0,
                 heartbeats: &slices(&beats),
                 probes: &slices(&probes),
                 sync: Some(Synced {
@@ -270,6 +271,8 @@ impl Walk {
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
+                unread: None,
+                attempts: None,
             };
             let out = agent.turn(now, inputs);
             if let Some(report) = &out.report {

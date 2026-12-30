@@ -56,7 +56,7 @@ fn commands_for_a_silent_client(answering: bool) -> Vec<u64> {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     let (mut owner, control, _object) = deep_owner(&storage, &buffers, &receive, owner_end);
     let mut client = client(0, &client_pool, &releases, client_end);
     let turn = open(
@@ -143,7 +143,7 @@ fn acknowledged_get(faults: Faults, seed: u64) -> (Vec<u8>, Option<Outcome>, u64
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
+    let (client_end, owner_end, net) = network(64, 8400, seed, [faults; 2]);
     let (mut owner, control, object) = deep_owner(&storage, &buffers, &receive, owner_end);
     let mut client: Client<'_, LinkEnd<'_>> = client(0, &client_pool, &releases, client_end);
     let nets = [net];

@@ -1122,6 +1122,57 @@ module tenure {
       flipWins' = flipWins, replaced' = replaced, unchangedTakeovers, unchangedAttachments,
     }
   }
+  /// The settling read of fresh attempt `p`, whose first bump's reply is lost (the code's
+  /// `Fresh::settle`). Where the record still names the start's generation, volume and owner at `E = 0`, the start
+  /// sends a second bump over the record as read and goes on as attempt `nextId`, which holds the record checks of `p`
+  /// and activates on the acknowledged commit of that second bump. Attempt `p` ends `refused`, and its request stays
+  /// outstanding until the store decides it. Where the record names attempt 1 of that tenure, `p` ends `refused` and
+  /// `restartRecords` can start the host's restart. `timeout` stands for a settling read that shows another record, a
+  /// store silent past the code's bound and the end of the process.
+  action settle(p: int): bool = {
+    val q = procs.get(p)
+    val same = rec.g == q.g and rec.active == q.vol and rec.owner == q.host
+    val adopts = false
+    val bumpedOnce = same and rec.e == 1
+    val anew = same and rec.e == 0 and nextId <= REQUESTS
+    all {
+      procs.keys().contains(p), q.phase == "sent", not(q.restart), not(q.takeover), q.n == 0, anew or bumpedOnce,
+      tick("settle", p),
+      holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb,
+      deviceActs' = deviceActs, fencing' = fencing, writes' = writes,
+      recordsRead' = if (bumpedOnce) recordsRead else recordsRead.union(Set((nextId, recordsRead.contains((p, true))))),
+      procs' = if (bumpedOnce) procs.set(p, { ...q, phase: if (adopts) "active" else "refused" })
+        else procs.set(p, { ...q, phase: "refused" }).put(nextId, q),
+      activations' = if (bumpedOnce and adopts) activations.union(Set((rec.g, rec.e - 1, p))) else activations,
+      pending' = if (bumpedOnce) pending else pending.union(Set({ id: nextId, kind: "bump", g: rec.g, active: rec.active,
+        owner: rec.owner, e: rec.e, spare: "", spareHost: "", to: "" })),
+      nextId' = if (bumpedOnce) nextId else nextId + 1,
+      rec' = rec, decided' = decided, history' = history, bumps' = bumps, free' = free,
+      flipWins' = flipWins, replaced' = replaced, unchangedTakeovers, unchangedAttachments,
+    }
+  }
+  /// The store answered the bump of attempt `p`, which read an `E` above 0, with a throttle. That ask may have
+  /// committed or may still commit, and `p` sends the same request again with no read of the record between the two.
+  /// The throttled ask goes on under the id `nextId`, whose attempt ends `refused`, so no reply of it reaches `p`,
+  /// and `p` activates on the acknowledged commit of the later ask alone.
+  action again(p: int): bool = {
+    val q = procs.get(p)
+    val goesOn = false
+    val shown = goesOn and rec.g == q.g and rec.owner == q.host
+    val first = pending.filter(r => r.id == p)
+    val ask = { id: p, kind: "bump", g: q.g, active: q.vol, owner: q.host, e: q.n, spare: "", spareHost: "", to: "" }
+    all {
+      procs.keys().contains(p), q.phase == "sent", q.n > 0, not(q.takeover), nextId <= REQUESTS, tick("again", p), unchangedRestart,
+      procs' = procs.set(p, if (shown) { ...q, phase: if (q.restart) "bumped" else "active" } else q)
+        .put(nextId, { ...q, phase: "refused" }),
+      pending' = pending.exclude(first).union(first.map(r => { ...r, id: nextId })).union(if (shown) Set() else Set(ask)),
+      decided' = if (decided.keys().contains(p)) decided.keys().exclude(Set(p)).union(Set(nextId))
+        .mapBy(r => decided.get(if (r == nextId) p else r)) else decided,
+      activations' = if (shown) activations.union(Set((q.g, q.n, p))) else activations,
+      nextId' = nextId + 1, rec' = rec, history' = history, bumps' = bumps, free' = free,
+      flipWins' = flipWins, replaced' = replaced, unchangedTakeovers, unchangedAttachments,
+    }
+  }
   /// Active or draining attempt `p` observes loss `c` and withdraws in that step. A flip is observable once the
   /// record shows another `(g, owner, E)` than the attempt's.
   action observe(p: int, c: str): bool = {
@@ -1760,14 +1811,15 @@ module tenure {
   /// The restart schedules, which the restart invariants check under: the owner's fresh activation at `E = 0`, a
   /// reconciler's flip, mid-tenure events, landings and the restart sequence of the owner, with the resume of a
   /// first acquisition where its Report #1 shows nobody holding, and with the store deciding
-  /// its requests in any order. `step` holds the cross-host schedules, whose attempts never restart.
+  /// its requests in any order. `step` holds the cross-host schedules, whose attempts never restart. The settling
+  /// read of a first bump (`settle`) and the further ask of a throttled one (`again`) step here alone.
   action restartStep = any {
     all { rec.e == 0, start("h1") },
     requestFlip,
     nondet r = pending.union(Set({ id: 0, kind: "none", g: 0, active: "", owner: "", e: 0, spare: "", spareHost: "", to: "" })).oneOf()
     decide(r),
     nondet p = 1.to(REQUESTS).oneOf()
-    any { reply(p), timeout(p) },
+    any { reply(p), timeout(p), settle(p), again(p) },
     nondet p = 1.to(REQUESTS).oneOf()
     nondet c = EVENTS.oneOf()
     nondet keep = Set(true, false).oneOf()

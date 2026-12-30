@@ -3,40 +3,51 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::binder::{Trusted, owned};
+use super::binder::Trusted;
 use super::eni::is_eni_id;
 use super::held_directory::HeldDirectory;
-use super::host::{Host, Kernel, volume_id_of};
+use super::host::{Host, InstanceMark, Kernel, volume_id_of};
 use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
     state_dir: PathBuf,
-    volume: String,
     address: String,
-    eni: Option<String>,
+    devices: Devices,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Devices {
+    Volume { volume: String, eni: Option<String> },
+    Function(String),
 }
 
 impl Asked {
     pub fn new(
         state_dir: PathBuf,
-        volume: &str,
+        volume: Option<&str>,
         address: &str,
         eni: Option<&str>,
     ) -> Result<Self, &'static str> {
-        let volume =
-            volume_id_of(volume).ok_or("--volume is no volume ID, as vol-0123456789abcdef0")?;
+        let named = |volume| {
+            volume_id_of(volume).ok_or("--volume is no volume ID, as vol-0123456789abcdef0")
+        };
+        let volume = volume.map(named).transpose()?;
         if !canonical_bdf(address) {
             return Err("--address is no PCI address, as 0000:00:1f.0");
         }
         if eni.is_some_and(|eni| !is_eni_id(eni)) {
             return Err("--eni is no ENI ID, as eni-0123456789abcdef0");
         }
+        let devices = match (volume, eni.map(str::to_owned)) {
+            (Some(volume), eni) => Devices::Volume { volume, eni },
+            (None, Some(eni)) => Devices::Function(eni),
+            (None, None) => return Err("--volume or --eni is required"),
+        };
         Ok(Self {
             state_dir,
-            volume,
             address: address.to_owned(),
-            eni: eni.map(str::to_owned),
+            devices,
         })
     }
 }
@@ -96,6 +107,7 @@ fn said(out: &mut impl Write, line: &str) -> io::Result<()> {
 fn device(
     host: &Host,
     bdf: &str,
+    recorded: Option<InstanceMark>,
     sysfs: &impl Fn(Sysfs<'_>) -> io::Result<String>,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -108,7 +120,14 @@ fn device(
         host.kernel(&attribute)
             .and_then(|own| sysfs(Sysfs::Text(own))),
     );
-    said(out, &format!("{bdf} override: {held}"))
+    said(out, &format!("{bdf} override: {held}"))?;
+    let function = match (recorded, host.instance_mark(bdf)) {
+        (None, _) => "unstated: the record states no mark",
+        (Some(_), None) => "unread: the host shows no mark",
+        (Some(recorded), Some(shown)) if shown == recorded => "the one that the bind moved",
+        (Some(_), Some(_)) => "another one than the bind moved",
+    };
+    said(out, &format!("{bdf} function: {function}"))
 }
 
 pub fn record_reads(
@@ -154,14 +173,16 @@ pub fn record_reads(
             );
         }
     };
-    let trusted = |entry: &fs::Metadata| owned(entry, owners);
     let held = match HeldDirectory::open(dir) {
         Ok(held) => held,
         Err(error) => {
             return said(out, &format!("record: unread: opening {dir:?}: {error}"));
         }
     };
-    let record = match Mappings::read_in_where(&held, MAPPINGS_NAME.as_ref(), trusted) {
+    let read = |rule: &dyn Fn(&fs::Metadata) -> bool| {
+        Mappings::read_in_where(&held, MAPPINGS_NAME.as_ref(), rule)
+    };
+    let record = match owners.ruled(&dir.join(MAPPINGS_NAME), read) {
         Ok(record) => record,
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             return said(
@@ -200,31 +221,60 @@ pub fn record_reads(
         }
         Err(_) => return said(out, "record: of another instance: no read of a device"),
     }
+    let elsewhere = |bdf: &str| {
+        format!(
+            "record: names address {}, not {}: no read of a device",
+            bdf, asked.address
+        )
+    };
+    let (volume, given) = match &asked.devices {
+        Devices::Volume { volume, eni } => (volume, eni.as_deref()),
+        Devices::Function(given) => {
+            let Some(bound) = eni else {
+                return said(out, "record: names no ENI: no read of a device");
+            };
+            if &bound.id != given {
+                let named = field(&bound.id);
+                let line = format!("record: names ENI {named}, not {given}: no read of a device");
+                return said(out, &line);
+            }
+            if bound.bdf != asked.address {
+                return said(out, &elsewhere(&bound.bdf));
+            }
+            device(host, &bound.bdf, record.marks.eni, &sysfs, out)?;
+            return match nvme {
+                Some(nvme) => said(
+                    out,
+                    &format!(
+                        "record: names volume {}, and no volume was given: no read of its device",
+                        field(&nvme.volume)
+                    ),
+                ),
+                None => Ok(()),
+            };
+        }
+    };
     let Some(nvme) = nvme else {
         return said(out, "record: names no volume: no read of a device");
     };
-    if nvme.volume != asked.volume {
+    if &nvme.volume != volume {
         return said(
             out,
             &format!(
                 "record: names volume {}, not {}: no read of a device",
                 field(&nvme.volume),
-                asked.volume
+                volume
             ),
         );
     }
     if nvme.bdf != asked.address {
-        return said(
-            out,
-            &format!(
-                "record: names address {}, not {}: no read of a device",
-                nvme.bdf, asked.address
-            ),
-        );
+        return said(out, &elsewhere(&nvme.bdf));
     }
-    device(host, &nvme.bdf, &sysfs, out)?;
-    match (eni, asked.eni.as_deref()) {
-        (Some(bound), Some(given)) if given == bound.id => device(host, &bound.bdf, &sysfs, out),
+    device(host, &nvme.bdf, record.marks.nvme, &sysfs, out)?;
+    match (eni, given) {
+        (Some(bound), Some(given)) if given == bound.id => {
+            device(host, &bound.bdf, record.marks.eni, &sysfs, out)
+        }
         (Some(bound), _) => said(
             out,
             &format!(

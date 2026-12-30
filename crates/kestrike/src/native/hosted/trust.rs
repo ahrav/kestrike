@@ -11,10 +11,27 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub(super) use super::super::bringup::client_inventory;
+use crate::bind::local_fs::{Magic, local};
 pub(super) use crate::bind::owned;
 use crate::bind::{
-    HeldDirectory, Host, Mappings, MappingsError, OtherDirectory, OwnerLock, PathFault, Trusted,
+    HeldDirectory, Mappings, MappingsError, OtherDirectory, OwnerLock, OwnerPlace, PathFault,
+    Trusted, Unruled, drive_above,
 };
+
+/// The mappings alone show the same devices for a client's interface and for one owner's below a shared drive,
+/// so `client_record` also reads the record above the lock's directory.
+pub(super) fn client_record(lock: &OwnerLock, mappings: &Mappings) -> Result<(), String> {
+    client_inventory(mappings)?;
+    match drive_above(lock.state_dir()) {
+        Ok(None) => Ok(()),
+        Ok(Some(OwnerPlace { root, .. })) => Err(format!(
+            "the record stands in an owner's directory of the drive that the record in {root:?} names: a client binds a network interface of its own"
+        )),
+        Err(error) => Err(format!(
+            "the record above its directory did not read, so the start cannot tell an owner's interface from a client's: {error:?}"
+        )),
+    }
+}
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -32,12 +49,6 @@ pub(crate) fn trust() -> Result<Trusted, String> {
     let own = std::fs::metadata("/proc/thread-self");
     let own = own.map_err(|error| format!("this thread's user: {error}"))?;
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
-}
-
-/// Whether `path`, as spelled, is at or below `/proc` or a proc mount point
-/// of `mounts`.
-fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
-    path.starts_with("/proc") || mounts.iter().any(|mount| path.starts_with(mount))
 }
 
 pub(super) struct Admitted {
@@ -69,15 +80,11 @@ fn followed(directory: &Path) -> std::io::Result<()> {
     std::fs::metadata(directory).map(drop)
 }
 
-/// Refuses `directory` unless only owners `trusted` admits own and can
-/// write it and every directory above it, and unless its path reads no
-/// entry of a proc file system of `host`'s mount table: such an entry, as
-/// `/proc/self/cwd`, names another directory to each process that reads
-/// it. Returns the admitted directory's canonical path.
-pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<Admitted, String> {
-    let mounts = host.proc_mounts();
-    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    let admitted = trusted.judged_outside_proc(directory, &mounts);
+/// The walk requires that only owners admitted by `trusted` own or can write `directory` or any of its ancestors.
+/// The walk rejects proc file system entries because paths such as `/proc/self/cwd` can resolve to different directories for different processes.
+/// It reads each entry's file system type from the descriptor it opened for that entry.
+pub(super) fn private(directory: &Path, trusted: Trusted) -> Result<Admitted, String> {
+    let admitted = trusted.judged_outside_proc(directory);
     let admitted = admitted.map(|(path, judged)| Admitted {
         path,
         held: followed(directory).and_then(|()| HeldDirectory::duplicate(judged.as_fd())),
@@ -92,16 +99,14 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
         };
         let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
         match refused.fault {
-            PathFault::Proc => format!(
+            PathFault::Proc | PathFault::FileSystem(libc::PROC_SUPER_MAGIC) => format!(
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             ),
             PathFault::Unread if refused.cause.as_ref().is_some_and(absent) => {
                 format!("{entry:?} names no entry")
             }
             PathFault::Unread => unexamined(unread(&entry)),
-            PathFault::FileSystem(kind) => format!(
-                "{entry:?} is to stand on a local file system type: its file system's type reads {kind:#x}"
-            ),
+            PathFault::FileSystem(kind) => foreign(&entry, kind),
             PathFault::Owner(owner) => format!(
                 "{entry:?} is to be owned by root or this user: its owner reads user {owner}"
             ),
@@ -130,6 +135,13 @@ fn proc_entry(entry: &Path) -> String {
     )
 }
 
+fn foreign(entry: &Path, kind: Magic) -> String {
+    format!(
+        "{entry:?} is to stand on a local file system type: its file system's type reads {kind:#x}"
+    )
+}
+
+/// The directory walk and `pinned` enforce the same local file system requirement. `pinned` checks the type reported for the mappings descriptor it returns.
 pub(super) fn pinned(lock: &OwnerLock, entry: &Path) -> Result<std::io::Result<File>, String> {
     let (pin, kind) = match lock.mappings_pin() {
         Ok(pinned) => pinned,
@@ -137,6 +149,7 @@ pub(super) fn pinned(lock: &OwnerLock, entry: &Path) -> Result<std::io::Result<F
     };
     match kind {
         Ok(libc::PROC_SUPER_MAGIC) => Err(proc_entry(entry)),
+        Ok(kind) if !local(kind) => Err(foreign(entry, kind)),
         Ok(_) => Ok(Ok(pin)),
         Err(_) => Err(unread(entry)),
     }
@@ -160,22 +173,12 @@ pub(super) fn elsewhere(path: &Path, other: OtherDirectory) -> String {
     )
 }
 
-/// Refuses `entry`, the canonical path of an admitted directory joined
-/// with one name, where it is at or below a proc mount point of `host`'s
-/// mount table, as a proc file mounted on the entry is: it reads as
-/// another file to each process that opens it.
-pub(super) fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
-    let mounts = host.proc_mounts();
-    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    if in_proc(&mounts, entry) {
-        return Err(proc_entry(entry));
-    }
-    Ok(())
-}
-
 /// `held_by` formats `entry`'s owner and mode for an access-rejection message.
 pub(super) fn held_by(entry: &std::fs::Metadata) -> String {
-    let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
+    held(entry.uid(), entry.mode() & 0o7777)
+}
+
+fn held(owner: u32, mode: u32) -> String {
     format!("it is user {owner}'s, with mode {mode:04o}")
 }
 
@@ -189,17 +192,22 @@ pub(crate) fn ruled_mappings(
     named: &Path,
     trusted: Trusted,
 ) -> Result<Result<Mappings, MappingsError>, String> {
-    let mut ruled = None;
-    let mappings = lock.mappings_where(|entry| {
-        #[cfg(test)]
-        super::JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
-        let admits = owned(entry, trusted);
-        ruled = (!admits).then(|| held_by(entry));
-        admits
+    let mappings = trusted.ruled(named, |rule| {
+        lock.mappings_where(|entry| {
+            #[cfg(test)]
+            super::JUDGED
+                .with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
+            rule(entry)
+        })
     });
-    match ruled {
-        Some(held_by) => Err(format!(
-            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
+    let unruled = match &mappings {
+        Err(MappingsError::Io(error)) => Unruled::of(error),
+        _ => None,
+    };
+    match unruled {
+        Some(Unruled { owner, mode, .. }) => Err(format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {}",
+            held(*owner, *mode)
         )),
         None => Ok(mappings),
     }

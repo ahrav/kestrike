@@ -572,7 +572,6 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
             "beside the ended instance: {ended}, {:?} beside {:?}",
             failed.status, neighbor.status
         );
-        let valued = neighbor.status != VolumeStatus::InsufficientData;
         let (held_back, shown) = match ended {
             true => (InstanceState::Terminated, InstanceState::Terminated),
             false => (InstanceState::Stopping, InstanceState::Running),
@@ -586,19 +585,15 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
         let beside = |cell: &mut Cell| {
             let survey = surveyed(cell, own);
             let judged = judgement(&survey);
-            if failed.status == VolumeStatus::InsufficientData {
-                assert_eq!(judged.health, None, "{row}: the health reads unknown");
-            }
+            let failing = [Some(Health::Impaired), Some(Health::Lost)];
+            assert!(failing.contains(&judged.health), "{row}: {judged:?}");
             let evidence = cell.zone.evidence(&survey, id(1));
             cell.now_us += 10 * S;
             (evidence, judged.streak)
         };
         for view in 1..3 {
             let (early, streak) = beside(&mut cell);
-            assert!(
-                streak > 3 || !valued,
-                "{row}: premise: the views alone fill a run"
-            );
+            assert!(streak > 3, "{row}: premise: the views alone fill a run");
             assert!(early.is_none(), "{row}: view {view}");
         }
         let (held, _) = beside(&mut cell);
@@ -629,16 +624,18 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
 }
 
 #[test]
-fn a_failed_volume_of_a_shared_shard_with_no_status_keeps_its_unknown_health_and_plans_no_replacement()
- {
+fn a_failed_volume_of_a_shared_shard_with_no_status_is_lost_at_its_second_listing_and_replaced() {
     let mut cell = lost_owner(Reach::Shared, false);
     cell.fixture.world.volume(volume(1), unvalued());
-    for tick in 0..TICKS {
-        let survey = cell.tick().0;
-        assert_eq!(judgement(&survey).health, None, "tick {tick}");
-        assert!(!judgement(&survey).complete, "tick {tick}");
-        assert!(!replaces(&[survey], 1), "tick {tick}");
-    }
+    let (surveys, before) = run(&mut cell);
+    let read: Vec<_> = (surveys[..2].iter())
+        .map(|survey| (judgement(survey).health, judgement(survey).complete))
+        .collect();
+    let expected = [(Some(Health::Impaired), true), (Some(Health::Lost), true)];
+    assert_eq!(read, expected);
+    assert!(!replaces(&surveys[..1], 1), "one listing plans nothing");
+    assert!(replaces(&surveys, 1));
+    assert!(written(&cell, &before).contains(&Key::Replacement(id(1))));
 }
 
 #[test]
@@ -2635,9 +2632,10 @@ fn a_single_reach_shards_own_unconfirmed_loss_counts_in_its_slot_and_runs_no_clo
 }
 
 #[test]
-fn a_volume_in_error_with_no_status_value_leaves_a_single_reach_shard_protected_and_uncounted() {
+fn a_volume_with_no_status_value_outside_state_error_leaves_a_single_reach_shard_protected_and_uncounted()
+ {
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
-    let unvalued = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    let unvalued = condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData);
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         let mut cell = Cell::new(HOSTS, 1);
         with_reach(&cell, reach);
@@ -2854,5 +2852,53 @@ fn a_later_loss_behind_a_retained_single_reach_loss_stays_held_until_the_operato
         let held = (Some(ShardState::ReplacementHeld), false);
         assert_eq!(last(reach, false), held, "{reach:?}");
         assert_eq!(last(reach, true), replaced, "{reach:?}");
+    }
+}
+
+#[test]
+fn a_single_reach_shard_whose_owner_the_directory_retires_reads_owner_retired_in_the_warm_up_and_outside_it()
+ {
+    let retired_at = Blocker::OwnerRetired.position();
+    let owner = host(owner_host());
+    let rows = [
+        (1, ShardState::Protected, ShardState::LossUnconfirmed),
+        (0, ShardState::Initial, ShardState::LossUnconfirmed),
+    ];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for (attempts, warm, settled) in rows {
+            let mut cell = cut_off(reach, attempts, (InstanceState::Running, StatusCheck::Ok));
+            cell.list(owner, DirectoryState::Retired);
+            let mut sides = (0, 0);
+            for tick in 0..TICKS {
+                let ran = super::slot_host::part_tick(&mut cell);
+                cell.actuate(&ran.survey);
+                cell.after_actuate();
+                let context = format!("{reach:?} attempts {attempts} tick {tick}");
+                let warming = ran.survey.plan().holds.warm_up;
+                let state = if warming { warm } else { settled };
+                let row = super::survey::state_of(ran.survey.plan(), 1);
+                assert_eq!(row, (state, Some(Blocker::OwnerRetired)), "{context}");
+                assert_eq!(ran.part.blockers[retired_at], 1, "{context}");
+                assert_eq!(ran.part.flags.warm_up, warming, "{context}");
+                sides = (sides.0 + u32::from(warming), sides.1 + u32::from(!warming));
+            }
+            assert!(sides.0 > 0 && sides.1 > 0, "{reach:?}: {sides:?}");
+            cell.silent.clear();
+            let answering = run(&mut cell).0.pop().unwrap();
+            let row = super::survey::state_of(answering.plan(), 1);
+            let context = format!("a retired owner that answers, {reach:?} attempts {attempts}");
+            assert_eq!(row, (warm, Some(Blocker::OwnerRetired)), "{context}");
+            cell.clean();
+        }
+    }
+    let mut cell = cut_off(Reach::Shared, 1, (InstanceState::Running, StatusCheck::Ok));
+    cell.list(owner, DirectoryState::Retired);
+    for tick in 0..TICKS {
+        let ran = super::slot_host::part_tick(&mut cell);
+        cell.actuate(&ran.survey);
+        cell.after_actuate();
+        let row = super::survey::state_of(ran.survey.plan(), 1);
+        assert_ne!(row.1, Some(Blocker::OwnerRetired), "shared, tick {tick}");
+        assert_eq!(ran.part.blockers[retired_at], 0, "shared, tick {tick}");
     }
 }

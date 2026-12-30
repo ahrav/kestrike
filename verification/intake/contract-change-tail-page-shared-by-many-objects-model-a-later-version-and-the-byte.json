@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tail-page-shared-by-many-objects-model-a-later-version-and-the-byte",
+  "kind": "contract-change",
+  "changed": "The property, the transition and the invariant of tail-page-shared-by-many-objects-model. The invariant gains two properties. CoveredIsNotServed: no start serves a version of a key that an acknowledged INVALIDATE covers, one that a misread REPLACE brings back among them. PoolIsFree: no unit in the pool is one that an object, the writer's hold or a failed write keeps, and no unit comes back twice. The model held the owners of a tail page as a set. It now holds the byte of the form: a count of the installed owners, the lost ones and the writer's hold, and one bit that a load sets for an owner that it omitted. The page comes back at a count of 0 with no bit, the bits fall behind the first acknowledged Publish whose cut stands at or above the start of the tenure's own suffix, and a unit comes back with its bit clear. A key can be written again: a REPLACE is the earlier version's own removal, and the later version counts on the page of its own row or has no row. The limits name three owners a page where they named two, and one key with later versions where they named no REPLACE. The other properties keep their sentences. No code of the cache changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tail-page-shared-by-many-objects-model",
+    "reason": "The searches of the record check both added properties with the others in each instance. Four controls break PoolIsFree or CoveredIsNotServed, and seven more break HandedOutIsUnnamed by a change of the byte or of a REPLACE."
+  }
+}

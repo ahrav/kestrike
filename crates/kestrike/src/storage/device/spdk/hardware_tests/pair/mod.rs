@@ -35,11 +35,6 @@
 //!   the counting seam ([`seam`]), and its first lines print what sysfs showed of the function ahead of the
 //!   environment's initialization ([`found`]).
 //!
-//! Limit: the mappings file's format holds no mark of the bound instance, so on a device the non-holder's four
-//! withheld runs (`pending-stop`, `driver-stop`, `pending-kill`, `driver-kill`) end at the claim until a bind
-//! records a mark. They run over the scripted layer. Its `register` run, which the command above names, and the
-//! holder's case reach a device.
-//!
 //! The holder's case and the `register` run make a standing attach, which sets the recorded host identifier on
 //! the controller; the controller keeps it across reconnects, so no qualification profile attaches the same
 //! attachment in the same boot. A kill run's process dies with its controller enabled, which in no-IOMMU mode
@@ -62,6 +57,6 @@ mod inputs;
 mod lines;
 mod non_holder;
 mod non_holder_tests;
-mod seam;
+pub(in crate::storage::device::spdk) mod seam;
 mod seam_tests;
 mod station;

@@ -1,6 +1,6 @@
 //! A crate's roots share a module directory. Only a root expands sibling includes.
 
-use std::cell::LazyCell;
+use std::cell::{LazyCell, RefCell};
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::ffi::CString;
@@ -84,63 +84,116 @@ fn spelled(held: &File, entry: &Metadata) -> Option<PathBuf> {
 /// the kernel spells both paths. A package the caller spells otherwise than the kernel does, as
 /// in a case-folding directory, therefore contains its includes. If another directory replaces
 /// the held package at `under`, `included` rejects includes from the replacement.
+///
+/// # Errors
+///
+/// The system's error for a file that is absent and for a hold, a status or an open that
+/// fails, and the reader's words for an entry that is no regular file, an entry with no
+/// link left, a resolved name that names another entry than the one held, a package whose
+/// held directory its name no longer names, and a file that resolves outside that package.
 #[cfg(target_os = "linux")]
-fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
-    let package = held(under).ok()?;
-    let held = held(path).ok()?;
+fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> {
+    let package = held(under)?;
+    let held = held(path)?;
     step();
-    let entry = held.metadata().ok()?;
-    if !entry.is_file() || entry.nlink() == 0 {
-        return None;
+    let entry = held.metadata()?;
+    if !entry.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
     }
-    let resolved = spelled(&held, &entry)?;
-    let spelling = spelled(&package, &package.metadata().ok()?)?;
+    if entry.nlink() == 0 {
+        return Err(io::Error::other("the entry has no link left"));
+    }
+    let resolved = spelled(&held, &entry).ok_or_else(|| {
+        io::Error::other("the resolved name names another entry than the one held")
+    })?;
+    let spelling = spelled(&package, &package.metadata()?).ok_or_else(|| {
+        io::Error::other("the package's name no longer names the directory held for it")
+    })?;
     if !resolved.starts_with(spelling) {
-        return None;
+        return Err(io::Error::other(
+            "the file resolves outside the package of its root",
+        ));
     }
     // Dropping `package` frees a descriptor slot for `readable`.
     drop(package);
-    readable(held, &entry).ok()
+    readable(held, &entry)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
-    let resolved = path.canonicalize().ok()?;
-    if !resolved.starts_with(under.canonicalize().ok()?) {
-        return None;
+fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> {
+    let resolved = path.canonicalize()?;
+    if !resolved.starts_with(under.canonicalize()?) {
+        return Err(io::Error::other(
+            "the file resolves outside the package of its root",
+        ));
     }
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(resolved)
-        .ok()?;
+        .open(resolved)?;
     step();
-    Some(file)
+    Ok(file)
 }
 
-fn sibling(path: &Path, under: &Path) -> Option<String> {
-    sibling_with(path, under, || {})
+fn sibling(path: &Path, under: &Path, read: &mut u64) -> io::Result<String> {
+    sibling_with(path, under, read, || {})
 }
 
-pub(super) fn sibling_with(path: &Path, under: &Path, step: impl FnOnce()) -> Option<String> {
-    sibling_text(included(path, under, step)?)
+/// The text of the sibling file at `path` of the package at `under`, as [`sibling_text`]
+/// reads the file that [`included`] opens, with `step` called between the hold and the
+/// status. The bytes read are added to `read`.
+///
+/// # Errors
+///
+/// The errors of [`included`] and of [`sibling_text`]: why the file is not read.
+pub(super) fn sibling_with(
+    path: &Path,
+    under: &Path,
+    read: &mut u64,
+    step: impl FnOnce(),
+) -> io::Result<String> {
+    sibling_text(included(path, under, step)?, read)
 }
 
 /// `sibling_text` returns the text of the regular file `file` with its own line ends and one
-/// leading U+FEFF dropped. It returns `None` for any other entry, a failed read or close, more
-/// than [`LIMIT`] bytes, and bytes outside UTF-8.
-pub(super) fn sibling_text(mut file: File) -> Option<String> {
-    if !file.metadata().ok()?.is_file() {
-        return None;
+/// leading U+FEFF dropped. It adds the count of the bytes it reads to `read`, ahead of its
+/// answer on them, so a caller charges a file it refuses for its encoding as one it takes.
+/// The file's length is the one its status gives: a file above [`LIMIT`] is not read.
+///
+/// # Errors
+///
+/// The system's error for a failed status, read or close, and the reader's words for an
+/// entry that is no regular file, for more than [`LIMIT`] bytes and for bytes outside UTF-8.
+pub(super) fn sibling_text(mut file: File, read: &mut u64) -> io::Result<String> {
+    let entry = file.metadata()?;
+    if !entry.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    let over = || io::Error::other(format!("the file holds more than {LIMIT} bytes"));
+    if entry.len() > LIMIT {
+        return Err(over());
     }
     let mut bytes = Vec::new();
-    (&mut file).take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
-    close(file).ok()?;
+    // A file that grew behind its status is read to one byte above the limit at most.
+    let taken = (&mut file).take(LIMIT + 1).read_to_end(&mut bytes);
+    *read = read.saturating_add(bytes.len() as u64);
+    close(file).and(taken)?;
     if bytes.len() as u64 > LIMIT {
-        return None;
+        return Err(over());
     }
-    let text = std::str::from_utf8(&bytes).ok()?;
-    Some(text.strip_prefix(MARK).unwrap_or(text).to_owned())
+    let text = std::str::from_utf8(&bytes);
+    let text = text.map_err(|_| io::Error::other("the file holds bytes outside UTF-8"))?;
+    Ok(text.strip_prefix(MARK).unwrap_or(text).to_owned())
+}
+
+/// Whether `text` ends in a line comment with no line feed behind it. In the place of its
+/// include, such a comment runs on through the rest of the include's line, where the build
+/// reads the tokens of that line.
+fn trails_a_line_comment(text: &str) -> bool {
+    let last = lexemes(text).pop();
+    last.is_some_and(|(kind, start, end)| {
+        kind == Lexeme::Comment && end == text.len() && text[start..].starts_with("//")
+    })
 }
 
 /// `closed` replaces each `\r\n` with `\n` and returns the resulting text, or `None` if a block
@@ -385,9 +438,11 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// brackets of a macro's input and the braces of a `macro_rules!` definition, stays as
 /// written.
 ///
-/// An include stays as written where its file is absent or no regular file, resolves outside
+/// An include stays as written, for the walk over a package's roots, where its file is absent
+/// or no regular file, resolves outside
 /// `package`, fails to open or to read, holds more than [`LIMIT`] bytes or bytes outside
-/// UTF-8, or leaves a block comment open at its end.
+/// UTF-8, and on every walk where it leaves a block comment open at its end. A strict walk
+/// refuses the root for each of the former: see the errors.
 ///
 /// # Errors
 ///
@@ -401,12 +456,21 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// `InvalidData` with the sibling's path for an included file whose masked code fails the
 /// count of [`balanced`]: Rust reads an included file as token trees of its own, so a file
 /// that closes a scope it did not open, or leaves one open at its end, compiles in no build,
-/// and spliced as text it would move the items around it into another scope.
+/// and spliced as text it would move the items around it into another scope. A strict `walk`
+/// returns `InvalidData` with the sibling's path, naming the root and the reason, for an
+/// include it takes whose file it cannot read: one that is absent or no regular file,
+/// resolves outside `package`, fails to open or to read, holds more than [`LIMIT`] bytes or
+/// bytes outside UTF-8. An include inside a scope the splice does not take, a module the
+/// walk's build leaves out among them, is not opened and refuses nothing. A strict `walk`
+/// refuses the same way a sibling that ends in a line comment with no line feed behind it:
+/// in the place of its include the comment would run on through the rest of the include's
+/// line, and hide from the reader what the build reads there.
 ///
 /// The read is bound in its work as in its result. A sibling file is opened and read once,
 /// whatever the count of its includes and whether its text is spliced or left as written,
 /// and the bytes of the files read stay within [`LIMIT`] in all: `FileTooLarge` with the
-/// root's path where a file read passes that sum. The delimiters ahead of the includes
+/// root's path where a file read passes that sum, and behind it for each sibling not yet
+/// read, which is not opened. The delimiters ahead of the includes
 /// are read in one pass over the root, for the includes inside an opaque token tree as for
 /// the ones that are spliced.
 ///
@@ -436,8 +500,7 @@ pub(super) fn spliced_with(
         package: package.to_owned(),
         root: root.to_owned(),
         strict: walk.strict(),
-        read: HashMap::new(),
-        charged: 0,
+        reads: Rc::default(),
     };
     let (text, inserted) = siblings.expanded(text, false, opened)?;
     Ok(Root {
@@ -465,7 +528,10 @@ struct Sibling {
 /// The sibling files of one root: where its includes are looked up, each file a splice has
 /// asked for by the name its include writes, read once, and the bytes charged for the files
 /// read. The splice of the root's own scope and each later splice of one of its inline
-/// modules share the files read and the charge.
+/// modules share the files read and the charge, and so does each copy of these siblings:
+/// every lookup that one holder of the root makes, as the receipt verifier's `LaneRoot`
+/// does across its lookups, reads a sibling once, and the charge is that holder's over all
+/// of them. A reader that reads the root anew for a lookup starts a record of its own.
 #[derive(Clone, Debug)]
 pub(crate) struct Siblings {
     /// The directory the root stands in, where an include's file is looked up.
@@ -474,44 +540,104 @@ pub(crate) struct Siblings {
     /// The root's file, which a refusal of the root's own names.
     root: PathBuf,
     strict: bool,
-    read: HashMap<String, Option<Rc<Sibling>>>,
+    reads: Rc<RefCell<Reads>>,
+}
+
+/// The path, the kind and the words of a refusal that the record of a root's reads keeps.
+type Refused = (PathBuf, io::ErrorKind, String);
+
+/// What the splices of one root have read, which every copy of its [`Siblings`] holds.
+#[derive(Debug, Default)]
+struct Reads {
+    /// Each file a splice has asked for, by the name its include writes, with the answer
+    /// of the read: the file, or its refusal.
+    files: HashMap<String, Result<Option<Rc<Sibling>>, Refused>>,
+    /// The bytes read from those files.
     charged: u64,
+    /// How many files the splices have opened.
+    #[cfg(test)]
+    opened: usize,
 }
 
 impl Siblings {
-    /// The sibling file an include names as `name`, or `None` for a file the splice leaves as
-    /// written: one that is absent or no regular file, resolves outside the package, fails to
-    /// open or to read, holds more than [`LIMIT`] bytes or bytes outside UTF-8. The first
+    /// How many sibling files the splices of this root have opened, over every copy of
+    /// these siblings.
+    #[cfg(test)]
+    pub(crate) fn opened(&self) -> usize {
+        self.reads.borrow().opened
+    }
+
+    /// The sibling file an include names as `name`, or `None` for a file that the walk over a
+    /// package's roots leaves as written: one that is absent or no regular file, resolves
+    /// outside the package, fails to open or to read, holds more than [`LIMIT`] bytes or
+    /// bytes outside UTF-8. The first
     /// call for a name opens the file, behind a call of `opened` with its path, and charges
-    /// its bytes; every later call gives the same answer and opens nothing.
+    /// the bytes it reads, those of a file it then leaves as written for its encoding among
+    /// them; a file above the limit is not read and costs nothing. Every later call gives the
+    /// same answer, a refusal among them, and opens nothing.
     ///
     /// # Errors
     ///
     /// `FileTooLarge` with the root's path where the bytes of the files read pass [`LIMIT`]
-    /// in all.
+    /// in all; behind that, each name not yet asked for gets the same refusal and no file
+    /// is opened. For a strict splice, [`Self::unspliced`] for each file that the walk over
+    /// a package's roots leaves as written. The splice asks for the
+    /// sibling of each include it would take, at a scope it takes, ahead of the include's
+    /// own attributes, so it refuses a file it cannot read under a `cfg` that leaves the
+    /// include out of the build as well: a file it cannot read stands for items no reader
+    /// holds, and no test of the root is certified beside them.
     fn sibling(
         &mut self,
         name: &str,
         opened: &mut dyn FnMut(&Path),
     ) -> Result<Option<Rc<Sibling>>, PathError> {
-        if let Some(known) = self.read.get(name) {
-            return Ok(known.clone());
+        let mut reads = self.reads.borrow_mut();
+        if let Some(known) = reads.files.get(name) {
+            let refused =
+                |(path, kind, words): Refused| PathError::new(&path, io::Error::new(kind, words));
+            return known.clone().map_err(refused);
+        }
+        // The charge never falls, so a read behind the limit could only be refused.
+        if reads.charged > LIMIT {
+            return Err(self.over_total());
         }
         let file = self.source.join(name);
         opened(&file);
-        let found = sibling(&file, &self.package);
-        if let Some(body) = &found {
-            self.charged = self.charged.saturating_add(body.len() as u64);
-            if self.charged > LIMIT {
-                let words =
-                    format!("the root includes sibling files of more than {LIMIT} bytes in all");
-                return Err(generated::too_large(&self.root, words));
-            }
+        #[cfg(test)]
+        {
+            reads.opened += 1;
         }
+        let read = self.read(&file, &mut reads.charged);
+        let kept = read.as_ref().map(Clone::clone).map_err(|refused| {
+            let error = refused.error();
+            (refused.path().to_owned(), error.kind(), error.to_string())
+        });
+        reads.files.insert(name.to_owned(), kept);
+        read
+    }
+
+    /// The answer of [`Self::sibling`] for the file at `file`, which no splice of the root
+    /// has asked for, with the bytes read from it added to `charged`.
+    fn read(&self, file: &Path, charged: &mut u64) -> Result<Option<Rc<Sibling>>, PathError> {
+        // Every byte read is charged, ahead of the answer on the file's text.
+        let found = sibling(file, &self.package, charged);
+        if *charged > LIMIT {
+            return Err(self.over_total());
+        }
+        let found = match found {
+            Ok(body) => Some(body),
+            Err(reason) if self.strict => return Err(self.unspliced(file, &reason)),
+            Err(_) => None,
+        };
         if self.strict && found.as_deref().is_some_and(interpreter_runs_on) {
-            return Err(run_on(&file));
+            return Err(run_on(file));
         }
-        let read = found.map(|mut body| {
+        if self.strict && found.as_deref().is_some_and(trails_a_line_comment) {
+            let words = "the file ends in a line comment with no line feed behind it, which \
+                         would run on through the rest of its include's line";
+            return Err(self.unspliced(file, &words));
+        }
+        Ok(found.map(|mut body| {
             let returned = lone_return(&body);
             // The compiler discards an interpreter line at the head of an included file.
             let line = shebang_end(&body);
@@ -525,9 +651,7 @@ impl Siblings {
                 text,
                 returned,
             })
-        });
-        self.read.insert(name.to_owned(), read.clone());
-        Ok(read)
+        }))
     }
 
     /// `body`, the text of an inline module of the root's own text that a strict walk has
@@ -631,5 +755,23 @@ impl Siblings {
     fn over_limit(&self) -> PathError {
         let words = format!("the root holds more than {LIMIT} bytes with its includes");
         generated::too_large(&self.root, words)
+    }
+
+    /// The refusal for the root's sibling files, whose bytes read pass [`LIMIT`] in all:
+    /// `FileTooLarge` with the root's path.
+    fn over_total(&self) -> PathError {
+        let words = format!("the root includes sibling files of more than {LIMIT} bytes in all");
+        generated::too_large(&self.root, words)
+    }
+
+    /// The refusal of a strict splice for the sibling at `file`, which the root includes at
+    /// a scope the splice takes and whose text it does not hold: `InvalidData` with the
+    /// sibling's path, and in its words the root and `reason`.
+    fn unspliced(&self, file: &Path, reason: &dyn std::fmt::Display) -> PathError {
+        let words = format!(
+            "{} includes this file, and a strict read takes no sibling it cannot read: {reason}",
+            self.root.display()
+        );
+        PathError::new(file, io::Error::new(io::ErrorKind::InvalidData, words))
     }
 }

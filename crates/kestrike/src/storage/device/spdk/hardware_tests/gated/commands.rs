@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::super::cell::binding::{Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
+pub(crate) use super::super::cell::commands::usage;
 use super::super::cell::commands::{
     self, Hand, Kind, Owner, Put, Var, held_last, open_published, own_euid, refusal, relinquished,
     taken, told,
@@ -29,6 +30,7 @@ use super::super::cell::rules::Composition;
 use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_name};
+pub(crate) use super::authority::demanded;
 use super::clock::{self, Provider};
 use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
@@ -56,11 +58,6 @@ const VERSION_BYTES: usize = 8;
 const BYTES: &str = "BYTES";
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
-
-pub(crate) fn usage(why: &str) -> i32 {
-    told(format_args!("{}", commands::closed(why, USAGE)));
-    2
-}
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash and of the
 /// endings record, which the start hands its owner's unit.
@@ -231,12 +228,6 @@ pub(crate) fn worded<B: Cast + 'static>(
 /// The part of a start's limit its reading takes: a quarter, of which the reading waits seven eighths for the
 /// kernel node's reads and one eighth for its thread's answer behind the stop.
 const READING_SHARE: u32 = 4;
-
-/// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
-/// as: the gate fixture's own pair.
-pub(crate) fn demanded() -> Pair {
-    crate::storage::gate_fixture::own()
-}
 
 impl<B: Cast> Reads for Cased<B> {
     fn host(&self) -> &Host {
@@ -636,11 +627,19 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
-    let shape = sizing::kinded(shape)?;
     let base = &exercise.base;
+    let (shape, cut) = super::cut::shaped(&base.state, sizing::kinded(shape)?)?;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
+        .map(|width| cut.map_or(width, |(puts, _)| puts))
         .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
+    let puts = sizing::puts_in_flight(width).map_err(|why| {
+        format!(
+            "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \
+             binds no device",
+            Reader::name("WORKLOAD")
+        )
+    })?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
@@ -652,10 +651,11 @@ pub(crate) fn carried(
         .ok_or("the sizing: the stream's refills pass u64")?;
     let wide = Wide {
         shape: &shape,
-        width,
+        width: puts,
+        cut: cut.map(|(_, fills)| fills),
     };
-    let sized =
-        sizing::sized(&wide, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
+    let sized = sizing::sized(&wide, pattern, &wide.bounds())
+        .map_err(|why| format!("the sizing: {why}"))?;
     let storage = sizing::storage(&wide, pattern, &sized.layout)
         .map_err(|why| format!("the sizing: {why}"))?;
     let planned = shape.pools().map_err(|why| format!("the arena: {why}"))?;
@@ -666,7 +666,7 @@ pub(crate) fn carried(
             Reader::name("WORKLOAD")
         )
     })?;
-    Ok((pattern, width))
+    Ok((pattern, puts))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -934,8 +934,15 @@ pub(crate) fn served(
     armed: hold::Armed,
     clock: Provider,
 ) -> i32 {
-    let kinded = match sizing::kinded(shape.clone()) {
-        Ok(kinded) => kinded,
+    let state = &exercise.base.state;
+    let named = (exercise.base.run.clone(), exercise.base.cycle);
+    let _cut = match super::cut::armed_in(state, ordinal, &named) {
+        Ok(cut) => cut,
+        Err(why) => return usage(&why),
+    };
+    let kinded = sizing::kinded(shape.clone()).and_then(|kinded| super::cut::shaped(state, kinded));
+    let kinded = match kinded {
+        Ok((kinded, _)) => kinded,
         Err(why) => return usage(&why),
     };
     let shape = &kinded;
@@ -949,6 +956,9 @@ pub(crate) fn served(
         Ok(watch) => watch,
         Err(why) => return usage(&why),
     };
+    if let Err(why) = clock::ahead(clock.source()) {
+        return usage(&why);
+    }
     if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
         return usage(&why);
     }
@@ -1133,7 +1143,7 @@ pub(super) fn holding(
     park: Box<dyn FnMut()>,
 ) -> Arming {
     if let Arming::Recorded(writes) = &mut arming
-        && let Ok(sized) = sizing::sized(shape, pattern, &BOUNDS)
+        && let Ok(sized) = sizing::sized(shape, pattern, &shape.bounds())
         && writes.arm(&sized.layout, park).is_some()
     {
         // The record states the regions its hold was armed by, ahead of the tenure's first driver: a
@@ -1148,7 +1158,8 @@ pub(super) fn holding(
 /// the workload's PUT width, beside the pattern. The tenure's sizing, its check of the arena and its endpoint
 /// read the width from the wide shape, and the shape's own concurrency stays the exercise's.
 pub(super) fn handed(shape: &Shape, (pattern, width): (Pattern, u32)) -> (Wide<'_>, Pattern) {
-    (Wide { shape, width }, pattern)
+    let cut = super::cut::armed_here().map(|armed| armed.fills);
+    (Wide { shape, width, cut }, pattern)
 }
 
 pub(super) fn ceiling(armed: hold::Armed, limit_s: u64) -> u64 {
@@ -1377,7 +1388,7 @@ pub(super) fn connecting(
         return None;
     }
     let values = shape.values();
-    let sized = sizing::sized(shape, pattern, &BOUNDS).ok();
+    let sized = sizing::sized(shape, pattern, &shape.bounds()).ok();
     let line = serde_json::json!({
         "run": base.run,
         "cycle": base.cycle,
@@ -1396,6 +1407,7 @@ pub(super) fn connecting(
             "write_join": values.write_join,
         },
         "sizing": "carried",
+        "fills_in_flight": sizing::put_cap(shape),
         "log_blocks": sized.map(|sized| delta_blocks(&sized.layout)),
     });
     Some(line.to_string())
@@ -2101,6 +2113,18 @@ fn mark() {
 #[ignore = "needs a cell: root, a state directory in which mark left the boundary record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SUCCESSOR_SESSION of the gated guide's takeover section; the exercise's step probe runs it on the former owner's host behind the successor's open"]
 fn probe() {
     commands::run(super::boundary::probe_command);
+}
+
+#[test]
+#[ignore = "needs a gated owner that serves under a cell-cut record, reached over UDP, and the KESTRIKE_CELL_CUT_* variables of the gated guide's cut section"]
+fn cut_client() {
+    commands::run(super::cut::commands::client_command);
+}
+
+#[test]
+#[ignore = "needs the client's two logs, the former owner's ring and the next owner's open record of one cut, named by the KESTRIKE_CELL_CUT_* variables of the gated guide's cut section"]
+fn cut_check() {
+    commands::run(super::cut::commands::check_command);
 }
 
 #[test]

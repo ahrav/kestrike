@@ -102,7 +102,18 @@
 //!   source port.
 //! - An uncertain post ends admission. Each turn's reclaim services the
 //!   device first and runs quiesced recovery instead of cleanup when a reset
-//!   is pending or a post was uncertain. Recovery first proves the device
+//!   is pending or a post was uncertain. A caller may run the reclaim in two
+//!   halves with the recovery put off, as the hosted shell does inside one
+//!   turn: the cleanup half, inside the driver's poll, services the device,
+//!   latches what the service reported and makes the cleanup where no
+//!   recovery is due, and the recovery half, behind the turn's publication,
+//!   runs the recovery unless its caller holds it back.
+//!   Between a reset that the cleanup half read and the recovery that
+//!   answers it the transport makes no cleanup and answers each send with
+//!   [`DatagramError::RecoveryDue`], as it does behind a quarantined chain:
+//!   to the recovery half's call, and beyond it where that half holds the
+//!   recovery back, so its caller's close sends nothing into that port.
+//!   Recovery first proves the device
 //!   stopped its DMA, which returns every packet it held, then reconciles the
 //!   quarantined chain: a header token the device's return disarmed counts a
 //!   device return, and a header token still armed shows the device never
@@ -331,14 +342,11 @@ struct Route {
     headers: [u8; FRAME_OVERHEAD],
 }
 
-/// Consecutive DATA fragments of one request that leave from one source port
-/// before the request moves to the next port: 512 KiB of payload. A path that
-/// bounds the rate of each flow carries a longer request over the host's
-/// source ports in turn, so the request's rate can exceed one flow's bound.
-/// A request of at most one stripe leaves on one flow, in order; a longer one
-/// changes flows once per stripe, so its fragments can pass each other only
-/// where two stripes meet.
-pub(super) const STRIPE_FRAGMENTS: u32 = 64;
+/// DATA fragments of one request that leave from one source port before the
+/// request moves to the next port. A request of `n` fragments leaves over
+/// `min(n, ports)` flows, and the sum of those flows' rate limits bounds the
+/// request's rate.
+pub(super) const STRIPE_FRAGMENTS: u32 = 1;
 
 /// The offset from the base port of the source port a datagram leaves from,
 /// modulo the host's `ports`: its first frame's wire slot, the high 16 bits of
@@ -359,8 +367,18 @@ fn source_offset(header: &[u8], ports: u16) -> u16 {
         }
         _ => 0,
     };
-    // A slot is below 2^16 and a stripe below 2^26, so the sum stays inside a `u32`.
-    ((u32::from(slot) + stripe) % u32::from(ports.max(1))) as u16
+    // A slot is below 2^16 and a stripe below 2^32, so the sum stays inside a `u64`.
+    ((u64::from(slot) + u64::from(stripe)) % u64::from(ports.max(1))) as u16
+}
+
+/// When `ports >= 2`, positive `resend` values cycle through the `ports - 1` offsets following `first` in wraparound order.
+#[inline(always)]
+fn resent_offset(first: u16, resend: u8, ports: u16) -> u16 {
+    if resend == 0 || ports < 2 {
+        return first;
+    }
+    let moved = 1 + (u32::from(resend) - 1) % (u32::from(ports) - 1);
+    ((u32::from(first) + moved) % u32::from(ports)) as u16
 }
 
 /// Writes the source port and the IPv4 and UDP lengths of a datagram of `payload_len` UDP payload bytes into a [`Route`]'s headers; `build` bounds the payload below the IPv4 limit.
@@ -479,9 +497,13 @@ pub struct Burst<'a, P: Port> {
     posted: Box<[u32]>,
     /// The chain the last uncertain post quarantined, until a proven stop reconciles it; while it is set, the transport is poisoned.
     quarantine: Option<Quarantined>,
+    /// What the device's service reported to the hosted order's cleanup half, from that half until the recovery half takes it: one turn's health decision, taken ahead of that turn's cleanup. A reset stays latched beyond that half where it holds the recovery back. While it holds a reset, the transport refuses sends and hands in no frame.
+    ///
+    /// The two halves are paired by their caller's record of a poll that asked: the hosted loan calls the cleanup half only where it records the ask, and its loop calls the recovery half behind every turn with such a record, ahead of the next turn's sends. The recovery half takes the reading first, and puts a reset back where it then holds the recovery back: its caller holds one back only once admission is closed, behind which no turn of the driver follows, so the reading that stands meets the driver's close alone, whose sends it refuses. So no send follows a reset that the cleanup half read and no recovery answered, and no send of a later turn follows a reading that no recovery half took. A loop that leaves between the two halves leaves by a turn's unwind, which its caller catches: it makes no close and sends no more, and it hands the burst back, whose hand-back reads the quarantine and the watch and not this reading. Inside the turn, the sends behind the cleanup half leave where the reading is that the device runs and no frame stands set aside.
+    latched: Option<Health>,
     /// The deadline and supervisor of the watchdog worker each recovery episode arms.
     watch: RecoveryWatch,
-    /// Whether the latest service, the reclaim's first half, ran a recovery that left the link up: true exactly where that service added one to the report's `recoveries`. Such a recovery held its caller for its pause and restarted the device. A recovery that left the link down or lost leaves it false: that transport is closed.
+    /// Whether the latest service of the whole reclaim ran a recovery that left the link up: true exactly where that service added one to the report's `recoveries`. The two halves of the hosted order leave it as it stands: a recovery that the recovery half runs raises the report's count and not this word. Such a recovery held its caller for its pause and restarted the device. A recovery that left the link down or lost leaves it false: that transport is closed.
     recovered: bool,
     report: BurstReport,
 }
@@ -588,8 +610,9 @@ impl<'a, P: Port> Burst<'a, P> {
         let [header, payload, receive] = pools;
         let roles = [header.role(), payload.role(), receive.role()]
             == [Role::Header, Role::Payload, Role::Receive];
+        let (kind, stride) = header.served();
         let layout = if roles {
-            PacketLayout::of(header.served().1)
+            PacketLayout::of(stride, PacketLayout::private(kind))
         } else {
             None
         };
@@ -635,6 +658,7 @@ impl<'a, P: Port> Burst<'a, P> {
             rx: iter::repeat_n(ptr::null_mut(), batch).collect(),
             posted: iter::repeat_n(0, batch).collect(),
             quarantine: None,
+            latched: None,
             watch,
             recovered: false,
             report: BurstReport::default(),
@@ -732,19 +756,11 @@ impl<'a, P: Port> Burst<'a, P> {
         self.report.pause_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
     }
 
-    /// The first half of the reclaim: while the link is up, services the
+    /// The service of the whole reclaim: while the link is up, services the
     /// device once and runs recovery when a reset is pending or a post was
     /// uncertain. Returns whether the port stands serviced with no recovery
     /// run, the state in which the reclaim goes on to its cleanup.
-    ///
-    /// The reclaim runs this service ahead of the cleanup. The hosted shell
-    /// runs the two halves apart inside one turn, in the other order: the
-    /// cleanup, [`tx_returns`](Self::tx_returns), inside the driver's poll,
-    /// and this service behind the turn's publication. The cleanup's own
-    /// tests then read the link and the frame set aside as the last service
-    /// left them, so it can reach a port whose pending reset no service has
-    /// read yet, as a send of the same poll does.
-    pub(crate) fn service(&mut self) -> bool {
+    fn service(&mut self) -> bool {
         self.recovered = false;
         if self.link != Link::Up {
             return false;
@@ -757,12 +773,55 @@ impl<'a, P: Port> Burst<'a, P> {
         true
     }
 
-    /// The second half of the reclaim, for a caller that runs it apart from
-    /// the service: the transmit cleanup of a port whose link is up and which
-    /// holds no frame set aside, and nothing on any other port.
+    /// The cleanup half of the reclaim, for a caller that runs the reclaim in
+    /// two halves with its recovery put off, as the hosted shell does: this
+    /// half inside the driver's poll, and
+    /// [`recover_owed`](Self::recover_owed) behind the turn's publication.
+    ///
+    /// While the link is up it services the device, once ahead of each call
+    /// of the recovery half, and latches what the service reported, so a
+    /// turn's health decision stands ahead of that turn's cleanup. It then
+    /// makes the transmit cleanup where the service reported the device
+    /// running and no frame stands set aside at this call, one that a send
+    /// of the same poll set aside among them. Where the service reported a
+    /// reset it makes no cleanup, and the transport refuses every send, as it
+    /// does behind a frame set aside, until a recovery has answered the
+    /// reset: the recovery half's, or none where that half holds it back. A
+    /// send ahead of this half in the same poll can reach a port whose
+    /// pending reset no service has read.
     pub(crate) fn tx_returns(&mut self) {
-        if self.link == Link::Up && !self.poisoned() {
+        if self.link != Link::Up {
+            return;
+        }
+        let health = *self.latched.get_or_insert_with(|| self.port.service());
+        if health == Health::Running && !self.poisoned() {
             self.cleanup();
+        }
+    }
+
+    /// The recovery half of the reclaim in two halves: takes the health the
+    /// cleanup half latched and, while the link is up, runs recovery where
+    /// that half read a reset or a post was uncertain, unless `withheld`
+    /// answers that its caller holds the recovery back, which it is asked
+    /// there alone. It makes no call of the device where no recovery is due,
+    /// and does nothing where no cleanup half latched a reading.
+    /// A recovery held back changes nothing, the reading of a reset among
+    /// it: the link stays up, a frame set aside stays so, the device is
+    /// untouched, and a reset that the cleanup half read is latched again.
+    /// So nothing is sent into a port whose reset the service has read and
+    /// no recovery has answered, at its caller's close as in a turn: each
+    /// send behind it is answered [`DatagramError::RecoveryDue`], as behind
+    /// a frame set aside, and a receive hands in no frame.
+    pub(crate) fn recover_owed(&mut self, withheld: impl FnOnce() -> bool) {
+        let Some(health) = self.latched.take() else {
+            return;
+        };
+        if self.link == Link::Up && (health == Health::Reset || self.poisoned()) {
+            if !withheld() {
+                self.recover();
+            } else if health == Health::Reset {
+                self.latched = Some(health);
+            }
         }
     }
 
@@ -859,12 +918,16 @@ impl<'a, P: Port> Burst<'a, P> {
         Some(outcome)
     }
 
-    fn transmit(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+    fn transmit(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
         if self.link != Link::Up {
             return Err(DatagramError::Closed);
         }
-        if self.poisoned() {
-            // The quarantined chain waits for the recovery of the next reclaim; nothing of this call was taken or failed.
+        if self.poisoned() || self.latched == Some(Health::Reset) {
+            // A recovery is due: the quarantined chain waits for the recovery of the next reclaim, and a reset that the cleanup half read waits for the recovery that answers it, which the recovery half runs or holds back; nothing of this call was taken or failed.
             return Err(DatagramError::RecoveryDue);
         }
         // The cached translations are the registration's only while it is verified.
@@ -875,8 +938,9 @@ impl<'a, P: Port> Burst<'a, P> {
         }
         let limit = batch.len().min(self.chains.len());
         let mut built = 0;
-        for datagram in &batch[..limit] {
-            match self.build(datagram) {
+        for (at, datagram) in batch[..limit].iter().enumerate() {
+            let resend = resends.get(at).copied().unwrap_or(0);
+            match self.build(datagram, resend) {
                 Ok(chain) => {
                     self.chains[built] = chain;
                     built += 1;
@@ -941,7 +1005,11 @@ impl<'a, P: Port> Burst<'a, P> {
     }
 
     /// Builds one datagram's chain, or the reason with nothing held.
-    fn build(&mut self, datagram: &Outgoing<'_, 'a>) -> Result<*mut sys::rte_mbuf, Unbuilt> {
+    fn build(
+        &mut self,
+        datagram: &Outgoing<'_, 'a>,
+        resend: u8,
+    ) -> Result<*mut sys::rte_mbuf, Unbuilt> {
         if self.wire.peer(datagram.peer).is_none() {
             return Err(Unbuilt::Unsendable);
         }
@@ -1003,10 +1071,11 @@ impl<'a, P: Port> Burst<'a, P> {
             total,
             segments: retained + 1,
         };
-        self.head(buffer, datagram, shape, tail).inspect_err(|_| {
-            // SAFETY: as above.
-            unsafe { self.release(tail) };
-        })
+        self.head(buffer, (datagram, resend), shape, tail)
+            .inspect_err(|_| {
+                // SAFETY: as above.
+                unsafe { self.release(tail) };
+            })
     }
 
     /// One payload descriptor over `source`, holding its device reference, chained before `next`.
@@ -1061,7 +1130,7 @@ impl<'a, P: Port> Burst<'a, P> {
     fn head(
         &mut self,
         mut buffer: Buffer<'a>,
-        datagram: &Outgoing<'_, 'a>,
+        (datagram, resend): (&Outgoing<'_, 'a>, u8),
         shape: Shape,
         next: *mut sys::rte_mbuf,
     ) -> Result<*mut sys::rte_mbuf, Unbuilt> {
@@ -1084,7 +1153,8 @@ impl<'a, P: Port> Burst<'a, P> {
             .ok_or(Unbuilt::Unsendable)?;
         let local = self.wire.local();
         *wire = route.headers;
-        let offset = source_offset(datagram.header, local.ports);
+        let first = source_offset(datagram.header, local.ports);
+        let offset = resent_offset(first, resend, local.ports);
         stamp(wire, local.port + offset, (total - FRAME_OVERHEAD) as u16);
         let mut at = FRAME_OVERHEAD + datagram.header.len();
         // A lone frame header, `HEADER_LEN` bytes long, copies as one fixed-size block; a packed or short header copies by its length.
@@ -1242,6 +1312,10 @@ impl<'a, P: Port> Burst<'a, P> {
                 code: Some(libc::ESTALE),
             });
         }
+        // Between a reset that the cleanup half read and the recovery that answers it no receive reaches the port, as no send does, also where the recovery half held that recovery back: a receive on that ring could repost a buffer the device still holds.
+        if self.latched == Some(Health::Reset) {
+            return Ok(0);
+        }
         let room = into.len().min(meta.len()).min(self.rx.len());
         let got = self.port.rx_burst(&mut self.rx[..room]).min(room);
         self.report.received += got as u64;
@@ -1392,7 +1466,15 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        self.transmit(batch)
+        self.transmit(batch, &[])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        self.transmit(batch, resends)
     }
 }
 
@@ -1455,7 +1537,7 @@ mod expiry_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{STRIPE_FRAGMENTS, source_offset};
+    use super::{STRIPE_FRAGMENTS, resent_offset, source_offset};
     use crate::net::{HEADER_LEN, INDEX_AT, KIND_AT, Kind, REQUEST_AT};
 
     /// The source port's offset reads a wire slot only from a header long enough to hold one and wraps it to the
@@ -1489,6 +1571,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_resent_datagram_leaves_from_another_port_than_its_first_send() {
+        let moved: Vec<u16> = (0..=9).map(|resend| resent_offset(1, resend, 8)).collect();
+        assert_eq!(
+            moved,
+            [1, 2, 3, 4, 5, 6, 7, 0, 2, 3],
+            "resends 0 to 9 of a datagram whose first send leaves from port 1 of eight"
+        );
+        for ports in 2..=8u16 {
+            for first in 0..ports {
+                for resend in 1..=u8::MAX {
+                    let port = resent_offset(first, resend, ports);
+                    assert!(
+                        port < ports && port != first,
+                        "resend {resend} from port {first} of {ports}"
+                    );
+                    if ports > 2 && resend < u8::MAX {
+                        assert_ne!(
+                            port,
+                            resent_offset(first, resend + 1, ports),
+                            "resends {resend} and the next from port {first} of {ports}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            [0, 1, 200].map(|resend| resent_offset(0, resend, 1)),
+            [0; 3],
+            "a host with one source port has one flow"
+        );
+        assert_eq!(resent_offset(65_534, 1, u16::MAX), 0, "the last port wraps");
+    }
+
     /// A header of `len` bytes of kind `kind` whose wire slot is `slot` and whose index field holds `index`.
     fn header(len: usize, kind: Kind, slot: u16, index: u32) -> Vec<u8> {
         let mut header = vec![0; len];
@@ -1505,40 +1621,44 @@ mod tests {
     /// stripe `ports` later returns to the first. The index field moves a frame of another kind nowhere, and
     /// neither does a DATA header that ends before its index.
     #[test]
-    fn a_data_fragment_leaves_one_port_further_for_each_stripe_before_it() {
+    fn a_data_fragment_leaves_one_port_further_for_each_fragment_before_it() {
         const SLOT: u16 = 6;
         let offset = |index: u32| source_offset(&header(HEADER_LEN, Kind::Data, SLOT, index), 8);
-        let stripe = STRIPE_FRAGMENTS;
+        assert_eq!(STRIPE_FRAGMENTS, 1, "each fragment is a stripe");
         let own = SLOT % 8;
         assert_eq!(
-            [0, 1, stripe - 1].map(offset),
-            [own; 3],
-            "the first stripe leaves from the request's own port"
+            [0, 1, 2, 7, 8, 9].map(offset),
+            [own, own + 1, 0, own - 1, own, own + 1],
+            "each fragment leaves one port further, wrapping at eight ports"
+        );
+        let mut left = [0u32; 8];
+        for index in 0..31 {
+            left[usize::from(offset(index))] += 1;
+        }
+        assert_eq!(
+            left,
+            [4, 4, 4, 4, 4, 3, 4, 4],
+            "the 31 fragments of 253,888 bytes by source port, from the port of slot 6 on"
         );
         assert_eq!(
-            [stripe, 2 * stripe - 1, 2 * stripe, 7 * stripe].map(offset),
-            [own + 1, own + 1, (own + 2) % 8, (own + 7) % 8],
-            "each later stripe leaves one port further, wrapping at eight ports"
+            offset(u32::MAX),
+            ((u64::from(SLOT) + u64::from(u32::MAX)) % 8) as u16,
+            "the last index a header can carry wraps too"
         );
         assert_eq!(
-            [8 * stripe, u32::MAX].map(offset),
-            [own, (own + ((u32::MAX / stripe) % 8) as u16) % 8],
-            "the stripe eight later shares the first one's port, and the last index a header can carry wraps too"
-        );
-        assert_eq!(
-            source_offset(&header(HEADER_LEN, Kind::Data, SLOT, 5 * stripe), 1),
+            source_offset(&header(HEADER_LEN, Kind::Data, SLOT, 5), 1),
             0,
             "a host with one source port has one flow"
         );
-        for kind in [Kind::Start, Kind::Ack, Kind::Complete, Kind::PutData] {
+        for kind in [Kind::Ack, Kind::Error, Kind::PutData] {
             assert_eq!(
-                source_offset(&header(HEADER_LEN, kind, SLOT, 3 * stripe), 8),
+                source_offset(&header(HEADER_LEN, kind, SLOT, 3), 8),
                 own,
                 "{kind:?} leaves from its request's port whatever its index field holds"
             );
         }
         assert_eq!(
-            source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3 * stripe), 8),
+            source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3), 8),
             own,
             "a DATA header one byte short of its index leaves from its request's port"
         );

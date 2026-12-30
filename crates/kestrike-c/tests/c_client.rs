@@ -11,7 +11,9 @@
 //! No case starts a runtime: each holds what a process shows without one,
 //! as its own comment states. The ready line's case and the signals' case
 //! each run a `serve` to its end over `c_client/scripted.c`, a stand-in for
-//! the library whose start answers with no runtime behind it. The service's
+//! the library whose start answers with no runtime behind it, and the hold's
+//! case runs one to its hold behind a stop that the stand-in reports as
+//! contained. The service's
 //! loop, its steps and its threads run against a started runtime alone, on
 //! the lab's host pair.
 //!
@@ -35,13 +37,14 @@ mod shipped;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, BufRead, BufReader, ErrorKind, PipeReader, Read};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output, Stdio};
+use std::process::{self, Child, Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -151,6 +154,16 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// in Linux's generic signal table, which AArch64 and x86-64 use.
 const WRITE_SIGNALS: [(&str, u32); 3] = [("SIGPIPE", 13), ("SIGTTOU", 22), ("SIGXFSZ", 25)];
 
+/// The line the service writes on its error stream ahead of its hold behind
+/// a stop whose report reads the contained outcome.
+const HOLDS: &str =
+    "c_client: the stop's report reads the contained outcome, so the process stays alive";
+
+/// The word the stand-in writes on the service's error stream in the call
+/// the service stays in, `SCRIPTED_HELD` of `c_client/scripted.c`: only a
+/// process that stays writes it.
+const HELD: &str = "scripted: held";
+
 /// What a `serve` over the stand-in left: its status, the lines of its
 /// standard output that hold a byte, its error stream, each datagram that
 /// reached the notify socket, and the signals it ignored where the first
@@ -183,11 +196,43 @@ fn stopped(id: u32) {
     shipped::output(kill.arg(id.to_string()));
 }
 
-/// Runs `service`, the service over the stand-in, with the scene's words as
-/// a service manager runs a unit: its notify socket is a datagram socket of
-/// this call's own, under the first free name of the abstract namespace
-/// among those of this process's id and a count, its standard output is a
-/// pipe that this call reads to its end, and the first datagram is answered
+/// Starts `service`, the service over the stand-in, with the scene's words as
+/// a service manager runs a unit, under `scripts`, the stand-in's scripts,
+/// each the name of its environment variable and its word. The unit's notify
+/// socket is a datagram socket of this call's own, under the first free name
+/// of the abstract namespace among those of this process's id and a count,
+/// whose read waits [`TURN`]; its standard output is a pipe, whose read end
+/// this returns behind the unit and the socket, and its error stream is piped.
+fn unit(
+    scene: &Scene,
+    service: &Path,
+    scripts: &[(&str, &str)],
+) -> (Child, UnixDatagram, PipeReader) {
+    let named = |count: u32| {
+        let name = format!("kestrike-c_client-{}-{count}", process::id());
+        let address = SocketAddr::from_abstract_name(&name).expect("an abstract name");
+        match UnixDatagram::bind_addr(&address) {
+            Ok(manager) => Some((name, manager)),
+            Err(error) if error.kind() == ErrorKind::AddrInUse => None,
+            Err(error) => panic!("the notify socket could not be bound: {error}"),
+        }
+    };
+    let (name, manager) = (0..).find_map(named).expect("one of the names is free");
+    let waits = manager.set_read_timeout(Some(TURN));
+    waits.expect("the notify socket's wait is set");
+    let (out, room) = io::pipe().expect("a pipe is made");
+    let mut run = Command::new(service);
+    run.args(scene.words(&scene.key)).env_clear();
+    run.env("NOTIFY_SOCKET", format!("@{name}"));
+    run.envs(scripts.iter().copied());
+    run.stdin(Stdio::null()).stdout(room).stderr(Stdio::piped());
+    // The command holds the pipe's write end, and the pipe ends only without it: the command drops here.
+    (run.spawn().expect("the service starts"), manager, out)
+}
+
+/// Runs `service`, the service over the stand-in, as [`unit`] starts it: its
+/// standard output is a pipe that this call reads to its end, and the first
+/// datagram is answered
 /// with the stop. The service's ignored signals are read at that datagram,
 /// ahead of the stop: the service sends it behind its signal setup and its
 /// `READY` line and stays up until the stop. A run that told nothing is
@@ -213,28 +258,8 @@ fn stopped(id: u32) {
 /// run is no filler's, with what the service left, and where the service
 /// is still up at [`LIMIT`], which ends it.
 fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
-    let named = |count: u32| {
-        let name = format!("kestrike-c_client-{}-{count}", process::id());
-        let address = SocketAddr::from_abstract_name(&name).expect("an abstract name");
-        match UnixDatagram::bind_addr(&address) {
-            Ok(manager) => Some((name, manager)),
-            Err(error) if error.kind() == ErrorKind::AddrInUse => None,
-            Err(error) => panic!("the notify socket could not be bound: {error}"),
-        }
-    };
-    let (name, manager) = (0..).find_map(named).expect("one of the names is free");
-    let waits = manager.set_read_timeout(Some(TURN));
-    waits.expect("the notify socket's wait is set");
-    let (mut out, room) = io::pipe().expect("a pipe is made");
-    let mut run = Command::new(service);
-    run.args(scene.words(&scene.key)).env_clear();
-    run.env("NOTIFY_SOCKET", format!("@{name}"));
     let script = if late.is_some() { "late" } else { "inside" };
-    run.env("KESTRIKE_SCRIPT_READY", script);
-    run.stdin(Stdio::null()).stdout(room).stderr(Stdio::piped());
-    let mut unit = run.spawn().expect("the service starts");
-    // The command holds the pipe's write end, and the pipe ends only without it.
-    drop(run);
+    let (mut unit, manager, mut out) = unit(scene, service, &[("KESTRIKE_SCRIPT_READY", script)]);
     if let Some(late) = late {
         let mut first = [0];
         if out.read_exact(&mut first).is_err() || first != *b"\n" {
@@ -291,6 +316,63 @@ fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
         told,
         ignored,
     }
+}
+
+/// Ends the process `id` through the shell's `kill`, with SIGKILL.
+fn killed(id: u32) {
+    let mut kill = Command::new("/bin/sh");
+    kill.args(["-c", "kill -KILL \"$1\"", "sh"]);
+    let _ = kill.arg(id.to_string()).status();
+}
+
+/// Runs `service` over the stand-in under its stop script `contained`, as
+/// [`unit`] starts it, and stops it where the service manager is told ready.
+/// It then reads the service's error stream to the stand-in's word of the
+/// hold, [`HELD`], or to the stream's end, whichever comes first. A second
+/// thread ends the service at [`LIMIT`], which ends its stream, so a
+/// service that stays with no word ends this read as well, and no wait here
+/// ends on a pause. Returns the lines read. The service is ended and waited
+/// for here.
+///
+/// # Panics
+///
+/// Panics where the service ends, or is still silent at [`LIMIT`], ahead of
+/// its first datagram.
+fn held(scene: &Scene, service: &Path) -> Vec<String> {
+    let scripts = [
+        ("KESTRIKE_SCRIPT_READY", "inside"),
+        ("KESTRIKE_SCRIPT_STOP", "contained"),
+    ];
+    // The pipe of the service's standard output stays open to the hold: its lines are left unread.
+    let (mut unit, manager, _out) = unit(scene, service, &scripts);
+    let (began, mut datagram) = (Instant::now(), [0; 64]);
+    while manager.recv(&mut datagram).is_err() {
+        let ended = unit.try_wait().expect("the service is waited for");
+        assert_eq!(ended, None, "premise: the service comes up");
+        assert!(began.elapsed() < LIMIT, "premise: the service tells ready");
+    }
+    stopped(unit.id());
+    // The second thread waits for this read's end, which the dropped sender tells it, and ends the service where the limit comes first.
+    let (read, limit) = mpsc::channel::<()>();
+    let id = unit.id();
+    let ends = thread::spawn(move || {
+        if limit.recv_timeout(LIMIT) == Err(RecvTimeoutError::Timeout) {
+            killed(id);
+        }
+    });
+    let stream = unit.stderr.take().expect("the error stream's pipe");
+    let mut said = Vec::new();
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        said.push(line);
+        if said.last().is_some_and(|line| line == HELD) {
+            break;
+        }
+    }
+    drop(read);
+    ends.join().expect("the limit's thread ends");
+    let _ = unit.kill();
+    let _ = unit.wait();
+    said
 }
 
 /// A whole command line of `serve`, with a scene's three paths for `STATE`,
@@ -371,9 +453,9 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// text and evaluates no expression of either language. The rows hold each
 /// constant's declaration and, for a member of the record, its use.
 const STATED: &str = "\
-native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: #define WINDOW 16
-native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->window = WINDOW;
-native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->fetch_window = WINDOW;
+net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: #define WINDOW 32
+net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: client->window = WINDOW;
+net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: client->fetch_window = WINDOW;
 native/hosted.rs :: pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
 native/hosted.rs :: pub(crate) const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
 native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000
@@ -397,7 +479,7 @@ native/hosted/words.rs :: pub(crate) const METADATA: u32 = 48; :: c_words.h :: #
 native/hosted/words.rs :: pub(crate) const BODY_CAP: u32 = 1 << 18; :: c_words.h :: #define BODY_CAP (1 << 18)
 native/hosted.rs :: retry_us: FetchConfig::DEFAULT_RETRY_US, :: c_words.h :: client->fetch_retry_us = KESTRIKE_FETCH_RETRY_US_DEFAULT;
 native/hosted.rs :: attempts: FetchConfig::DEFAULT_ATTEMPTS, :: c_words.h :: client->fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
-native/hosted.rs :: boxes: self.slots.saturating_mul(WINDOW), :: c_words.h :: client->fetch_boxes = (uint32_t)read[SLOTS] * WINDOW;
+native/hosted.rs :: boxes: self.slots.saturating_mul(GET_WINDOW), :: c_words.h :: client->fetch_boxes = (uint32_t)read[SLOTS] * WINDOW;
 native/hosted.rs :: retry_us: UPLOAD_RETRY_US, :: c_words.h :: client->upload_retry_us = UPLOAD_RETRY_US;
 native/hosted.rs :: attempts: UPLOAD_ATTEMPTS, :: c_words.h :: client->upload_attempts = UPLOAD_ATTEMPTS;
 native/hosted.rs :: bootstrap_retry_us: BOOTSTRAP_RETRY_US, :: c_words.h :: client->bootstrap_retry_us = BOOTSTRAP_RETRY_US;
@@ -444,6 +526,35 @@ int main(int argc, char **argv)
 }
 ";
 
+/// `c_words.h` uses `fopen` to read `/proc/sys/kernel/overflowuid`.
+const OVERFLOW: &str = "#define _GNU_SOURCE
+#include <stdio.h>
+static const char *source;
+#define fopen(path, mode) fopen(source, mode)
+#include \"c_words.h\"
+int main(int argc, char **argv)
+{
+\tconst char *why;
+
+\tif (argc != 3)
+\t\treturn 2;
+\tsource = argv[1];
+\tputs(private_open(argv[2], S_IFREG, 077, &why) < 0 ? why : \"opened\");
+\treturn 0;
+}
+";
+
+fn probed(own: &Path, text: &str) -> PathBuf {
+    let (source, probe) = (own.join("probe.c"), own.join("probe"));
+    fs::write(&source, text).expect("the probe's source is written");
+    let dirs = ["include", "native"].map(|name| shipped::crate_dir().join(name));
+    let mut compile = Command::new("cc");
+    compile.args(["-std=c11", "-O2", "-I"]).arg(&dirs[0]);
+    compile.arg("-I").arg(&dirs[1]).arg(&source).arg("-o");
+    shipped::output(compile.arg(&probe));
+    probe
+}
+
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod program {
@@ -457,8 +568,9 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        OTHER, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, bound, client, entries, keyed,
-        ran, reload, scripted, served, shipped, symlink, valued,
+        HELD, HOLDS, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, bound,
+        client, entries, held, keyed, probed, ran, reload, scripted, served, shipped, symlink,
+        valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -735,6 +847,43 @@ mod program {
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
+    /// A `serve` whose stop reports the contained outcome keeps its process
+    /// alive. The stand-in's stop, under its script `contained`, answers
+    /// `KESTRIKE_OK` with a release held at the header pool beside the
+    /// contained outcome, as a stop that contained its runtime does. The
+    /// service is stopped where the service manager is told ready. It then
+    /// writes the hold's own line on its error stream and stays, and the
+    /// stand-in, in the call the service stays in, writes its word of the
+    /// hold behind that line. The case reads the stream to that word, which
+    /// only a process that stays writes, or to the stream's end, and holds
+    /// the stream's last two lines to the hold's line and the word.
+    ///
+    /// The case rejects a service that writes the hold's line and then ends
+    /// its process, and one that holds only where a stage is held with the
+    /// outcome absent, a report the library does not write: the stream of
+    /// either ends with no word. A service that stays with no line of its
+    /// own fails at the line, and one that stays outside the stand-in's call
+    /// is ended at the limit and fails at the word.
+    #[test]
+    fn a_serve_whose_stop_reads_the_contained_outcome_keeps_its_process_alive() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let said = held(&scene, &service);
+        let last: Vec<&str> = said
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            last,
+            [HOLDS, HELD],
+            "the hold's line, then the word: {said:?}"
+        );
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
     /// The key file is held to its rule ahead of any effect: each state
     /// below ends either program at 1 with the rule's reason and no start
     /// asked, and leaves a record of the state directory to stand, where
@@ -812,13 +961,7 @@ mod program {
     #[test]
     fn the_arena_s_backing_pages_in_c_are_the_validator_s_for_the_same_words() {
         let scene = Scene::made();
-        let (source, probe) = (scene.own.join("probe.c"), scene.own.join("probe"));
-        fs::write(&source, PROBE).expect("the probe's source is written");
-        let dirs = ["include", "native"].map(|name| shipped::crate_dir().join(name));
-        let mut compile = Command::new("cc");
-        compile.args(["-std=c11", "-O2", "-I"]).arg(&dirs[0]);
-        compile.arg("-I").arg(&dirs[1]).arg(&source).arg("-o");
-        shipped::output(compile.arg(&probe));
+        let probe = probed(&scene.own, PROBE);
         let names =
             "read-response receive-write maintenance packet-receive packet-header reservation";
         let names = names.split(' ').collect::<Vec<_>>();
@@ -861,6 +1004,23 @@ mod program {
                 .collect::<Vec<_>>();
             let printed = (Some(0), format!("{valid}\n"), String::new());
             assert_eq!(ran(&probe, &line), printed, "the C figure: {set}");
+        }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    #[test]
+    fn the_overflow_user_id_in_c_is_read_from_a_proc_file_system_alone() {
+        let scene = Scene::made();
+        let probe = probed(&scene.own, OVERFLOW);
+        let (kernel, copy) = ("/proc/sys/kernel/overflowuid", scene.own.join("copy"));
+        let bytes = fs::read(kernel).expect("the kernel's overflow file is read");
+        fs::write(&copy, bytes).expect("the copy is written");
+        let path = |path: &Path| path.to_str().expect("the path is text").to_owned();
+        let refused = "the kernel's overflow user ID gives no rule of owner";
+        for (source, printed) in [(path(&copy), refused), (kernel.to_owned(), "opened")] {
+            let run = ran(&probe, &[source.clone(), path(&scene.key)]);
+            let expected = (Some(0), format!("{printed}\n"), String::new());
+            assert_eq!(run, expected, "the overflow source {source}");
         }
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }

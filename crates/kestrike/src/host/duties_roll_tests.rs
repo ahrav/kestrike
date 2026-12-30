@@ -201,6 +201,8 @@ pub(crate) enum Trigger {
     Abrupt,
     /// An authenticated request to transfer the shard to the standby the tenure's record names.
     Transfer,
+    /// [`Trigger::Transfer`]'s request to a tenure with one failed metadata write. The tenure ends in its own roll.
+    StrayedTransfer,
     /// An authenticated request for a same-host restart.
     Requested,
     /// An authenticated request for a same-host restart, delivered to duties that hold no bound roll once the
@@ -218,6 +220,7 @@ impl Trigger {
             | Self::Closed
             | Self::Abrupt
             | Self::Transfer
+            | Self::StrayedTransfer
             | Self::Requested
             | Self::RequestedClosed => NEVER,
         }
@@ -226,15 +229,15 @@ impl Trigger {
     pub(super) fn plant(self, duties: &mut CaptureDuties<'_>) -> bool {
         match self {
             Self::Handoff | Self::Slot | Self::Closed | Self::Abrupt => true,
-            Self::Transfer | Self::Requested | Self::RequestedClosed => {
+            Self::Transfer | Self::StrayedTransfer | Self::Requested | Self::RequestedClosed => {
                 let Some(record) = duties.read.as_ref().map(|read| *read.value()) else {
                     return false;
                 };
                 let kind = match (self, record.standby) {
-                    (Self::Transfer, Some(target)) => {
+                    (Self::Transfer | Self::StrayedTransfer, Some(target)) => {
                         crate::failover::planned::Kind::Transfer { target }
                     }
-                    (Self::Transfer, None) => return false,
+                    (Self::Transfer | Self::StrayedTransfer, None) => return false,
                     _ => crate::failover::planned::Kind::Restart,
                 };
                 let bytes = super::transfer_tests::sealed(&record, kind, 1);
@@ -452,7 +455,7 @@ fn successor_tenure(
     use crate::host::serve::tests::content;
     use crate::net::{Outcome as Fetched, SessionState};
     use crate::storage::WorkBudget;
-    use crate::storage::warm_sim::{object_key, region};
+    use crate::storage::warm_sim::{layout, object_key, region};
     use std::cell::RefCell;
 
     let c = Identity::standby();
@@ -464,6 +467,7 @@ fn successor_tenure(
         .chain(missing.iter().map(|n| (*n, None)))
         .collect();
     staged_restart_as(c, world.clone(), |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = stage.store.clone();
         left.attempts.0 = shard_record(&store).attempts;
         let mut duties = step_duties_for(&stage, Some(policy_every(NEVER)), c.host)
@@ -666,6 +670,7 @@ fn rolled_after_a_cut_at_the_bound(dropped: Dropped) -> Vec<String> {
     RESUMED.with(|cell| cell.set(None));
     let stalled = Cell::new(false);
     staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&crate::storage::warm_sim::layout());
         let store = stage.store.clone();
         let policy = policy_every(20_000_000);
         let mut duties = step_duties(&stage, Some(policy)).rolling(deadline(), 0);
@@ -873,7 +878,7 @@ enum Opens {
 /// blocked that long. The client's upload ends `Published` and the tenure `Rerun::Planned`. Returns each check that
 /// failed.
 fn roll_beside_a_queued_result(publish: bool, opens: Opens, cap_us: u64) -> Vec<String> {
-    roll_beside_a_queued_result_left(publish, opens, cap_us).0
+    roll_beside_a_queued_result_left(publish, opens, cap_us, 0).0
 }
 
 /// The first turn after a roll started on which the authority left `Serving`: that turn's clock reading less the
@@ -882,11 +887,14 @@ type LeftServing = (i128, bool, Option<Cause>);
 
 /// [`roll_beside_a_queued_result`] with the first turn after the roll started on which the authority left `Serving`:
 /// that turn's clock reading less the roll's deadline, whether a first PUT RESULT waited before that turn's duties
-/// ran, and the withdrawal's cause.
+/// ran, and the withdrawal's cause. Each turn of the running roll that samples the clock less than `pause_us` ahead
+/// of the roll's deadline pauses for `pause_us` between its sample and its steps, and the next turn samples the
+/// clock behind that pause; with `pause_us` zero no turn pauses.
 fn roll_beside_a_queued_result_left(
     publish: bool,
     opens: Opens,
     cap_us: u64,
+    pause_us: u64,
 ) -> (Vec<String>, Option<LeftServing>) {
     use crate::net::link::Faults;
     use crate::net::{DrainStage, SessionState, UploadOutcome};
@@ -899,6 +907,7 @@ fn roll_beside_a_queued_result_left(
     let failures = RefCell::new(Vec::<String>::new());
     let fail = |failure: String| failures.borrow_mut().push(failure);
     let upload = Cell::new(None);
+    let skipped = Cell::new(0);
     let (prepared, open, outcome) = (Cell::new(false), Cell::new(false), Cell::new(None));
     let blocked = Faults {
         would_block: 100,
@@ -914,6 +923,7 @@ fn roll_beside_a_queued_result_left(
         let mut left_serving = None;
         let (served, _) = stage.serve_until(
             |rounds, turn, _| {
+                rounds.skip.set(rounds.skip.get() + skipped.take());
                 let now = turn * crate::host::serve::loop_tests::ROUND_US;
                 let mut client = rounds.client.borrow_mut();
                 if upload.get().is_none() && client.state() == SessionState::Active {
@@ -947,7 +957,13 @@ fn roll_beside_a_queued_result_left(
                     before = raised.then(|| (owner.tenure().target(), epochs));
                 }
                 let owed_before = owner.put_results_queued();
-                let exit = duties.turn(owner, now);
+                let paused_us = match started_at {
+                    Some(at) if now + pause_us >= at + cap_us => pause_us,
+                    _ => 0,
+                };
+                let (exit, _) =
+                    super::tests::turn_behind_a_pause(&mut duties, owner, now, paused_us);
+                skipped.set(paused_us);
                 if duties.roll_active() {
                     started_at.get_or_insert(now);
                     first = first.or(STARTED.with(Cell::get));
@@ -996,11 +1012,15 @@ fn roll_beside_a_queued_result_left(
                         ));
                     }
                     // The machine's deadline is the roll's start plus the cap; the resume comes on the first turn
-                    // at or past it.
+                    // whose reading at the roll's step, its sample plus its pause, is at or past it.
                     let due = started_at.map(|at| at + cap_us);
                     let round = crate::host::serve::loop_tests::ROUND_US;
-                    if !due.is_some_and(|due| (due..due + round).contains(&now)) {
-                        fail(format!("the resume came at {now}; the deadline is {due:?}"));
+                    let read = now + paused_us;
+                    if !due.is_some_and(|due| (due..due + round).contains(&read)) {
+                        fail(format!(
+                            "the resume came in the turn sampled at {now}, whose step read the clock at {read}; \
+                             the deadline is {due:?}"
+                        ));
                     }
                     started_at = None;
                     open.set(opens == Opens::AfterTheResume);
@@ -1078,6 +1098,22 @@ fn a_roll_whose_queued_put_result_outlasts_the_deadline_resumes_in_place() {
     }
 }
 
+/// A roll with no capture holds its stage 1 beside a queued first PUT RESULT only while the clock at the roll's
+/// step reads short of the roll's deadline. The turn here that samples the clock less than the pause ahead of the
+/// deadline pauses past it before its steps, with the result still queued: the roll resumes `deadline` in that
+/// turn, in place. An owner that judges that hold on the turn's sample would keep the step's reading from the
+/// machine in that turn and resume in a later one, behind the deadline.
+#[test]
+fn a_roll_held_by_a_queued_result_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
+    let (failures, _) = roll_beside_a_queued_result_left(
+        false,
+        Opens::AfterTheResume,
+        STAGE_ONE_CAP_US,
+        HELD_PAUSE_US,
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// The control: a driver that withdraws where the machine resumes for the deadline ends the tenure with the result
 /// unsent and no resume. The authority leaves `Serving` for `Cause::Planned` on the first turn at or past the roll's
 /// deadline, with the result queued before that turn's duties ran, and the tenure ends `Rerun::Planned`.
@@ -1086,7 +1122,7 @@ fn control_a_roll_that_withdraws_at_the_deadline_abandons_the_queued_result() {
     let round = i128::from(crate::host::serve::loop_tests::ROUND_US);
     for publish in [true, false] {
         let (failures, left) = with_plant(Plant::DeadlineWithdraws, || {
-            roll_beside_a_queued_result_left(publish, Opens::AfterTheResume, STAGE_ONE_CAP_US)
+            roll_beside_a_queued_result_left(publish, Opens::AfterTheResume, STAGE_ONE_CAP_US, 0)
         });
         let (late, owed, cause) = left.expect("the authority left Serving");
         assert!(
@@ -1188,6 +1224,7 @@ fn late_tenure(
     reset();
     let (exit, (kinds, resumed, stages, window, suffixed, above), volume) =
         staged_over(volume, |mut stage| {
+            stage.rounds.write_once(&crate::storage::warm_sim::layout());
             let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
             let armed = std::rc::Rc::clone(&store.armed);
             let short = Deadline::new(LATE_CAP_US).unwrap();
@@ -2288,7 +2325,7 @@ fn due_roll_unreconciled(cases: &[Unreconciled]) {
                     }
                     assert!(!duties.roll_starts(&roll, owner, now), "{case:?}");
                     duties.rolling = Some(roll);
-                    assert_eq!(duties.roll(owner, now), None);
+                    assert_eq!(duties.roll(owner, now, &mut || now), None);
                     assert_eq!(starts(), 0, "{case:?}: the driver started a roll");
                     assert!(!duties.roll_active(), "{case:?}: a roll runs");
                     assert_eq!(owner.draining(), None, "{case:?}: a drain stage began");
@@ -2458,9 +2495,9 @@ fn two_seeded_roll_cycles_restart_at_e_plus_one_with_every_acknowledged_mutation
 const PINNED: [&str; 3] = [
     "rolling: seed 7 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
      placement 1; early 0; fills 16; removals 17; checks 36; identity 4593002f91fa6782",
-    "rolling: seed 8 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 0; \
-     placement 1; early 0; fills 23; removals 20; checks 36; identity b4d3d3c99bb8d0ca",
-    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 39; removals 37; checks 72",
+    "rolling: seed 8 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 2; slot 0; \
+     placement 0; early 0; fills 31; removals 31; checks 36; identity df3059a9b2de990b",
+    "rolling: 2 seeds of 2 rolls; handoff 2; slot 1; placement 1; early 0; fills 47; removals 48; checks 72",
 ];
 
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required
@@ -2627,7 +2664,7 @@ fn restart_request_at_the_bound(next: Option<Box<dyn super::Composes>>) -> (Exit
     use super::step_tests::Churn;
     use crate::failover::planned::Kind;
     use crate::failover::takeover::tests::designate;
-    use crate::storage::warm_sim::region;
+    use crate::storage::warm_sim::{layout, region};
 
     let volume = warm_volume_certified(0);
     designate(&volume.0, None);
@@ -2640,6 +2677,7 @@ fn restart_request_at_the_bound(next: Option<Box<dyn super::Composes>>) -> (Exit
     reset();
     crate::net::owner_drain_tests::reset_drains();
     let (exit, after, refused) = staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = stage.store.clone();
         let storage = stage.storage;
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
@@ -2724,10 +2762,11 @@ fn exit_whose_publish_lands_behind_its_deadline(
     (second_start_above, second_start_busy_turns): (u64, u32),
 ) -> LatePublish {
     use super::capture_tests::Unanswered;
-    use super::step_tests::{Churn, STEP_US, step_duties_on};
+    use super::step_tests::{Churn, STEP_US, plan_reserve_in_small, step_duties_on};
 
     reset();
     let kinds = std::cell::RefCell::new(Vec::new());
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = stage.store.clone();
         let unanswered = Unanswered::over(&store, Arm::Unavailable);
@@ -2974,76 +3013,210 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_takes_the_pass_of_the_re
 }
 
 #[test]
-fn a_roll_that_resumes_behind_its_seal_leaves_its_pass_s_cut_to_the_next_step() {
-    use super::step_tests::{fill, step_duties_on, tick_fills, versioned};
+fn the_line_of_a_roll_behind_a_failed_metadata_write_names_its_cause_and_its_start() {
+    use crate::host::duties::StrayedRoll;
+
+    let at_once = StrayedRoll::AtOnce.to_string();
+    let aged = StrayedRoll::Aged {
+        least_us: 50_000_000,
+    }
+    .to_string();
+    for line in [&at_once, &aged] {
+        assert!(line.contains("(journal-write-failed)"), "{line}");
+    }
+    assert!(
+        at_once.ends_with("it starts with no wait for the tenure's age"),
+        "{at_once}"
+    );
+    assert!(aged.contains("once the tenure is 50 s old"), "{aged}");
+}
+
+#[test]
+fn sixty_four_owners_that_stop_fills_in_one_turn_ask_for_their_rolls_apart_and_inside_ten_minutes()
+{
+    use super::roll::kept_wait_us;
+    const TEN_MINUTES_US: u64 = 600_000_000;
+    const MINUTE_US: u64 = 60_000_000;
+    assert_eq!(
+        kept_wait_us(7, 3 << 32 | 2),
+        36_662_638,
+        "0x0fa4_89ab_86be_2f90 * 600_000_000 / 2^64"
+    );
+    type Sessions = fn(u32) -> u64;
+    let sessions: [(&str, Sessions); 4] = [
+        ("one session for all", |_| 1 << 32 | 1),
+        ("the epoch rises with the shard", |shard| {
+            1 << 32 | u64::from(shard)
+        }),
+        ("the epoch falls with the shard", |shard| {
+            1 << 32 | u64::from(200 - shard % 100)
+        }),
+        ("the generation rises with the shard", |shard| {
+            u64::from(shard) << 32 | 1
+        }),
+    ];
+    for (name, session) in sessions {
+        for first in [1, 5_000] {
+            let mut waits: Vec<u64> = (first..first + 64)
+                .map(|shard| kept_wait_us(shard, session(shard)))
+                .collect();
+            waits.sort_unstable();
+            assert!(waits[63] < TEN_MINUTES_US, "{name} from {first}: {waits:?}");
+            assert!(
+                waits.windows(2).all(|pair| pair[0] != pair[1]),
+                "{name} from {first}"
+            );
+            let most = waits.iter().map(|at| {
+                waits
+                    .iter()
+                    .filter(|w| (*at..at + MINUTE_US).contains(w))
+                    .count()
+            });
+            let most = most.max().expect("64 owners");
+            assert!(
+                most <= 20,
+                "{name} from {first}: {most} of 64 ask inside one minute: {waits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_line_of_stopped_fills_names_its_cause_the_kept_units_and_what_ends_the_tenure() {
+    use crate::host::duties::StoppedFills;
+    for (rolls, end) in [
+        (true, "asks for its roll within 600 s"),
+        (false, "until a person or another roll ends it"),
+    ] {
+        let line = StoppedFills {
+            kept_units: 63,
+            rolls,
+        }
+        .to_string();
+        assert!(line.contains("(payload-write-failed)"), "{line}");
+        assert!(line.contains(" 63 units stay out of use"), "{line}");
+        assert!(line.contains("until the volume attaches again"), "{line}");
+        assert!(line.ends_with(end), "{line}");
+    }
+}
+
+/// Which turn of [`roll_held_to_its_deadline`] pauses between its sample and its steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paused {
+    /// The turn that starts the roll.
+    AtTheStart,
+    /// The first turn of the running roll that samples the clock less than the pause ahead of the deadline.
+    AheadOfTheDeadline,
+}
+
+/// What [`roll_held_to_its_deadline`] read of its roll: the sample of the turn that started it, the sample of the
+/// turn that resumed it with the reason, and the readings of the turn clock behind the sample that the starting
+/// turn and the resuming turn each made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeldRoll {
+    started: Option<u64>,
+    resumed: Option<(u64, Resume)>,
+    reads: (u32, u32),
+}
+
+/// The pause of [`roll_held_to_its_deadline`] and of the roll that pauses beside a queued result, a tenth of the
+/// roll's cap.
+const HELD_PAUSE_US: u64 = STAGE_ONE_CAP_US / 10;
+
+/// A bound roll under a cap of [`STAGE_ONE_CAP_US`] whose capture's Publish the lane holds, so the roll stands in
+/// its stage 1 until its deadline resumes it. The turn `paused` names pauses for [`HELD_PAUSE_US`] between its
+/// sample and its steps, and the next turn samples the clock behind that pause.
+fn roll_held_to_its_deadline(paused: Paused) -> HeldRoll {
     reset();
-    let (below, above, left, resumed) = staged_over(warm_volume_certified(0), |mut stage| {
-        let store = stage.store.clone();
-        let policy = Some(policy_every(NEVER));
-        let mut duties =
-            step_duties_on(&stage, store.clone(), policy, 1 << 40).rolling(deadline(), 0);
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let cap = Deadline::new(STAGE_ONE_CAP_US).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(cap, 0);
         let storage = stage.storage;
-        let paid = || storage.with_suffix(|log| log.paid()).ok();
-        let (mut at, mut filling, mut turn) = (0_u8, None, 0_u32);
-        let (mut below, mut above, mut left) = (None, None, None);
-        let (mut armed, mut resumed, mut stepped) = (false, None::<u32>, false);
+        let skipped = Cell::new(0);
+        let mut held = false;
+        let mut roll = HeldRoll {
+            started: None,
+            resumed: None,
+            reads: (0, 0),
+        };
         let (served, _) = stage.serve_until(
-            |_, _, _| {},
+            |rounds, _, _| rounds.skip.set(rounds.skip.get() + skipped.take()),
             |owner, now| {
-                turn += 1;
-                tick_fills(storage, now);
-                let running = (duties.capture.as_ref())
-                    .is_some_and(|capture| !matches!(capture.pass, Pass::Idle));
-                match at {
-                    _ if duties.open() != super::Open::Opened => {}
-                    0 => {
-                        let object = versioned(21, 1);
-                        if let Some(filled) = fill(owner, storage, &mut filling, (21, &object)) {
-                            assert_eq!(filled, Ok(()), "the FILL ahead of the roll");
-                            at = 1;
-                        }
-                    }
-                    1 => (duties.roll_due, at) = (true, 2),
-                    2 if running => {
-                        below = paid();
-                        assert_eq!(invalidated(owner, 21), Ok(true));
-                        above = paid().zip(below).map(|(all, below)| all - below);
-                        at = 3;
-                    }
-                    _ => {}
-                }
-                let exit = duties.turn(owner, now);
-                if !armed && duties.roll_sealed() {
-                    store.schedule(Arm::Unavailable);
-                    armed = true;
-                }
-                if armed && resumed.is_none() && !duties.roll_active() {
-                    (resumed, duties.step_at) = (Some(turn), 0);
-                }
-                let stepping = duties.stepping;
-                stepped |= resumed.is_some_and(|resumed| resumed < turn) && stepping;
-                if stepped && !stepping {
-                    left = paid();
+                if roll.resumed.is_some() {
+                    return Some(Exit::Stopped);
                 }
                 set_clock(storage, &[Some(nanos(now))]);
-                exit.or((left.is_some() || turn > 6_000).then_some(Exit::Stopped))
+                duties.roll_due |= duties.open() == super::Open::Opened;
+                let pass = &duties.capture.as_ref().unwrap().pass;
+                let staged = matches!(pass, Pass::Writing { .. } | Pass::Proving { .. });
+                if duties.roll_active() && staged && !held {
+                    held = true;
+                    duties.lane.inline_mut().defer();
+                }
+                let pauses = match (paused, roll.started) {
+                    (Paused::AtTheStart, started) => started.is_none(),
+                    (Paused::AheadOfTheDeadline, Some(started)) => {
+                        now + HELD_PAUSE_US >= started + STAGE_ONE_CAP_US
+                    }
+                    (Paused::AheadOfTheDeadline, None) => false,
+                };
+                let pause_us = if pauses { HELD_PAUSE_US } else { 0 };
+                let (exit, reads) =
+                    super::tests::turn_behind_a_pause(&mut duties, owner, now, pause_us);
+                if roll.started.is_none() && duties.roll_active() {
+                    (roll.started, roll.reads.0) = (Some(now), reads);
+                    skipped.set(pause_us);
+                } else if let Some(reason) = resumed_reason() {
+                    (roll.resumed, roll.reads.1) = (Some((now, reason)), reads);
+                }
+                exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        (below, above, left, resumed_reason())
-    });
-    assert_eq!(resumed, Some(Resume::Store), "premise: the roll resumed");
+        assert!(held, "the lane held the roll's Publish");
+        roll
+    })
+}
+
+/// A planned exit's deadline is judged on the clock at the roll's step. The turn here that samples the clock
+/// less than the pause ahead of the roll's deadline pauses past it before its steps: the roll resumes `deadline`
+/// in that turn. Judging the deadline on the turn's sample would carry the drain into the next turn, behind the
+/// deadline. Each turn of a running roll reads the turn clock behind its sample once.
+#[test]
+fn a_roll_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
+    let roll = roll_held_to_its_deadline(Paused::AheadOfTheDeadline);
+    let due = roll.started.expect("the roll started") + STAGE_ONE_CAP_US;
+    let (resumed, reason) = roll.resumed.expect("the roll resumed");
+    assert_eq!(reason, Resume::Deadline);
     assert!(
-        below.is_some_and(|below| below > 0),
-        "premise: the log counted the FILL's bytes below the pass's cut: {below:?}"
+        resumed < due && resumed + HELD_PAUSE_US >= due,
+        "the roll resumed in the turn sampled at {resumed}, and its deadline is {due}: the resuming turn samples \
+         the clock ahead of the deadline and steps at or past it"
     );
     assert_eq!(
-        above,
-        Some(73),
-        "premise: one REMOVE of 73 bytes above the cut"
+        roll.reads,
+        (1, 1),
+        "the readings of the clock behind the sample in the starting turn and in the resuming turn"
+    );
+}
+
+/// A bound roll's cap counts from the roll's start. The turn here that starts the roll pauses between its sample
+/// and its steps, and the roll resumes `deadline` on the first turn sampled at or past the cap behind the start.
+/// Counting the cap from the starting turn's sample would end the roll's deadline early by the pause.
+#[test]
+fn a_roll_started_behind_a_pause_counts_its_cap_from_its_start() {
+    let roll = roll_held_to_its_deadline(Paused::AtTheStart);
+    let due = roll.started.expect("the roll started") + HELD_PAUSE_US + STAGE_ONE_CAP_US;
+    let (resumed, reason) = roll.resumed.expect("the roll resumed");
+    assert_eq!(reason, Resume::Deadline);
+    let round = crate::host::serve::loop_tests::ROUND_US;
+    assert!(
+        (due..due + round).contains(&resumed),
+        "the roll resumed in the turn sampled at {resumed}, and its deadline, the cap behind its start, is {due}"
     );
     assert_eq!(
-        left, above,
-        "the step behind the resume releases the bytes below the cut of the roll's publication"
+        roll.reads,
+        (1, 1),
+        "the readings of the clock behind the sample in the starting turn and in the resuming turn"
     );
 }

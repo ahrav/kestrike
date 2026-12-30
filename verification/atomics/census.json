@@ -91,7 +91,12 @@
       "path": "crates/kestrike/src/net/serving.rs",
       "operations": [
         "let _ = ASKED.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);",
-        "REQUESTED.store(true, Ordering::Release);",
+        "REQUESTED.store(true, Ordering::SeqCst);",
+        "place.word.store(true, Ordering::SeqCst);",
+        "if place.taken.swap(true, Ordering::SeqCst) {",
+        "place.word.store(false, Ordering::SeqCst);",
+        "if REQUESTED.load(Ordering::SeqCst) {",
+        "self.0.taken.store(false, Ordering::SeqCst);",
         "if ACTIVE.swap(true, Ordering::Relaxed) {",
         "REQUESTED.store(false, Ordering::Relaxed);",
         "ASKED.store(0, Ordering::Relaxed);",
@@ -102,7 +107,10 @@
         {"fn": "installed_on", "actor": "the thread that starts a serving loop or the acceptance mode's SIGTERM guard", "evidence": "pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {"},
         {"fn": "drop", "actor": "the thread that drops the serving loop", "evidence": "impl Drop for Serving {"},
         {"fn": "claimed", "actor": "the thread that sets SIGTERM's action for a hosted start, ahead of that start's serving guard", "evidence": "pub(crate) fn claimed() -> std::io::Result<Claim> {"},
-        {"fn": "drop", "actor": "the thread that drops the claim", "evidence": "impl Drop for Claim {"}
+        {"fn": "drop", "actor": "the thread that drops the claim", "evidence": "impl Drop for Claim {"},
+        {"fn": "registered", "actor": "the thread that registers one owner's stop word", "evidence": "pub fn registered() -> std::io::Result<Self> {"},
+        {"fn": "flag", "actor": "the owner a stop word was handed to, for a stop of its own, on that owner's thread", "evidence": "pub fn flag(&self) -> &AtomicBool {"},
+        {"fn": "drop", "actor": "the thread that drops a stop word", "evidence": "impl Drop for StopWord {"}
       ],
       "writers_at_once": "many",
       "disposition": "covered",
@@ -110,7 +118,7 @@
         "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains"
       ],
       "witness": {"check": "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains", "test": "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains", "kind": "fault", "observes": "assert_eq!( served, 8, \"the loop stops at the first check after the signal\" );"},
-      "argument": "REQUESTED is one word the handler raises with an async-signal-safe store and the loop polls; it publishes ASKED and no other payload. ASKED is one word the handler sets from 0 to its signal's number by a compare-exchange ahead of that store, so the first number set stays until the next install clears it. The handler's store of REQUESTED is Release, and the reader of the name loads REQUESTED with Acquire ahead of ASKED, so a reader that finds the request a handler of the live install set then reads that handler's number in ASKED or an earlier one's; it takes that number for a signal's name alone and for no decision. The loop's own poll of REQUESTED stays Relaxed. ACTIVE's Relaxed swap elects the one serving loop that owns the SIGTERM disposition and orders only ACTIVE itself: a handoff from one loop's restore in drop to the next loop's install across threads rests on sigaction being a kernel-serialized system call, a platform assumption outside the language model. A claim takes ACTIVE by the same swap and installs no handler: while it lives no serving loop stands and none installs, so its holder sets SIGTERM's action and takes no live guard's handler away, and its drop gives the word back. An earlier loop's handler still running when drop restores the action can store ASKED and REQUESTED after the next start clears them, so the next loop may see that earlier signal under its name, and a handler that made its exchange ahead of that clear and its store of REQUESTED behind it leaves the request set over a 0 in ASKED, which the reader names SIGTERM; that epoch residual stays with the signal lifecycle owner."
+      "argument": "REQUESTED is one word the handler raises with an async-signal-safe store and the loop polls; it publishes ASKED and no other payload. ASKED is one word the handler sets from 0 to its signal's number by a compare-exchange ahead of that store, so the first number set stays until the next install clears it. The handler's store of REQUESTED is SeqCst, which orders what a Release store orders, and the reader of the name loads REQUESTED with Acquire ahead of ASKED, so a reader that finds the request a handler of the live install set then reads that handler's number in ASKED or an earlier one's; it takes that number for a signal's name alone and for no decision. The loop's own poll of REQUESTED stays Relaxed. ACTIVE's Relaxed swap elects the one serving loop that owns the SIGTERM disposition and orders only ACTIVE itself: a handoff from one loop's restore in drop to the next loop's install across threads rests on sigaction being a kernel-serialized system call, a platform assumption outside the language model. A claim takes ACTIVE by the same swap and installs no handler: while it lives no serving loop stands and none installs, so its holder sets SIGTERM's action and takes no live guard's handler away, and its drop gives the word back. An earlier loop's handler still running when drop restores the action can store ASKED and REQUESTED after the next start clears them, so the next loop may see that earlier signal under its name, and a handler that made its exchange ahead of that clear and its store of REQUESTED behind it leaves the request set over a 0 in ASKED, which the reader names SIGTERM; that epoch residual stays with the signal lifecycle owner. Behind its store of REQUESTED the handler stores every place of the table of stop words. A registration takes a free place by a swap of its taken flag, clears the place's word and then reads REQUESTED, and sets the word where it reads the request set. The handler's stores and the registration's clear and read are SeqCst: in their one order a handler's store into the word that precedes the clear follows that handler's store of REQUESTED, which the read then sees, and every other handler's store into the word follows the clear, so a registered word reads set wherever the handler ran about its registration, on whichever thread. An owner stores into its own word alone, and a drop frees the place by a store that the next registration's swap reads. net::serving_words_tests holds the three orders on one thread by a signal raised at each, and host::incarnation::tests::owners holds a signal handled on another thread and a stop of one owner beside a serving sibling; an interleaving of a handler on another thread inside a registration's two steps rests on this argument."
     },
     {
       "surface": "net/client shard route binding",
@@ -212,19 +220,27 @@
       "writers": [
         {"fn": "fill_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn fill_stage("},
         {"fn": "certify_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn certify_stage("},
+        {"fn": "leave_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn leave_stage("},
+        {"fn": "expiry_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn expiry_stage("},
         {"fn": "headroom_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn headroom_stage("},
         {"fn": "window_step", "actor": "headroom_stage", "evidence": "fn window_step("},
-        {"fn": "removal_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "headroom_stage", "evidence": "pub(crate) fn removal_step("}
+        {"fn": "removal_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "headroom_stage", "evidence": "pub(crate) fn removal_step("},
+        {"fn": "leave_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "leave_stage", "evidence": "fn leave_step("},
+        {"fn": "framed_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "removal_step, leave_step and expire_step", "evidence": "pub(super) fn framed_step("},
+        {"fn": "commit", "path": "crates/kestrike/src/storage/evict.rs", "actor": "framed_step", "evidence": "fn commit("},
+        {"fn": "expire_step", "path": "crates/kestrike/src/storage/expire.rs", "actor": "expiry_stage", "evidence": "pub(crate) fn expire_step("}
       ],
       "writers_at_once": "one",
       "exclusion": {"fn": "maintain_open", "text": "let guard = self.maintain.gate.try_lock()"},
       "disposition": "serialized",
       "checks": ["storage::maintain_tests::a_second_caller_is_contended_for_one_attempt"],
-      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, and finds each write in maintain_open after the root gate's try_lock, in the fill, certify and headroom stages, which only maintain_open calls under that guard, or in window_step, which only the headroom stage calls, or in removal_step of evict.rs, which only the headroom stage calls and which sets and clears the word that sends an address-ordered volume's next selection to the tail. The totals saturate and decide nothing, so they grant no reclaim authority.",
+      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, and finds each write in maintain_open after the root gate's try_lock, in the leave, fill, certify, expiry and headroom stages, which only maintain_open calls under that guard, or in window_step, which only the headroom stage calls, or in removal_step of evict.rs, which only the headroom stage calls and which sets and clears the word that sends an address-ordered volume's next selection to the tail, or in commit of evict.rs, which only framed_step calls, for removal_step, leave_step and expire_step, and which counts a removal the log refused, or in expire_step of expire.rs, which only the expiry stage calls and which rests the expiry sweep's hand behind the step's victim on an address-ordered volume. The totals saturate and decide nothing, so they grant no reclaim authority.",
       "words": [{"struct": "MaintainCursor", "path": "crates/kestrike/src/storage/maintain.rs"}],
       "foreign": [
         {"path": "crates/kestrike/src/storage/closing.rs", "fn": "advance", "word": "stage", "receiver": "self.close", "reason": "CloseCursor's own stage word, which the closing cursor surface classifies"},
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "fn": "apply_read", "word": "stage", "receiver": "&record", "reason": "a borrow of a read record's plain stage field in a match"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "fn": "apply_read", "word": "stage", "receiver": "&record", "reason": "a borrow of a read record's plain stage field in a match"},
+        {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/instants.rs", "fn": "refusal", "word": "refused", "receiver": "&mut self", "reason": "the watch's own plain flag of a refusal it told, in a hardware case"},
+        {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/pair/holder.rs", "fn": "judged", "word": "refused", "receiver": "&self", "reason": "a borrow of the holder summary's plain refusal text, in a hardware case"}
       ]
     },
     {
@@ -236,7 +252,7 @@
       ],
       "writers": [
         {"fn": "publish_deadline_bound", "actor": "bind, the expiry sweep and the restored installs", "evidence": "pub(super) fn publish_deadline_bound(&self, bound: u32) {", "path": "crates/kestrike/src/storage/owner.rs"},
-        {"fn": "sweep", "actor": "the expiry step, inside framed_step's pool-gate hold", "evidence": "let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {"},
+        {"fn": "sweep", "actor": "the expiry step, inside framed_step's pool-gate hold", "evidence": "let framed = self.framed_step(live, step, budget, |tables, budget| {"},
         {"fn": "bind", "actor": "a completing fill, after the pool gate's try_lock", "evidence": "let mut access = pool .try_lock() .map_err(CompleteError::Gate)? .poison_on_unwind();", "path": "crates/kestrike/src/storage/allocation.rs"},
         {"fn": "install", "actor": "the warm install, after its lanes fold and before it releases the pool gate", "evidence": "pool.publish_deadline_bound(tables.state.earliest_deadline);", "path": "crates/kestrike/src/storage/volume/warm.rs"}
       ],
@@ -282,17 +298,19 @@
         {"fn": "commit", "actor": "framed_step, after the selection hold", "evidence": "live.pending_mark() .set(victim.slot().0, victim.incarnation());"},
         {"fn": "commit", "actor": "framed_step, after the selection hold", "evidence": "live.pending_mark().name_expiry();"},
         {"fn": "apply_mark", "actor": "framed_step, under the pool gate", "evidence": "let Some((slot, incarnation)) = live.pending_mark().take() else {"},
-        {"fn": "framed_step", "actor": "removal_step and expire_step", "evidence": "pub(super) fn framed_step("},
+        {"fn": "framed_step", "actor": "removal_step, expire_step and leave_step", "evidence": "pub(super) fn framed_step("},
         {"fn": "removal_step", "actor": "headroom_stage", "evidence": "pub(crate) fn removal_step("},
+        {"fn": "leave_step", "actor": "leave_stage", "evidence": "pub(super) fn leave_step("},
         {"fn": "expire_step", "path": "crates/kestrike/src/storage/expire.rs", "actor": "expiry_stage", "evidence": "pub(crate) fn expire_step(&self, budget: &mut WorkBudget) -> Result<ExpiryReport, EvictError> {"},
         {"fn": "expiry_stage", "path": "crates/kestrike/src/storage/maintain.rs", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn expiry_stage("},
-        {"fn": "headroom_stage", "path": "crates/kestrike/src/storage/maintain.rs", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn headroom_stage("}
+        {"fn": "headroom_stage", "path": "crates/kestrike/src/storage/maintain.rs", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn headroom_stage("},
+        {"fn": "leave_stage", "path": "crates/kestrike/src/storage/maintain.rs", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn leave_stage("}
       ],
       "writers_at_once": "one",
       "exclusion": {"fn": "maintain_open", "path": "crates/kestrike/src/storage/maintain.rs", "text": "let guard = self.maintain.gate.try_lock()"},
       "disposition": "serialized",
       "checks": ["storage::evict_tests::a_pending_mark_applies_first_and_a_reused_slot_counts_it_stale"],
-      "argument": "After table initialization, which builds the mark before the mapping is shared, the mark's words are written only in PendingMark's set, name_expiry and take. The census follows every call it can name from there, through the pending_mark accessor: set and name_expiry from commit and take from apply_mark, all inside framed_step; framed_step from removal_step and expire_step; those from the headroom and expiry stages alone across the crate; and the stages from maintain_open after its root-gate try_lock. So the mark has one writer at a time. The Release store publishes the incarnation and the Acquire take consumes it. A new crate caller of either step outside the stages refuses the census.",
+      "argument": "After table initialization, which builds the mark before the mapping is shared, the mark's words are written only in PendingMark's set, name_expiry and take. The census follows every call it can name from there, through the pending_mark accessor: set and name_expiry from commit and take from apply_mark, all inside framed_step; framed_step from removal_step, expire_step and leave_step; those from the headroom, expiry and leave stages alone across the crate; and the stages from maintain_open after its root-gate try_lock. So the mark has one writer at a time. The Release store publishes the incarnation and the Acquire take consumes it. A new crate caller of either step outside the stages refuses the census.",
       "words": [{"struct": "PendingMark", "path": "crates/kestrike/src/storage/policy.rs"}],
       "foreign": [
         {"path": "crates/kestrike/src/storage/device/pool.rs", "fn": "fmt", "word": "incarnation", "receiver": "&self", "reason": "a buffer handle's plain incarnation field, borrowed for Debug output"}

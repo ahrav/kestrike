@@ -388,11 +388,14 @@ Optional:
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. There the owner starts its environment only where
                              every hugepage of the host stands in a reserved pool: it refuses, with a reason
                              that starts with hugepages, an overcommit setting or a size's overcommit or
-                             surplus count that reads above 0 or as no count. Behind a stop that exits 1
-                             there, the next start of the boot is admitted over the standing binding, and
-                             its owner starts only behind its proof that the volume's controller is quiet
-                             while it cannot write memory; where the proof is refused, reboot the host
-                             before the next bind.
+                             surplus count that reads above 0 or as no count. There it also refuses, with
+                             a reason that starts with registration: Frames:, a host whose kernel can move
+                             a huge page by itself: a host with no IOMMU needs cma=0 with no numa_cma= on
+                             its kernel's command line and vm.enable_soft_offline=0. Behind a stop that
+                             exits 1 there, the next start of the boot is admitted over the standing
+                             binding, and its owner starts only behind its proof that the volume's
+                             controller is quiet while it cannot write memory; where the proof is refused,
+                             reboot the host before the next bind.
 Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
   KESTRIKE_CELL_WORKLOAD_SHA256
@@ -450,8 +453,9 @@ A clean stop also publishes, ahead of cell-owner-scope, the device's authorizati
 the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
 serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
 names it; any other owner file that passes those checks and fits the shape's layout opens cold as the fallback with
-the reason Unauthorized, and an unreadable line, or a device directory that is no directory of mode 0700 of the
-cell's user, refuses the open (owner-file). A state directory at, inside or holding the device directory is
+the reason Unauthorized, and an unreadable line refuses the open (owner-file). A device directory that is no
+directory of mode 0700 of the cell's user refuses an open, a clean stop and a zeroing alike (device-directory).
+A state directory at, inside or holding the device directory is
 refused (state-directory), by its spelling or by its resolved path, or by its device and inode where a bind mount
 gives one directory two names, as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>, and each
 command refuses such a KESTRIKE_CELL_STATE ahead of any act. These checks read the two directories and their
@@ -465,13 +469,36 @@ Every tenure must see the host's device directory: an open, a clean stop or a ze
 (device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
 1's root, by its mount id. A device directory that is a symbolic link, or that holds an entry that is itself a
 directory, is refused the same
-way (device-directory). The operator's precondition: the same device directory and /var/lib stay in place and
-visible during each tenure and between successive tenures of the device, across reboots too, with no change of an
-ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
+way (device-directory). An open, a clean stop and a zeroing each open the device directory once, with no link
+followed at its name, read its type, owner and mode on that descriptor, and read, remove and write the line
+through it. The open's descriptor lives as long as its tenure, and the tenure's first fill or invalidation
+revokes the line through it. A directory put at /var/lib/kestrike-cell behind such an open answers no read and
+takes no removal and no write of that open, stop or zeroing. A device directory that is moved away between two
+tenures takes its line along, and the next open goes cold (Unauthorized). A directory that was moved away or
+replaced must not be put back once a tenure or a zeroing ran without it: that tenure or zeroing revoked nothing
+in it, and the line it kept would name an owner file of an earlier tenure again. The holds cover an exchange
+during one open, clean stop, zeroing or tenure, and no time between two tenures. One that is moved away or replaced
+between a tenure's open and its clean stop cuts the stop (`device-directory moved`) ahead of the owner file's
+retirement and of the checkpoint's writes: the owner file, its scope line and the line stay as they stood, and
+the stop writes no line elsewhere. A clean stop makes the device directory only where its tenure's open found
+none and none stands at the stop. The operator's precondition: /var/lib and its ancestors stay in place and
+visible during each tenure and between successive tenures of the device, across reboots too, with no host mount
+that redirects or hides /var/lib or the device directory. The cell does not detect a breach of that precondition,
 and the claim holds only while it is kept. Every build that runs a tenure on the device must hold the
 authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first
 directory's next open then attempts a warm load behind it; the load's own checks of the session and of the
-checkpoint it reads from the medium decide whether that open is warm. The first clean stop creates the device
+checkpoint it reads from the medium decide whether that open is warm, with its check of the format's ID. A clean
+stop writes into the owner line the ID of its volume's format, 16 random bytes that each format draws and writes
+into both root blocks, and a warm open compares that ID with the one its volume read. Another ID, or a device
+that holds none, shuts the warm volume and opens cold as the fallback with the reason OtherDevice, on a volume of
+the kind ebs as on nvme and hdd, whose root gate answers that word for another label. The ID states which format
+of the volume wrote the line, and so which run, since each measured run zeroes its device first; the session and
+the checkpoint state which tenure of that format. An owner line without the ID, as an earlier build wrote it,
+opens cold once with the reason Unauthorized, and the clean stop behind it writes a line with the ID. A build of
+the binding file's start form writes no ID and compares none; it loads a line that states one by the line's
+digest, which holds the ID. A load that its root gate or its checkpoint refuses keeps that refusal's reason,
+whatever ID its volume read. A build ahead of the ID reads a line that states one as no canonical owner line
+and opens cold as the fallback with the reason OwnerFile. The first clean stop creates the device
 directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
 the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
 only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
@@ -1207,7 +1234,12 @@ pub(crate) fn held(
         .and_then(|line| serde_json::from_str(line).ok())
         .filter(|value: &Value| format!("{value}\n") == text)
         .ok_or(format!("{name} is no record"))?;
-    let own = value["form"].as_u64() == Some(FORM)
+    let form = value["form"].as_u64();
+    let formed = match kind {
+        "gated" => GATED_MEMBERS.iter().any(|&(of, _)| form == Some(of)),
+        _ => form == Some(FORM),
+    };
+    let own = formed
         && value["ordinal"].as_u64() == Some(ordinal)
         && value["run"].as_str() == Some(&base.run)
         && value["cycle"].as_u64() == Some(base.cycle);
@@ -1304,9 +1336,13 @@ pub(crate) fn opening(
     Ok(Some((opening, line)))
 }
 
-/// A gated start's record holds twelve members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
-/// `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed` and `keys`.
-const GATED_MEMBERS: usize = 12;
+/// Each pair is a form of a gated start's record and its count of members. Form 2 holds thirteen: `form`, `run`,
+/// `cycle`, `ordinal`, `owner`, `why`, `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed`, `keys` and
+/// `queue`. Form 1 holds the first twelve.
+const GATED_MEMBERS: [(u64, usize); 2] = [(1, 12), (2, 13)];
+
+/// A start record's `queue` object holds exactly these keys, each with a `u64` value.
+const QUEUE_MEMBERS: [&str; 4] = ["pairs_requested", "pairs", "entries", "commands"];
 
 /// `Gated` is what a whole gated start's record states: the owner it names, whether the store named a checkpoint
 /// as the start began, whether the record names the turn of a committed first Publish, and the seed and key
@@ -1329,6 +1365,9 @@ struct Gated {
 /// no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause` with the string
 /// `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a record whose
 /// `owner` is another word than the cache's own.
+///
+/// In form 2, `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value for each
+/// key. Only form 2 defines `queue`.
 fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
     let name = record_name("gated", ordinal);
     let Some(value) = held(dir, "gated", ordinal, base)? else {
@@ -1354,7 +1393,23 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         }
         _ => None,
     };
-    let whole = (value.as_object()).is_some_and(|members| members.len() == GATED_MEMBERS)
+    let form = value["form"].as_u64();
+    let queue = match value.get("queue") {
+        None => form == Some(1),
+        Some(Value::Null) => form == Some(2),
+        Some(Value::Object(queue)) => {
+            let stated = |member: &&str| queue.get(*member).is_some_and(Value::is_u64);
+            form == Some(2)
+                && queue.len() == QUEUE_MEMBERS.len()
+                && QUEUE_MEMBERS.iter().all(stated)
+        }
+        _ => false,
+    };
+    let members = value.as_object().map_or(0, serde_json::Map::len);
+    let whole = GATED_MEMBERS
+        .iter()
+        .any(|&(of, count)| form == Some(of) && members == count)
+        && queue
         && value["why"].as_str().is_some_and(|why| !why.is_empty())
         && strings("seeded")
         && strings("played");
@@ -2056,7 +2111,7 @@ pub(crate) fn judged_under(
                     version,
                     bytes,
                     at_us,
-                    ..
+                    judged_error,
                 } => {
                     let at_us = at_us.filter(|at| {
                         exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
@@ -2065,7 +2120,7 @@ pub(crate) fn judged_under(
                         (Some(issued), 0) => resolved(pattern, &issued[key as usize], key, &bytes)?,
                         _ => version,
                     };
-                    Answer::hit(pattern, key, version, &bytes, at_us)
+                    Answer::hit(pattern, key, version, &bytes, at_us).judged(judged_error)
                 }
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),

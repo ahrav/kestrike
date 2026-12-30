@@ -11,7 +11,8 @@ use crate::failover::zone_loop::status::Blocker;
 type Set = fn(&mut ZonePart, u32);
 
 /// Each setter writes the `ZonePart` count that its catalog row reads.
-const RISING: [(&str, Set); 5] = [
+const RISING: [(&str, Set); 6] = [
+    ("moved-unserved", |part, count| part.moved_unserved = count),
     ("quorum-unreachable", |part, count| {
         part.blockers[Blocker::QuorumUnreachable.position()] = count
     }),
@@ -134,7 +135,6 @@ fn a_partial_record_leaves_the_last_count_unless_its_own_count_proves_a_rise() {
     );
 }
 
-/// `stale-serving` and `volume-lost` use a partial record's count as the baseline for the next comparison.
 #[test]
 fn a_row_whose_count_the_status_carries_reads_a_partial_record_as_a_whole_one() {
     let read = fires_at(
@@ -150,7 +150,7 @@ fn a_row_whose_count_the_status_carries_reads_a_partial_record_as_a_whole_one() 
             (&[Whole(2), Whole(0), Partial(1)], &[0, 2]),
         ],
     );
-    assert_eq!(read, ["stale-serving", "volume-lost"]);
+    assert_eq!(read, ["moved-unserved", "stale-serving", "volume-lost"]);
 }
 
 #[test]

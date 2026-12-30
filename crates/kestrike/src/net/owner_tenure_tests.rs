@@ -22,6 +22,15 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
         self.volume.write_ends()
     }
 
+    pub(crate) fn read_count(&self) -> Option<crate::storage::ReadCount> {
+        self.volume.read_count()
+    }
+
+    pub(crate) fn turn_rewrites_on(&mut self) {
+        let mut budget = crate::storage::EngineBudget::unlimited();
+        assert_eq!(self.volume.rewrite_in_place(true, &mut budget), Ok(true));
+    }
+
     /// Reverses, in place, the order of the held INVALIDATEs on the coverage page of `key`, leaving every other held
     /// entry where it stands, and returns how many it reversed; 0 when no fencing is installed. The coverage keeps each
     /// entry as its hold merged it, so the next write of that page alone merges the page's entries in reversed order.
@@ -29,14 +38,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
         let Some(pages) = self.coverage.as_ref().map(|fencing| fencing.pages()) else {
             return 0;
         };
-        let on = page_of(key, pages);
-        let at: Vec<usize> = (0..self.invalidations.len())
-            .filter(|&i| page_of(&self.invalidations[i].0.0, pages) == on)
-            .collect();
-        for (k, &i) in at.iter().enumerate().take(at.len() / 2) {
-            self.invalidations.swap(i, at[at.len() - 1 - k]);
-        }
-        at.len()
+        self.held.reverse(page_of(key, pages))
     }
 }
 
@@ -162,9 +164,12 @@ fn sealed(
         tag[0] ^= 1;
     }
     seal(&mut encoded, tag);
-    let mut datagram = encoded.to_vec();
-    datagram.extend_from_slice(body);
-    datagram
+    scene.rings[peer].datagram(
+        PeerId(0),
+        (scene.owner.config.endpoint, direction),
+        &encoded,
+        body,
+    )
 }
 
 fn controls(scene: &mut Scene<'_, '_>) -> Vec<Vec<u8>> {
@@ -480,6 +485,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
         payload: [Payload::EMPTY, Payload::EMPTY],
         body_crc: 0,
         digest: None,
+        resend: 0,
     };
     let sent = owner.report.sent;
     let mut sender = Sender {
@@ -561,6 +567,23 @@ fn ready_and_frames_need_current_token() {
         (scene.owner).authority_event(Event::Withdraw(Cause::Flipped), scene.turn * 100);
         assert!(scene.owner.sessions.active(peer).is_none());
         assert_eq!(scene.owner.waiting, 0);
+    });
+}
+
+#[test]
+fn the_owner_s_ready_holds_zero_in_both_words_of_the_fragments_ahead() {
+    scene(&PRINCIPALS, |mut scene| {
+        let ready = ready_for(&scene, tenure_of(token(&scene)));
+        assert!(scene.owner.reply(ready));
+        assert!(matches!(scene.owner.send_replies(0), ReplyRound::Left(..)));
+        scene.turns(2);
+        let sent = controls(&mut scene);
+        assert_eq!(sent.len(), 1, "premise: the READY alone left");
+        assert_eq!(
+            (sent[0][10], &sent[0][14..16], &sent[0][122..124]),
+            (4, &[0, 0][..], &[0, 0][..]),
+            "the kind byte and the two words"
+        );
     });
 }
 
@@ -1504,7 +1527,7 @@ fn a_probe_counts_under_the_check_that_refused_it() {
     }
 }
 
-/// The owner drops an authentic HELLO recast to version 2, 3 or 5 at parse and counts it under `DropReason::Version` alone. The peer's bootstrap state, the session report, the reply queue and the sent count stay unchanged. The version 4 HELLO then takes a pending handshake and queues its CHALLENGE.
+/// The owner drops an authentic HELLO recast to version 2, 3 or 4 at parse and counts it under `DropReason::Version` alone. The peer's bootstrap state, the session report, the reply queue and the sent count stay unchanged. The version 4 HELLO then takes a pending handshake and queues its CHALLENGE.
 #[test]
 fn a_hello_of_another_version_counts_under_version_and_changes_no_session() {
     use crate::net::DropReason;
@@ -1521,7 +1544,7 @@ fn a_hello_of_another_version_counts_under_version_and_changes_no_session() {
         let view = scene.owner.sessions.view(peer);
         let sessions = scene.owner.sessions.report();
         let waiting = scene.owner.waiting;
-        for other in [2u16, 3, 5] {
+        for other in [2u16, 3, 4] {
             let recast = crate::net::frame_tests::recast_to_version(
                 &scene.rings[0],
                 PeerId(0),
@@ -1560,7 +1583,7 @@ fn a_hello_of_another_version_counts_under_version_and_changes_no_session() {
         assert_eq!(
             scene.owner.waiting,
             waiting + 1,
-            "the version 4 HELLO's CHALLENGE is queued"
+            "the version 5 HELLO's CHALLENGE is queued"
         );
         assert_ne!(scene.owner.sessions.view(peer).pending, view.pending);
         assert_eq!(scene.owner.report().other_version_frames(), 3);
@@ -1580,7 +1603,7 @@ fn the_frames_of_another_version_sum_the_lone_and_the_packed_drops_under_version
     assert_eq!(report.other_version_frames(), u64::MAX);
 }
 
-/// For an authentic Heartbeat recast to version 2, 3, or 5, the client drops the frame at parse. Only the receiving poll reports `OtherVersion`, with the received version and the expected version 4. The shard route stays `Bound` to the session's tenure, and the session stays active. The version 4 Heartbeat moves the route to `Candidate` at the higher tenure.
+/// For an authentic Heartbeat recast to version 2, 3, or 4, the client drops the frame at parse. Only the receiving poll reports `OtherVersion`, with the received version and the expected version 4. The shard route stays `Bound` to the session's tenure, and the session stays active. The version 4 Heartbeat moves the route to `Candidate` at the higher tenure.
 #[test]
 fn an_ownership_reply_of_another_version_is_reported_with_both_versions() {
     use crate::failover::route::HighWater;
@@ -1614,7 +1637,7 @@ fn an_ownership_reply_of_another_version_is_reported_with_both_versions() {
             scene.clients[0].routes().route(shard),
             Some(HighWater::Bound(own))
         );
-        for other in [2u16, 3, 5] {
+        for other in [2u16, 3, 4] {
             let recast = crate::net::frame_tests::recast_to_version(
                 &scene.rings[0],
                 PeerId(0),
@@ -1633,13 +1656,13 @@ fn an_ownership_reply_of_another_version_is_reported_with_both_versions() {
             assert_eq!((report.received, report.dropped), (1, 1));
             let named = OtherVersion {
                 found: other,
-                spoken: 4,
+                spoken: 5,
             };
             assert_eq!(report.other_version, Some(named));
             assert_eq!(
                 named.to_string(),
                 format!(
-                    "received a frame of wire version {other}; this endpoint speaks wire version 4"
+                    "received a frame of wire version {other}; this endpoint speaks wire version 5"
                 )
             );
             assert_eq!(
@@ -1658,7 +1681,7 @@ fn an_ownership_reply_of_another_version_is_reported_with_both_versions() {
         assert_eq!(
             scene.clients[0].routes().route(shard),
             Some(HighWater::Candidate(above)),
-            "the version 4 reply raises the route"
+            "the version 5 reply raises the route"
         );
     });
 }
@@ -1676,7 +1699,7 @@ fn the_fencing_boundary_issues_the_own_token_with_the_hellos_reply_queued() {
     let receive = crate::net::owner_tests::pool();
     let client_pool = crate::net::owner_tests::pool();
     let releases = Releases::new(4, &mut crate::storage::EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let (disk, control) = device_with(7, BUFFER);
     let volume = crate::storage::Volume::attach(
         &storage,
@@ -3872,9 +3895,6 @@ fn a_withheld_owner_clears_serving_and_liveness_and_its_probe_answer_withdraws_t
     });
 }
 
-/// The completion boundary of a deposed tenure's response: every START and DATA frame arrives while the old route is
-/// Bound, and the successor's Holder arrives just before the held COMPLETE in one receive batch. The route refuses that
-/// COMPLETE, so the GET ends `Incomplete(SessionMismatch)` and never completes under the deposed tenure.
 #[test]
 fn a_complete_that_arrives_after_the_route_upgrade_is_refused() {
     use super::super::fetch::Outcome;
@@ -3902,20 +3922,22 @@ fn a_complete_that_arrives_after_the_route_upgrade_is_refused() {
             )
             .unwrap();
         let crc = scene.owner.crc;
-        let mut complete = None;
+        let mut last = None;
         let mut bytes = Vec::new();
-        while complete.is_none() {
-            assert!(scene.turn < 10_000, "the owner sends the COMPLETE");
+        while last.is_none() {
+            assert!(scene.turn < 10_000, "the owner sends the last fragment");
             scene.clients[0].poll(scene.turn * 100);
             scene.turns(1);
             while let Some(fragment) = scene.clients[0].take(id) {
                 bytes.extend_from_slice(fragment.bytes());
             }
             scene.nets[0].borrow_mut().retain(0, |datagram| {
-                let held = parse(crc, datagram, false)
-                    .is_ok_and(|frame| frame.header().kind == Kind::Complete);
+                let held = parse(crc, datagram, false).is_ok_and(|frame| {
+                    let header = frame.header();
+                    header.kind == Kind::Data && header.index + 1 == header.count
+                });
                 if held {
-                    complete = Some(datagram.to_vec());
+                    last = Some(datagram.to_vec());
                 }
                 !held
             });
@@ -3930,15 +3952,16 @@ fn a_complete_that_arrives_after_the_route_upgrade_is_refused() {
         assert_eq!(
             scene.clients[0].outcome(id),
             None,
-            "the GET waits on its COMPLETE"
+            "the GET waits on its last fragment"
         );
         assert_eq!(
             scene.clients[0].routes().route(shard),
             Some(HighWater::Bound(old))
         );
         assert_eq!(
-            bytes, object,
-            "every DATA frame arrived under the bound route"
+            bytes,
+            object[..5 * FRAGMENT_LEN as usize],
+            "every DATA frame ahead of the last arrived under the bound route"
         );
         let successor = Tenure {
             host: Exhid::new([0xA5; 16]).unwrap(),
@@ -3963,13 +3986,13 @@ fn a_complete_that_arrives_after_the_route_upgrade_is_refused() {
         {
             let mut link = scene.nets[0].borrow_mut();
             link.inject(0, &holder);
-            link.inject(0, &complete.unwrap());
+            link.inject(0, &last.unwrap());
             link.advance(scene.turn + 4);
         }
         let report = scene.clients[0].poll(scene.turn * 100);
         assert_eq!(
             report.unrouted, 1,
-            "the route refuses the held COMPLETE: {report:?}"
+            "the route refuses the held DATA frame: {report:?}"
         );
         assert_eq!(
             scene.clients[0].outcome(id),
@@ -4054,4 +4077,141 @@ fn ended<'m>(
     client.poll(now);
     assert!(client.retire(id), "the cancelled GET retires");
     None
+}
+
+#[test]
+fn an_owner_answers_a_frame_of_another_version_and_its_answer_ends_no_opening() {
+    use crate::net::frame_reference::VERSION;
+    use crate::net::{OtherVersion, SessionState};
+    for other in [VERSION - 1, VERSION + 1] {
+        scene(&PRINCIPALS, |mut scene| {
+            let recast = |bytes: &[u8], version: u16| {
+                let mut out = bytes.to_vec();
+                out[8..10].copy_from_slice(&version.to_be_bytes());
+                out
+            };
+            let named = Some(OtherVersion {
+                found: other,
+                spoken: VERSION,
+            });
+            let to_owner = |scene: &mut Scene<'_, '_>, bytes: &[u8]| {
+                scene.nets[0].borrow_mut().clear(0);
+                scene.nets[0].borrow_mut().clear(1);
+                scene.nets[0].borrow_mut().inject(1, bytes);
+                scene.nets[0].borrow_mut().advance(scene.turn);
+                scene.owner.poll(scene.turn * 100);
+                let answers = scene.nets[0].borrow().pending(0);
+                (answers, scene.nets[0].borrow().peek(0))
+            };
+            let to_client = |scene: &mut Scene<'_, '_>, bytes: &[u8]| {
+                scene.nets[0].borrow_mut().clear(0);
+                scene.nets[0].borrow_mut().inject(0, bytes);
+                scene.nets[0].borrow_mut().advance(scene.turn);
+                scene.clients[0].poll(scene.turn * 100)
+            };
+            // A purge on the active session meets an owner of the other version.
+            scene.nets[0].borrow_mut().clear(1);
+            let request = scene.clients[0]
+                .invalidate(crate::net::owner_tests::key(5), 3, 5)
+                .unwrap();
+            let purge = scene.nets[0].borrow().peek(1).expect("the INVALIDATE");
+            let mut answer = [0u8; 192];
+            answer[..8].copy_from_slice(b"IMGNET01");
+            answer[8..10].copy_from_slice(&VERSION.to_be_bytes());
+            answer[12..14].copy_from_slice(&[0x00, 0xC0]);
+            answer[40..56].copy_from_slice(&purge[40..56]);
+            answer[56..64].copy_from_slice(&request.to_be_bytes());
+            let before = scene.owner.report;
+            let drawn = to_owner(&mut scene, &recast(&purge, other));
+            assert_eq!(drawn, (1, Some(answer.to_vec())), "version {other}");
+            let after = scene.owner.report;
+            assert_eq!(
+                (
+                    after.other_version_frames() - before.other_version_frames(),
+                    after.dropped - before.dropped,
+                    after.sent - before.sent
+                ),
+                (1, 1, 1)
+            );
+            let report = to_client(&mut scene, &recast(&answer, other));
+            assert_eq!(report.other_version, named);
+            assert_eq!(scene.clients[0].take_invalidated(), None);
+            assert_eq!(scene.clients[0].state(), SessionState::Active);
+            // One answer a peer in 100 ms.
+            scene.turn += 999;
+            assert_eq!(to_owner(&mut scene, &recast(&purge, other)), (0, None));
+            scene.turn += 1;
+            let drawn = to_owner(&mut scene, &recast(&purge, other));
+            assert_eq!(drawn, (1, Some(answer.to_vec())));
+            // An answer is answered by nothing.
+            scene.turn += 1_000;
+            assert_eq!(to_owner(&mut scene, &recast(&answer, other)), (0, None));
+            // An opening meets an owner of the other version.
+            scene.turn += 1_000;
+            scene.nets[0].borrow_mut().clear(1);
+            scene.clients[0].session(scene.turn * 100);
+            let _ = scene.clients[0].poll(scene.turn * 100);
+            let mut hello = None;
+            scene.nets[0].borrow_mut().retain(1, |bytes| {
+                if bytes[10] == 1 {
+                    hello = Some(bytes.to_vec());
+                }
+                false
+            });
+            let hello = hello.expect("the HELLO");
+            assert_eq!(
+                (hello[10], scene.clients[0].state()),
+                (1, SessionState::Opening)
+            );
+            let (answers, answer) = to_owner(&mut scene, &recast(&hello, other));
+            let answer = answer.expect("the owner's answer to the HELLO");
+            assert_eq!(answers, 1);
+            assert_eq!(
+                (&answer[40..56], &answer[56..64]),
+                (&hello[40..56], &[0; 8][..])
+            );
+            let mut stray = recast(&answer, other);
+            stray[40] ^= 1;
+            let report = to_client(&mut scene, &stray);
+            assert_eq!(report.other_version, named);
+            assert_eq!(
+                scene.clients[0].state(),
+                SessionState::Opening,
+                "another nonce"
+            );
+            let report = to_client(&mut scene, &recast(&hello, other));
+            assert_eq!(report.other_version, named);
+            assert_eq!(
+                scene.clients[0].state(),
+                SessionState::Opening,
+                "a tagged frame"
+            );
+            let report = to_client(&mut scene, &recast(&answer, other));
+            assert_eq!(report.other_version, named);
+            assert_eq!(
+                (scene.clients[0].state(), scene.clients[0].bootstrap_sent()),
+                (SessionState::Opening, 1),
+                "an untagged header that repeats the nonce"
+            );
+            // The untagged header that repeats the nonce arrives two datagrams after the owner's CHALLENGE.
+            let (answers, _) = to_owner(&mut scene, &hello);
+            assert_eq!(answers, 1, "premise: the CHALLENGE");
+            for behind in [&stray, &recast(&answer, other)] {
+                scene.nets[0].borrow_mut().inject(0, behind);
+            }
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            let report = scene.clients[0].poll(scene.turn * 100);
+            assert_eq!((report.accepted, report.other_version), (1, named));
+            assert_eq!(
+                (scene.clients[0].state(), scene.clients[0].bootstrap_sent()),
+                (SessionState::Opening, 1),
+                "the CONFIRM left"
+            );
+            let confirm = scene.nets[0].borrow().peek(1).expect("the CONFIRM");
+            assert_eq!(to_owner(&mut scene, &confirm).0, 1, "premise: the READY");
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            let _ = scene.clients[0].poll(scene.turn * 100);
+            assert_eq!(scene.clients[0].state(), SessionState::Active);
+        });
+    }
 }

@@ -104,8 +104,7 @@ pub(super) enum Job {
             super::super::device::BlockWrite,
         ),
     ),
-    /// What a capture pass that ended holds to free: its cut's side list or the unit buffers its tenure kept.
-    Discard(Box<super::checkpoint::Leftovers>),
+    Discard(super::super::recovery::checkpoint::Units),
     /// A job that panics, for the containment tests.
     #[cfg(test)]
     Panic,
@@ -156,7 +155,7 @@ thread_local! {
     /// Encodes run on this thread panic.
     pub(crate) static ENCODE_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Pools this thread starts wait for a running job's terminal at each poll, so a test's tick count does not depend on thread timing.
-    pub(super) static WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub(crate) static WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// Terminals a parked pool ran, and those a test released in the order the owner receives them.
@@ -212,9 +211,9 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
             }),
             Spent::default(),
         ),
-        Job::Discard(leftovers) => (
+        Job::Discard(units) => (
             contain(|| {
-                drop(leftovers);
+                drop(units);
                 Output::Freed
             }),
             Spent::default(),

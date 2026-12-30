@@ -25,7 +25,8 @@ pub(crate) const RUN: &str = "simulated";
 pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
-pub(crate) type Admission = Box<dyn Fn(&std::path::Path) -> Result<(), Refused>>;
+pub(crate) type Admission =
+    Box<dyn Fn(&std::path::Path) -> Result<Option<super::binding::DeviceDir>, Refused>>;
 
 pub(crate) struct Sim<'a> {
     /// A `Sim` built over a copied medium checks the owner file against the authorization in a device directory of its own.
@@ -49,6 +50,7 @@ pub(crate) struct Sim<'a> {
     /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
     pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
     pub(crate) halted: bool,
+    pub(crate) unlisted: bool,
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
     pub(crate) driver_refused: Option<Refused>,
@@ -105,6 +107,7 @@ impl<'a> Sim<'a> {
             store_refuses: false,
             drawn: None,
             halted: false,
+            unlisted: false,
             quiesce: None,
             contained: 0,
             driver_refused: None,
@@ -147,7 +150,7 @@ impl<'a> Sim<'a> {
 
     fn device(&mut self) -> Result<Capped<SimDisk>, Refused> {
         let capacity = self.media.borrow().len() as u64;
-        let transfer = self.arena.config().pool(PoolKind::ReadResponse).buffer_len;
+        let transfer = self.arena.config().pool(PoolKind::ReceiveWrite).buffer_len;
         let base = config_for(7);
         let config = SimConfig {
             capacity,
@@ -167,8 +170,9 @@ impl<'a> Sim<'a> {
         if let Some(mode) = self.quiesce {
             control.set_quiesce(mode);
         }
-        let capped =
+        let mut capped =
             Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))?;
+        capped.unlisted = self.unlisted;
         self.watched(Some(&control));
         self.control = Some(control);
         Ok(capped)
@@ -308,17 +312,18 @@ impl<'a> CellRig<'a> for Sim<'a> {
             })
             .map(|mut volume| {
                 if bounded {
-                    super::binding::bounded(&mut volume);
+                    super::binding::bounded(&mut volume, None);
                 }
                 volume
             })
     }
 
-    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
-        if let Some(admitted) = &self.admission {
-            admitted(&self.device_path)?;
-        }
-        Ok(&self.device_path)
+    fn device_dir(&self) -> Result<super::owner::AdmittedDevice<'_>, Refused> {
+        let held = match &self.admission {
+            Some(admitted) => admitted(&self.device_path)?,
+            None => super::owner::held_device(&self.device_path)?,
+        };
+        Ok((&self.device_path, held))
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {

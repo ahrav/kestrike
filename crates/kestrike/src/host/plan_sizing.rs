@@ -3,13 +3,13 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
-use super::{Plan, Refused};
+use super::{Form, Plan, Refused, carried, unit_ns};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
 use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
-use crate::storage::{CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
+use crate::storage::{AttachShape, CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
 
 /// The capacity figures of one plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub struct Sizing {
     pub placed_bytes: u64,
     /// The most objects of `placed_bytes` at rest.
     pub rest: u64,
+    /// The name of each device kind and its pressed journal rate in blocks per second.
+    pub journal: [(&'static str, u64); 3],
 }
 
 impl Sizing {
@@ -46,6 +48,21 @@ impl Sizing {
                 "the plan lacks an engine charge or watermarks".to_owned(),
             ));
         };
+        let journal = AttachShape::passes().map(|(kind, most, (paced, pressed))| {
+            let layout = Plan::laid(
+                &config,
+                Form {
+                    most,
+                    ..plan.region.0
+                },
+            )?;
+            Some((kind, carried(&layout, (unit_ns(paced), unit_ns(pressed)))?))
+        });
+        let [Some(ebs), Some(nvme), Some(hdd)] = journal else {
+            return Err(unkeyed(
+                "a kind's journal blocks a second pass their type".to_owned(),
+            ));
+        };
         let first = plan.storage.largest_geometry().coverage(0);
         Ok(Self {
             layout: plan.layout,
@@ -57,6 +74,7 @@ impl Sizing {
             budgets: plan.budgets,
             placed_bytes: first.end - first.start,
             rest,
+            journal: [ebs, nvme, hdd],
         })
     }
 }
@@ -104,18 +122,44 @@ fn configured(
         engine_bytes,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: crate::host::config::OWNERS,
         attachment,
     })
 }
 
-/// The plan of a start over `mapped` with no rate stated. Its attach shape, storage poll and storage buffers
-/// follow the device's entry and the host's grant alone, so one volume of 1 GiB stands for every size.
+/// A constructor of the plan: [`Plan::starting`], which an owner's start plans by, or [`Plan::of`], which plans
+/// the table of a stated rate as well.
 #[cfg(any(test, feature = "measure"))]
-pub(crate) fn unrated(mapped: &crate::bind::NvmeBinding) -> Result<Plan, Refused> {
+pub(crate) type Planner =
+    fn(&Config, CpuSet, Option<&crate::bind::NvmeBinding>) -> Result<Plan, Refused>;
+
+/// The plan that `plan` gives a start over `mapped` whose volume states the two rates `operations` and `bytes`
+/// of a second, `None` for none. Its attach shape, storage poll and storage buffers follow the device's entry,
+/// the host's grant, the rates and the reservation limits alone, so one volume of 1 GiB stands for every size.
+/// `limits` stand in the place of the configuration's reservation limits, whose commands and Report deadline
+/// a shard of shared reach is planned under.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn rated(
+    mapped: &crate::bind::NvmeBinding,
+    (operations, bytes): (Option<u64>, Option<u64>),
+    limits: Option<ReservationLimits>,
+    plan: Planner,
+) -> Result<Plan, Refused> {
     let unkeyed = |refusal: String| Refused { keys: &[], refusal };
     let engine_bytes = crate::host::config::ENGINE_BYTES;
     let config = configured(1 << 30, 1024, 253_888, engine_bytes).map_err(unkeyed)?;
-    Plan::starting(&config, CpuSet::empty(), Some(mapped))
+    let config = Config {
+        volume_iops: operations,
+        volume_bytes_per_sec: bytes,
+        limits: limits.unwrap_or(config.limits),
+        ..config
+    };
+    plan(&config, CpuSet::empty(), Some(mapped))
+}
+
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn share(plan: &Plan) -> crate::storage::HostShare {
+    plan.configured.volume.recovery.io
 }
 
 #[cfg(test)]

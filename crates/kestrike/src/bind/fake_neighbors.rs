@@ -2,22 +2,24 @@
 //! entry and the text `ip` prints for it, the JSON of a `neigh show` under
 //! `ip -4 -json -N`.
 //!
-//! The JSON follows the member order of iproute2's writer from 6.1.0 to
+//! The JSON follows the member order of iproute2's writer from 6.2.0 to
 //! 6.10.0: the address, the device, the hardware address, the flags, the
 //! states and the protocol. A listing asked by a device prints no `dev`,
 //! and one asked by none prints it for each entry that has a device. A
 //! build of each of
-//! those two tags printed, for a host with no proxy entry and a device
+//! the tags of 6.1.0 and 6.10.0 printed, for a host with no proxy entry and a device
 //! with one
 //! reachable entry, the listings of [`LISTED`], with the fixture's
-//! addresses in the place of the host's.
+//! addresses in the place of the host's, and a build of 6.2.0 prints them
+//! byte for byte as the build of 6.1.0 does.
 
 use std::fmt::Write as _;
 
 use super::fake_links::quoted;
 
-/// The command lines of one neighbor read of the device `ens6`: the proxy
-/// listing of every device, then every ordinary entry of the device.
+/// The command lines of the two listings of one neighbor read of the
+/// device `ens6`: the proxy listing of every device, then every ordinary
+/// entry of the device. The fake kernel notes the read's lookup apart.
 pub(super) const READ: [&str; 2] = [
     "ip -4 -json -N neigh show proxy",
     "ip -4 -json -N neigh show dev ens6 nud all",
@@ -111,6 +113,15 @@ impl Entry {
 pub(super) fn json(table: &str) -> String {
     let entries: Vec<&str> = table.lines().collect();
     format!("[{}]\n", entries.join(","))
+}
+
+/// What `ip -force -batch -` of iproute2 6.2.0 to 6.10.0, built with libmnl,
+/// writes to its standard error for the command `number` of its input, a
+/// `neigh get proxy` that the kernel answered with `ENOENT`: the kernel's
+/// message, in the words it has from 5.6 to 6.18, then the command's
+/// number.
+pub(super) fn not_found(number: usize) -> String {
+    format!("Error: Proxy neighbour entry not found.\nCommand failed -:{number}\n")
 }
 
 /// The lines of a neighbor table that holds `entries`, in order.
