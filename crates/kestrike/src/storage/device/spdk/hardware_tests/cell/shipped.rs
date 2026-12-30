@@ -709,7 +709,7 @@ fn stated(
     })
 }
 
-const REFUSALS: [&str; 32] = [
+const REFUSALS: [&str; 33] = [
     "dropped",
     "maintenance_refused",
     "serve_refused_busy",
@@ -735,6 +735,7 @@ const REFUSALS: [&str; 32] = [
     "put_reserve_refused",
     "put_failed_receive",
     "put_failed_publish",
+    "put_record_refused",
     "put_failed_timed_out",
     "put_cancelled",
     "put_failed_other",
@@ -789,6 +790,7 @@ fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         put.reserve_refused,
         put.failed_receive,
         put.failed_publish,
+        put.record_refused,
         put.failed_timed_out,
         put.cancelled,
         put.failed_other,

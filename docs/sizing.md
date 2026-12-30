@@ -1962,8 +1962,10 @@ volume of 64 GiB:
 | `nvme` | 4,800 | 16,384 keys | 1,437,356 keys |
 | `hdd` | 1,190 | 16,384 keys | none |
 
-The start prints a line with the region, its blocks a second and the region
-that the rule asks, where that is more than the kind's least. Every other
+The start prints a line with the region and the blocks a second at which two
+passes over `keys_max` objects fill it. It prints the line where the rule asks
+more than the kind's least, and where the owner can seal more blocks than that
+([What a region carries](#what-a-region-carries)). Every other
 table and figure of this page for an EBS volume is of a volume of 16,387
 blocks. On 64 GiB of `ebs` with objects of 1,024 bytes and no rate stated the
 three regions compare so:
@@ -1990,7 +1992,7 @@ life over each.
 
 A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000
 bytes was offered 108,000 fills a second for a minute, what one owner's thread
-takes. One run each, with 0.5 ms a unit command and 20 ms a store call, over
+takes of 4,096 bytes each. One run each, with 0.5 ms a unit command and 20 ms a store call, over
 the region that a new volume took by one block a command and over the rule's:
 
 | Objects | Region | Fills a second taken | Refused | Blocks free at the least | A pass |
@@ -2026,11 +2028,10 @@ ended behind 2.9 s at 1 ms a command and 28.2 s at 10 ms. Those are times of
 the reads alone, one run each, and no device ran. It held 1,215,786,238 bytes
 at the most of its allowance of 4,725,653,552.
 
-A first open of an `ebs` volume reads the whole region as well, one command at
-a time: 1,025 commands of 65,539 blocks and 4,097 of 262,147, as on `hdd`. At
-125,000,000 bytes a second the volume carries the 65,539 blocks in 2.1 s, and
-at 1,048,576,000, the rate of 4,000 operations, in 0.3 s and the 262,147 in
-1.0 s.
+A first open of an `ebs` volume reads the 65,539 blocks twice as well, in 2,050
+commands: up to 16 at once where both rates are stated, and 9 where one is left
+out. At 125,000,000 bytes a second the volume carries both readings in 4.3 s, and
+at 1,048,576,000, the rate of 4,000 operations, in 0.5 s.
 
 A standing volume keeps its region. To move an owner to a longer one, give it
 a new volume, which starts cold and fills anew.
@@ -2073,19 +2074,19 @@ record, so a return to that build takes a new volume, which starts cold.
   With the 1,025 commands behind the checkpoint's, at 10 ms a command the
   two reads pass the 60 seconds that the agent gives a restart from
   28,797,991 objects on.
-- **What a first open reads.** A first open reads the whole region ahead of
-  its two roots, one command at a time: 1,025 commands on `hdd` and 2,049 on
-  `nvme`, where 16,387 blocks took 257 and 513. A start that finds a block
-  of its shard at or above its session in the region zeroes each run of such
-  units in one command of up to its buffer, reads the region a second time
-  and ends with the volume closed, and the start behind it reads the region
-  once more and opens. Over a region whose every unit holds such a block the
-  first start sends 3,075 commands on `hdd` and 6,147 on `nvme`, 805,343,232
-  bytes, and the second 1,025 and 2,049. Where the device answers a command
-  in 1 ms, the open over a region with no such block takes 1.0 s on `hdd`
-  and 2.0 s on `nvme`, and the start that zeroes 3.1 s and 6.1 s; at 10 ms a
-  command they take 10.3 s and 20.5 s, and 30.8 s and 61.5 s. No run of a
-  first open on a device stands behind these figures.
+- **What a first open reads.** A first open reads the whole region twice ahead
+  of its two roots: 2,050 commands on `hdd`, up to 9 at the device at once, and
+  4,098 on `nvme`, up to 16. A start that finds a block of its shard at or above
+  its session in the region zeroes each run of such units in one command of up
+  to its buffer, as many at once, and reads the region again. It ends with the
+  volume closed, and the start behind it opens as a first open does. Over a
+  region whose every unit holds such a block the first start sends 3,075
+  commands on `hdd` and 6,147 on `nvme`, 805,343,232 bytes, and the second 2,050
+  and 4,098. Where the device answers a command in 1 ms, the open over a region
+  with no such block takes 0.23 s on `hdd` and 0.26 s on `nvme`, and the start
+  that zeroes 0.34 s and 0.39 s; at 10 ms a command they take 2.3 s and 2.6 s,
+  and 3.4 s and 3.9 s. These are counts of the commands, and a device that
+  carries fewer bytes a second takes longer.
 - **What waits for it.** No wait of a start ends such an open. The
   supervisor gives a start 10 s to its first status, which the incarnation
   publishes ahead of its attach. A bootstrap command has 30 s. While the
@@ -2104,6 +2105,46 @@ record, so a return to that build takes a new volume, which starts cold.
   build that lays out no 262,144 delta blocks refuses a volume that holds
   262,147 in the same way, on every kind, and a return to it takes a new
   volume.
+
+### What a region carries
+
+Two passes have to fit the region. Where an owner seals more blocks a second
+than two passes leave room for, the region runs full inside a pass, and each
+new PUT waits until that pass ends. On an `ebs` volume that states 256,000
+operations and 4,194,304,000 bytes a second the plan counts:
+
+| `keys_max` | Blocks a second over 65,539 blocks | Over 262,147 |
+| --- | --- | --- |
+| 1,000,000 | 26,835 | 107,338 |
+| 4,000,000 | 6,709 | 26,835 |
+| 12,000,000 | 2,236 | 8,945 |
+| 14,500,000 | 1,850 | 7,402 |
+| 15,000,000 | 1,789 | 7,156 |
+
+One owner's thread seals up to 7,300 blocks a second. The plan holds a region
+to that rate, or to the journal's rate of the volume where that is less: 3,300
+on `ebs` with no rate stated, 4,800 on `nvme` and 1,190 on `hdd`. So 262,147
+blocks carry the thread's limit up to 14,704,195 keys on the volume above, and
+65,539 blocks up to 3,676,157. Past the count the start's line names both rates
+and says that a PUT can wait until a pass ends.
+
+With those rates a new volume of 64 GiB or more takes 262,147 blocks at each
+count of this table. A volume keeps the region of its first start, so one that
+holds 65,539 blocks carries more only as a new volume. No region is longer than
+262,147 blocks: past its count, divide the keys of such an owner between two
+owners, or keep its PUTs under the count.
+
+On an `io2` volume of 256,000 operations a second one owner took 170,952 PUTs of
+1,000 bytes a second over 4,000,000 objects, 7,300 blocks. Over 12,000,000
+objects it took 74,803, and a PUT waited for up to 5.5 s. Its passes took 10.2
+s, 42 ms apart, over 65,539 blocks. The first figure is the higher of two runs,
+and the others are of one.
+
+Simulated owners of 12,000,000 objects were offered 6,570 blocks a second for
+ten minutes, nine tenths of 7,300. A unit command took 0.5 ms, a store call 20
+ms. Over 262,147 blocks no fill was refused, with 46,433 blocks free at the
+least. Over 65,539 a pass took 12.6 s, and the journal stood full for 7.7 s of
+each. One run each, and no device ran.
 
 ## How a tenure ends
 
@@ -2717,8 +2758,8 @@ behind such a write:
   run each; no device has run it.
   These figures, the simulated ones among them, are of builds whose journal on
   `ebs` sent one block a command, and no run of them on a
-  device took more than 3,400 blocks a second. No run on a device stands here
-  for a journal that sends up to 16.
+  device took more than 3,400 blocks a second. A run on a device of a journal
+  that sends up to 16 stands under [What a region carries](#what-a-region-carries).
 
   At a moderate rate a block carries one to five records, and a fill that evicts
   writes two: 8,000 large PUTs a second over a full table asked for 3,500 blocks

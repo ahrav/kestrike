@@ -166,6 +166,7 @@
 //! - [`Plan::owner`] governs starts initiated by the plan.
 //! - No run on a device has shown the terms.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -389,6 +390,7 @@ struct AskedRegion {
     pass_ns: u64,
     least: u64,
     region: u64,
+    sealed: u64,
 }
 
 impl AskedRegion {
@@ -403,6 +405,7 @@ impl AskedRegion {
             pass_ns,
             least: AttachShape::least_region(kind),
             region: AttachShape::new_delta_region(kind, rates, pass_ns, config.volume_bytes),
+            sealed: AttachShape::sealed_blocks(kind, rates),
         }
     }
 }
@@ -1938,20 +1941,34 @@ impl Plan {
     }
 
     /// Returns a report line when the block rate of this plan's volume asks a longer delta region than its device
-    /// kind's, and `None` otherwise.
+    /// kind's, or when its owner can seal more blocks a second than
+    /// [`region_blocks_a_second`](Self::region_blocks_a_second), and `None` otherwise.
     pub fn region_line(&self) -> Option<String> {
         let (held, asked) = self.region;
-        let (objects, region) = (asked.objects, asked.region);
-        let took = match (region > asked.least, held.most >= region) {
-            (false, _) => return None,
-            (true, true) => "it holds that region",
-            (true, false) => "it holds the shorter one, by its volume record",
+        let (objects, region, sealed) = (asked.objects, asked.region, asked.sealed);
+        let carried = self.region_blocks_a_second();
+        let outrun = carried < sealed;
+        if region <= asked.least && !outrun {
+            return None;
+        }
+        let past = match outrun {
+            true => format!(
+                "its owner seals up to {sealed}, and a PUT past the lesser rate can wait until a pass ends; "
+            ),
+            false => String::new(),
+        };
+        let asks =
+            format!("the volume's block rate asks a region of {region} blocks, and it holds");
+        let took = match (held.most.cmp(&region), outrun) {
+            (Ordering::Less, _) => format!("{asks} the shorter one, by its volume record"),
+            (_, true) => "no longer region is laid out for this volume".to_owned(),
+            (Ordering::Equal, false) => format!("{asks} that region"),
+            (Ordering::Greater, false) => format!("{asks} a longer one, by its volume record"),
         };
         Some(format!(
-            "the volume's delta region holds {} blocks, which two capture passes of {objects} objects fill at {} \
-             blocks a second; the volume's block rate asks a region of {region} blocks, and {took}",
-            delta_blocks(&self.layout),
-            self.region_blocks_a_second()
+            "the volume's delta region holds {} blocks, which two capture passes of {objects} objects fill at \
+             {carried} blocks a second; {past}{took}",
+            delta_blocks(&self.layout)
         ))
     }
 

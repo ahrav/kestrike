@@ -415,7 +415,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OTimeout",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn tick<C, P: Platform>(", "digest": "5b2b752cff7a8a2cd1cd158de1cfbe52fbbdde0ffdcba33e38036629b8eed43b"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn tick<C, P: Platform>(", "digest": "a7657e8aae094b61ab52ed67f323f26d37e3920bd07ed921a36598c097cc0194"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn ending(&self, status: Status) -> Status", "digest": "2d234f207a822f3f1883998b6a0b7a292aff4456f8fa035b75d3c6c5778944f9"}
       ],
       "note": "`tick` fails each PUT whose deadline passed and that is not draining, `TimedOut` unless a wait for a free run names its own status, which for a waiting claim is the status of the refusal its last claim met, and for a claim whose latest ask the suffix log refused `Contended` where the tenure requires a log that never opened and `ObjectPressure` otherwise; such a waiter's deadline is the earlier of its own and `run_wait_us` behind the turn its wait began, and a claim that waits for the suffix log's room ends `run_wait_us` behind the last PREPARE of its client and 3 ms ahead of its own deadline at the latest (`Put::journal_until`), which `tick` reads again as it takes the claim's timer. `Put::ending` answers `UnknownOutcome` instead when the PUT holds no stage, as after an unwind of its stage; Lifecycle has no unwind, and its `OTimeout` always fails `TimedOut`. A ready PUT whose publication waits for the suffix log ends 3 ms ahead of its deadline with the status of a record the log refuses, `Contended` where the log never opened and `ObjectPressure` where its room did not come, and the model fails `TimedOut`. A ready PUT whose publication returned its fill for a busy lock ends `Contended` at its deadline, where the model fails `TimedOut`."
@@ -883,7 +883,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Persistence => \"qualified-persistence\","},
-        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "0639125043b693d2969b30ea40124c3416f96f8aee36d79714e7bd83d61ef129"},
+        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "6a4fa3e2f06e031afa6eb6fd4ca49ea1348ae74afa2008500e79717874d4252f"},
         {"path": "crates/kestrike/src/storage/device/profile.rs", "quote": "pub fn completion_is_durable(", "digest": "dd391de01715c51688123422f0157a31b5d3ce9f224ff7114b3db5ed899c1238"},
         {"path": "crates/kestrike/src/storage/recovery/persisted.rs", "quote": "pub(crate) fn of(terminal: &Terminal<'_>, recorded: &Recorded, area: &Area) -> Option<Self>", "digest": "728f0fe232599403585b8baae15efd0198d1802f58dac4b43f6a8464d8182af2"}
       ],

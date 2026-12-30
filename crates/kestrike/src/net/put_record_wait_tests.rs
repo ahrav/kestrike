@@ -100,9 +100,13 @@ fn a_publication_that_asks_no_room_ends_object_pressure_behind_its_body() {
         ROOM_UNASKED.set(false);
         let report = scene.owner.put_report();
         assert_eq!(
-            (ended(&mut scene, 1), report.failed_publish),
-            (vec![(Kind::PutError, Some(Status::ObjectPressure))], 1),
-            "{report:?}"
+            (
+                ended(&mut scene, 1),
+                report.failed_publish,
+                report.record_refused
+            ),
+            (vec![(Kind::PutError, Some(Status::ObjectPressure))], 1, 0),
+            "a refusal with no wait counts as a failed publication alone: {report:?}"
         );
         assert!(scene.owner.volume_report().writes_submitted > written);
     });
@@ -240,10 +244,11 @@ fn the_wait_ends_one_answer_ahead_of_the_put_s_own_deadline_with_object_pressure
                 (
                     ended(scene, 1),
                     report.failed_publish - before.failed_publish,
+                    report.record_refused - before.record_refused,
                     report.record_waiters,
                     report.published
                 ),
-                (vec![(Kind::PutError, Some(refused))], 1, 0, 0),
+                (vec![(Kind::PutError, Some(refused))], 1, 1, 0, 0),
                 "opened {opened}: the wait ends with the status of a refused record, ahead of the deadline at which \
                  the client gives up and reads the outcome as unknown: {report:?}"
             );
