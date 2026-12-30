@@ -69,8 +69,13 @@ use crate::version::{DIGEST, digest};
 const TAIL_BYTES: u64 = 1 << 24;
 /// The most kept lines of the newest start that a reading returns.
 pub const KEPT_LINES: usize = 16;
-/// A line with this prefix makes the reading report `KeepsCustody` for the rest of the start, and it is the
-/// custody line of that start's child ([`Run::custody`]).
+/// The prefix of a custody line's text. A `line` line with it that names the newest start sets
+/// [`Reading::custody`], and one that a child takes sets [`Run::custody`]. The two readers ask one
+/// predicate of a line and take a start's lines by their own rules, so they differ over records that this
+/// build's writer does not write. Behind a whole `start` line that [`read`] does not take as a start, it
+/// goes on taking lines for the start ahead of it, and [`runs`] ends the child ahead at every whole
+/// `start` line. Behind the `end` line of the newest start, [`read`] takes a custody line of that start
+/// again, and [`runs`] gives a child no line behind its end.
 pub const CUSTODY: &str = "custody ";
 
 /// A `start` line: the child the shell started as `incarnation`.
@@ -143,7 +148,8 @@ pub struct Reading {
     pub start: Option<Started>,
     /// The phase of the newest start's last `status` line, and `None` for a start with none.
     pub phase: Option<Phase>,
-    /// Whether the newest start printed a line under [`CUSTODY`] and no `end` line names that start.
+    /// Whether a `line` line under [`CUSTODY`] names the newest start with no `end` line of that start
+    /// behind it.
     pub custody: bool,
     /// The kept lines of the newest start, oldest first (KEPT-LINES-OF-THE-NEWEST-START).
     pub lines: Vec<Kept>,
@@ -449,8 +455,8 @@ fn phased(own: &[u8]) -> Option<(Phase, Option<Withdrawal>)> {
 }
 
 /// Whether `own`, the own fields of a `line` line, are those of a child that keeps its custody: `text=` and
-/// a text that opens with [`CUSTODY`]. [`read`] asks it of the lines of the newest start and [`runs`] of the
-/// lines of each child, so the two say the same of a line.
+/// a text that opens with [`CUSTODY`]. [`read`] and [`runs`] both ask it, so the two say the same of one
+/// line. Which lines a start takes is each reader's own rule, and [`CUSTODY`] states where the two differ.
 fn keeps_custody(own: &[u8]) -> bool {
     let text = own.strip_prefix(b"text=");
     text.is_some_and(|text| text.starts_with(CUSTODY.as_bytes()))

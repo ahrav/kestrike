@@ -329,9 +329,10 @@ fn a_start_that_keeps_its_process_reads_a_phase_of_its_own_with_its_line_until_i
     assert_eq!(phase(&format!("{kept}{next}")), "none");
 }
 
-/// A child holds its custody line (`Run::custody`) by the rule under which the reading of the newest start
-/// does: a `line` line that names the child, whose text opens with the custody tag, behind its `start` line
-/// and ahead of its end. The line counts behind the child's `Serving` status and ahead of it, and the
+/// A child holds its custody line (`Run::custody`) by the predicate that the reading of the newest start
+/// asks of a line: a `line` line that names the child, whose text opens with the custody tag. The child
+/// takes it behind its `start` line and ahead of its end. The line counts behind the child's `Serving`
+/// status and ahead of it, and the
 /// child's phase stays that status's: a reader that dropped the custody at a later status would lose the
 /// line that one turn of the shell writes ahead of that turn's status. A line whose text holds the tag
 /// behind another word, one that holds the tag and no `text=`, one that names another incarnation and one
@@ -340,9 +341,11 @@ fn a_start_that_keeps_its_process_reads_a_phase_of_its_own_with_its_line_until_i
 /// which serves keeps its custody. For each of these records, whose newest child has no end, `read` says
 /// the same of the newest start. A custody line ahead of the child's `end` line stays the child's behind
 /// that end, beside it, where a reader that cleared it there would not show that an ended child had
-/// parked; a custody line behind the `end` line is taken for no child, as every line behind an end is.
+/// parked; a custody line behind the `end` line is taken for no child, as every line behind an end is,
+/// where `read` takes it for the newest start again.
 /// Behind a whole `start` line that is no child, a custody line that names the child ahead of it is read
-/// for none. Of two children the first's line is not the second's, and a line that names the first
+/// for none, where `read` takes it for the start ahead. Of two children the first's line is not the
+/// second's, and a line that names the first
 /// behind the second's `start` line is neither's.
 #[test]
 fn a_child_holds_its_custody_line_from_its_start_line_to_its_end_line_and_no_other_child_s() {

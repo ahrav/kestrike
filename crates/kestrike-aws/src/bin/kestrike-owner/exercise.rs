@@ -301,7 +301,8 @@ the look and the record does not show its end yet. Behind a kill supervised-rest
 the same line, where the record shows the killed child's end by signal 9 and no child of the note's \
 volume behind it that reached the phase Serving: the supervisor starts no child behind a parked one, \
 so no later child could serve. That newest child is the record's, whatever volume its start line \
-names, and the line states its volume.
+names, and the line states its volume. A child whose start line holds no start tick is never read as \
+one that runs, so over such a child the words wait on and print no such line.
 Every time is a reading of this host's boot clock in microseconds, and the times of a restart's line \
 compare within one boot: a boot between the kill and the report voids the line. start and \
 supervised-restart wait \
@@ -463,8 +464,10 @@ fn serving<'r>(
 /// report of `supervised-restart` behind its first word (TIMES-OF-THE-RECORD); `None` where they do not
 /// show it yet. The successor and the first status are of children of the note's volume: a child behind
 /// the noted one whose `start` line names another volume is passed over for both. A note that names no
-/// child of the record is an earlier cycle's, whose record a reset
-/// emptied, and with it or with no note the report is the child that serves, as [`serving`] reads it.
+/// child of `runs` is read as none. It is an earlier cycle's, whose record a reset emptied, or its
+/// child's `start` line stands ahead of the record's last 16 MiB, which a look reads
+/// (RECORD-BY-ITS-END). With such a note or with none the report is the child that serves, as [`serving`]
+/// reads it.
 ///
 /// # Errors
 ///
