@@ -61,7 +61,9 @@
 //! one closing line that says in words whether the port's DMA stop was proven; an end without that proof
 //! fails the case. Under the lane's supervisor, which panics where a stop is lost, such a stop ends in
 //! that panic with no closing line, so the line's words for a stop that is not proven are reached only
-//! where the stop returns its error. At the first PUT that does not end `Published` it fails, with that
+//! where the stop returns its error. The line is written behind the runner's return: where neither the
+//! body's stop nor the runner's own is shown, the runner holds the process, and no closing line is
+//! written. At the first PUT that does not end `Published` it fails, with that
 //! PUT's key, the generation that was tried and the outcome's word in the line: a PUT that ended
 //! `Unknown`, or with no outcome inside the patience, may or may not have published, so the line names
 //! no generation that the key stands at. At the end of its passes it waits the owner's capture ceiling
@@ -98,13 +100,22 @@
 //! nothing by itself. `check` runs its runner in the same frame, under the same handler, from its
 //! bring-up until the runner has returned or unwound. It reads no flag: a `SIGTERM` during `check` sets
 //! the flag and ends nothing, and the case's one pass ends by its own bounds, behind its port's stop.
-//! Under its port a client case writes nothing to its standard streams, since a write
+//! Under its port a client case's own code writes nothing to its standard streams, since a write
 //! that no reader takes would wait with the port up: `fill` keeps the count of its passes that published
 //! whole, the close report and the closing line, `check` the close report and the `RESULT` line, and
 //! each writes them behind its runner's return, a failed case among them. What `fill` keeps is the same
 //! for every count of passes, a load that no run ends among them: it holds no line for a pass. `fill`
 //! fails there too, so a failed fill has run the
-//! runner's release. A `SIGKILL`, as every other end that the handler does not serve, is a kill of a
+//! runner's release. Two writes stand under the port all the same, neither of them the case's own code.
+//! The runner writes its startup report to standard error, once, behind the bring-up and ahead of the
+//! body: `check_report` of `net/ena_hardware_tests.rs`, the first act of the callback that
+//! `served_under` gives the bring-up. And a panic under the port, as that of a body's `unwrap` or of
+//! the assertion on a GET with no outcome inside the patience, writes its message through the panic
+//! hook ahead of the unwind, with the runner's fallback stop behind it. Where the reader of standard
+//! error has stopped taking, each of the two waits with the port up: the first ahead of every reading
+//! of the flag, so a `SIGTERM` ends nothing until the reader takes again, and the second ahead of the
+//! fallback stop. The cases install no panic hook of their own, which would reach every case of the
+//! test executable. A `SIGKILL`, as every other end that the handler does not serve, is a kill of a
 //! process that holds a card's queues: the card can go on writing into memory that was the process's and
 //! can send such memory to the other host. So `fill` and `check` each run on a host that carries no
 //! other measured owner,
@@ -156,7 +167,9 @@
 //! `check` passes where it printed its line and its port's stop was proven. The line is written behind
 //! that stop and behind the runner's return, also where the stop was not proven or the runner unwound
 //! behind the body, at its release of the dataplane; either fails the case behind the line, so its
-//! reader takes it together with the case's own end. A read whose request gives no outcome inside the module's patience
+//! reader takes it together with the case's own end. The line is written only where the runner comes
+//! back: where neither the body's stop nor the runner's own is shown, the runner holds the process, and
+//! no line is written. A read whose request gives no outcome inside the module's patience
 //! fails the case, and one whose request does not retire holds it to its caller's deadline: in both no
 //! `RESULT` line is printed, which a reader takes as no result.
 //!
