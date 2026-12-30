@@ -3,8 +3,9 @@
 //! the lab cfg alone, since outside the cases its one caller is a lab build of the owner binary. What the
 //! ask reads of the driver compiles in every build, as the driver does: the member of the statistics
 //! handle's published state that states a list read, its two writes in the driver and its reader
-//! ([`StatisticsHandle::listing`]). The driver writes that member only on the path of a statistics page
-//! command, where a list read it took takes the handle's mutex once more.
+//! ([`StatisticsHandle::listing`]). The driver writes that member only on the path of a request for the
+//! statistics page, which a serving owner makes about once a second, where a list read it took takes the
+//! handle's mutex once more.
 //!
 //! A reading that returned a page is three lines ([`paged`]): the counters with the clock at the request and
 //! at the return and the reading's sequence number, then the bins of the read histogram and of the write
@@ -191,9 +192,11 @@ struct Asked {
 ///   device's loss. The ask judges one reading a step, writes the sentence of the bound alone, and holds
 ///   its answer by ENDED-AND-TAKEN.
 /// - ENDED-AND-TAKEN: an answer leaves only once the request's own receipt reads ended and the driver
-///   states no read of the Changed Namespace List outstanding. The driver submits that read behind a page
-///   command that ended, whatever the command's outcome, and skips it where it left running by then, at
-///   a loss. The read's submit can be refused, which turns the driver gone with no read stated, and its
+///   states no read of the Changed Namespace List outstanding. The driver submits that read behind the
+///   published outcome of a page request: behind a page command that ended, whatever the command's
+///   outcome, and on an instance's own drive with no page command ahead of it. It skips the read where
+///   it left running by then, at a loss, and once the device refused the list. The read's submit can be
+///   refused, which states no read and turns the driver gone only where the refusal says so, and its
 ///   completion can be taken inside the call that submitted it; otherwise a later service call takes it.
 ///   So an answered ask leaves no command of its own for a later turn to poll. A page command whose own
 ///   submit was refused leaves no such read and is answered by the step that reads it. Behind a

@@ -203,7 +203,7 @@ pub(super) struct Script {
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
     /// The IDs the active-namespace walk returns, in order.
-    active: Vec<u32>,
+    pub(super) active: Vec<u32>,
     /// `namespace_count` models Identify Controller's `NN`. While `no_namespace` is false, the namespace lookup answers a handle for each ID in `1..=namespace_count`, active or inactive, and a null pointer for every other ID.
     pub(super) namespace_count: u32,
     /// The namespace ID each namespace lookup named, in call order.
@@ -246,6 +246,9 @@ pub(super) struct Script {
     pub(super) medium: bool,
     /// The modeled medium's written sectors, by LBA, each one sector long; a sector it lacks reads as zeros.
     pub(super) media: BTreeMap<u64, Vec<u8>>,
+    /// The sectors that writes replaced in `media`, oldest first: the write's position in `submits`, the LBA, and the
+    /// bytes `media` held there before the write. `None` marks an LBA that was absent from `media`.
+    replaced: Vec<(usize, u64, Option<Vec<u8>>)>,
     pub(super) gathered: Vec<Vec<u8>>,
     /// The sector size of the namespace facts the last attach read.
     attached_sector: Option<usize>,
@@ -734,6 +737,31 @@ fn submit(
     answered(rc, Answer::Rc(rc))
 }
 
+fn land(script: &mut Script, lba: u64, bytes: Vec<u8>) {
+    let replaced = script.media.insert(lba, bytes);
+    let submission = script.submits.len();
+    script.replaced.push((submission, lba, replaced));
+}
+
+pub(super) fn cut_power(lands: impl Fn(u64) -> bool) -> Vec<(u64, u32)> {
+    SCRIPT.with_borrow_mut(|script| {
+        let waiting = script.queued.clone();
+        for (submission, lba, held) in std::mem::take(&mut script.replaced).into_iter().rev() {
+            if !waiting.contains(&submission) || lands(lba) {
+                continue;
+            }
+            match held {
+                Some(bytes) => script.media.insert(lba, bytes),
+                None => script.media.remove(&lba),
+            };
+        }
+        (waiting.iter().map(|&at| &script.submits[at]))
+            .filter(|sent| sent.write)
+            .map(|sent| (sent.lba, sent.count))
+            .collect()
+    })
+}
+
 /// The raw NVMe status word with generic status type, aborted by request, and do-not-retry set.
 pub(super) const ABORTED_BY_REQUEST: u16 = 0x8000 | (0x0007 << 1);
 
@@ -1149,7 +1177,7 @@ unsafe impl Native for Scripted {
                             sector,
                         )
                     };
-                    script.media.insert(lba + at, bytes);
+                    land(script, lba + at, bytes);
                 }
             }
         });
@@ -1195,7 +1223,7 @@ unsafe impl Native for Scripted {
         if let Some(sector) = sector {
             SCRIPT.with_borrow_mut(|script| {
                 for (at, bytes) in bytes.chunks(sector).enumerate() {
-                    script.media.insert(lba + at as u64, bytes.to_vec());
+                    land(script, lba + at as u64, bytes.to_vec());
                 }
             });
         }
@@ -1604,6 +1632,69 @@ pub(super) fn script_accepted() {
         (script.active, script.namespace_count) = (vec![1], 1);
         script.facts = Some(facts());
     });
+}
+
+/// `ScriptedAdmin` exposes a scripted driver's statistics path to tests.
+#[derive(Debug)]
+pub(crate) struct ScriptedAdmin(SpdkDisk<'static, Scripted>);
+
+impl ScriptedAdmin {
+    pub(crate) fn attached(address: &str, page: Option<[u8; 4096]>) -> Self {
+        SCRIPT.take();
+        let disk = SpdkDisk::scripted(address, limits(2));
+        script_accepted();
+        SCRIPT.with_borrow_mut(|script| {
+            script.connected_list_option = Some(1);
+            script.log_page_held = page.is_none();
+            script.page = page.map(Box::new);
+        });
+        Self(disk)
+    }
+
+    pub(crate) fn grown(address: &str) -> Self {
+        let mut admin = Self::attached(address, Some(statistics_tests::page(3, &[])));
+        admin.0.statistics().request();
+        admin.service();
+        Self::resize_namespace_at_next_admin_poll(|sectors| 2 * sectors);
+        admin.service();
+        admin.service();
+        admin
+    }
+
+    pub(crate) fn resize_namespace_at_next_admin_poll(sectors: fn(u64) -> u64) {
+        notice_at_next_admin_poll(move |script| {
+            let facts = script.facts.as_mut().expect("scripted facts");
+            facts.sectors = sectors(facts.sectors);
+        });
+    }
+
+    pub(crate) fn refuse_changed_list(status: u16) {
+        SCRIPT.with_borrow_mut(|script| script.list_status.push_back(status));
+    }
+
+    pub(crate) fn fail_next_page(status: u16) {
+        SCRIPT.with_borrow_mut(|script| script.admin_status.push_back(status));
+    }
+
+    pub(crate) fn refuse_next_page(rc: i32) {
+        SCRIPT.with_borrow_mut(|script| script.log_page_rc.push_back(rc));
+    }
+
+    pub(crate) fn service(&mut self) {
+        self.0.service();
+    }
+
+    pub(crate) fn lost(&self) -> bool {
+        self.0.lost()
+    }
+
+    pub(crate) fn waits(&self) -> bool {
+        self.0.service_waits()
+    }
+
+    pub(crate) fn handle(&self) -> Option<super::statistics::StatisticsHandle> {
+        self.0.statistics_handle()
+    }
 }
 
 /// The two Identify pages of `raw` as the bindings the script's cache holds them in: the controller's and

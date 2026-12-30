@@ -51,6 +51,7 @@ pub(crate) enum Op {
     MapHuge(HugepageSize),
     AdviseHuge,
     AdviseNormal,
+    AdviseDontFork,
     Bind,
     Protect,
     Populate,
@@ -522,6 +523,18 @@ unsafe impl Platform for TestPlatform {
         }
     }
 
+    unsafe fn advise_dont_fork(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        self.record(Op::AdviseDontFork, None, base.as_ptr() as usize, len)?;
+        match self.backing {
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Linux(linux) => unsafe { linux.advise_dont_fork(base, len) },
+            // The heap backing gives the kernel no advice, so its range stays
+            // in a forked copy: this `Ok` places the call and its range in the
+            // log and shows no exclusion.
+            Backing::Heap { .. } => Ok(()),
+        }
+    }
+
     unsafe fn protect_read_write(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
         self.record(Op::Protect, None, base.as_ptr() as usize, len)?;
         match self.backing {
@@ -798,7 +811,7 @@ impl super::Storage<TestPlatform> {
         let replayed = patch(
             atomic,
             reader,
-            (layout, &limits),
+            (layout, &limits, None),
             record.cut,
             ancestry,
             read,
@@ -819,7 +832,9 @@ pub(crate) fn journal_holes(
     layout: &crate::failover::records::Layout,
     from: u64,
 ) -> (Vec<u64>, Vec<u64>) {
-    use super::recovery::{delta_replay::replay, delta_replay_tests::limits, delta_tests::SESSION};
+    use super::recovery::{
+        delta_replay_oracle::replay, delta_replay_tests::limits, delta_tests::SESSION,
+    };
     let j = super::recovery::delta::blocks(layout);
     let first = layout.units - j;
     let ancestry = record.ancestry.as_slice();

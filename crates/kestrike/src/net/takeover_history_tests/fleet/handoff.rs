@@ -56,6 +56,10 @@ impl Store for Moved {
             _ => self.0.write(key, write),
         }
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 /// One handoff episode as the host log lists it: the transfer the outgoing owner issued, or why it issued none.

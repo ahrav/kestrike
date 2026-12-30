@@ -450,6 +450,8 @@ pub(crate) struct Registry {
     /// When `reach_ends_behind_read` is set, the first `single_reach()` call that takes the registry's mutable borrow consumes the latch and calls `control.end_single_reach()` after querying the inner device.
     pub(crate) reach_ends_behind_read: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_service: Option<super::super::device::sim::SimControl>,
+    /// The double services statistics requests through `ScriptedAdmin`.
+    pub(crate) admin: Option<super::super::device::ScriptedAdmin>,
     pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
     pub(crate) refusals: usize,
     pub(crate) lost_unwinds: bool,
@@ -603,6 +605,7 @@ impl Default for Registry {
             gone_at_reach: None,
             reach_ends_behind_read: None,
             gone_at_service: None,
+            admin: None,
             gone_at_refusal: None,
             refusals: 0,
             report_check_unwinds: false,
@@ -1131,7 +1134,21 @@ unsafe impl Disk for Reserving {
         if let Some(control) = latch {
             control.set_gone();
         }
+        if let Some(admin) = &mut self.registry.borrow_mut().admin {
+            admin.service();
+            if admin.lost() {
+                self.inner.turn_gone();
+            }
+        }
         self.inner.service();
+    }
+
+    fn service_waits(&self) -> bool {
+        (self.registry.borrow().admin.as_ref()).is_some_and(|admin| admin.waits())
+    }
+
+    fn statistics_handle(&self) -> Option<super::super::device::StatisticsHandle> {
+        (self.registry.borrow().admin.as_ref()).and_then(|admin| admin.handle())
     }
 
     fn ring(&mut self) -> u32 {

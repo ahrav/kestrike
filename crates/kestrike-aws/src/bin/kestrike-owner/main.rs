@@ -14,9 +14,9 @@
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
-//! The lab build recognizes ten commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `launch` and `page`. For an empty argument list, an unknown first argument, or `format-set` with trailing
-//! arguments, it writes `UNANSWERED` to standard error and exits with
+//! The lab build recognizes fourteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
+//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `page`. For an empty argument list, an unknown
+//! first argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
 //! both gates. The serving composition of `kestrike::host` stands
@@ -29,7 +29,8 @@
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
 //! from the qualification of a verified assignment, the cases of the word `run` and the cases of the words
-//! `supervise` and `status` (`supervise_tests`), with those of the words `launch` and `page`.
+//! `supervise` and `status` (`supervise_tests`), with those of the word `launch`, of the exercise's four
+//! words and of the word `page`.
 //! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
 //! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
 //! `reset` each load the configuration their command line names and work on the files and the store records that
@@ -44,7 +45,9 @@
 //! qualification of the state directory's verified assignment, and serves the volume of its mappings through
 //! the incarnation function, behind the bound claim of the mapped device entry. The bound claim requires the
 //! instance mark recorded at bind time and rejects every format 4 entry before dataplane acquisition.
-//! The last four words are the module `supervise`. `supervise` is the owner's supervisor, the command of the
+//! The seventh, the eighth and the ninth word, `supervise`, `status` and `launch`, and the fourteenth, `page`,
+//! are the module `supervise`.
+//! `supervise` is the owner's supervisor, the command of the
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
 //! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
 //! cell, reads each end through the child's process descriptor and starts the next behind it, after a
@@ -58,6 +61,16 @@
 //! the entry shows a regular file. Each line states a digest that was read or
 //! `unread` with its cause. The first is the running supervisor's own digest only where that supervisor
 //! was started from the same file and the file was not replaced since, which the word does not show.
+//! The tenth to the thirteenth word are the module `exercise`, the commands of the exercise on a lab host pair. `start`
+//! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
+//! status 0, and ends once the supervisor's record shows its newest child serving and that child's process
+//! runs. `kill` sends `SIGKILL`
+//! to the record's newest child alone, through a descriptor held to the identity the record states of it.
+//! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
+//! kill. `stop` asks the unit to stop and ends once it reads inactive. None of the four starts an owner.
+//! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
+//! gives, which acts on what its own words name, and no word checks that those name the configuration's
+//! volume or state directory; the child that `kill` ends holds its device.
 //! `page` hands one request for a reading of the volume's statistics page, for the run and the edge its
 //! command line names, to the owner that serves the state directory on the same host, through files of
 //! that directory, and prints that owner's answer, the lines of the raw volume case, on standard output.
@@ -66,6 +79,8 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+#[cfg(kestrike_lab)]
+mod exercise;
 #[cfg(kestrike_lab)]
 mod lab;
 #[cfg(all(test, kestrike_lab))]
@@ -93,7 +108,7 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 #[cfg(kestrike_lab)]
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch and page, and this command line opens with none of them";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them";
 
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
 /// writes `UNANSWERED` to standard error and exits with status 2.
@@ -114,8 +129,8 @@ const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the wo
 /// Where a signal's action cannot be set, the lab line is still written first and no word is tried: the line
 /// that says so goes to standard error behind the lab line and the status is the lab module's for a command
 /// that ended short. That end is the entry's and no end of a word, whatever the first word is: the lab
-/// module's statuses, the table of `run` and the statuses of `supervise` hold none of it, and their words for
-/// status 1, which follow an accepted
+/// module's statuses, the table of `run`, the statuses of `supervise` and the exercise's hold none of it, and
+/// their words for status 1, which follow an accepted
 /// configuration, do not describe it. Its two lines are written with at least one of the three signals at the
 /// action the process started with, so a write that such a signal answers can still end or stop the process
 /// there, with no lock held.
@@ -136,7 +151,8 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         }),
         _ => lab::invoked(words)
             .or_else(|| run::invoked(words))
-            .or_else(|| supervise::invoked(words)),
+            .or_else(|| supervise::invoked(words))
+            .or_else(|| exercise::invoked(words)),
     };
     Some(answer.unwrap_or_else(|| {
         let _ = writeln!(std::io::stderr().lock(), "{UNANSWERED}");

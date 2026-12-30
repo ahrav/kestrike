@@ -1,0 +1,3 @@
+COMPARE {"target": "io2-served.hit-latency-p50", "direction": "below", "value": 0.435, "figure": 0.395, "noise_floor": 0.030, "spread": 0.022, "floors_read_on": "two builds of the start commit on the cell's hosts", "word": "worse"}
+COMPARE {"target": "io2-served.hit-throughput", "direction": "above", "value": 447750000, "figure": 451750000, "noise_floor": 3000000, "spread": 2750000, "floors_read_on": "two builds of the start commit on the cell's hosts", "word": "worse"}
+COMPARED {"rows": 2, "clear": 0, "worse": 2, "no_line": 0, "no_target": 0, "head_lead": 0}

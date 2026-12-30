@@ -733,13 +733,23 @@ fn a_roles_seconds_are_the_recorded_sum_for_every_role_of_the_committed_manifest
         let [profile, role, seconds] = list(row) else {
             panic!("a row holds a profile, a role and its seconds")
         };
-        let (profile, role) = (Text::from(string(profile)), Text::from(string(role)));
+        let (profile, role) = (string(profile), string(role));
+        // Since the recording, the role `host` of `prerequisites` gained the two gated cases of
+        // the arena's fork advice, each with a deadline of 300 s and a grace of 30 s. The
+        // recorded script counts for a case its deadline, its grace, its 50 s close and five
+        // observer operations of 5 s.
+        let gained = if (profile, role) == ("prerequisites", "host") {
+            2.0 * (300.0 + 30.0 + 50.0 + 5.0 * 5.0)
+        } else {
+            0.0
+        };
+        let (profile, role) = (Text::from(profile), Text::from(role));
         let roles = roles_of(profiles.get_text(&profile).unwrap());
         let declared = roles.get_text(&role).unwrap();
         let summed = role_seconds(&profile, roles, &role, declared);
         let beyond = CLOSE_BEYOND_THE_SCRIPT * cases(object(declared)).len() as f64;
         let script = seconds_of(seconds).expect("a recorded sum is a number");
-        assert_eq!(summed, script + beyond, "{profile}/{role}");
+        assert_eq!(summed, script + gained + beyond, "{profile}/{role}");
     }
 }
 

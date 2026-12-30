@@ -17,7 +17,7 @@ use std::num::NonZeroU64;
 use crate::failover::arbiter::{ArbiterBounds, Clock};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::beat::{self, BeatError, BeatKey};
-use crate::failover::detect::host::{Reading, Revalidated, WatchBounds, WatchRefusal};
+use crate::failover::detect::host::{Reading, Revalidated, SyncBounds, WatchBounds, WatchRefusal};
 use crate::failover::detect::probe::{self, Message, ProbeError, ProbeKey};
 use crate::failover::loss::Phase;
 use crate::failover::records::{self, Host, Reach, ShardRecord, VolumeId};
@@ -441,9 +441,10 @@ pub(crate) const HANDOFF_CELL: usize = 5;
 /// The cell [`Scenario::PlannedHandoff`] hands over: shard 3, one of the three shards H0 owns, with H5 its named
 /// standby.
 pub(crate) const HANDED: usize = 2;
-/// The rounds the cases of the fleet's rerun arm state ([`Fleet::held_rerun_rounds`]): eight to the ten of a report
-/// period ([`REPORT_ROUNDS`]), as the cap of the production backoff, 8 s, stands to a report period of
-/// 10 s. The figure states rounds of the harness and no seconds.
+/// The rounds the cases of the fleet's rerun arm state ([`Fleet::held_rerun_rounds`]), the lost-alone case apart,
+/// which adds a report period to them: eight to the ten of a report period ([`REPORT_ROUNDS`]), as the cap of the
+/// production backoff, 8 s, stands to a report period of 10 s. The figure states rounds of the harness and no
+/// seconds.
 pub(crate) const HELD_RERUN_ROUNDS: u64 = 8;
 pub(crate) const STALL_ROUNDS: u64 = 159;
 pub(crate) const BRIEF_ROUNDS: u64 = 2;
@@ -1456,6 +1457,7 @@ pub(crate) fn watch_bounds() -> WatchBounds {
         shards: 32,
         per_tick: 4,
         self_suspect: crate::host::agent::SELF_SUSPECT,
+        sync: None,
     }
 }
 
@@ -1491,6 +1493,7 @@ pub(crate) struct HostActor {
     pub(super) records: Vec<ShardRecord>,
     /// Whether the next turn passes the host's records and the zone's placement to the agent's sync.
     resync: bool,
+    unread: bool,
     /// The heartbeats carried to the host, each with the round its agent reads it in.
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
@@ -4365,11 +4368,14 @@ impl<'c> Fleet<'c> {
         self.hosts[member].resync = true;
     }
 
+    fn reread_period(&self) -> Option<u64> {
+        self.config.scenario.reread().or(self.reread)
+    }
+
     /// When `reread_due` returns `true`, `agent_turn` rereads `member`'s zone records before collecting statuses.
     fn reread_due(&self, member: usize) -> bool {
         let since = self.round - self.host_start;
-        let due = (self.config.scenario.reread().or(self.reread))
-            .is_some_and(|period| since.is_multiple_of(period));
+        let due = (self.reread_period()).is_some_and(|period| since.is_multiple_of(period));
         due && self.hosts[member].up == Up::Running
     }
 
@@ -4426,6 +4432,7 @@ impl<'c> Fleet<'c> {
     pub(super) fn boot_host(&mut self, member: usize) {
         let keys = Keys::of(&host_key(self.topology.members[member].host));
         let build = self.agent_build();
+        let reread = self.reread_period();
         let host = &mut self.hosts[member];
         host.boot += 1;
         host.up = Up::Running;
@@ -4437,10 +4444,17 @@ impl<'c> Fleet<'c> {
         let writer =
             report::tests::writer_for(host.host, &host_key(host.host), host.nonce(), period);
         let booted_at_us = u64::from(host.boot) * 1_000_000;
+        let bounds = WatchBounds {
+            sync: reread.map(|rounds| SyncBounds {
+                period: rounds * ROUND_US,
+                late: H / 2,
+            }),
+            ..watch_bounds()
+        };
         let agent = Agent::new(
             (&HostGate::qualified(), &Source::INITIAL),
             (host.host, host.nonce(), booted_at_us),
-            watch_bounds(),
+            bounds,
             keys,
             (writer, build, None),
         );
@@ -4476,6 +4490,7 @@ impl<'c> Fleet<'c> {
                 agent: None,
                 records: Vec::new(),
                 resync: false,
+                unread: false,
                 inbox: Vec::new(),
                 probes: Vec::new(),
                 watch: None,
@@ -4577,7 +4592,9 @@ impl<'c> Fleet<'c> {
             self.sync(member);
         }
         let statuses = self.statuses(live, member, t);
-        let resync = std::mem::take(&mut self.hosts[member].resync);
+        let unread = std::mem::take(&mut self.hosts[member].unread);
+        let whole = !unread || self.reread_period().is_none() || self.hands_last_read;
+        let resync = std::mem::take(&mut self.hosts[member].resync) && whole;
         let zone = self.topology.members[member].zone;
         let headroom = self.headroom(live, member);
         let over_limit = !self.planted && self.config.planted_at(Plant::SampleOverLimit, member);
@@ -7159,6 +7176,7 @@ impl<'c> Fleet<'c> {
             .read::<ShardRecord>(Key::Shard(shard));
         let kill = self.config.profile == super::Profile::Arm(super::faults::Hostile::StoreKill);
         let Some(read) = viewed(member, read, kill) else {
+            self.hosts[member].unread = true;
             return;
         };
         let records = &mut self.hosts[member].records;

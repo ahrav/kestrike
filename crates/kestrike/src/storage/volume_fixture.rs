@@ -1501,6 +1501,16 @@ impl<'s, 'a> Device<'s, 'a> {
         arena: &'a BufferArena<TestPlatform>,
         shape: super::AttachShape,
     ) -> Self {
+        Self::shaped_under(storage, arena, shape, record_backed(storage))
+    }
+
+    /// [`shaped`](Self::shaped) under `authority`.
+    fn shaped_under(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        shape: super::AttachShape,
+        authority: crate::storage::ServingAuthority,
+    ) -> Self {
         let config = SimConfig {
             queue_depth: u32::from(shape.table_depth),
             ..config(7, shape.buffer_bytes)
@@ -1508,9 +1518,25 @@ impl<'s, 'a> Device<'s, 'a> {
         let (disk, control) = sim_attached(config, media(MEDIA), facts(shape.buffer_bytes));
         let admitted = super::AttachShape::admit_granted(storage, arena, &disk, shape.table_depth);
         assert_eq!(admitted, Ok(shape), "the shape admits the composition");
-        let clocked = (ScriptedClock::trusted(), record_backed(storage));
+        let clocked = (ScriptedClock::trusted(), authority);
         let volume = attach_clocked(storage, arena, disk, &control, clocked, shape.table_depth);
         Self { volume, control }
+    }
+
+    /// `storage`'s volume, bootstrapped, whose tenure is the thread's next fixture session of `shard`, so an owner over it announces that shard: on `shape` as [`shaped`](Self::shaped) stands it, and under `None` as [`new`](Self::new) does.
+    pub(crate) fn announcing(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        shape: Option<super::AttachShape>,
+        shard: crate::net::ownership::Shard,
+    ) -> Self {
+        let session = super::recovery::next_session_on(shard);
+        let authority = crate::storage::ServingAuthority::fixture_under(session)
+            .laid_out(prefix_layout(storage));
+        match shape {
+            Some(shape) => Self::shaped_under(storage, arena, shape, authority),
+            None => Self::attached(storage, arena, media(MEDIA), authority),
+        }
     }
 
     pub(crate) fn pair(&self) -> (crate::net::ownership::Shard, u64) {
@@ -1577,6 +1603,46 @@ impl<'s, 'a> Device<'s, 'a> {
         assert_eq!(delivered.status, ReadStatus::Complete);
         delivered.bytes
     }
+}
+
+#[cfg(test)]
+pub(crate) fn matching(old: &[u8], at: usize) -> Vec<u8> {
+    let crc = Crc32c::detect();
+    let sum = |bytes: &[u8]| crc.checksum(bytes);
+    let mut new = old.to_vec();
+    new[at] ^= 0x5A;
+    let mut basis = [(0u32, 0u32); 32];
+    for bit in 0..32 {
+        let mut flipped = old.to_vec();
+        flipped[at + 1 + bit / 8] ^= 1 << (bit % 8);
+        let (mut effect, mut mask) = (sum(&flipped) ^ sum(old), 1u32 << bit);
+        for high in (0..32).rev() {
+            if effect >> high & 1 == 0 {
+                continue;
+            }
+            if basis[high].0 == 0 {
+                basis[high] = (effect, mask);
+                break;
+            }
+            effect ^= basis[high].0;
+            mask ^= basis[high].1;
+        }
+    }
+    let (mut owed, mut mask) = (sum(&new) ^ sum(old), 0u32);
+    for high in (0..32).rev() {
+        if owed >> high & 1 == 1 {
+            owed ^= basis[high].0;
+            mask ^= basis[high].1;
+        }
+    }
+    for bit in (0..32).filter(|bit| mask >> bit & 1 == 1) {
+        new[at + 1 + bit / 8] ^= 1 << (bit % 8);
+    }
+    assert!(
+        owed == 0 && sum(&new) == sum(old) && new != old,
+        "premise: other bytes with the old chunk's crc32c"
+    );
+    new
 }
 
 #[cfg(test)]
