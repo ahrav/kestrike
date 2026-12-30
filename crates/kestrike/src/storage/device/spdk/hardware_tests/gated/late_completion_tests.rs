@@ -1747,6 +1747,13 @@ fn asked_record(ask: Option<u64>, outstanding: u64, late: Option<Late>) -> Recor
             "payload_writes": outstanding, "metadata_commands": 0, "table_commands": outstanding,
         },
         "journal": {"certified": 0, "persisted": 5, "head": 5},
+        "tries": {
+            "pool_gate": 0, "shard_gates": 0, "capture_owner": 0,
+            "capture_lane": {
+                "sample": 0, "continuation": 0, "certification": 0, "extension": 0, "placement": 0,
+                "open": 0,
+            },
+        },
         "acked": 4, "owed": 4, "in_flight": null, "ranges": [], "unlisted_rise": 0,
         "reuse": null, "late": late,
     });
