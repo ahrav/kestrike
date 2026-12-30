@@ -1,4 +1,4 @@
-//! The driver submits writes above the transfer limit as consecutive parts under the command's one token.
+//! The driver submits writes and reads above the transfer limit as consecutive parts under the command's one token.
 //!
 //! - PARTS-ONE-TERMINAL: a long write has one completion, delivered once the last part the device took has posted
 //!   its end. Until then the device may move bytes of the command's memory, so the caller's buffer and every place

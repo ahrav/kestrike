@@ -272,6 +272,13 @@ of 100 gets missed in the fifth filling of the volume:
 | 95 | 0.00 | 5.66 |
 | 100 | 7.10 | 8.98 |
 
+A list of 97 in 100 is past what the volume keeps. In a simulation of a volume
+filled in order it held until the twelfth minute and then went over by itself:
+from there on 3.3 to 6.0 of 100 gets missed, 4.3 in the mean, where a volume
+that goes by the marks alone missed 7.1 to 8.0. A list of 90 in 100 missed none.
+The state ends where missed objects are not put again for one filling. Two runs,
+each of its own seed.
+
 With fewer gets the volume goes by the marks alone. In a simulation of 54,075
 objects a list of 90 in 100 missed none at 5 gets a put, for 17.2 without the
 age, and at 3 gets a put the two read alike. A volume that had run without the
@@ -288,6 +295,16 @@ and 3.8, and of the last list 2.8 for as long as it ran. With 54,075 objects and
 100 gets missed in the second half filling behind a restart, for 0.2 with none,
 in six runs of each. The other figures are one run each, with the restart made
 inside the simulation and no device.
+
+Inside a group of puts of about one age, one in a thousand of the objects at
+rest, a warm start orders the objects by their places on the volume. What the
+volume then gives up adjoins, and small puts that take the units share write
+commands. In a simulation of a full `ebs` volume of 1,834,944 objects of 4,096
+bytes, a put behind a warm start took 0.60 to 0.66 write commands, for 0.94 to
+0.96 with each group in the order of its slots. On `nvme` a put of 2,000 bytes
+took 0.14 for 0.30 and 0.37. On the two recovery threads of the plan the
+order takes a start 0.06 s at 1,834,944 objects and 0.67 s at 14,500,000, each
+read three times on one server.
 
 Gets that come back to more than nine tenths of a full volume's objects lose
 some of them to eviction, but for the newest objects above. In a simulation of
@@ -2512,8 +2529,10 @@ larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
 blocks left to the capacity are at most the blocks a paced pass lets in and
 the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
 for the same units, and every other charge to the share stays under 200 MB
-a second. On a rotating disk a pressed pass goes at 64 MiB a second and one
-that nothing presses or waits for at 2. On an EBS
+a second. On a rotating disk a command carries up to 256 units, 1 MiB, which
+an `st1` volume counts as one operation. A pressed pass there goes at 64 MiB a
+second and one that nothing presses or waits for at 2: one write and one
+read-back a second. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced
