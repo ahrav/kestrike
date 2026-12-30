@@ -4923,6 +4923,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "in one pair of a trial on an `st1` volume of 12,800 GiB, at nine tenths of its rate, 90 of 100 gets of four \
          sizes ended within 22.8 ms, where raw reads in 4 parts ended within 9.6 ms.",
     );
+    page.states(
+        "A second one, asked 15, 20 or 30 s behind the first under the same load or 120,000 fills a second, ended \
+         planned in 6.4 s at the most.",
+    );
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();
