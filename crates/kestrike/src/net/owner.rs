@@ -646,6 +646,7 @@ thread_local! {
     pub(super) static PAIRED_BARE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// PUT DATA frames passed to authentication as a group of three.
     pub(super) static TRIPLED_DATA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static OPENED_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// When `HELD_PLACES` is `Some`, `accept_data` queues claimed places for [`Owner::settle_held`].
     pub(super) static HELD_PLACES: std::cell::RefCell<Option<Vec<Place>>> = const { std::cell::RefCell::new(None) };
     /// Planted: a request is released while the device command of its read still holds its response buffers.
@@ -4365,6 +4366,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return None;
         }
         if opens {
+            #[cfg(test)]
+            OPENED_RUNS.set(OPENED_RUNS.get() + 1);
             let header = *first.encoded();
             self.run = Some(Run { opening, header });
         }

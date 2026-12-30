@@ -8,8 +8,8 @@ use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{
     DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_PREPARES,
-    MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OwnerConfig, Step, TURN_STEPS,
-    VERDICTS_A_TURN,
+    MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OPENED_RUNS, OwnerConfig, Step,
+    TURN_STEPS, VERDICTS_A_TURN,
 };
 use super::owner_hit_checks_tests::wrongly_tagged;
 use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload};
@@ -2641,6 +2641,30 @@ fn a_run_sent_ahead_ends_at_a_copy_and_is_declined_whole_behind_the_end_of_its_h
         assert_eq!(scene.owner.put_report().published, 1);
         scene.reopen(OTHER);
         assert!(scene.fetch(5) == object);
+    });
+}
+
+#[test]
+fn one_batch_opens_a_body_s_run_once_for_its_fragments_ahead_and_once_for_those_behind() {
+    let config = OwnerConfig {
+        batch: 32,
+        ..taking_ahead(4)
+    };
+    scene_of_window(config, |mut scene| {
+        let object = payload(98_000, 4_344);
+        let (upload, count) = asked_ahead(&mut scene, &object, 4);
+        assert_eq!(count, 12, "premise");
+        scene.turns(8);
+        let rest = named(&mut scene, upload);
+        OPENED_RUNS.set(0);
+        inject(&mut scene, upload, &object, 0..4);
+        inject(&mut scene, rest, &object, 4..12);
+        let before = scene.owner.report().run_fragments;
+        scene.turns(1);
+        let by_run = scene.owner.report().run_fragments - before;
+        assert_eq!((OPENED_RUNS.get(), by_run), (2, 12));
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
     });
 }
 
