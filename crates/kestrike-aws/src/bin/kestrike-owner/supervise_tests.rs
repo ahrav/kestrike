@@ -2532,7 +2532,8 @@ fn owner_by_hand(
 /// - an answer over a standard output opened for reading alone: status 1 and the line that names the stream;
 /// - an owner's side that takes the request and answers nothing, and no owner's side at all: status 1,
 ///   nothing printed, and one line that says what the word saw of its request when it withdrew it, that it
-///   was gone or that it still stood, each behind the seven seconds the word looks for;
+///   was gone or that it still stood and no owner's side took it inside the word's wait, each behind the
+///   seven seconds the word looks for;
 /// - the word over a clock of the case ([`page_by`]), with no owner's side: a clock that gives no reading
 ///   at the first look ends the word with status 1, nothing printed and the line that says so, which is no
 ///   line of a wait that passed; and behind a clock that reads past the wait's end at the first look, where
@@ -2605,7 +2606,7 @@ fn paged() {
     assert_eq!(answered_into_files(&files, &line("open")), gone);
     owner.join().expect("the owner's side");
     let unserved = silent(&format!(
-        "{late}{stood}: no owner's side reads the directory"
+        "{late}{stood}: no owner's side took it inside the word's wait"
     ));
     assert_eq!(answered_into_files(&files, &line("open")), unserved);
     assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());

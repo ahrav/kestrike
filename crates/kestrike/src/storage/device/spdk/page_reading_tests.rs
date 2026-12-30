@@ -400,10 +400,14 @@ fn a_request_past_its_deadline_too_far_ahead_or_with_no_clock_reading_is_refused
 /// list read and reads the bound. A command that stays out gets no answer: at a read more than two
 /// seconds behind the deadline the ask ends, and the step behind that end calls nothing. The next request
 /// makes one service call and is refused while the command stands; once it has ended, the request behind
-/// it is asked anew. An ask that answered `unanswered` at the bound would return with its page command
-/// outstanding, one that preferred an ended page to the bound at that reading would answer a page it did
-/// not read inside the bound, and one that held its reading to the raw volume case's second would write
-/// `unanswered` for a page that the volume held back behind a page of the owner's own.
+/// it is asked anew. The run of an `open` that is refused so is the run the ask keeps: once the earlier
+/// command has ended, the look's call takes the run's `close`, which is answered with a page of its own
+/// three calls on, so the run's pair holds one page. An ask that answered `unanswered` at the bound would
+/// return with its page command outstanding, one that preferred an ended page to the bound at that
+/// reading would answer a page it did not read inside the bound, and one that held its reading to the raw
+/// volume case's second would write `unanswered` for a page that the volume held back behind a page of
+/// the owner's own. One that kept no run for an `open` it refused over an earlier command would refuse
+/// that run's `close` as the close of a run with no answered `open`.
 #[test]
 fn a_late_reading_is_unanswered_once_its_command_ended_and_a_command_that_stays_out_gets_no_answer()
 {
@@ -463,13 +467,15 @@ fn a_late_reading_is_unanswered_once_its_command_ended_and_a_command_that_stays_
         assert_eq!(rig.step(None), left, "at {now_us}");
     }
     assert_eq!((rig.step(None), taken()), (Step::Idle, [1, 0, 3]));
-    let standing = stated(
-        "open",
-        "unasked",
-        "the page command of an earlier request has not ended",
-    );
+    let standing = || {
+        stated(
+            "open",
+            "unasked",
+            "the page command of an earlier request has not ended",
+        )
+    };
     let behind = request(Edge::Open, 12_000_000);
-    assert_eq!((rig.step(Some(&behind)), taken()), (standing, [1, 0, 4]));
+    assert_eq!((rig.step(Some(&behind)), taken()), (standing(), [1, 0, 4]));
     hold(false);
     // The look's call publishes the late page as number 1 and submits its list read; the step's own call
     // takes that read, and the two steps behind it submit and poll the request's own command.
@@ -482,6 +488,24 @@ fn a_late_reading_is_unanswered_once_its_command_ended_and_a_command_that_stays_
     let anew = Step::Answered(page_lines("open", (7_003_001, 7_006_001, 2)));
     assert_eq!(steps, [Step::Open, Step::Open, Step::Open, anew]);
     assert_eq!(taken(), [2, 2, 8]);
+
+    let mut rig = Rig::new("closes-behind-unasked");
+    hold(true);
+    assert_eq!(rig.step(Some(&open)), Step::Open);
+    rig.now_us.set(7_000_001);
+    assert_eq!(rig.step(None), Step::Unanswered);
+    assert_eq!((rig.step(Some(&behind)), taken()), (standing(), [1, 0, 2]));
+    hold(false);
+    let close = request(Edge::Close, 12_000_000);
+    let steps = [
+        rig.step(Some(&close)),
+        rig.step(None),
+        rig.step(None),
+        rig.step(None),
+    ];
+    let closed = Step::Answered(page_lines("close", (7_003_001, 7_006_001, 2)));
+    assert_eq!(steps, [Step::Open, Step::Open, Step::Open, closed]);
+    assert_eq!(taken(), [2, 2, 6]);
 }
 
 /// The judgment reads the driver's latest publication by the ask's own receipt, behind the bound. Handed a

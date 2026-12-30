@@ -154,10 +154,12 @@
 //! request that was placed the line says what the word saw of that request when it withdrew it, and
 //! nothing of what an owner did beyond that: the request was gone from the directory, so an owner's side
 //! read it, refused it or removed it at its start; it still stood and was withdrawn, so, behind a wait
-//! that ran to its end, no owner's side reads the directory; or the withdrawal failed otherwise, with its
-//! error. Where the boot clock gave no reading at a look for the answer the line says that, and not that
-//! the wait passed. `page` ends with [`REFUSED`] for a command line of another form, a run of another form
-//! among them, and as `supervise` does for a configuration.
+//! that ran to its end, no answer came inside the word's wait and no owner's side took the request,
+//! which a word reads also beside an owner whose helper hands on no other request until the answer to an
+//! earlier one came; or the withdrawal failed otherwise, with its error. Where the boot clock gave no
+//! reading at a look for the answer the line says that, and not that the wait passed. `page` ends with
+//! [`REFUSED`] for a command line of another form, a run of another form among them, and as `supervise`
+//! does for a configuration.
 //!
 //! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
 //! each:
@@ -651,7 +653,9 @@ pub(crate) fn page_by(
 /// What the word saw of its own request when it withdrew it, in words, and nothing of what an owner did
 /// beyond what that shows. A request that was gone was read, refused or removed at its start by an owner's
 /// side, since no other party unlinks it. One that still stood behind a wait that ran to its end, `waited`,
-/// was read by no owner's side, which looks each 50 ms; behind a wait that the clock cut short it shows
+/// was taken by no owner's side inside that wait, in which no answer came. The word reads that with no
+/// owner over the directory, and also beside an owner whose helper hands on no other request until the
+/// answer to an earlier one came. Behind a wait that the clock cut short a request that stood shows
 /// nothing more. A withdrawal that failed otherwise names its error.
 fn seen(withdrawn: &Withdrawn, waited: bool) -> String {
     let stood = "the request still stood and the word withdrew it";
@@ -659,7 +663,9 @@ fn seen(withdrawn: &Withdrawn, waited: bool) -> String {
         Withdrawn::Gone => "the request was gone from the directory when the word withdrew it: an \
                             owner's side read it, refused it or removed it at its start"
             .to_owned(),
-        Withdrawn::Stood if waited => format!("{stood}: no owner's side reads the directory"),
+        Withdrawn::Stood if waited => {
+            format!("{stood}: no owner's side took it inside the word's wait")
+        }
         Withdrawn::Stood => stood.to_owned(),
         Withdrawn::Failed(error) => format!("the request's withdrawal failed: {error}"),
     }
