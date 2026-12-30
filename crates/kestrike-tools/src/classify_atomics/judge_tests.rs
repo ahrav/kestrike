@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::command::{cited, declared, witness};
+use super::judge::Lane;
 use super::test_support::{top, val as text};
 use super::{Census, End, Judgment, Store, Witness};
 use crate::json::{self, Value};
@@ -29,7 +30,7 @@ static JUDGE: LazyLock<Census> = LazyLock::new(|| {
 });
 static READ: LazyLock<Mutex<Sources>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The texts of the committed census's witnesses by their test and job, which one judgment of
+/// The texts of the committed census's witnesses by their test and lane, which one judgment of
 /// that census asks one reader for.
 static TEXTS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     let catalog = committed("verification/obligations.json");
@@ -37,10 +38,10 @@ static TEXTS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     let inventory = declared(&top(), &catalog, &inventory).unwrap();
     let texts = cited(&top(), &catalog, &inventory, |cited| {
         let mut texts = HashMap::new();
-        let mut source = |test: &Value, job: Option<&Value>| {
-            let read = witness(cited, &catalog, test, job)?;
+        let mut source = |test: &Value, lane: Option<Lane<'_>>| {
+            let read = witness(cited, test, lane)?;
             if let Witness::Text(text) = &read {
-                texts.insert(format!("{test:?} {job:?}"), text.clone());
+                texts.insert(format!("{test:?} {lane:?}"), text.clone());
             }
             Ok(read)
         };
@@ -53,15 +54,14 @@ static TEXTS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
 
 /// `witness` for the witnesses of the committed census, over the committed catalog, inventory and
 /// registry. Any other test of a job that the check reads is an end.
-fn committed_witness(test: &Value, job: Option<&Value>) -> Result<Witness, End> {
-    if let Some(text) = TEXTS.get(&format!("{test:?} {job:?}")) {
+fn committed_witness(test: &Value, lane: Option<Lane<'_>>) -> Result<Witness, End> {
+    if let Some(text) = TEXTS.get(&format!("{test:?} {lane:?}")) {
         return Ok(Witness::Text(text.clone()));
     }
     let mut unread = |test: &Text, _: &Text, _: Option<&Text>| {
         Err(format!("{test} is no witness of the committed census"))
     };
-    let catalog = parsed(r#"{"records": []}"#);
-    witness(&mut unread, &catalog, test, job)
+    witness(&mut unread, test, lane)
 }
 
 fn raw(path: &str) -> String {
@@ -433,8 +433,8 @@ fn a_commented_out_witness_assertion_refuses() {
         (format!("// {observes}"), format!("// {observes}")),
     ];
     for (comment, quoted) in rows {
-        let mut source = |t: &Value, job: Option<&Value>| {
-            let found = committed_witness(t, job)?;
+        let mut source = |t: &Value, lane: Option<Lane<'_>>| {
+            let found = committed_witness(t, lane)?;
             match found {
                 super::Witness::Text(body) if t == &text(&test) => {
                     assert_eq!(body.matches(&observes).count(), 1);
@@ -481,6 +481,48 @@ fn a_witness_of_a_job_the_tool_does_not_read_refuses() {
             "SomeCase is a witness of the job tlc, whose text this check does not read"
         ))
     );
+}
+
+/// Two records of the job `loom` cite one test in two modules, and the surface's check names one of
+/// them. The reader is asked for the test in that record's module, whichever record stands first.
+#[test]
+fn a_witness_is_read_in_the_module_of_the_record_that_its_check_names() {
+    let record = |module: &str| {
+        parsed(&format!(
+            r#"{{"id": "{module}-record", "job": "loom", "module": "{module}", "tests": ["m::same"], "controls": []}}"#
+        ))
+    };
+    for (first, second) in [("left", "right"), ("right", "left")] {
+        let mut catalog = committed("verification/obligations.json");
+        let Value::Object(o) = &mut catalog else {
+            panic!("a catalog")
+        };
+        let Some(Value::Array(records)) = o.get_mut("records") else {
+            panic!("records")
+        };
+        records.extend([record(first), record(second)]);
+        let judge = Census::new(&catalog, &committed("scripts/test-inventory.json")).unwrap();
+        let census = planted(ATTACH, |s| {
+            s.insert("checks", parsed(r#"["right-record"]"#));
+            let w = witness_mut(s);
+            w.insert("check", text("right-record"));
+            w.insert("test", text("m::same"));
+        });
+        let mut asked = Vec::new();
+        let mut source = |test: &Value, lane: Option<Lane<'_>>| {
+            if test != &text("m::same") {
+                return committed_witness(test, lane);
+            }
+            let mut cited = |test: &Text, job: &Text, module: Option<&Text>| {
+                asked.push((test.clone(), job.clone(), module.cloned()));
+                Ok(String::new())
+            };
+            witness(&mut cited, test, lane)
+        };
+        judged_by(&judge, &census, &[], &mut source);
+        let right = ("m::same".into(), "loom".into(), Some("right".into()));
+        assert_eq!(asked, [right], "{first} stands first");
+    }
 }
 
 #[test]

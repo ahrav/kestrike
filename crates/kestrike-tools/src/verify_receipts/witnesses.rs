@@ -3,18 +3,22 @@
 //! and the lane's compiled test listings. Each crate, target, module and test name stays inside
 //! the directory it is joined to.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::catalog::{Builds, Catalog};
 use super::evidence::read_committed;
 use super::fault::Fault;
-use super::lane::{Arch, LaneRoot, attributes_hold};
+use super::lane::{Arch, LaneRoot, Mode};
+use super::placement::{Place, Resolved};
+use super::quint_cases::Runner;
+use super::quint_declaration::QuintDeclaration;
 use super::rooting::{Kind, Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
+use super::starts::Starts;
 use super::values::listed;
-use crate::control_text::{Reader, Root, Start, lexed, placed_root, source_root, spliced};
+use crate::control_text::{Root, lexed, placed_root, source_root, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -179,7 +183,7 @@ impl LibtestRoot {
 /// Each root is read as Rust source: one that holds a carriage return with no line feed behind
 /// it is refused, since Rust reads on through it inside a line comment. That refusal is a
 /// `ValueError` fault for `tests/<target>.rs` and an `OSError` fault for a root of `src` or a
-/// sibling file it includes.
+/// sibling file it includes. One that [`lexed`] refuses is an `OSError` fault for each of them.
 /// The root `tests/tools.rs` of a tools package holds the case declarations of [`spliced`] in
 /// the place of its include. No library root includes a module list of the tools crate's build
 /// script: a walk from the tools crate's library root reads `src/tools/mod.rs` spliced.
@@ -286,9 +290,10 @@ fn holds_test(file: &Path) -> Result<bool, Fault> {
 /// `crates/<crate>/src/<module path>` is a directory with no `*.rs` file at any depth that holds
 /// the text `#[test]`. For a non-directory `path`, the same diagnostic applies if
 /// `path.with_extension("rs")` does not name a file containing `#[test]`. The second diagnostic
-/// is `<crate>/<target>: required test <id> names no #[test] fn of its module's scope` where the
-/// strict read from the crate's library finds no such function in the build of either
-/// architecture of the lane. For a directory,
+/// is `<crate>/<target>: required test <reason>` with the reason that [`Catalog::unresolved`] gives
+/// for a test that the workspace lane cites in that target: among them one that no build of the
+/// lane declares, one that the target's build drops and one of a target whose manifest roots it at
+/// another file. For a directory,
 /// `witness_sources` checks `.rs` paths in sorted order and stops at the first file containing
 /// `#[test]`.
 ///
@@ -332,18 +337,18 @@ pub fn witness_sources(
             ));
         }
     }
-    let mut reader = Reader::new(top);
+    let quint = Runner::new(Starts::own(top));
+    let declaration = QuintDeclaration::new(top);
+    let mut catalog = Catalog::new(top, &quint, &declaration, &Value::Null, &[], &[]);
+    let (named, held) = (Text::from(krate), Text::from(target));
+    let place = Resolved::Target(Place {
+        krate: &named,
+        target: &held,
+    });
     for test in tests {
-        let mut declared = false;
-        for arch in Arch::LANE {
-            let gate = &mut |attributes: &str| attributes_hold(krate, attributes, arch).ok();
-            let (krate, start) = (OsStr::new(krate), Start::Library);
-            declared |= reader.declares_test_in(test, krate, start, arch.name(), gate)?;
-        }
-        if !declared {
-            problems.push(format!(
-                "{krate}/{target}: required test {test} names no #[test] fn of its module's scope"
-            ));
+        let builds = Builds::Each(Mode::Plain);
+        if let Some(reason) = catalog.unresolved(&Text::from(*test), place, builds)? {
+            problems.push(format!("{krate}/{target}: required test {reason}"));
         }
     }
     Ok(problems)

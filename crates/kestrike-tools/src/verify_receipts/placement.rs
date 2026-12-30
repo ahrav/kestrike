@@ -56,7 +56,7 @@ impl Place<'_> {
 }
 
 /// Where a record of one job resolves a test it cites.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Resolved<'a> {
     /// No holder, no committed list and no entry of the citing lane places the test in a
     /// crate's sources: no source answers for it, and the admission refuses the citation. No

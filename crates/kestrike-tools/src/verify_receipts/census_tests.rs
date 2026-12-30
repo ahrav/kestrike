@@ -122,6 +122,32 @@ fn the_census_starts_the_classifier_under_its_limits_on_two_staged_files_it_remo
     assert!(absent(&staged), "{} stands", staged.display());
 }
 
+/// The classifier places a witness by the records it is handed, with the shape check of the
+/// admission, so the staged catalog holds a record that the check admits whole, as the checkout's
+/// first record stands here, and leaves out one that it refuses.
+#[test]
+fn the_staged_catalog_holds_an_admitted_record_whole() {
+    let scratch = Scratch::new("census-whole");
+    let copy = "cp \"${9#--catalog=}\" \"$0.catalog\"\n";
+    let starts = stand_in(&scratch, &format!("{copy}{EMPTY}"));
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let path = top.join("verification/obligations.json");
+    let committed = json::parse(&fs::read_to_string(path).unwrap()).unwrap();
+    let json::Value::Object(committed) = &committed else {
+        panic!("a catalog")
+    };
+    let Some(json::Value::Array(records)) = committed.get("records") else {
+        panic!("records")
+    };
+    let first = json::line(&records[0]);
+    let catalog = format!("{{\"records\": [{{\"id\": \"unshaped\"}}, {first}]}}");
+    let catalog = json::parse(&catalog).unwrap();
+    let inventory = json::parse("{}").unwrap();
+    judged(&starts, &scratch.0, &catalog, &inventory, &[]).expect("a document");
+    let staged = fs::read_to_string(scratch.0.join("supervisor.catalog")).expect("a copy");
+    assert_eq!(staged, format!("{{\"records\": [{first}]}}"));
+}
+
 /// The temporary directory is the relative path `-tmp`, so each staged file's path begins with
 /// a hyphen. The census hands the classifier each path inside its option's own word, and the
 /// classifier's reader takes both words as the options' values: it goes on to read its census

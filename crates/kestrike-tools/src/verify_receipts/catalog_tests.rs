@@ -5385,6 +5385,36 @@ fn unproved(test: &str, target: &str, problem: &str) -> (String, String) {
     ("nonexistent-test".to_owned(), reason)
 }
 
+/// The census reads a witness where the admission admits its citation: a unit test placed in the
+/// target whose build keeps it gives its text, and one placed in a target whose build drops it gives
+/// none, though the function stands in the text of that target's root as well.
+#[test]
+fn a_witness_that_its_target_s_build_drops_has_no_text() {
+    let top = Scratch::new("catalog-dropped-witness");
+    for (name, text) in split_sources("library_unit_test") {
+        let path = top.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let quint = listing(&top, "[]");
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &Value::Null, &[], &[]);
+    let (krate, moved) = (
+        Text::from("kestrike"),
+        Text::from("net::moved_tests::moved"),
+    );
+    let mut read = |target: &str| {
+        let target = &Text::from(target);
+        let place = Resolved::Target(Place {
+            krate: &krate,
+            target,
+        });
+        judge.cited_text(&moved, "workspace", place, None).unwrap()
+    };
+    assert_eq!(read("net_unit"), "#[test]\nfn moved() {}");
+    assert_eq!(read("kestrike"), "");
+}
+
 /// A root that brings in the unit-test attribute hands each test function to the
 /// `unit_test!` in scope, which hands it to one root macro, and a target whose root expands
 /// that macro to nothing drops it: the function stands in the text of each such root, and

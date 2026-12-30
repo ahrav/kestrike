@@ -28,9 +28,12 @@ fn ran(args: &[&str]) -> (u8, String, String) {
     )
 }
 
+/// The committed inventory is named in its option here, and the replay's rows take it by default:
+/// the check declares it either way, so no witness of a record's own list is left unplaced.
 #[test]
 fn the_check_command_reports_needs_kernel_surfaces_without_credit() {
-    let (code, out, err) = ran(&["check"]);
+    let inventory = top().join("scripts/test-inventory.json");
+    let (code, out, err) = ran(&["check", "--inventory", inventory.to_str().unwrap()]);
     assert_eq!((code, err.as_str()), (0, ""));
     let document = json::parse(&out).unwrap();
     assert_eq!(member(&document, "refusals"), &Value::Array(Vec::new()));
@@ -103,9 +106,10 @@ fn an_input_that_cannot_be_read_writes_the_error_line_and_returns_2() {
 
 /// A record's job that is a list ends the witness reader with an end that names the job, ahead of any
 /// read of the sources. The control arm gives the same test a job that is a text: the reader is asked
-/// for that test and job with no module, since no record of the catalog cites the test.
+/// for that test and job with no module, since the record names none.
 #[test]
 fn a_record_s_job_that_is_a_list_ends_the_witness_reader() {
+    use crate::classify_atomics::judge::Lane;
     use crate::classify_atomics::{End, Witness};
 
     let test = Value::String("no_such_witness_test".into());
@@ -115,13 +119,13 @@ fn a_record_s_job_that_is_a_list_ends_the_witness_reader() {
         asked.push((test.clone(), job.clone(), module.cloned()));
         Ok(String::new())
     };
-    let catalog = json::parse(r#"{"records": []}"#).unwrap();
-    let ended = super::witness(&mut cited, &catalog, &test, Some(&listed));
+    let lane = |job| Some(Lane { job, module: None });
+    let ended = super::witness(&mut cited, &test, lane(&listed));
     assert!(
         matches!(&ended, Err(End::Witness(reason)) if reason == "the record's job ['workspace'] is a list or an object")
     );
     let named = Value::String("workspace".into());
-    let read = super::witness(&mut cited, &catalog, &test, Some(&named));
+    let read = super::witness(&mut cited, &test, lane(&named));
     assert!(matches!(read, Ok(Witness::Text(text)) if text.is_empty()));
     let once = (
         Text::from("no_such_witness_test"),

@@ -87,35 +87,15 @@ fn no_room(unfit: json::Unfit) -> Fault {
     Fault::no_room("Crash", room)
 }
 
-/// `admitted` is the catalog `classify-atomics` reads: each record [`check_shape`] passes, with
-/// its `id`, `job` and `tests`, its `module` where it names one, and the `test` of each of its
-/// controls.
+/// `admitted` is the catalog `classify-atomics` reads: each record [`check_shape`] passes, whole,
+/// since a placement asks the same check of it.
 fn admitted(catalog: &Value, fuzz: &[Text]) -> Result<Value, Fault> {
-    let mut records = Vec::new();
-    for record in records_of(catalog)?.iter() {
-        if check_shape(record, fuzz).is_some() {
-            continue;
-        }
-        let mut kept = Object::new();
-        for name in ["id", "job", "tests"] {
-            kept.insert(name, member(record, name)?.clone());
-        }
-        if let Ok(module) = member(record, "module") {
-            kept.insert("module", module.clone());
-        }
-        let controls = super::values::items(member(record, "controls")?, "controls")?
-            .iter()
-            .map(|control| {
-                let mut test = Object::new();
-                test.insert("test", member(control, "test")?.clone());
-                Ok(Value::Object(test))
-            })
-            .collect::<Result<_, Fault>>()?;
-        kept.insert("controls", Value::Array(controls));
-        records.push(Value::Object(kept));
-    }
+    let records = records_of(catalog)?;
+    let kept = records
+        .iter()
+        .filter(|record| check_shape(record, fuzz).is_none());
     let mut catalog = Object::new();
-    catalog.insert("records", Value::Array(records));
+    catalog.insert("records", Value::Array(kept.cloned().collect()));
     Ok(Value::Object(catalog))
 }
 
@@ -213,7 +193,8 @@ pub(super) fn census_judgment(
 /// `judged` returns each census refusal under the code `census`, recorded by its
 /// surface with the reason `<code>: <reason>`, and the needs-kernel obligations the census
 /// reports. It stages the census's two input files in a new directory under `root` and makes
-/// no file elsewhere.
+/// no file elsewhere: the records of `catalog` that [`admitted`] keeps and `inventory`, the
+/// committed one, which the classifier declares over them.
 ///
 /// # Errors
 ///

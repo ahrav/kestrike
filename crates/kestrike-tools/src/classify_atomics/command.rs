@@ -12,7 +12,7 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::judge::{Census, UNREAD_JOBS, Witness};
+use super::judge::{Census, Lane, UNREAD_JOBS, Witness};
 use super::{End, Store};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::json::{self, Object, Value};
@@ -112,9 +112,7 @@ pub fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn
             }
         }
     }
-    // A given inventory is a declared one, as the receipt verifier hands it over.
-    let given = values.get("--inventory").is_some();
-    match judged(top, &read[0], &read[1], &read[2], given) {
+    match judged(top, &read[0], &read[1], &read[2]) {
         Ok((text, refused)) => printed(out, err, text.as_bytes(), u8::from(refused)),
         Err(end) => {
             let line = format!("{TOOL}: {end}\n");
@@ -128,19 +126,12 @@ fn judged(
     census: &Value,
     catalog: &Value,
     inventory: &Value,
-    given: bool,
 ) -> Result<(String, bool), End> {
     let judge = Census::new(catalog, inventory)?;
     let mut store = Store::new(top);
-    let committed;
-    let declared = if given {
-        inventory
-    } else {
-        committed = self::declared(top, catalog, inventory)?;
-        &committed
-    };
-    let judgment = cited(top, catalog, declared, |cited| {
-        let mut source = |test: &Value, job: Option<&Value>| witness(cited, catalog, test, job);
+    let declared = declared(top, catalog, inventory)?;
+    let judgment = cited(top, catalog, &declared, |cited| {
+        let mut source = |test: &Value, lane: Option<Lane<'_>>| witness(cited, test, lane);
         judge.judge(&mut store, census, &mut source)
     })??;
     let refused = !judgment.refusals.is_empty();
@@ -205,33 +196,14 @@ pub(super) fn cited<T>(
     }))
 }
 
-/// The module of the first record of `catalog` that cites `test` for `job`.
-fn module_of<'c>(catalog: &'c Value, test: &Text, job: &Text) -> Option<&'c Text> {
-    let member = |value: &'c Value, key: &str| match value {
-        Value::Object(value) => value.get(key),
-        _ => None,
-    };
-    let Some(Value::Array(records)) = member(catalog, "records") else {
-        return None;
-    };
-    let named = |record: &&'c Value| {
-        matches!(member(record, "job"), Some(Value::String(own)) if own == job)
-            && selector::cited_tests(record).contains(test)
-    };
-    match member(records.iter().find(named)?, "module") {
-        Some(Value::String(module)) => Some(module),
-        _ => None,
-    }
-}
-
-/// The text of the witness `test`, which a record of `job` in `catalog` cites, as `cited` reads
-/// it. A test that a check names with no record is read as the workspace lane builds it.
+/// The text of the witness `test` as `cited` reads it for the job and the module of `lane`, its
+/// check's record. A test that a check names with no record is read as the workspace lane builds it.
 pub(super) fn witness(
     cited: &mut Cited<'_>,
-    catalog: &Value,
     test: &Value,
-    job: Option<&Value>,
+    lane: Option<Lane<'_>>,
 ) -> Result<Witness, End> {
+    let job = lane.map(|lane| lane.job);
     // A record's job keys the reader's lookup beside the test, so a list or an object ends the check.
     if let Some(Value::Array(_) | Value::Object(_)) = job {
         let job = job.map(crate::python::repr).unwrap_or_default();
@@ -256,7 +228,11 @@ pub(super) fn witness(
         // A job that is no text names no lane, so nothing places the test.
         Some(_) => return Ok(Witness::Text(String::new())),
     };
-    let text = cited(test, job, module_of(catalog, test, job));
+    let module = match lane.and_then(|lane| lane.module) {
+        Some(Value::String(module)) => Some(module),
+        _ => None,
+    };
+    let text = cited(test, job, module);
     text.map(Witness::Text).map_err(End::Witness)
 }
 

@@ -511,10 +511,13 @@ fn each_recorded_run_of_check_replays_on_the_tools_binary() {
 #[test]
 fn a_witness_in_a_file_that_the_compiler_leaves_out_is_irrelevant() {
     let corpus = recorded();
+    assert_eq!(standing(&corpus), Ok(()));
     let named = "a covered surface whose witness asserts what it observes";
     let row = corpus.rows.iter().find(|row| row.name == named);
     let row = row.expect("the corpus holds the row");
-    let test = |asserts| format!("#[test]\nfn stores() {{\n    word::set();\n    {asserts};\n}}\n");
+    let word = "mod word {\n    pub fn set() {}\n    pub fn get() -> u32 { 1 }\n    pub fn ready() -> bool { true }\n}\n";
+    let test =
+        |asserts| format!("{word}#[test]\nfn stores() {{\n    word::set();\n    {asserts};\n}}\n");
     let (observed, other) = (
         &test("assert_eq!(word::get(), 1)"),
         &test("assert!(word::ready())"),
