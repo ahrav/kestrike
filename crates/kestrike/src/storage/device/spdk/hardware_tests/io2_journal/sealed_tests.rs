@@ -66,11 +66,11 @@ const LATER: [(&str, &str); 18] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
-        "388f16ec00695be8a17fb0c45992ae4ee817c4070c0cb4efe482e4202ee57f74",
+        "22abf243c3ba6e218ab7002c74cd93e7c381eee86f93dbe4b73d3611bd84eda8",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
-        "4c740c868345bd1f7b6e091acbd80efcf8ab15eeb572e85012ac0d74e0d816c3",
+        "95bdd6c683c4e50fec4e28b915f04a39233367d0e1123d7fa0449f4d19b7a519",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",

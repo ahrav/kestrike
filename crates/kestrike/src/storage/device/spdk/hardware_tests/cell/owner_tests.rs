@@ -13601,6 +13601,7 @@ fn a_hit_of_right_bytes_at_another_version_than_its_get_s_is_mismatched_where_th
         (1, false, 1, Outcome::Hit),
         (2, true, 1, Outcome::Mismatched),
         (3, true, 2, Outcome::Hit),
+        (4, true, 3, Outcome::Mismatched),
     ] {
         ops.holds_version = holds;
         assert_eq!(ops.start(id, at(Op::Get, version)), None);

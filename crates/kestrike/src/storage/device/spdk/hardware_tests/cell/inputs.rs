@@ -462,8 +462,7 @@ The compare of a get reads, for every get, the first 64 bytes and the last 64 by
 against the object of the asked key, of the version of the read's first chunk and of the asked class's length,
 and for about one get in 64, each drawn from the seed and the get's number in its phase's loop, every byte. The key, the
 split and the length that the read completes with are held to the asked ones, and the version to the one of
-the read's first chunk and to the get's own, under either word; the capture arm of the io2 measure holds it
-to the first chunk's alone;
+the read's first chunk and to the get's own, under either word;
 and the product verifies each byte it hands off against its own checksums under either word. The edges
 compare does not read the bytes between a get's first and last 64 on the other gets: a read that hands off
 other bytes there with both ends and the length right ends hit on those gets, where the whole compare ends it
