@@ -38,11 +38,6 @@
 //!   below the slot count it records no insert until then. So the set a replay rebuilds after every recorded
 //!   publication stays within the entry cap of a checkpoint slot and of the warm load, and a layout whose entry cap
 //!   covers the pool's slots refuses no publication of members of one extent under this rule.
-//! - ONE-SLOT-COUNT, the deployment's obligation, on which the bound of an inheriting tenure rests: Every tenure that
-//!   can write or read a volume's retained history runs one effective pool slot count, and that count is at most the
-//!   volume layout's entry cap. No code enforces either half. With pools of different counts a successor can
-//!   acknowledge a fill that makes a later load refuse `Entries`, and a smaller successor can refuse a larger writer's
-//!   history.
 //! - HOLD-UNTIL-DURABLE, the caller's obligation: an append returns the position of its record's last block, and the
 //!   caller holds a retired slot until [`reusable`](super::reusable) admits that position against
 //!   [`durable`](SuffixLog::durable). A refused removal removes nothing, so its entry stays live.

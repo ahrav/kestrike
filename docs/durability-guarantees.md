@@ -361,10 +361,10 @@ head of this record gives to every guarantee, holds beside every list as well.
   reads, STORE-CONTRACT for the shard record that names them, EXPIRY-CLOCK for the conversion of each entry's
   expiry (`crates/kestrike/src/storage/portable/mod.rs`, the module's documentation: the portable pair is one
   "which carries a binding's expiry across a crash, restart or host replacement in physical time"), and
-  ONE-SLOT-COUNT for a tenure that reads another tenure's history
-  (`crates/kestrike/src/storage/recovery/suffix.rs`, ONE-SLOT-COUNT: every tenure that
-  "can write or read a volume's retained history runs one effective pool slot count, and that count is at most the"
-  volume layout's entry cap). The row EXPIRY-CLOCK of `docs/storage-assumptions.md` names three clock premises
+  ONE-SLOT-COUNT for a tenure that reads another tenure's history (the row of that name in
+  `docs/storage-assumptions.md`: one effective pool slot count for each such tenure, at most the volume layout's
+  entry cap, which a start of the owner program checks, and the payload units and the clean reserve of the writer,
+  which no start checks). The row EXPIRY-CLOCK of `docs/storage-assumptions.md` names three clock premises
   that the repository does not establish. The converted deadline is bounded until the host's first suspend: a
   serving tenure ends at the first deadline pass behind a suspend that its serving clock detects, and the next
   incarnation's load converts each stored pair again, while a suspend under that clock's detection, 1 microsecond
