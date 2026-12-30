@@ -186,7 +186,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "283"},
+   "equals": "284"},
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "8"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
@@ -1911,7 +1911,7 @@
    "in": ["until a successor serves; the final status of a bring-up held on a `collided` or `metadata-failed` load takes no status row, so the agent counts that end as held for host health only if it keeps a successor row carrying the inherited `held` label and the row's phase is not `Serving`."]},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "hand": "marks",
-   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 808], ["Step 5", 961], ["Step 8", 1209], ["Step 11", 1510], ["Step 11", 1849], ["Step 13", 2517]]}},
+   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 808], ["Step 5", 979], ["Step 8", 1232], ["Step 11", 1542], ["Step 11", 1881], ["Step 13", 2549]]}},
   {"case": "a_committed_activation_counts_the_wait_of_a_new_single_reach_generation_in_the_silent_stretch",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
@@ -2742,5 +2742,13 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "5", "field": "Evidence"}],
    "in": ["for each switch of the catalog's SHA-256 or of the evaluator's build, the candidate pair's two identities with its load of the catalog, its firing on the control, its silence on the clean twin and its firings over the histories of `surveys-late` and of each row's `again` check, taken before the switch, and the pair the deployment kept where the check failed or stayed unknown"],
-   "out": ["its firings over the two histories of each row's `again` check, taken before the switch"]}
+   "out": ["its firings over the two histories of each row's `again` check, taken before the switch"]},
+  {"case": "a_gate_of_service_stays_closed_without_the_record_of_an_owner_s_end_at_its_full_table",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "5", "field": "Deviation"}],
+   "in": ["It stays closed where the record of an owner's end at its full table is missing, was made under another `table_depth`, `open_writes` or `write_join` than the change leaves, counts a round whose table was not full, ran a program that another host built, or holds a round that missed its rule."]},
+  {"case": "a_gate_of_service_stays_closed_without_the_record_of_an_owner_s_end_at_its_full_table",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "9", "field": "Deviation"}],
+   "in": ["For a kind or a volume that one host reaches, that record is missing or has one of the faults that step 5's Deviation names: the gate stays closed."]}
 ]}
