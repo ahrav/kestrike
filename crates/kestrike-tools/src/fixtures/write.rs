@@ -101,6 +101,8 @@ pub struct Trace {
     declared: Option<usize>,
     recipe: Option<Vec<String>>,
     step: Option<&'static str>,
+    /// What Quint checks in every state of the run, and `safety` where it is `None`.
+    invariant: Option<String>,
     case: String,
     pub(super) meta: Vec<(&'static str, Value)>,
     closing: Vec<(&'static str, Value)>,
@@ -168,6 +170,7 @@ impl Trace {
             declared: None,
             recipe,
             step: None,
+            invariant: None,
             case,
             meta,
             closing: Vec::new(),
@@ -216,6 +219,12 @@ impl Trace {
 
     pub fn stepping(mut self, step: &'static str) -> Self {
         self.step = Some(step);
+        self
+    }
+
+    /// Has Quint check `invariant`, a name or an expression over the case text, in the place of `safety`.
+    pub fn holding(mut self, invariant: String) -> Self {
+        self.invariant = Some(invariant);
         self
     }
 
@@ -498,6 +507,18 @@ pub(super) fn read_model(
         .map_err(at(source))
 }
 
+/// `laid` writes `bytes` to a new file at `path`.
+pub(super) fn laid(
+    path: &Path,
+    bytes: &[u8],
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<()> {
+    fits(bytes.len())?;
+    let mut new = File::create_new(path)?;
+    let written = new.write_all(bytes);
+    written.and(close(new))
+}
+
 pub(super) fn write_inputs(
     model: &Model,
     trace: &Trace,
@@ -509,13 +530,7 @@ pub(super) fn write_inputs(
         (dir.join(format!("{}.qnt", model.name)), text),
         (dir.join("case.qnt"), &trace.case),
     ] {
-        fits(text.len())
-            .and_then(|()| File::create_new(&path))
-            .and_then(|mut new| {
-                let written = new.write_all(text.as_bytes());
-                written.and(close(new))
-            })
-            .map_err(at(&path))?;
+        laid(&path, text.as_bytes(), &mut close).map_err(at(&path))?;
     }
     Ok(())
 }
@@ -631,7 +646,7 @@ pub(super) fn arguments_with_frame(
         "typescript",
         "--mbt",
         "--invariant",
-        "safety",
+        trace.invariant.as_deref().unwrap_or("safety"),
         "--seed",
         &seed,
         "--max-samples",

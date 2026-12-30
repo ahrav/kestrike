@@ -7,7 +7,7 @@ use super::super::coverage::tests::{
     recorded_commands_give_the_scripts_argv_or_refuse, recorded_from, source,
 };
 use super::super::forms::declaration;
-use super::super::keyops::tests::planted;
+use super::super::keyops::tests::bound;
 use super::super::names_tests;
 use super::super::{CaseFields, DISPATCH, Depth};
 use super::*;
@@ -534,6 +534,11 @@ fn a_module_name_is_literal_text_and_a_module_whose_braces_a_mutation_removes_re
             .to_string(),
         "joins.qnt declares no module a.b"
     );
+    let commented = "/*\nmodule a {\n}\n*/\nmodule a {\n  x\n}\n";
+    assert_eq!(
+        module_text(commented, "a").unwrap_err().to_string(),
+        "joins.qnt opens the module a more than once"
+    );
     let case = Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         mutations: vec![("}".into(), String::new())],
@@ -965,6 +970,15 @@ fn each_replay_declares_a_trace_for_each_witness_with_its_steps() {
                 .iter()
                 .eq(row.witnessed.iter().map(|(witness, _)| witness))
         );
+        let (member, stated) = DISPATCH.stated(&replay).unwrap();
+        assert_eq!(
+            (member, stated.iter().count()),
+            ("trace_bounds", names.len())
+        );
+        for (witness, steps) in row.witnessed {
+            let own = crate::json::line_sorted(stated.get(*witness).unwrap());
+            assert_eq!(own, format!(r#"{{"BOUND": {steps}}}"#), "{witness}");
+        }
         let of = PROJECTIONS.iter().find(|of| of.name == row.projection);
         assert!(
             names
@@ -976,31 +990,14 @@ fn each_replay_declares_a_trace_for_each_witness_with_its_steps() {
 
 #[test]
 fn each_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
-    let names = "join_replay_fixtures: fixture names differ from the declaration";
-    let drifted = "fixture model, recipe or bounds drifted";
     for (replay, row) in replays() {
-        let committed = source().parent().unwrap().join(row.fixtures);
-        let first = row.witnessed[0].0;
-        for (defect, refusal) in [
-            ("clean", None),
-            ("missing", Some(names.to_owned())),
-            ("extra", Some(names.to_owned())),
-            (
-                "short",
-                Some(format!("{first}: fixture stopped before its final action")),
-            ),
-            ("recipe", Some(format!("{first}: {drifted}"))),
-            ("digest", Some(format!("{first}: {drifted}"))),
-        ] {
-            let inputs = planted(&replay, &committed, (first, "joins", "joins.qnt"), defect);
-            let refused = inputs.err().map(|refusal| refusal.to_string());
-            assert_eq!(refused, refusal, "{} {defect}", row.case);
-        }
+        bound(&replay, (row.witnessed[0].0, "joins", "joins.qnt"));
     }
 }
 
 /// A trace pins the whole of `joins.qnt` and of both sources: a line behind the last module of any of them, which no
-/// case text of the projection holds, refuses the replay.
+/// case text of the projection holds, refuses the replay. The replay hands over the bytes that it pins, a carriage
+/// return among them.
 #[test]
 fn a_change_of_any_of_the_three_pinned_files_refuses_the_replay() {
     use crate::quint_check::sweep_tests::staged;
@@ -1021,7 +1018,10 @@ fn a_change_of_any_of_the_three_pinned_files_refuses_the_replay() {
         let first = row.witnessed[0].0;
         for file in row.files {
             let kept = std::fs::read_to_string(quint.join(file)).unwrap();
-            std::fs::write(quint.join(file), format!("{kept}// one line more\n")).unwrap();
+            let changed = format!("{kept}// one line more\r\n");
+            std::fs::write(quint.join(file), &changed).unwrap();
+            let handed = (FAMILY.inputs)(&replay, &quint).unwrap();
+            assert!(handed.contains(&(file.to_owned(), changed)), "{file}");
             let refused = DISPATCH.inputs(&replay, &quint).unwrap_err().to_string();
             let drifted = format!("{first}: fixture model, recipe or bounds drifted");
             assert_eq!(refused, drifted, "{file}");

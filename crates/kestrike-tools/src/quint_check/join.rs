@@ -12,11 +12,12 @@ use super::forms::setting;
 use super::stepped::Stepped;
 use super::{
     Case, CaseFields, Command, Declaration, InputTexts, Mutant, Projection, Refusal, Settings,
-    Source, Trace, Traces, forms, projection_cases,
+    Source, Traces, forms, projection_cases,
 };
 use crate::classes;
 use crate::fixtures;
 use crate::fixtures::case::turned;
+use crate::json::{Object, Value};
 
 #[cfg(test)]
 #[path = "join_tests.rs"]
@@ -365,6 +366,8 @@ pub(crate) struct Replay {
 const REPLAY_SEED: u64 = 0x1015;
 /// The model of a replay trace as the writer names it: the stem of its file and the key of the trace's record.
 pub(crate) const MODEL: &str = "joins";
+/// The line of a projection's module that its bound takes the place of.
+const PARAMETER: &str = "  const BOUND: int";
 /// The module of a replay trace's case text, which the writer names by the model.
 const REPLAY_MODULE: &str = "joinsCase";
 
@@ -567,32 +570,31 @@ impl Replay {
     }
 
     /// The writer's traces over `joins`, the text of `joins.qnt`: the projection's module under the recipe's length as
-    /// its bound, with the recipe behind it.
+    /// its bound, with the recipe behind it. Quint refuses a run whose witness fails at the last state or holds ahead of it.
     pub(crate) fn writer_traces(&self, joins: &str) -> Result<Vec<fixtures::Trace>, String> {
         let row = self.row();
         let module = module_text(joins, row.module).map_err(|refusal| refusal.0)?;
+        if module.lines().filter(|line| *line == PARAMETER).count() != 1 {
+            return Err(format!(
+                "joins.qnt gives {} no single parameter BOUND",
+                row.module
+            ));
+        }
         let trace = |(witness, recipe): (&str, Vec<&str>)| {
             let bound = recipe.len().to_string();
             let case = instance(&module, row, REPLAY_MODULE, &bound, &turned(Some(&recipe)));
             let case = case.ok_or("the projection's module holds no closing brace")?;
             let (name, recipe) = (witness.to_owned(), steps(&recipe));
-            Ok(fixtures::Trace::directed(
-                name,
-                REPLAY_SEED,
-                recipe,
-                case,
-                Vec::new(),
-            ))
+            let trace = fixtures::Trace::directed(name, REPLAY_SEED, recipe, case, Vec::new());
+            Ok(trace.holding(format!("safety and ({witness} iff turn == {bound})")))
         };
         self.recipes().map(trace).collect()
     }
 
     fn declaration(&self) -> Result<Declaration, Refusal> {
         let model = format!("{MODEL}.qnt");
-        let bound = forms::recipe_traces((self.fixtures, MODEL, &model), self.recipes())?;
-        let traces: Vec<Trace> = bound.traces().to_vec();
-        let traces = traces.into_iter().map(|trace| trace.beside(self.sources));
-        Declaration::new(self.fixtures, MODEL, traces.collect())
+        let declared = forms::recipe_traces((self.fixtures, MODEL, &model), self.recipes())?;
+        Ok(declared.beside(self.sources))
     }
 }
 
@@ -601,6 +603,17 @@ fn replay_of(case: &Case) -> Result<&'static Replay, Refusal> {
     let replay = REPLAYS.iter().find(|replay| *name == replay.case());
     let replay = replay.copied();
     replay.ok_or_else(|| Refusal(format!("{name}: names no replay of a projection")))
+}
+
+/// The bound that each trace of `declared` ran under, by its name: the writer sets it to the recipe's length.
+pub(super) fn trace_bounds(declared: &Declaration) -> Object {
+    let mut bounds = Object::new();
+    for trace in declared.traces() {
+        let mut own = Object::new();
+        own.insert("BOUND", Value::Integer(trace.steps().clone()));
+        bounds.insert(trace.name(), Value::Object(own));
+    }
+    bounds
 }
 
 fn projection(row: &Row) -> Projection {
@@ -711,7 +724,14 @@ pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     })
 }
 
+/// The text of `module` in `joins`. A second line that opens it is refused, in a comment as well, since no reader here
+/// tells the live one of the two.
 pub(crate) fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {
+    let opening = format!("module {module} {{");
+    if joins.lines().filter(|line| *line == opening).count() > 1 {
+        let refusal = format!("joins.qnt opens the module {module} more than once");
+        return Err(Refusal(refusal));
+    }
     let pattern = classes::compiled(&format!(
         r"(?ms)^module {} \{{\n.*?^\}}\n",
         regex::escape(module)
@@ -732,7 +752,7 @@ fn instance(module: &str, row: &Row, main: &str, bound: &str, extra: &str) -> Op
             1,
         )
         .replacen(
-            "  const BOUND: int\n",
+            &format!("{PARAMETER}\n"),
             &format!("  pure val BOUND = {bound}\n"),
             1,
         );
@@ -761,13 +781,6 @@ fn texts(
         return Ok(texts);
     }
     let row = row_of(case, rows)?;
-    if f.command == Command::Replay {
-        let mut texts = vec![("joins.qnt".into(), joins)];
-        for &name in row.sources {
-            texts.push((name.to_owned(), read(name)?));
-        }
-        return Ok(texts);
-    }
     let mut texts = Vec::new();
     for &name in row.sources {
         texts.push((name.to_owned(), source(name)?));
@@ -799,7 +812,23 @@ fn texts(
     Ok(texts)
 }
 
+/// The files that the traces of `replay` pin, each whole and as it stands.
+fn pinned(replay: &Replay, source: &Path) -> Result<InputTexts, Refusal> {
+    let sources = replay.sources.iter().map(|source| source.file.to_owned());
+    let text = |file: String| {
+        let path = forms::pure_joined(source, &file);
+        let text = String::from_utf8(super::traces::read(&path)?);
+        let text = text.map_err(|error| Refusal(format!("{}: {error}", path.display())))?;
+        Ok((file, text))
+    };
+    let model = std::iter::once(format!("{MODEL}.qnt"));
+    model.chain(sources).map(text).collect()
+}
+
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+    if case.fields().command == Command::Replay {
+        return pinned(replay_of(case)?, source);
+    }
     texts(case, PROJECTIONS, |name| read(source, name))
 }
 

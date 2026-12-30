@@ -99,13 +99,6 @@ impl Trace {
         })
     }
 
-    /// Pins each of `sources` beside the model. Such a trace pins its model by the whole file as well, and every other
-    /// trace by the file's first module.
-    pub fn beside(mut self, sources: &'static [Source]) -> Self {
-        self.sources = sources;
-        self
-    }
-
     /// Each member of the trace's record that holds a digest, with the pinned file and whether the digest is of the
     /// whole file.
     fn pins(&self) -> impl Iterator<Item = (&str, (&str, bool))> {
@@ -176,6 +169,15 @@ impl Declaration {
             key: key.into(),
             traces,
         })
+    }
+
+    /// Has each trace pin each of `sources` beside its model. Such a trace pins its model by the whole file as well, and
+    /// every other trace by the file's first module.
+    pub(super) fn beside(mut self, sources: &'static [Source]) -> Self {
+        for trace in &mut self.traces {
+            trace.sources = sources;
+        }
+        self
     }
 
     pub fn directory(&self) -> &str {
@@ -259,7 +261,7 @@ impl Dispatch {
     /// `replay_steps` propagates refusals from [`Dispatch::replay_traces`].
     pub fn replay_steps(&self, case: &Case) -> Result<Option<Vec<Integer>>, Refusal> {
         let model = match case.fields().family.as_str() {
-            "join" => "joins.qnt".to_owned(),
+            "join" => format!("{}.qnt", super::join::MODEL),
             family => format!("{family}.qnt"),
         };
         Ok(self.replay_traces(case)?.map(|declared| {
@@ -360,13 +362,11 @@ pub fn verify_fixtures(
         )));
     }
     let mut digests = BTreeMap::new();
-    for (_, pin) in declared.iter().flat_map(Trace::pins) {
-        if let Entry::Vacant(unread) = digests.entry(pin) {
-            let bytes = match pin {
-                (file, true) => read(&super::forms::pure_joined(source, file))?,
-                (file, false) => first_module(source, file)?,
-            };
-            unread.insert(python::hexdigest(&bytes));
+    for (_, (file, _)) in declared.iter().flat_map(Trace::pins) {
+        if let Entry::Vacant(unread) = digests.entry(file) {
+            let whole = read(&super::forms::pure_joined(source, file))?;
+            let first = &whole[..super::forms::opening_end(&whole)];
+            unread.insert([first, &whole].map(python::hexdigest));
         }
     }
     for trace in declared {
@@ -389,12 +389,13 @@ fn unique(traces: &[Trace]) -> Result<BTreeSet<&str>, Refusal> {
     Ok(seen)
 }
 
-/// `digests` holds the digest of each of the trace's [`pins`](Trace::pins).
+/// `digests` holds, for each file of the trace's [`pins`](Trace::pins), the digest of its first module and that of the
+/// whole file.
 fn check(
     directory: &Path,
     key: &str,
     trace: &Trace,
-    digests: &BTreeMap<(&str, bool), String>,
+    digests: &BTreeMap<&str, [String; 2]>,
 ) -> Result<(), Refusal> {
     let name = &trace.name;
     let path = directory.join(format!("{name}{ENDING}"));
@@ -414,8 +415,8 @@ fn check(
     };
     let (recorded, states) = parts(&data, key).map_err(malformed)?;
     let member = |field: &str| recorded.get(field).unwrap_or(&Value::Null);
-    let stale = |(field, pin): (&str, _)| {
-        let digest = Value::String(Text::from(digests[&pin].as_str()));
+    let stale = |(field, (file, whole)): (&str, (&str, bool))| {
+        let digest = Value::String(Text::from(digests[file][usize::from(whole)].as_str()));
         !python::equal(member(field), &digest)
     };
     let drifted = trace.pins().any(stale)
@@ -514,7 +515,7 @@ thread_local! {
 /// so a link at the last component fails the open and a named pipe opens at once and is refused as no
 /// regular file. The type and the size come from the opened file, and the read asks for one byte past
 /// the size to tell a file that grew. A failed close replaces every other outcome.
-fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
+pub(super) fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
     if path.as_os_str().as_bytes().contains(&0) {
         return Err(Refusal(format!(
             "{}: the path holds a NUL byte",
