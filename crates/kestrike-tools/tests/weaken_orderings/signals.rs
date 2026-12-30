@@ -263,22 +263,30 @@ fn a_signal_behind_cargo_s_exit_ends_a_configuration_read_whose_pipe_a_descendan
 
 /// A wait for a marker rests on its run. A run whose plan holds no sleeping test ends by itself
 /// with no `.sleeping` marker, and the wait for that marker fails at the run's end with the run's
-/// status. The case rejects a wait that does not read its run: such a wait waits out its own
-/// bound on a run that has ended, and its failure names no status.
+/// status and its halt line.
+///
+/// The failed wait must end inside half of [`MARKER_CEILING`]: the run of an empty plan ends by
+/// itself in a small part of that time, also inside a whole run of the crate's cases. The case so
+/// rejects a wait that does not read its run, which waits out the ceiling on a run that has ended
+/// and names no status, and a wait that reads its run only at the ceiling.
 #[test]
 fn a_wait_for_a_marker_fails_with_the_status_of_a_run_that_ended_without_it() {
     let fixture = Fixture::new("unmarked");
     fixture.commit();
     let mut child = fixture.start(&[RUN_FENCE], &fixture.work("unmarked"), plan(&[]));
+    let began = Instant::now();
     let waited = std::panic::AssertUnwindSafe(|| fixture.wait_for(".sleeping", &mut child));
     let refused = std::panic::catch_unwind(waited).expect_err("no marker comes");
+    let took = began.elapsed();
     let words = refused
         .downcast_ref::<String>()
         .expect("the wait names its reason");
-    assert!(
-        words.starts_with("the run ended with exit status: 0 and no .sleeping marker: "),
-        "{words}"
+    let line = fixture.halt_line();
+    assert_eq!(
+        *words,
+        format!("the run ended with exit status: 0 and no .sleeping marker: {line}")
     );
+    assert!(took < MARKER_CEILING / 2, "the wait failed {took:?} in");
     assert!(!fixture.exists(".sleeping"));
     assert!(fixture.resolved("unmarked").join("report.json").exists());
 }

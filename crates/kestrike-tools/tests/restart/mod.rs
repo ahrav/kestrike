@@ -22,8 +22,6 @@ mod own;
 #[cfg(target_os = "linux")]
 mod ran;
 #[cfg(target_os = "linux")]
-mod reported;
-#[cfg(target_os = "linux")]
 mod run;
 #[path = "../../../kestrike/src/restart/token.rs"]
 mod token;
@@ -46,8 +44,6 @@ pub(crate) use beside::install_beside;
 pub(crate) use bounded::{bounded, bounded_started, nonblocking, read_once};
 #[cfg(target_os = "linux")]
 pub(crate) use holder::Holder;
-#[cfg(target_os = "linux")]
-pub(crate) use reported::bounded_from;
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,

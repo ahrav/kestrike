@@ -705,48 +705,53 @@ fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its
 
 const OPEN: &str = "KESTRIKE_MEASURE_OPEN";
 
-/// The variable that names the file a started child makes right ahead of its open.
-const REPORT: &str = "KESTRIKE_MEASURE_REPORT";
+/// The time that one call of `open_regular` on a FIFO with no writer has for its refusal. It must
+/// not pass, and the child that makes the call reads it on its own monotonic clock.
+const REFUSAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The time that the started child has from its start to its end. It must not pass: it holds the
+/// start of the test executable beside the open, and it stops a child whose open blocks on the
+/// FIFO, which has no end.
+const CHILD: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The child reads the monotonic clock around its one call of `open_regular`, says in its line
+/// what the call took and fails where the call took [`REFUSAL`] or more.
 #[test]
 fn a_started_child_opens_the_path_its_variable_names() {
     let Some(path) = std::env::var_os(OPEN) else {
         return;
     };
-    if let Some(report) = std::env::var_os(REPORT) {
-        planted(Path::new(&report), "");
+    let began = std::time::Instant::now();
+    let opened = kestrike_tools::measure::input::open_regular(Path::new(&path));
+    let took = began.elapsed();
+    match opened {
+        Ok(_) => println!("opened; the call took {took:?}"),
+        Err(error) => println!("refused: {error}; the call took {took:?}"),
     }
-    match kestrike_tools::measure::input::open_regular(Path::new(&path)) {
-        Ok(_) => println!("opened"),
-        Err(error) => println!("refused: {error}"),
-    }
+    assert!(took < REFUSAL, "the open took {took:?}");
 }
 
-/// The 5 s must not pass. They begin at the child's report, which the child makes right ahead of
-/// its one call of `open_regular`, so they hold that call and the child's end and no part of the
-/// test executable's start. An open that blocks on the FIFO is stopped by them.
 #[test]
 fn the_open_of_a_fifo_with_no_writer_returns_a_refusal_within_five_seconds() {
     let scratch = scratch();
     let fifo = fifo(&scratch.0, "open.fifo");
-    let report = scratch.0.join("open.report");
     let mut command = Command::new(std::env::current_exe().expect("the test executable"));
     let case = "measure::a_started_child_opens_the_path_its_variable_names";
     command
         .args(["--exact", case, "--nocapture", "--test-threads", "1"])
-        .env(OPEN, &fifo)
-        .env(REPORT, &report);
-    let limit = std::time::Duration::from_secs(5);
-    let started =
-        std::panic::AssertUnwindSafe(|| crate::restart::bounded_from(command, limit, &report));
+        .env(OPEN, &fifo);
+    let started = std::panic::AssertUnwindSafe(|| crate::restart::bounded(command, CHILD));
     let ended = std::panic::catch_unwind(started);
     fs::remove_file(&fifo).expect("the fifo is removed");
-    let reported = fs::remove_file(&report);
     fs::remove_dir(scratch.released()).expect("the scratch directory is removed");
     let output = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    reported.expect("the child made its report");
     let shown = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{}: {shown}", output.status);
+    let failed = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{}: {shown}{failed}",
+        output.status
+    );
     assert!(
         shown.contains("refused: the opened file is no regular file"),
         "{shown}"
