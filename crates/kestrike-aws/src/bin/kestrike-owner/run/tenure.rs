@@ -841,6 +841,7 @@ where
                 kept_reads: volume.reads_kept,
                 undated_fills: absent.total() - absent.of(Absent::LiveDeadlinePassed),
                 journal_waits: puts.journal_waits + puts.record_waits,
+                page_waits: volume.rows_waited,
             }
         });
         said(err, counted);

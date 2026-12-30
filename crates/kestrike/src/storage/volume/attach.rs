@@ -273,6 +273,7 @@ pub struct VolumeReport {
     pub reads_kept: u64,
     pub kept_refused: u64,
     pub pages_read: u64,
+    pub rows_waited: u64,
     /// Bytes of arrived reads that ticks folded into their running header and chunk checksums, each tick within its `validate_bytes` budget.
     pub validated_bytes: u64,
     /// Reads whose `Done` carried `HeaderMismatch(Key)` at the first extent:
@@ -2037,10 +2038,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let row = match record.right {
             Some(id) if wanted => self.storage.live_pool().and_then(|pool| {
-                let len = pool.kept().len(id)?;
-                let start = command.len as usize;
-                let behind = (buffer.bytes_mut()).get_mut(start..start + usize::from(len))?;
-                pool.kept().copy(id, len, behind).then_some(len)
+                let behind = (buffer.bytes_mut()).get_mut(command.len as usize..)?;
+                if let Some(len) = pool.kept().len(id) {
+                    let behind = behind.get_mut(..usize::from(len))?;
+                    return pool.kept().copy(id, len, behind).then_some(len);
+                }
+                if !pool.tail_places().pends(id.slot_index()) {
+                    return None;
+                }
+                let row = self.tails.row(id)?;
+                behind.get_mut(..row.len())?.copy_from_slice(row);
+                Some(row.len() as u8)
             }),
             _ => None,
         };

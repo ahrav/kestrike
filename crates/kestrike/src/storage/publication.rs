@@ -480,7 +480,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         );
         if paged && installed.is_ok() {
             let right = ReadRight::new(storage, id);
-            volume.hold_answered(right, self.record().fingerprint);
+            volume.hold_answered(right, self.record().fingerprint, self.kept());
         }
         match busy {
             0 => {}

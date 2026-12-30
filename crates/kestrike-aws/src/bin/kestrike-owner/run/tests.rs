@@ -3394,7 +3394,8 @@ fn the_shape_line_states_the_bounds_the_checking_threads_and_each_rate_or_that_i
 #[test]
 fn the_tenure_s_line_gives_its_last_counts_and_the_greatest_age_that_its_view_reached() {
     let mut counted = Counted::default();
-    let unread = "following_reads=none kept_reads=none undated_fills=none journal_waits=none";
+    let unread = "following_reads=none kept_reads=none undated_fills=none journal_waits=none \
+                  page_waits=none";
     let bare = format!("tenure: views=0 view_age_most_us=none {unread}");
     assert_eq!(counted.to_string(), bare);
     for (views, age) in [
@@ -3412,10 +3413,13 @@ fn the_tenure_s_line_gives_its_last_counts_and_the_greatest_age_that_its_view_re
         kept_reads: 700,
         undated_fills: 0,
         journal_waits: 3,
+        page_waits: 5,
     });
     assert_eq!(
         counted.to_string(),
-        format!("{sampled} following_reads=70 kept_reads=700 undated_fills=0 journal_waits=3")
+        format!(
+            "{sampled} following_reads=70 kept_reads=700 undated_fills=0 journal_waits=3 page_waits=5"
+        )
     );
 }
 

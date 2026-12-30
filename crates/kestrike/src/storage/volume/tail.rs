@@ -6,6 +6,7 @@ use super::super::budget::WorkBudget;
 use super::super::capture::PoisonOnUnwind;
 use super::super::device::{Buffer, DeviceRange, Disk, IO_UNIT, Refusal};
 use super::super::fill;
+use super::super::kept::KeptTail;
 use super::super::lease::{ReadRight, release_right};
 use super::super::os::Platform;
 use super::super::owner::Pool;
@@ -55,6 +56,7 @@ struct Answered<'s, P: Platform> {
 struct Held<'s, P: Platform> {
     right: ReadRight<'s, P>,
     fingerprint: u64,
+    row: Option<KeptTail>,
 }
 
 pub(super) struct Tails<'s, P: Platform> {
@@ -95,8 +97,28 @@ impl<P: Platform> Tails<'_, P> {
     }
 }
 
+impl<P: Platform> Tails<'_, P> {
+    fn held_row(&mut self, id: AllocationId) -> Option<&mut Option<KeptTail>> {
+        let entry = (self.answered.iter_mut()).find(|entry| entry.id == id)?;
+        entry.held.as_mut().map(|held| &mut held.row)
+    }
+
+    pub(super) fn row(&mut self, id: AllocationId) -> Option<&[u8]> {
+        self.held_row(id)?.as_ref()?.bytes()
+    }
+
+    pub(super) fn refuse_row(&mut self, id: AllocationId) {
+        if let Some(row) = self.held_row(id) {
+            *row = None;
+        }
+    }
+}
+
 fn leave_index<P: Platform>(storage: &Storage<P>, entry: &Answered<'_, P>) -> bool {
-    let Some(Held { right, fingerprint }) = &entry.held else {
+    let Some(Held {
+        right, fingerprint, ..
+    }) = &entry.held
+    else {
         return true;
     };
     let mut budget = WorkBudget::new(LEAVE_WORK);
@@ -358,12 +380,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             && progress.outstanding_commands == 1
             && !progress.failed;
         let departed = fill::ended(record.attempt.load(Ordering::Relaxed), record.serial);
-        if self.page_wait_us == 0
-            || !row_alone
-            || departed
-            || self.tails.answered.len() >= ANSWERED_ROOM
-            || !self.storage.pool().kept().has_place(id.slot_index())
-        {
+        if self.page_wait_us == 0 || !row_alone || departed {
+            return;
+        }
+        if self.tails.answered.len() >= ANSWERED_ROOM {
+            self.report.rows_waited += 1;
             return;
         }
         let row = |run: &mut Run<'a>| {
@@ -396,11 +417,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         });
     }
 
-    pub(in crate::storage) fn hold_answered(&mut self, right: ReadRight<'s, P>, fingerprint: u64) {
+    pub(in crate::storage) fn hold_answered(
+        &mut self,
+        right: ReadRight<'s, P>,
+        fingerprint: u64,
+        row: KeptTail,
+    ) {
+        let placed = (self.storage.pool().kept()).has_place(right.id().slot_index());
         let mut waiting = self.tails.answered.iter_mut().rev();
         let entry = (waiting.find(|entry| entry.id == right.id()))
             .expect("a slot marked as answered has an entry until its page ends");
-        entry.held = Some(Held { right, fingerprint });
+        entry.held = Some(Held {
+            right,
+            fingerprint,
+            row: (!placed).then_some(row),
+        });
     }
 
     pub(in crate::storage) fn answered(&self) -> usize {

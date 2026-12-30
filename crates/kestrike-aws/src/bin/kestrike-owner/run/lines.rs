@@ -205,6 +205,7 @@ pub(crate) struct Last {
     pub(crate) undated_fills: u64,
     /// The times a PUT waited for the journal's room, ahead of its payload or ahead of its publication.
     pub(crate) journal_waits: u64,
+    pub(crate) page_waits: u64,
 }
 
 impl Counted {
@@ -221,13 +222,14 @@ impl std::fmt::Display for Counted {
         let last = |count: fn(Last) -> u64| said(self.last.map(count));
         write!(
             f,
-            "tenure: views={} view_age_most_us={} following_reads={} kept_reads={} undated_fills={} journal_waits={}",
+            "tenure: views={} view_age_most_us={} following_reads={} kept_reads={} undated_fills={} journal_waits={} page_waits={}",
             self.views,
             said(self.view_age_us),
             last(|last| last.following_reads),
             last(|last| last.kept_reads),
             last(|last| last.undated_fills),
-            last(|last| last.journal_waits)
+            last(|last| last.journal_waits),
+            last(|last| last.page_waits)
         )
     }
 }

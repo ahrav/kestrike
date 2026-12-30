@@ -567,6 +567,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                             record.read_again();
                             if let Some((kept, id)) = kept.zip(record.right) {
                                 kept.refuse(id);
+                                self.tails.refuse_row(id);
                             }
                             self.report.kept_refused += 1;
                         }
