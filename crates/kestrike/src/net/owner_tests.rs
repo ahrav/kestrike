@@ -176,7 +176,7 @@ pub(crate) const MEASURED_OWNER: OwnerConfig = OwnerConfig {
     ..OWNER
 };
 
-pub(super) fn client_config(peer: usize) -> ClientConfig {
+pub(crate) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
         principal: CROWD[peer],

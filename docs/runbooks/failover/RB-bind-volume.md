@@ -3597,7 +3597,10 @@ with `--other-state-dir {other_state_dir}` for each other owner's state director
   once with the new count as n and once with each count that the disk was split by before:
   `dd if=/dev/zero of=/dev/{disk_controller}n1 bs=32768 count=1 seek=<k times L divided by 32768> oflag=direct conv=notrunc,fsync`.
   This ends the old ranges' volumes for good, so it takes the same approval of two persons for that one disk, by its
-  serial.
+  serial. The new split takes a new state root. Each `owner.<k>` of the old root keeps an assignment that names its old
+  range: a lab build's `init` refuses that assignment under the new count and leaves it in place, and no command removes
+  it. Release the old root's binds, then bind the disk and each interface in the new root and name that root in the
+  configuration's `state`.
 - The bind compares no name across state directories. Its read of each `--other-state-dir` compares the device:
   it refuses a device at a PCI address that another directory's record holds, and where that record is of an
   earlier boot of the instance it compares the controller's serial in the address's place, so it refuses the disk

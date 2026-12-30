@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 75 |
+| Revision | 76 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -60,6 +60,7 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
 | Field | What it holds | What a person does |
 | --- | --- | --- |
 | Tenure `recovery g <g> a <a>` | The tenure that wrote the line, as `entries.tenure` reads it. | Hold it against the shard record's `(g, 2E)` first. A line of an earlier tenure says nothing of the tenure that serves now. |
+| Name `volume <name>` at the line's end | The volume of that tenure, or the range's name on a drive that several owners share, whose lines all go to one standard error. | Find the shard record by it, ahead of the tenure: two owners of one drive can write the same `g` and `a`. |
 | Span `initialization` | The span from the attach's first tick to the end of the load. Each of the six spans reads `<start>..<end> operations <n> rows <n>` in ticks of one clock, with `-` for an end that the line came ahead of or a span that never began. | Where the first hit came late, find the longest of the six spans and record it with the row `first-hit-slow` of [RB-route-recovery](RB-route-recovery.md). |
 | Span `adoption` | The owner's take-over of its helpers' results; `operations` counts them. | As `initialization`. |
 | Span `replay` | The span up to `live`; `rows` counts the entries taken into the index. | As `initialization`. |
