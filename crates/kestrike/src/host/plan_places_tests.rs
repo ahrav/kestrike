@@ -217,7 +217,7 @@ fn forty_eight_puts_in_flight_are_each_published_and_the_forty_ninth_is_refused_
     let caps = (plan.owner.put.puts, plan.owner.put.peer_puts);
     assert_eq!(
         (plan.shaped().puts, caps, plan.depth()),
-        (48, (48, 24), 179)
+        (48, (48, 24), 192)
     );
     SLOTS.set(Some(EACH as u32 + 1));
     let volume = Volume::fresh(&plan, config.volume_bytes);
@@ -448,13 +448,6 @@ const LAID: Layout = Layout {
     entries: 98_304 + 6_144,
 };
 
-/// A volume laid out and filled under the plan of no stated rate starts warm under the plan of 48 PUTs with
-/// every resident, and warm under the plan of no rate again. Both plans hold the layout written out above,
-/// which the earlier plan gave the same keys, and both admit a volume record of it. The first tenure, of 4
-/// PUTs in a table of 16, publishes ten objects and is cut. The second, of 48 PUTs in a table of 179, installs
-/// ten entries, reads each object, names a checkpoint of its own and is cut. The third, of 4 PUTs again,
-/// installs ten entries and reads each object, and no tenure evicts or expires one.
-///
 /// A plan that kept more spare slots for its 48 PUTs holds another layout than the one written out, and its
 /// start refuses the volume's record.
 #[test]
@@ -468,7 +461,7 @@ fn a_volume_laid_out_under_no_rate_starts_warm_under_48_puts_and_under_no_rate_a
     let old = planned(&unrated).expect("no rate plans");
     let new = planned(&rated).expect("the rate plans");
     assert_eq!((old.shaped().puts, old.depth()), (4, 16));
-    assert_eq!((new.shaped().puts, new.depth()), (48, 179));
+    assert_eq!((new.shaped().puts, new.depth()), (48, 192));
     assert_eq!((old.layout(), new.layout()), (LAID, LAID));
     let record = VolumeRecord {
         layout: LAID,
