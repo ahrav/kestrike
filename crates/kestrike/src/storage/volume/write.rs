@@ -43,6 +43,19 @@ pub(super) const HOLD_WRITES: u32 = 2;
 /// JOIN-WAIT: With `hold_full` enabled and write room available, a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
 pub(super) const HOLD_WAIT_US: u64 = 25;
 
+/// With `hold_full` enabled and [`Company::Waits`], a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
+pub(super) const HOLD_FULL_US: u64 = 1_000;
+
+/// `Company` classifies the owner's upload state for the newest run's hold decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Company {
+    /// Each live upload has a write command in flight, or an upload ended with writes in flight.
+    Absent,
+    /// A live upload has no write command in flight.
+    Comes,
+    Waits,
+}
+
 const HOLD_PAGES: u32 = 4;
 
 pub(crate) const ENDED_SETS: usize = 256;
@@ -1376,21 +1389,32 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         !self.storage.hold_full && self.pages_out.is_none()
     }
 
-    /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write, `adjoining` must be true, and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). With `pages_out` set, more than `pages_out` run records must be in use, or more than `pages_part` while the run holds fewer than [`HOLD_PAGES`] pages and the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`.
+    /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write and `company` decides. [`Company::Absent`] keeps no run. [`Company::Comes`] keeps the run while `adjoining` is true and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). [`Company::Waits`] keeps the run in those cases and while the owner turn's time is less than [`HOLD_FULL_US`] past `run_opened_us`. With `pages_out` set, more than `pages_out` run records must be in use, or more than `pages_part` while the run holds fewer than [`HOLD_PAGES`] pages and the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`.
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
-        let waits = matches!(
-            (self.turn_us, self.run_opened_us),
-            (Some(now), Some(opened)) if now.saturating_sub(opened) < HOLD_WAIT_US
-        );
+        let within = |bound| {
+            matches!(
+                (self.turn_us, self.run_opened_us),
+                (Some(now), Some(opened)) if now.saturating_sub(opened) < bound
+            )
+        };
+        let waits = within(HOLD_WAIT_US);
         let used = (self.runs.len() - self.idle_runs.len()) as u32;
         let stands = match self.pages_out {
             Some(most) => {
                 let gathers = waits && run.len < HOLD_PAGES * IO_UNIT as u32;
                 used > most || used > self.pages_part && gathers
             }
-            None => self.adjoining && self.at_device() >= 1 && (waits || self.write_room() == 0),
+            None => {
+                let adjoins = self.adjoining && (waits || self.write_room() == 0);
+                self.at_device() >= 1
+                    && match self.company {
+                        Company::Absent => false,
+                        Company::Comes => adjoins,
+                        Company::Waits => adjoins || within(HOLD_FULL_US),
+                    }
+            }
         };
         let join = self.class_join(run.small);
         (run.state == RunState::Open && run.len < join && stands).then_some(index)
@@ -1678,6 +1702,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn begin_write_turn(&mut self, commands: u32, now_us: u64) {
         self.turn_writes = Some(commands);
         self.turn_us = Some(now_us);
+    }
+
+    pub(crate) fn expect_company(&mut self, company: Company) {
+        self.company = company;
     }
 
     /// On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.

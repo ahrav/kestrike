@@ -1447,6 +1447,8 @@ pub use tables::{SlotIndex, SlotState, TableInventory};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Coded;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Company;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Counted;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Counts;
