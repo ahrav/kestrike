@@ -4648,7 +4648,7 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
     let absent = (
         Some(0),
         format!(
-            "owners count=0 sum_bytes=0 ended=0 ended_bytes=0 {}",
+            "owners count=0 sum_bytes=0 ended=0 ended_bytes=0 counted_bytes=0 {}",
             closing("absent")
         ),
         String::new(),
@@ -4664,7 +4664,7 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
     let empty = (
         Some(0),
         format!(
-            "owners count=0 sum_bytes=0 ended=0 ended_bytes=0 {}",
+            "owners count=0 sum_bytes=0 ended=0 ended_bytes=0 counted_bytes=0 {}",
             closing("read")
         ),
         String::new(),
@@ -4702,7 +4702,7 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
          owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
          ended bytes=11 processor=5 name=/etc/kestrike-owner/e.conf (ended, its files stand under {})\n\
-         owners count=2 sum_bytes=5007 ended=1 ended_bytes=11 {}",
+         owners count=2 sum_bytes=5007 ended=1 ended_bytes=11 counted_bytes=5018 {}",
         stands.display(),
         closing("read")
     );
@@ -4710,7 +4710,9 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         owners(&[]),
         (Some(0), listed, String::new()),
         "a reading that lists an ended owner with no file standing counts it, and one that passes over an \
-         ended owner whose files stand leaves out bytes a start counts"
+         ended owner whose files stand leaves out bytes a start counts; one whose closing line holds \
+         the running owners' sum alone, or the ended ones', leaves the figure of a start's memory check, 5018 \
+         here, to the reader's addition"
     );
     assert!(!locks.join("budgets.2").exists());
     assert!(locks.join("budgets.3.held").exists());

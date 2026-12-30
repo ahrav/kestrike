@@ -1364,7 +1364,7 @@ mod owners_word {
 
     const OWNERS: &str = "give owners [--locks <dir>]
   reads the host's table of owner budgets in <dir>, /run/kestrike-bind without --locks, under the table's lock, as a start of an owner does; run it as the owners' user
-  prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; one line for each ended owner whose start's files stand: ended, with the same keys, its name followed by where the files stand, and a processor that a start reads as free; then one line owners, with count and sum_bytes of the running owners and ended and ended_bytes of the ended ones, whose bytes a start counts for the node of their processor; the line ends with table, read where a directory stands at <dir> and absent where none does, and locks, <dir> as the command line or the default gives it, spelled as an entry spells a name
+  prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; one line for each ended owner whose start's files stand: ended, with the same keys, its name followed by where the files stand, and a processor that a start reads as free; then one line owners, with count and sum_bytes of the running owners, ended and ended_bytes of the ended ones, whose bytes a start counts as it counts a running owner's, for the node of their processor and against the host's memory, and counted_bytes, the two sums together: a start is refused where counted_bytes and its own budgets exceed MemTotal of /proc/meminfo, and a start under an ended owner's name leaves that owner's bytes out; the line ends with table, read where a directory stands at <dir> and absent where none does, and locks, <dir> as the command line or the default gives it, spelled as an entry spells a name
   an entry whose owner ended with no file standing is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, with table=absent, and none is made: where owners run, --locks names another directory than theirs or the command stands in another mount namespace than theirs
   exit 0: the lines are printed
   exit 1: the table does not read
@@ -1372,7 +1372,9 @@ mod owners_word {
 
     /// The lines of a reading of `locks`: `counted` is `None` where no directory stands there, and the closing
     /// line then says `table=absent`, so an answer with no owner tells a table that holds none from a place that
-    /// holds no table. The line names `locks` last, in the spelling of an entry's name.
+    /// holds no table. The line names `locks` last, in the spelling of an entry's name. Its `counted_bytes` is
+    /// the sum of the running owners' bytes and the ended ones', the figure a start of another name holds with
+    /// its own budgets against the host's memory (`OwnerBudgets::enter`).
     fn listed(counted: Option<&[Counted]>, locks: &Path) -> String {
         let mut text = String::new();
         let (mut running, mut ended) = ((0_usize, 0_u128), (0_usize, 0_u128));
@@ -1390,14 +1392,15 @@ mod owners_word {
             *tally = (tally.0 + 1, tally.1 + u128::from(bytes));
         }
         let ((count, sum), (gone, held)) = (running, ended);
+        let both = sum + held;
         let table = match counted {
             Some(_) => "read",
             None => "absent",
         };
         let locks = locks.as_os_str().as_bytes().escape_ascii();
         text.push_str(&format!(
-            "owners count={count} sum_bytes={sum} ended={gone} ended_bytes={held} table={table} \
-             locks={locks}\n"
+            "owners count={count} sum_bytes={sum} ended={gone} ended_bytes={held} counted_bytes={both} \
+             table={table} locks={locks}\n"
         ));
         text
     }
