@@ -1063,8 +1063,7 @@ leaves none, so such a cycle holds no pattern record and no ledger row. Where it
 `check` judges the cycle behind a proof that it reads from the first start's records, with the held unit's
 reading judged as in every other cycle, and a hit of any key fails it. A result that would pass otherwise
 fails for a second open that no restart of the held start gives: one coded `opened fresh`, one whose session
-the first start's store rules out, and a warm one where the first start's record names no checkpoint of its
-store.
+states an epoch that is no later than the first attempt's, one of another generation than 1, and a warm one.
 [The case check](#the-case-check) states the proof, the rule on a hit and the refusal where the proof fails.
 
 ### What the device must hold ahead of a cycle
@@ -1072,7 +1071,8 @@ store.
 The step `wipe`, as this guide states it, clears the state directory; what the cell does to the device at
 that step stands outside this repository. The first start of every cycle behind it runs under one
 session: the owner seeds the shard record at generation 1 (`records` in `gated/owner.rs`), and the fresh
-sequence's own bump activates the first epoch. A second start that takes the cache's restart sequence
+sequence's own bump activates the first epoch. The proof by which `check` judges a cycle that was cut inside
+its first `start` asks that seeding ([The case check](#the-case-check)). A second start that takes the cache's restart sequence
 activates a later epoch under its own bump. So a cycle meets on the device what an earlier cycle of the
 same session left there, where the cell's act did not clear it. Four things follow from the code. The
 first two say what the cell's act on the device must cover ahead of the cycle's first `start`:
@@ -1621,10 +1621,13 @@ of that payload: a start held ahead of its open issues none. A payload write wit
 counted. `cell-trip` stands as a reader takes it, for the hold that the
 record's last line states, and the held write is a whole number of 4,096-byte units. No entry stands at the name of start 1's open, ready, endings or check record,
 nor at the name of start 2's endings record, where only a lookup that answers that no entry stands counts.
-The gated start's record of start 1 stands whole, in the form its owner writes ahead of the open, and is
-read once: form 2 with a null `queue`, a `played` of the attachment listing's one word, no named checkpoint beside
-a seeded store, the seed and the key count of the check's words and no first Publish, with a turn or with
-none. And where a status record of start 1
+The gated start's record of start 1 stands whole, in the form its owner writes ahead of the open behind its
+seed of the store, and is read once: form 2 with a null `queue`, a `played` of the attachment listing's one
+word, a seeded store with no named checkpoint, the seed and the key count of the check's words and no first
+Publish, with a turn or with none. The proof asks a seeded store because a cycle in its stated order begins
+with `wipe`, which removes the store's directory, so its first start seeds the store at generation 1: a first
+start that found a store comes only where a wipe ended above 0 partway and the cycle went on, it is no start
+of such a cycle, and the check has no rule that it can hold for it. And where a status record of start 1
 stands, it reads, states no entry of the volume in either of its two places and counts no answered request. The hold then stood ahead of the open, and behind a hold the wrapper passes no later
 command to the device and hands on no completion, so that owner opened nothing and took no fill. Behind the
 proof the cell's check takes the ledger only where it is absent or holds its matching header alone: a
@@ -1636,18 +1639,15 @@ so that read says nothing of a `fill` that published in another directory under 
 as in every other cycle with one rule changed: no version was issued, so a hit is resolved against none and
 rule 1 credits no version, the pattern's first act among them, so a hit of any key reads `check:1`. And
 rule 3 asks more of the second open, on a result that would pass otherwise; a result that failed keeps its
-code, so a hit beside such an open reads `check:1`. That start was held at a write of its open, behind its
-acknowledged count of the attempt, and it served and published nothing, so the second start is a restart
-under a later epoch of the same generation. An open coded `opened fresh`, the code of a first acquisition,
-reads `check:3`. So does an open whose session states an epoch that is no later than the least the held start
-had: that least is the first attempt's epoch, 2, and behind a first start whose record names a checkpoint it
-is the next one, 4, since a tenure of the generation published that checkpoint. Where the first start's
-record states that its owner seeded the store, which then stands at generation 1, an open of another
-generation reads `check:3` as well. Where the gated start's record of start 1, as the proof read it, states that its
-store named no checkpoint, the restart finds none, and a warm open reads `check:3` too; the record is not
-read again for it. Where that record names a checkpoint, a warm reopen under a later epoch than 4 stands with rule 3 as in every other
-cycle, so a store that an earlier cycle left reopens warm by right. No record of the proof states the held
-start's own epoch, so a second open under a later epoch than that least is not told from the restart's true one. The cycle passes only where the second open passes rule 3, every key
+code, so a hit beside such an open reads `check:1`. The first start seeded the store, whose shard record then
+stands at generation 1 with no attempt counted and no checkpoint named, so that start made the generation's
+first attempt, under the epoch 2. It was held at a write of its open, behind its acknowledged count of the
+attempt, and it served and published nothing, so the second start is a restart under a later epoch of the
+same generation and finds no checkpoint. An open coded `opened fresh`, the code of a first acquisition,
+reads `check:3`. So does an open whose session states an epoch that is no later than the first attempt's, 2,
+an open of another generation than 1, and a warm open. The check holds the second open to an epoch later than
+the first attempt's and to no exact one: a second open of generation 1 under any later epoch passes this
+rule. The cycle passes only where the second open passes rule 3, every key
 answers a miss and the reading passes, the held unit among its facts. The check writes no pattern record. Where a
 part of the proof fails, and where the ledger holds a row or a torn tail or does not read, the cell's check
 exits 2 with its refusal for a missing pattern record,

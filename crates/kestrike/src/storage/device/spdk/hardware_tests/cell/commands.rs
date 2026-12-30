@@ -88,12 +88,10 @@ pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
 
 /// A caller's answer to the one question [`checked`] asks through its [`Seam`]: whether the records of the
-/// exercise's state directory prove that the owner of the cycle's first start was held ahead of its open, so
-/// that the cycle sent no act. It is given the exercise, the last start and that start's open record. It
-/// answers `None` where the records prove nothing, and with the proof what the first start's gated record states
-/// of that start's store: the checkpoint note, whether the store named a checkpoint as the start began, and
-/// then whether the start's owner seeded the store.
-pub(crate) type Unsent<'u> = &'u dyn Fn(&Exercise, u64, &Opening) -> Option<(bool, bool)>;
+/// exercise's state directory prove that the owner of the cycle's first start seeded its store and was held
+/// ahead of its open, so that the cycle sent no act. It is given the exercise, the last start and that start's
+/// open record, and it answers yes or no: no where the records prove nothing.
+pub(crate) type Unsent<'u> = &'u dyn Fn(&Exercise, u64, &Opening) -> bool;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
@@ -3629,36 +3627,25 @@ const FIRST_EPOCH: u64 = 2;
 /// The generation of the shard record that an owner writes where it seeds a store.
 const SEEDED_GENERATION: u64 = 1;
 
-/// `cut_ruled` is `result` for a cycle whose caller proved that it was cut ahead of its first open, where `note`
-/// is what the proof read once of the first start's gated record: the checkpoint note, whether that start's
-/// store named a checkpoint as the start began, and then whether its owner seeded the store. With no proof,
-/// `None`, it is `result` as it stands. The held start counted its attempt, acknowledged by its store, ahead of
-/// its held write, and it served and published nothing. So a later open of its generation is no first
-/// acquisition's and has a later epoch than the held start's: a second open coded `opened fresh`, and one whose
-/// session states an epoch that is no later than the least the held start had, are opens no such restart
-/// gives. That least is the first attempt's epoch. Where the note names a checkpoint it is the next one: a
-/// tenure of the generation published that checkpoint, since a flip clears it, and that tenure had the first
-/// attempt's epoch or a later one. An owner that seeds a store writes its shard record at generation 1, and a
-/// plain cycle holds no flip, so behind a seeded store a second open of another generation is none either.
-/// Where the note says that the store named no checkpoint the restart finds none, so a warm open is none
-/// either. A result that passed reads `check:3` for each of them, and one that failed keeps its code. No record
-/// of the proof states the held start's own epoch, so a second open under a later epoch than that least is not
-/// told from the restart's true one.
-fn cut_ruled(
-    mut result: serde_json::Value,
-    opening: &Opening,
-    note: Option<(bool, bool)>,
-) -> serde_json::Value {
-    let Some((named, seeded)) = note else {
+/// `cut_ruled` is `result` for a cycle whose caller proved, `cut`, that the owner of its first start seeded the
+/// store and was held ahead of its open. With no proof it is `result` as it stands. An owner that seeds a store
+/// writes its shard record at generation 1 with no attempt counted and no checkpoint named, so the held start
+/// made the generation's first attempt, under the first attempt's epoch. It counted that attempt, acknowledged
+/// by its store, ahead of its held write, and it served and published nothing, and a plain cycle holds no flip.
+/// So a restart of that start is no first acquisition, has a later epoch of generation 1 and finds no
+/// checkpoint, and four second opens are opens that no such restart gives: one coded `opened fresh`, one whose
+/// session states an epoch that is no later than the first attempt's, one of another generation than 1, and a
+/// warm one. A result that passed reads `check:3` for each of them, and one that failed keeps its code.
+fn cut_ruled(mut result: serde_json::Value, opening: &Opening, cut: bool) -> serde_json::Value {
+    if !cut {
         return result;
-    };
+    }
     let fresh = opening.reason_code == OPENED_FRESH;
-    let held = if named { FIRST_EPOCH + 2 } else { FIRST_EPOCH };
     let epoch = opening.session.map(|session| session & u64::from(u32::MAX));
-    let early = epoch.is_some_and(|epoch| epoch <= held);
+    let early = epoch.is_some_and(|epoch| epoch <= FIRST_EPOCH);
     let generation = opening.session.map(|session| session >> 32);
-    let moved = seeded && generation.is_some_and(|generation| generation != SEEDED_GENERATION);
-    let warm = !named && opening.open == Opened::Warm;
+    let moved = generation.is_some_and(|generation| generation != SEEDED_GENERATION);
+    let warm = opening.open == Opened::Warm;
     if (fresh || early || moved || warm) && result["ok"] == true {
         result["ok"] = false.into();
         result["reason_code"] = "check:3".into();
@@ -3817,7 +3804,8 @@ pub(crate) fn check_report(
 /// takes the lock over with the ledger, so that its publication runs under the same hold.
 ///
 /// A warm or cold open with no pattern record is refused, exit 2, with one exception beside the takeover's:
-/// where the seam's proof answers that the cycle sent no act ([`Unsent`]), `checked` takes the cycle where
+/// where the seam's proof answers that the cycle's first start seeded its store and sent no act ([`Unsent`]),
+/// `checked` takes the cycle where
 /// the ledger is absent or holds its header alone ([`Book::unwritten`]): a standing ledger is read there,
 /// once and under the lock the check then keeps, and an absent one is created as every check creates it.
 /// Behind that read it reads the pattern record once more and refuses, exit 2, a record that a `fill`
@@ -3825,10 +3813,9 @@ pub(crate) fn check_report(
 /// exceptions. No version was issued: a hit is resolved against none and rule 1 credits none, so a hit of any
 /// key reads `check:1`. And a result that would pass reads `check:3` for a second open that no restart of the
 /// held start gives ([`cut_ruled`]): one coded `opened fresh`, one whose session states an epoch no later than
-/// the held start's least or, behind a seeded store, another generation than 1, and a warm one where the first
-/// start's gated record, as the proof read it, names no checkpoint. A result that failed keeps its code, so a
-/// hit beside such an open reads `check:1`. The note is the proof's
-/// own: the record is not read again behind the proof's answer. With no proof, and with
+/// the first attempt's, one of another generation than 1, and a warm one. A result that failed keeps its code,
+/// so a hit beside such an open reads `check:1`. The proof is asked once, and the rule on the second open
+/// stands on that one answer. With no proof, and with
 /// a ledger that holds a row or a torn tail or does not read, the refusal stands as it reads for every such
 /// open and the ledger stays as it stood.
 pub(crate) fn checked<'p, C: Call>(
@@ -3867,9 +3854,9 @@ pub(crate) fn checked<'p, C: Call>(
         let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
         let mut blank = None;
         if !stands && opening.open != Opened::Refused && !inherits {
-            let proven = proof.and_then(|proof| proof(exercise, last, &opening));
-            let read = proven.map(|note| (Book::unwritten(dir, &exercise.header()), note));
-            let Some((Ok(read), note)) = read else {
+            let proven = proof.is_some_and(|proof| proof(exercise, last, &opening));
+            let read = proven.then(|| Book::unwritten(dir, &exercise.header()));
+            let Some(Ok(read)) = read else {
                 return Err(format!(
                     "the owner of start {last} opened and no pattern record stands"
                 ));
@@ -3883,7 +3870,7 @@ pub(crate) fn checked<'p, C: Call>(
             if patterned(exercise, &workload)?.1 {
                 return Err(PATTERN_WRITTEN.to_owned());
             }
-            blank = Some((read, note));
+            blank = Some(read);
         }
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         let (pattern, changed) = super::returned::patterned(exercise, pattern)?;
@@ -3929,8 +3916,7 @@ pub(crate) fn checked<'p, C: Call>(
         Ok(changed) => changed,
         Err(reason) => return usage(&reason),
     };
-    // Behind the proof the cycle's first start is the one that was held, and its note is the proof's.
-    let (blank, note) = blank.unzip();
+    // Behind the proof the cycle's first start is the one that seeded the store and was held.
     let unsent = blank.is_some();
     let read = match blank {
         Some(held) => booked(held, exercise, &pattern, &opening, (peered, boundary)),
@@ -3975,7 +3961,7 @@ pub(crate) fn checked<'p, C: Call>(
     let held = (ledger, &mut book);
     match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm, unsent) {
         Ok((result, unanswered, invalidated)) => {
-            let result = cut_ruled(result, &opening, note);
+            let result = cut_ruled(result, &opening, unsent);
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);

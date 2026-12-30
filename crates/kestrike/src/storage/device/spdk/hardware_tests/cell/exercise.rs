@@ -575,13 +575,11 @@ and, where the last open names no owner file, a record of an earlier start. chec
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
 boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
 own fill, with no pattern record and no ledger; and a check whose caller proves, from the records of the cycle's
-first start, that its owner was held ahead of its open and sent no fill judges the last start with no pattern
-record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of any key. A
-result that would pass there reads check:3 for a second open that no restart of the held start gives: one with
-the code of a first acquisition; one whose session states an epoch that is no later than the held start's,
-which is the first attempt's or, where the first start's record names a checkpoint, the next one; one of
-another generation than 1 where that record states that its owner seeded the store; and a warm one where that
-record names no checkpoint. With any
+first start, that its owner seeded the store, was held ahead of its open and sent no fill judges the last start
+with no pattern record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of
+any key. A result that would pass there reads check:3 for a second open that no restart of the held start
+gives: one with the code of a first acquisition; one whose session states an epoch that is no later than the
+first attempt's; one of another generation than 1; and a warm one. With any
 other ledger it exits 2 as with no proof. fill
 and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names
 another workload, seed or key count.
@@ -1434,7 +1432,8 @@ struct Gated {
     /// no named checkpoint beside a nonempty `seeded`, since an owner that seeds a store found none.
     #[cfg(test)]
     ahead: bool,
-    /// Whether `seeded` names a record: the owner found no shard record and wrote the store's own.
+    /// Whether `seeded` names a record: the owner found no shard record and wrote the store's own. The proof of
+    /// a start that was held ahead of its open asks it ([`unpublished`]).
     #[cfg(test)]
     seeded: bool,
 }
@@ -1544,28 +1543,31 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// `unpublished` is what the gated start's record of start `ordinal` states of its store, where that record
-/// stands as the record of a start ahead of its open under the exercise's own pattern, and `None` where it does
-/// not. The answer is the checkpoint note, whether the store named a checkpoint as the start began, and then
-/// whether the owner seeded the store. Such a record is whole, holds the exercise's seed and key count, states no
-/// first Publish, with a turn or with none, and its members agree with a write ahead of the open
-/// (`Gated::ahead`). A gated owner writes that record ahead of its open, so a record that does not stand is
-/// none, as one that does not read is. The record is read once and the answer comes from that read alone: a
-/// record that is replaced or taken away behind the read changes nothing of the answer. A caller's proof that a
-/// cycle was cut ahead of its first open asks it of that start; the gated check alone does, and its module is
-/// built under test.
+/// `unpublished` is whether the gated start's record of start `ordinal` stands as the record that an owner
+/// writes ahead of its open behind its seed of the store, under the exercise's own pattern. Such a record is
+/// whole, holds the exercise's seed and key count, states no first Publish, with a turn or with none, its
+/// members agree with a write ahead of the open (`Gated::ahead`), and its `seeded` names a record
+/// (`Gated::seeded`). An owner that seeds a store writes the record with no seeded name ahead of the seed and
+/// with the seeded names behind it, and an owner that found a store writes it with none, so a record with no
+/// seeded name does not show that its owner seeded the store, with a named checkpoint or with none. A gated
+/// owner writes the record ahead of its open, so a record that does not stand is none, as one that does not
+/// read is. The record is read once and the answer comes from that read alone: a record that is replaced or
+/// taken away behind the read changes nothing of the answer. A caller's proof that a cycle was cut ahead of its
+/// first open asks it of that start; the gated check alone does, and its module is built under test.
 #[cfg(test)]
-pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> Option<(bool, bool)> {
+pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> bool {
     let base = &exercise.base;
     let start = gated(&base.state, ordinal, base);
     if let Some(read) = GATED_READ.take() {
         read();
     }
-    let start = start.ok()??;
-    let ahead = start.published == First::None
+    let Ok(Some(start)) = start else {
+        return false;
+    };
+    start.published == First::None
         && start.ahead
-        && start.pattern == (exercise.seed, exercise.keys);
-    ahead.then_some((start.named, start.seeded))
+        && start.seeded
+        && start.pattern == (exercise.seed, exercise.keys)
 }
 
 pub(crate) fn clock_marked(dir: &Path) -> Result<bool, String> {

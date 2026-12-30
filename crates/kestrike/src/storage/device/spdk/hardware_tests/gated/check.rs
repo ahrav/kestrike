@@ -25,10 +25,11 @@
 //!   a warm or cold open with no pattern record, and takes such a cycle only behind the proof this module
 //!   hands it ([`held_ahead`]), read from the first start's records under the instant [`check_by`] admitted:
 //!   the writes record of start 1, the trip record of its hold, that start's gated record as its owner
-//!   writes it ahead of the open, no open of that start, and no record of it that states a serve. The proof
-//!   reads the gated record once, and its answer is what that record states of the first start's store, its
-//!   checkpoint note and whether its owner seeded it, by which the cell's check
-//!   rules the second open. The proof reads those records through the directory the cell's check holds. The
+//!   writes it ahead of the open behind its seed of the store, no open of that start, and no record of it that
+//!   states a serve. The proof reads the gated record once and answers yes or no. A record that states no
+//!   seeded store gives no proof: a cycle begins with a wipe, which removes the store's directory, so its first
+//!   start seeds the store, and for a first start that found a store the cell's check has no rule on the second
+//!   open that it can hold. The proof reads those records through the directory the cell's check holds. The
 //!   case's judgment reads the writes record, the trip record and the start and tenure records again through
 //!   its own descriptor (ONE-DIRECTORY), and [`Witness`] and [`tied`] hold the two to one directory and
 //!   start. The gated record, the status and the names the proof held empty are the proof's to establish: the
@@ -261,11 +262,9 @@ pub(crate) fn check_by(
     }
 }
 
-/// `held_ahead` is the proof that the cycle's first start was held at `instant` ahead of its open, so that its
-/// owner opened nothing and sent no act, as the records of the state directory of `exercise` give it: `None`
-/// where they prove nothing, and with the proof what the first start's gated record states of that start's
-/// store: the checkpoint note, which says whether the store named a checkpoint as the start began, and then
-/// whether the start's owner seeded the store. The cell's check asks it where the
+/// `held_ahead` is whether the records of the state directory of `exercise` prove that the owner of the cycle's
+/// first start seeded its store and was held at `instant` ahead of its open, so that it opened nothing and
+/// sent no act. The cell's check asks it where the
 /// last start `last` left a warm or cold open record, `opening`, and no pattern record stands.
 /// The proof is read from the first start's records, and from no missing record alone:
 ///
@@ -282,10 +281,10 @@ pub(crate) fn check_by(
 ///   unit its state names, which the proof does not credit as that unit;
 /// - no entry stands at the name of start 1's open, ready, endings or check record, nor at the name of
 ///   start 2's endings record, where only a lookup that answers that no entry stands counts;
-/// - the gated start's record of start 1 stands whole in the form its owner writes ahead of the open, by one
-///   read: form 2 with a null `queue`, a `played` of the attachment listing's one word, no named checkpoint
-///   beside a seeded store, the seed and the key count of the check's words and no first Publish
-///   ([`unpublished`]);
+/// - the gated start's record of start 1 stands whole in the form its owner writes ahead of the open behind
+///   its seed of the store, by one read: form 2 with a null `queue`, a `played` of the attachment listing's one
+///   word, a seeded store with no named checkpoint, the seed and the key count of the check's words and no
+///   first Publish ([`unpublished`]);
 ///   and a status record of start 1, where one stands, reads, states no entry of the volume in either of
 ///   its two places and counts no answered request ([`status::unserved`]).
 ///
@@ -304,12 +303,12 @@ pub(crate) fn held_ahead(
     exercise: &Exercise,
     last: u64,
     opening: &Opening,
-) -> Option<(bool, bool)> {
+) -> bool {
     let plain = (exercise.event, exercise.arm) == (Event::Plain, Arm::Event);
     let gated = matches!(opening.composition, Composition::Cache { .. });
     let opened = opening.open != Opened::Refused;
     if !(plain && gated && opened && last == 2 && instant.opens() && instant.keeps()) {
-        return None;
+        return false;
     }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let by = Start {
@@ -320,7 +319,7 @@ pub(crate) fn held_ahead(
     // No report ties this replay to a reading made under the exercise's bytes, so the proof holds the record's
     // lines to them itself.
     let Ok(replay) = reading::record(dir, &by, base.bytes) else {
-        return None;
+        return false;
     };
     let writer = replay.header.ordinal;
     let recorded = replay.header.instant == instant
@@ -345,8 +344,8 @@ pub(crate) fn held_ahead(
             .all(|kind| absent(kind, writer))
         && absent("endings", last)
         && unserved;
-    // The gated record is read once, here, and what it states of the store is the proof's answer.
-    proven.then(|| unpublished(exercise, writer)).flatten()
+    // The gated record is read once, here, behind every other part of the proof.
+    proven && unpublished(exercise, writer)
 }
 
 /// The state directory a check under an instant holds across the cell's check and its own judgment, with the

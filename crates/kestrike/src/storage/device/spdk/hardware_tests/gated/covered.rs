@@ -239,7 +239,7 @@ pub(crate) fn checked<C: Call, D: Call>(
         Ok(exercise) if (exercise.event, exercise.arm) == (Event::Replace, Arm::Event) => exercise,
         _ => {
             let unsent = |exercise: &Exercise, last: u64, open: &Opening| {
-                instant.and_then(|instant| held_ahead(instant, exercise, last, open))
+                instant.is_some_and(|instant| held_ahead(instant, exercise, last, open))
             };
             let seams = (listening, connect_cell);
             let proving = (Seam::proving(&unsent), None);
