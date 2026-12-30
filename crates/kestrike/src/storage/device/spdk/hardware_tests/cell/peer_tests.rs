@@ -449,7 +449,7 @@ fn one_thread_for_both_clients_asks_the_places_of_each_alone_and_two_threads_ask
             watch,
             ..Seats::unplaced()
         };
-        wire.asked_from(&seats).bounds().1[GETS]
+        super::owners::asked_from(wire, &seats).bounds().1[GETS]
     };
     assert_eq!(gets(&[7], Watch::At(5)), 42);
     assert_eq!(gets(&[7, 5], Watch::Second), 42);
