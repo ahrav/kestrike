@@ -1,0 +1,380 @@
+//! One hand-written history of an owner that is cut off from the store while a standby takes its volume over, with
+//! a write of the owner's in flight at the standby's preempt, run in the two orders of the standby's enrollment and
+//! under the two statuses a device gives such a write.
+//!
+//! The question the history answers is what first ends the cut-off owner's tenure. The lab exercise that cuts a
+//! serving owner from the store counts a run only where the owner withdraws on a device status, the report's labels
+//! `Conflict` or `PreemptAborted`: there the volume refused the owner, and no record of the store did. The answer
+//! can depend on when the standby enrolled, since an enrollment behind the cut is one the owner never reads.
+//!
+//! The history, as states of its procedure ([`run`]):
+//!
+//! 1. A single-shard world whose record names the seeded checkpoint. C takes it over, serves and reads every
+//!    object.
+//! 2. C's production serving duties are built over C's own reach of the store ([`Faulted`]), with a view period of
+//!    [`VIEW`] rounds, and turn until C's journal is open. The reconciler's fresh-host steps name D standby either
+//!    ahead of that, so that the view of C's open follows the enrollment ([`Order::Ahead`]), or behind the cut's
+//!    start, so that no read of C's holds it ([`Order::Inside`]).
+//! 3. The cut: an outage stops every request of C's reach from here to the history's end, while the world's store
+//!    stays whole for D. C turns [`CUT`] rounds under its duties, in which each view is refused. Under
+//!    [`Order::Inside`] the enrollment follows the outage's start.
+//! 4. D's takeover runs over a device that runs a window between the takeover's compare-and-swap and its preempt
+//!    (`deposed_commands::Windowed`). In the window C turns two view periods more under its duties and then
+//!    receives a fill whose one write is submitted and stays unexecuted at the device.
+//! 5. Behind the preempt the device ends the held write with the status of the run ([`Status`]), and C is stepped.
+//!
+//! What the history pins, by what each reading rests on:
+//!
+//! - Through the cut the library's serving machine keeps C serving: no turn of the duties names an exit and the
+//!   authority records no withdrawal, in either order. A view that the store refuses moves no serving state, and
+//!   C's Reports name its own pair the holder until the preempt.
+//! - Behind the preempt C's authority withdraws on the held write's status, as its first cause, under the label of
+//!   that status: `Conflict` for Reservation Conflict and `PreemptAborted` for a command that a Preempt-and-Abort
+//!   aborted, in either order. The status is the harness's script, as the parent module states for a deposed
+//!   tenure's waiting command: the simulated device draws no fence of its own, so the history shows which cause
+//!   the owner records for a status and establishes no premise of the device.
+//! - The tally of C's store client, as the duties report its gain each turn, names the end of the store cycle
+//!   (`host::cycle::CycleEnd`) from the first refused view on. The library ends no tenure on that reading. An owner
+//!   whose serving turn reads it and ends the tenure there by a fault, as the lab owner's run does, ends more than
+//!   [`CUT`] rounds ahead of the preempt with no withdrawal recorded, so under that reading neither order gives a
+//!   device status as the first cause. [`run`] returns the end with the rounds its first reading stood ahead of
+//!   the preempt.
+//! - The control runs the history over a reach that is never cut. C's view in the window then reads the record D's
+//!   takeover wrote, and C withdraws on that record ahead of the preempt, with no write held: the witness's label
+//!   is the cut's doing.
+//!
+//! What the history does not show. C makes no store write inside the cut: its held fill is never published, so no
+//! suffix step and no Publish is due, and the tally counts refused reads alone. It runs no PUT through a client,
+//! so it shows nothing of the journal room a load of PUTs needs behind a reserved end that the store no longer
+//! moves.
+//!
+//! The history is written by hand, draws nothing and binds no trace or model, so it carries no trace-replay credit.
+//! It judges no history through the oracle: D serves nothing here, and what a deposed tenure's write leaves on the
+//! media is `deposed_commands`' to judge.
+
+use super::deposed_commands::takeover_around;
+use super::*;
+use crate::failover::evidence::PREEMPT_ABORTED;
+use crate::failover::report::Withdrawal;
+use crate::failover::serving::{Cause, Deposing};
+use crate::host::cycle::CycleEnd;
+use crate::host::duties::capture_tests::policy_bounded;
+use crate::host::duties::{Open, Periods};
+use crate::storage::WritableFill;
+use crate::storage::store::sim::{ActorFaults, Faulted, MemLog};
+
+/// The objects the seeded checkpoint holds.
+const OBJECTS: u8 = 4;
+/// The view period of C's duties, in rounds.
+const VIEW: u64 = 8;
+/// The rounds C turns inside the cut ahead of D's takeover: four view periods.
+const CUT: u64 = 4 * VIEW;
+/// The turns a wait for C's open journal may take.
+const TURNS: u64 = 64;
+/// The rounds C is stepped behind D's preempt.
+const BEHIND: u64 = 4;
+/// The actor of C's own reach of the store, the one the outage names.
+const C_ACTOR: u32 = 1;
+
+/// When the reconciler enrolls D and names it standby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// Ahead of the cut: the view of C's open follows the enrollment.
+    Ahead,
+    /// Inside the cut: no read of C's holds the enrollment.
+    Inside,
+}
+
+/// The status the device ends C's held write with behind D's preempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    /// Reservation Conflict, the harness's standing script for a deposed tenure's waiting command.
+    Conflict,
+    /// The status of a command that a Preempt-and-Abort aborted.
+    Aborted,
+}
+
+/// Tenure C under its production serving duties over its own reach of the store.
+struct Cut<'a, 'w> {
+    c: &'a mut Serving<'w>,
+    duties: crate::host::Duties<'w, Faulted<Shared>, MemLog, TestPlatform>,
+    faults: Rc<RefCell<ActorFaults>>,
+    /// The round of the first turn whose reading of the store tally named the end of the cycle, with that end.
+    ended: Option<(u64, CycleEnd)>,
+}
+
+impl<'a, 'w> Cut<'a, 'w> {
+    /// C's duties over its own reach of `world`'s store, built at C's current round: a view every [`VIEW`]
+    /// rounds and a capture policy whose time ceiling no round of the history reaches.
+    fn over(world: &World, c: &'a mut Serving<'w>) -> Self {
+        let faults = Rc::new(RefCell::new(ActorFaults::default()));
+        let reach = Faulted {
+            inner: world.records.clone(),
+            actor: C_ACTOR,
+            faults: Rc::clone(&faults),
+        };
+        let client = StoreClient::open(reach, MemLog::default()).expect("the duties' store client");
+        let view_us = VIEW * ROUND_US;
+        let periods = Periods::new(&world.bounds, view_us, view_us, (1, ROUND_US));
+        let never_ns = (c.time() + (1 << 20) * ROUND_US) * 1_000;
+        let mut duties = capturing_duties(
+            c,
+            c_host(),
+            client,
+            (
+                periods.expect("periods the world's bounds admit"),
+                policy_bounded(never_ns, 1 << 12),
+            ),
+        );
+        duties.period_only = true;
+        Self {
+            c,
+            duties,
+            faults,
+            ended: None,
+        }
+    }
+}
+
+impl Cut<'_, '_> {
+    /// One round of C under its duties. Behind the duties' turn it reads the gain of the store client's tally as
+    /// the duties report it, and keeps the first round whose reading names the end of the cycle. Returns the exit
+    /// the duties named.
+    fn turn(&mut self) -> Option<crate::host::Exit> {
+        let now = self.c.step();
+        let exit = self.duties.turn(&mut self.c.owner, now);
+        let end = self.duties.observed().store.as_ref().and_then(CycleEnd::of);
+        if let (None, Some(end)) = (self.ended, end) {
+            self.ended = Some((self.c.turn, end));
+        }
+        exit
+    }
+
+    /// Turns C until its duties' open ended with its journal open, each turn with no exit.
+    fn open(&mut self) {
+        for _ in 0..TURNS {
+            assert_eq!(self.turn(), None, "C's duties keep the tenure serving");
+            let journal = self.c.storage.with_suffix(|log| log.is_open());
+            if self.duties.open() == Open::Opened && journal == Ok(true) {
+                return;
+            }
+        }
+        panic!("C's duties did not open its journal in {TURNS} turns");
+    }
+
+    /// Step 3: C turns [`CUT`] rounds under its duties. Each turn names no exit and leaves the authority with no
+    /// withdrawal.
+    fn inside(&mut self) {
+        for _ in 0..CUT {
+            let exit = self.turn();
+            let withdrawal = self.c.owner.authority_withdrawal();
+            assert_eq!(
+                (exit, withdrawal),
+                (None, None),
+                "ahead of the takeover the duties name no exit and the authority records no withdrawal"
+            );
+        }
+    }
+
+    /// Step 4's command: C receives a fill of a key outside the seeded cut, whose one write is submitted and
+    /// stays unexecuted at the device. Returns that fill. No turn follows.
+    fn hold_a_write<'w>(c: &mut Serving<'w>) -> WritableFill<'w, 'w, TestPlatform> {
+        c.idle_device();
+        let (metadata, body) = (METADATA as usize, BODY as usize);
+        let key = object_key(OBJECTS + 1);
+        let reserved = crate::storage::owner_fixture::reserve_at(
+            c.storage,
+            &key,
+            CacheVersion(1),
+            metadata,
+            body,
+        );
+        let mut fill = reserved.expect("a reserved fill of a key outside the cut");
+        let payload = content(OBJECTS + 1, SECOND);
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        let taken = c.owner.receive_fill(&mut fill, &payload, &mut budget);
+        assert!(
+            matches!(taken, Ok(taken) if taken == payload.len()),
+            "the fill takes its bytes: {taken:?}"
+        );
+        let waiting = (c.control.pending(), c.control.ready(Stage::Execute).len());
+        assert_eq!(waiting, (1, 1), "the fill's one write waits unexecuted");
+        fill
+    }
+
+    /// Step 5: behind D's preempt the device ends the held write with `status`, and C is stepped [`BEHIND`]
+    /// rounds without its duties, as `deposed_commands` steps a deposed tenure. The harness's standing script
+    /// gives Reservation Conflict; for [`Status::Aborted`] the write takes its status here, ahead of that script,
+    /// and is listed as one the script has ended. Returns the cause the authority recorded.
+    fn fenced(&mut self, status: Status) -> Option<Cause> {
+        if status == Status::Aborted {
+            let aborted = Fault::Status(DeviceStatus::Nvme(PREEMPT_ABORTED << 1));
+            for token in self.c.control.ready(Stage::Execute) {
+                let scripted = self.c.control.try_fault(token, aborted);
+                scripted.expect("the held write takes the abort's status");
+                self.c.conflicted.push(token);
+            }
+        }
+        self.c.fence(true);
+        for _ in 0..BEHIND {
+            self.c.step();
+        }
+        assert_eq!(
+            self.c.control.pending(),
+            0,
+            "the held write reached its terminal"
+        );
+        self.c.owner.authority_withdrawal()
+    }
+}
+
+/// What a run of the history read.
+#[derive(Debug, PartialEq, Eq)]
+struct Ran {
+    /// The views of C's that the outage refused, from the cut's start to the preempt.
+    refused: u64,
+    /// The first cause C's authority recorded, as the report labels it.
+    label: Option<Withdrawal>,
+    /// Whether that cause stood ahead of D's preempt.
+    ahead: bool,
+    /// The end of the store cycle that the tally named, and how many rounds ahead of the preempt its first
+    /// reading stood.
+    cycle: Option<(CycleEnd, u64)>,
+}
+
+/// Runs the procedure with D enrolled at `order` and C's held write ended with `status`, over a reach that the
+/// outage stops from step 3 on where `severed` holds and that stays whole where it does not, which is the plant
+/// of the history's control. In the window C first turns two view periods under its duties, so that a view of a
+/// whole reach reads the record D's takeover wrote, and holds its write only where it then still serves. It
+/// asserts each step's premises: that C reads every object, that the tally names no end ahead of the cut, that
+/// the window lies behind the takeover's write and ahead of its preempt with C still registered, and that the
+/// preempt removed C's registration.
+fn run(order: Order, status: Status, severed: bool) -> Ran {
+    let mut world = World::new(OBJECTS, false);
+    serve_taken(&mut world, c_host(), |world, c, _| {
+        assert_eq!(c.read_all(world).len(), usize::from(OBJECTS));
+        if order == Order::Ahead {
+            world.designate_fresh();
+        }
+        let _inline = Inline::set();
+        let mut cut = Cut::over(world, c);
+        cut.open();
+        assert_eq!(cut.ended, None, "ahead of the cut the tally names no end");
+        if severed {
+            // The outage stands from the next request of C's reach on, so no read of C's follows an enrollment
+            // inside it.
+            cut.faults.borrow_mut().outage(Some(C_ACTOR), 0, u64::MAX);
+        }
+        if order == Order::Inside {
+            world.designate_fresh();
+        }
+        cut.inside();
+        let version = world.record_version();
+        let (mut held, mut ahead) = (None, None);
+        cut.c.detaches = false;
+        takeover_around(world, (d_host(), None), |world| {
+            let moved = world.record_version() == version + 2;
+            assert!(
+                moved && !cut.c.deposed() && cut.c.owner.authority_withdrawal().is_none(),
+                "the window lies behind the takeover's write and ahead of its preempt, and C serves into it"
+            );
+            for _ in 0..2 * VIEW {
+                let exit = cut.turn();
+                ahead = cut.c.owner.authority_withdrawal();
+                if exit.is_some() || ahead.is_some() {
+                    return;
+                }
+            }
+            held = Some(Cut::hold_a_write(cut.c));
+        });
+        assert!(cut.c.deposed(), "D's preempt removed C's registration");
+        let preempted = cut.c.turn;
+        let key = crate::storage::store::Key::Shard(world.shard);
+        let refused = cut.faults.borrow().sent(C_ACTOR, &key).stopped;
+        let behind = held.is_some().then(|| cut.fenced(status)).flatten();
+        // The fill ends here, behind its write's terminal.
+        drop(held);
+        Ran {
+            refused,
+            label: ahead.or(behind).map(Withdrawal::from),
+            ahead: ahead.is_some(),
+            cycle: cut.ended.map(|(at, end)| (end, preempted - at)),
+        }
+    })
+}
+
+/// The two orders of D's enrollment, each with its name.
+const ORDERS: [(Order, &str); 2] = [
+    (Order::Ahead, "D enrolled ahead of the cut"),
+    (Order::Inside, "D enrolled inside the cut"),
+];
+
+/// An owner that is cut off from the store serves through the cut and into the window behind its successor's
+/// takeover write, and withdraws first on the status its held write ends with: under `Conflict` for Reservation
+/// Conflict and under `PreemptAborted` for the status of a command that a Preempt-and-Abort aborted, whether the
+/// standby enrolled ahead of the cut or inside it. The outage refused a view in each view period of the cut. A
+/// serving machine that withdrew on a refused view would record its cause ahead of the preempt, and one that
+/// recorded a held write's status under the Report's label would fail the label.
+#[test]
+fn an_owner_cut_off_from_the_store_withdraws_first_on_the_status_of_its_held_write_in_either_order()
+{
+    let statuses = [
+        (Status::Conflict, Withdrawal::Conflict),
+        (Status::Aborted, Withdrawal::PreemptAborted),
+    ];
+    for (order, name) in ORDERS {
+        for (status, label) in statuses {
+            let ran = run(order, status, true);
+            assert_eq!(
+                (ran.label, ran.ahead),
+                (Some(label), false),
+                "{name}, {status:?}"
+            );
+            assert!(
+                ran.refused >= CUT / VIEW,
+                "{name}, {status:?}: the outage refused a view in each view period of the cut: {}",
+                ran.refused
+            );
+        }
+    }
+}
+
+/// The control: the same history over a reach that is never cut. C's view in the window reads the record D's
+/// takeover wrote, and C's first cause stands ahead of the preempt and is no device status, in either order: the
+/// record of the store deposed the owner, and its held write was never submitted. So the witness's label is the
+/// cut's doing and not the harness's.
+#[test]
+fn control_an_owner_that_still_reads_the_store_withdraws_on_its_record_ahead_of_the_preempt() {
+    for (order, name) in ORDERS {
+        let ran = run(order, Status::Conflict, false);
+        let device = [Withdrawal::Conflict, Withdrawal::PreemptAborted];
+        assert!(
+            ran.ahead && ran.label.is_some_and(|label| !device.contains(&label)),
+            "{name}: {ran:?}"
+        );
+        assert_eq!((ran.refused, ran.cycle), (0, None), "{name}");
+    }
+}
+
+/// The reading that ends a lab owner's run stands ahead of the preempt in either order: the tally of the cut-off
+/// owner's store client names the end of the cycle, an unavailable read, from the cut's first view period on, a
+/// whole cut and a view period or more ahead of the preempt. The library ends no tenure there, which the witness
+/// above shows. An owner whose serving turn reads that tally and ends its tenure by a fault, as the lab owner's
+/// run does, ends at that reading with no withdrawal recorded, so under it neither order gives a device status as
+/// the first cause. A client whose tally counted no refused read would name no end, and the case would fail.
+#[test]
+fn the_tally_of_a_cut_off_owner_names_the_end_of_its_store_cycle_ahead_of_the_preempt_in_either_order()
+ {
+    for (order, name) in ORDERS {
+        let ran = run(order, Status::Conflict, true);
+        let (end, rounds_ahead) = ran
+            .cycle
+            .unwrap_or_else(|| panic!("{name}: the tally named no end"));
+        assert_eq!(end, CycleEnd::Unavailable, "{name}");
+        assert!(
+            rounds_ahead >= CUT + VIEW,
+            "{name}: the first reading stands inside the cut's first view period, ahead of the takeover's window \
+             of two: {rounds_ahead} rounds ahead of the preempt"
+        );
+    }
+}
