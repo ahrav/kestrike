@@ -12823,7 +12823,7 @@
       "id": "fault-scenarios-have-correlated-witnesses-os-entropy-writer",
       "property": "fault-scenarios-have-correlated-witnesses",
       "transition": "frozen startup syscall and receipt case inventories",
-      "invariant": "all 21 OS, 32 entropy and 68 writer stage/prior rows produce their ordered syscall, byte, descriptor or writer-stage witness within declared ten-second deadlines and finite script bounds",
+      "invariant": "all 23 OS, 32 entropy and 68 writer stage/prior rows produce their ordered syscall, byte, descriptor or writer-stage witness within declared ten-second deadlines and finite script bounds",
       "job": "workspace",
       "tests": [
         "storage::os::fault_tests::every_frozen_os_case_has_an_ordered_syscall_witness",
@@ -34999,7 +34999,7 @@
     {
       "id": "thp-fallback-requires-absent-control",
       "property": "thp-fallback-requires-absent-control",
-      "transition": "both LinuxPlatform advice methods over a live mapping",
+      "transition": "the two page-size advice methods of LinuxPlatform over a live mapping",
       "invariant": "madvise succeeds or EINVAL followed by observed ENOENT succeeds; access follows only EINVAL and every other result preserves original madvise errno",
       "job": "workspace",
       "tests": [
