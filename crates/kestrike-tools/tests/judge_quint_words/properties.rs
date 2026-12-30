@@ -331,6 +331,7 @@ const MODELS: [(&str, &[&str]); 60] = [
             "retiredIsLost",
             "safety",
             "spareReadUnheld",
+            "withdrawnSafety",
         ],
     ),
     (

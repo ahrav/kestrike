@@ -44,7 +44,7 @@
   "quint/keyops_check.py": "af881482c7dc6110d238c06469f39a79ceaf4c50",
   "quint/lookup.qnt": "c2bfac0aeef7cef9e9d7c0befbde3f0191c0584b",
   "quint/lookup_check.py": "e7d15c36c3131c84e9e0fdc5b52437eb8a14b14c",
-  "quint/loss.qnt": "5f3e877efa59bdb0665177218468ee5906710bfe",
+  "quint/loss.qnt": "760a5b87f080c30884310303e45c9323dc1dde11",
   "quint/loss_check.py": "47e32e7f68c9d1109f5c1d6a5da2e90470361a27",
   "quint/loss_fixtures.py": "6090775aae059e5aebc25f1fd39c11fddb252a50",
   "quint/marklog.qnt": "d7691d3d81658c86533527ec351011a680210c26",

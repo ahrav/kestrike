@@ -10536,7 +10536,9 @@ Abstractions:
   volume of the other shard, or the shard's own first volume once the
   control plane reported it lost, so that `retiredIsLost` keeps its premise;
   a typed retirement of the shard's own replacement is the abandon step's,
-  and none starts by `typed`. So no typed retirement reaches the receipt
+  and none starts by `typed`. Under `withdrawing` a retirement by hand also
+  takes the shard's own first volume whatever its health and the volume the
+  shard's receipt records as created. So no typed retirement reaches the receipt
   read of RETIRE-AFTER-ISSUED-CREATE: it refuses a volume of the other shard
   before that read, and it refuses the shard's own first volume `named`
   until a flip displaces it, which leaves that record active. The
@@ -10564,8 +10566,8 @@ Abstractions:
   read the model makes before the retire write; a volume found already
   retired takes a fresh shard read and then that write, in an abandon, and
   that write over the step's own shard read in a typed retirement. The model has neither the
-  settling write nor the fresh read, and `retire_spare` is outside the
-  model. A replacement retired while named spare therefore stays spare, and
+  settling write nor the fresh read. Of `retire_spare` it has the removal
+  of a named spare, in a withdrawal under `withdrawing`. A replacement retired while named spare therefore stays spare, and
   a later flip of another volume refuses on it; the racing root can open the
   next attempt while the shard still names the retired volume spare, which
   the Rust settling write refuses. A lost volume named spare but not retired
@@ -10599,7 +10601,7 @@ Abstractions:
   acknowledged, so its flip record counts only a receipt read after the
   fence.
 
-What the model does not say of three steps the reconciler takes:
+What the model does not say of a step the reconciler takes:
 
 - A shard's first volume record names its shard from its create and stands
   below active, and a flip writes the record it displaces where that record
@@ -10607,24 +10609,91 @@ What the model does not say of three steps the reconciler takes:
   model's first volume records name no shard, so `ShardFromRecords` and
   `RetireUnderNamedShard` speak of first volumes as an earlier build stored
   them, and no run displaces a named first volume that stands below active.
-- The zone loop withdraws an attempt whose created volume is healthy, named
-  spare or not: where the active volume reads healthy again for the loss
-  run's count of ticks behind the stage's bound (`withdraws` in
-  `failover/zone_loop/replace.rs`), and where an unsealed exit over a record
-  that names a standby ended (`Exit::Ended` in
-  `failover/zone_loop/observe.rs`). It takes a named spare out of the shard
-  record ahead of the retirement (`Reconciler::retire_spare`). The model
-  abandons a created volume only where the control plane reported it lost,
-  ends an abandon over a named spare with nothing written, and keeps a lost
-  volume lost. `retiredIsLost` is false of such a withdrawal: the mutant
-  `abandon-ignores-loss` plants the step the code takes. `advanceIsTerminal`
-  and `namedActiveNotRetired` state what holds of it, and no run of the
-  model takes it.
-- An operator retires or abandons one volume by hand, of any health
-  (`acts::retire` and `acts::abandon` in `failover/acts.rs`). The model's
-  operator releases a hold and runs the typed steps, and its typed
-  retirement takes a volume of the other shard or the shard's own lost first
-  volume alone.
+
+The scheduler `withdrawing` adds to `step` the steps that retire a volume
+of any health:
+
+- A reconciler's loop withdraws an attempt by its own choice (`withdraw`;
+  `withdraw` and `abandon_over` in `failover/zone_loop/replace.rs`). The
+  loop does so where the active volume reads healthy again for the loss
+  run's count of ticks behind the stage's bound (`withdraws`), and where an
+  unsealed exit over a record that names a standby ended (`Exit::Ended` in
+  `failover/zone_loop/observe.rs`). The model's start is a free choice over
+  a created, unheld receipt. The step reads the receipt, the volume record
+  and the shard record as an abandon does. Where the shard record names
+  the volume spare and the volume's record names the shard, it takes the
+  volume out of the spare slot by a write at the shard version it read
+  (`unspare`, the removal of `Reconciler::retire_spare`), then retires it
+  and opens the next attempt.
+- The operator abandons a created, unheld volume by hand (`acts::abandon`
+  in `failover/acts.rs`) and retires by hand the shard's own first volume
+  or the volume its receipt records as created (`acts::retire`), each
+  whatever the volume's health. Both go through `Reconciler::retire` and
+  refuse a volume the shard record names spare.
+- A lost volume reads healthy again (`relent`). Its health then reads
+  `returned`: the statements of `HostLossCreatesNothing` read whether the
+  control plane reported a loss, whatever it reports now, and a returned
+  volume counts as healthy where a step counts the other shard's impaired
+  or lost volumes.
+
+`retiredIsLost` holds of a history of `step`, whose abandon starts over a
+created volume the step observed lost, and `safety` keeps it. Under
+`withdrawing` the operator or the loop may retire a healthy volume, and
+never one that a shard record names active (`namedActiveNotRetired`). Its
+searches therefore hold `withdrawnSafety`, each statement of `safety` but
+`retiredIsLost`.
+
+Three roots search `withdrawnSafety` under `withdrawing`, 6 free actions
+behind each prefix:
+
+| Root | The prefix ends with | Prefix | `BOUND` | Distinct states |
+|---|---|---|---|---|
+| `withdrawing-created` | a recorded volume, every process idle, the first volume reading healthy again | 13 | 19 | 3,865,032 |
+| `withdrawing-spared` | a flip parked behind its spare naming | 17 | 23 | 1,553,956 |
+| `withdrawing-fenced` | a withdrawal at its write of the spare slot beside a flip at its receipt recheck | 27 | 33 | 927,141 |
+
+Three witnesses are reached under these roots: `witnessSpareWithdrawn`, a
+withdrawal's write that takes the named spare out of the shard record;
+`witnessHandRefusesSpare`, the operator's abandon refused on an available
+volume the shard record names spare; and `witnessRetiredByHand`, a
+retirement by hand of the created volume while it reads available. Two
+directed runs are checked with their reach twins.
+`loss-run-withdrawn-spare`: beside a first volume that reads healthy again
+a withdrawal takes the available spare out, retires it and opens the
+second attempt, and the parked flip ends `conflict` at its reread.
+`loss-run-abandon-by-hand`: the operator's abandon retires an available
+created volume and opens the second attempt. The control
+`withdrawal-ignores-version` is the withdrawal whose write of the spare
+slot commits at any shard version: from `withdrawing-fenced` the flip
+commits between the withdrawal's shard read and that write, the
+retirement follows, and `namedActiveNotRetired` breaks, a spare retired
+while a shard record names it active.
+
+What the model does not say of these steps:
+
+- Of `Reconciler::retire_spare` the model has the removal alone. The write
+  that raises the active volume record's version ahead of it
+  (ATTEMPT-ENDS-WRITES), the receipt's write-back ahead of it
+  (SUPERSESSION-FENCE) and the settling shard write are no steps.
+- The operator's abandon takes the count of the other shard's impaired or
+  lost volumes that the control plane holds, where the command takes a
+  count typed by hand. Its judgment of the receipt ahead of the retirement
+  (JUDGED-AHEAD) is no step.
+- A retirement by hand starts for the created volume once the receipt
+  records it, so `retire`'s receipt read for a volume short of active
+  (RETIRE-AFTER-ISSUED-CREATE) is no step here either.
+- A volume that read healthy again is lost again and is not impaired.
+- The searches under `withdrawing` take 6 free actions, and the fifteen
+  roots of `step` take no withdrawal, no abandon by hand and no return.
+- The replay binds no trace of a history of `withdrawing`. Its abandon
+  runs `Reconciler::retire` with `Reconciler::abandon`; a withdrawal
+  through `Reconciler::retire_spare` and the operator's command have no
+  replayed trace. The code's own version check at the spare's removal
+  rests on the reconciler's own cases:
+  `a_flip_and_a_withdrawal_of_two_loops_commit_once_and_the_loser_reads_the_winner`
+  of `crates/kestrike/src/failover/zone_loop_tests/replace_closure.rs`
+  parks a peer's flip beside a loop's withdrawal and holds, in either
+  order, that one of the two commits and the other is refused.
 
 `safety` conjoins thirteen invariants. Ten of them conjoin named statements,
 31 statements in all, and each statement has witnesses that reach the states
@@ -10649,7 +10718,7 @@ it constrains and mutations that must violate it by name:
 | | `callFollowsIssue` | Every provider call under a token follows the committed `issued` write of its attempt. | `witnessMade`, `witnessKeptVolume` | `create-skips-issue` |
 | `OneVolumePerToken` | | One token makes at most one volume. | `witnessKeptVolume`, `witnessMadeUnknown` | `provider-forgets-tokens` |
 | `AttemptAdvancesOnlyOnTerminal` | `advanceIsTerminal` | A receipt's attempt moves past an earlier one only when the provider kept a refusal for that attempt's token or the volume it made is retired. It reads the provider's kept outcome, so an unknown create keeps its attempt. | `witnessFailedRaise`, `witnessAbandoned`, `witnessProvisionRetired` | `abandon-skips-retire`, `dropped-create-raises-attempt`, `provision-overwrites-record` |
-| | `retiredIsLost` | Only a volume the control plane reported lost is retired. | `witnessRetired` | `abandon-ignores-loss` |
+| | `retiredIsLost` | In a history of `step`, only a volume the control plane reported lost is retired. | `witnessRetired` | `abandon-ignores-loss` |
 | `EveryVolumeRecorded` | `madeIsRecorded` | A volume a token made is recorded before the receipt moves past that token's attempt. A volume made under the current attempt may be unrecorded, as after a lost create reply. | `witnessNextTokenMakes`, `witnessStaleToken` | `unknown-raises-attempt`, `provider-forgets-refusals` |
 | | `createdIsMade` | A created receipt records a volume its attempt's token made. | `witnessRecorded` | `record-writes-another-volume`, `token-omits-shard` |
 | | `recordedHasRecord` | A created receipt records a volume whose volume record exists, since the create step writes that record first. | `witnessRecorded` | `record-skips-provision` |
@@ -10661,7 +10730,7 @@ it constrains and mutations that must violate it by name:
 | | `flipNamesShard` | Once a shard's generation moved, the record of the volume it activated and the record of the volume it displaced both name that shard. | `witnessFlipped`, `witnessDisplacedNamed`, `witnessDisplacedFoundNamed` | `flip-skips-displaced-name`, `fence-unnames-spare` |
 | | `displacedLeftActive` | Once a shard's generation moved, the record of the volume it displaced reads active or retired: the flip's write that names the shard on it leaves it at or past active, whatever state it read. | `witnessFlipped`, `witnessDisplacedNamed` | `displace-keeps-state` |
 | `RetireUnderNamedShard` | `retireNamesShard` | Every committed retired-state write was made by a step given the shard the volume's record names. | `witnessRetired`, `witnessDisplacedRetired` | `belongs-admits-unnamed`, `belongs-admits-other-shard` |
-| | `namedActiveNotRetired` | No volume that a shard record names active is retired. | `witnessRetireNamed`, `witnessRetireForeignUnnamed`, `witnessAbandonNamedActive` | `retire-ignores-shard` |
+| | `namedActiveNotRetired` | No volume that a shard record names active is retired. | `witnessRetireNamed`, `witnessRetireForeignUnnamed`, `witnessAbandonNamedActive`; under `withdrawing` `witnessSpareWithdrawn` | `retire-ignores-shard`; under `withdrawing` `withdrawal-ignores-version` |
 | `NameUnderNamedShard` | | A volume that a shard record names spare has a record that names that shard. | `witnessSpareNamed`, `witnessSpareForeign`, `witnessSpareUnnamed` | `spare-ignores-shard`, `spare-admits-unnamed` |
 
 [The loss family](../crates/kestrike-tools/src/quint_check/loss.rs) checks `safety`, the conjunction of the
@@ -10884,7 +10953,11 @@ eight workers on an
 with that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 `loss-safety-init` took 398 seconds of them with the host at rest. Compiler
 builds then held cores beside the cases from `loss-safety-opened` to the
-directed runs, so the total overstates a run on a host at rest. These
+directed runs, so the total overstates a run on a host at rest. On a
+32-vCPU Graviton4 host with nothing beside it, in one run at eight
+workers, the model's 169 checker cases took 4,252 case-seconds: 4,041 for
+the 158 that search `step`, whose graph the scheduler `withdrawing` leaves
+as it was, and 211 for the eleven under `withdrawing`. These
 are finite checks at the stated bounds. The replay below ties the model to
 the reconciler for the schedules its committed traces record.
 
@@ -11513,6 +11586,10 @@ listing's settle period are outside them. The cases of
 `crates/kestrike/src/failover/unfenced_exit_tests.rs` run the same orders
 over the simulated store with `Reconciler::seal`, `Reconciler::flip_to`,
 `Fresh::run`, the restart sequence and the coverage fence.
+
+The module's shard record holds no standby. The seal's refusal over a
+record that names one is `overtaken.qnt`'s, and no single search holds the
+seal's order against the first owner's fence and that rule together.
 
 ### Replay against the reconciler
 
