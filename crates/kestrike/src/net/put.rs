@@ -2133,8 +2133,8 @@ impl<'m> PutCore<'m> {
             return Err(BeginRefusal::Live(LiveCause::GetBacklog));
         }
         let id = RequestId::from_wire(header.request);
-        requests
-            .admissible(session.peer, id)
+        let vacancy = requests
+            .vacancy(session.peer, id)
             .map_err(BeginRefusal::Namespace)?;
         let lane = *self
             .free
@@ -2205,9 +2205,7 @@ impl<'m> PutCore<'m> {
             grants: false,
             stage: Some(Stage::Authority(Some(attempt))),
         };
-        let table = requests
-            .admit(session.peer, id, || Request::Put(put()))
-            .map_err(BeginRefusal::Namespace)?;
+        let table = vacancy.bind(|| Request::Put(put()));
         self.free.pop();
         self.holders[usize::from(lane)] = (session.peer, table.slot());
         self.flip(table.slot());

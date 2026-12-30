@@ -1205,7 +1205,7 @@ impl ServeCore {
         let admitted = if self.gets < self.read_backed && places {
             requests.admit(session.peer, id, serve).map(Some)
         } else {
-            requests.admissible(session.peer, id).map(|()| None)
+            requests.vacancy(session.peer, id).map(|_| None)
         };
         let table = match admitted {
             Ok(Some(table)) => {

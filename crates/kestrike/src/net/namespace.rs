@@ -217,6 +217,33 @@ pub struct Namespace<R, T> {
     wrong_operation: u64,
 }
 
+/// A wire slot free for one fresh identity, with room for its record in the table and in its peer's share.
+pub struct Vacancy<'n, R, T> {
+    namespace: &'n mut Namespace<R, T>,
+    peer: PeerId,
+    /// One more than the identity's generation, as [`Mark::seen`] holds it.
+    seen: u64,
+    at: usize,
+}
+
+impl<R: Operated, T> Vacancy<'_, R, T> {
+    /// Admits the identity with the record that `build` gives and returns its table handle. It raises the wire watermark, binds the handle and clears the retained row.
+    #[inline]
+    pub fn bind(self, build: impl FnOnce() -> R) -> RequestId {
+        let Namespace { table, marks, .. } = self.namespace;
+        let id = table.place(self.peer, build);
+        let put = match table.get(id).map(Operated::operation) {
+            Some(Operation::Put) => BOUND_PUT,
+            _ => 0,
+        };
+        marks[self.at] = Mark {
+            seen: self.seen | BOUND | put,
+            active: id.wire(),
+        };
+        id
+    }
+}
+
 impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
     /// Bytes charged beyond the table, or `None` on `usize` overflow.
     pub fn charge(width: u32, peers: u16, table_slots: u32) -> Option<usize> {
@@ -457,10 +484,23 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
         Ok(())
     }
 
-    pub fn admissible(&self, peer: PeerId, wire: RequestId) -> Result<(), Refusal> {
+    /// The place for the fresh wire identity `wire` of `peer`. It borrows the namespace, so what it checked stands until
+    /// [`Vacancy::bind`], and dropping it changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`admit`](Self::admit).
+    #[inline]
+    pub fn vacancy(&mut self, peer: PeerId, wire: RequestId) -> Result<Vacancy<'_, R, T>, Refusal> {
         let at = self.at(peer, wire.slot()).ok_or(Refusal::Outside)?;
         self.binding(at, wire)?;
-        self.table.room(peer).map_err(Refusal::Pressure)
+        self.table.room(peer).map_err(Refusal::Pressure)?;
+        Ok(Vacancy {
+            namespace: self,
+            peer,
+            seen: wire.generation() + 1,
+            at,
+        })
     }
 
     /// Admits a fresh wire identity and returns its table handle for per-request work.
@@ -484,20 +524,7 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
         wire: RequestId,
         build: impl FnOnce() -> R,
     ) -> Result<RequestId, Refusal> {
-        let at = self.at(peer, wire.slot()).ok_or(Refusal::Outside)?;
-        self.binding(at, wire)?;
-        self.table.room(peer).map_err(Refusal::Pressure)?;
-        // `admit` holds exclusive access to `self` while `build` runs, preserving the room `room` confirmed.
-        let id = self.table.place(peer, build);
-        let put = match self.table.get(id).map(Operated::operation) {
-            Some(Operation::Put) => BOUND_PUT,
-            _ => 0,
-        };
-        self.marks[at] = Mark {
-            seen: (wire.generation() + 1) | BOUND | put,
-            active: id.wire(),
-        };
-        Ok(id)
+        Ok(self.vacancy(peer, wire)?.bind(build))
     }
 
     /// Replaces the retained row when `peer`'s wire `slot` still binds table handle `id`
