@@ -3505,8 +3505,9 @@ toolchain. The module documentation of
 `crates/kestrike-tools/src/acceptance/mod.rs` states the rules.
 
 `verification/readiness/failover.json` is the failover readiness record. It
-names the 19 gates that keep failover closed, each with an owner, its lifting
-condition and `lifted: false`, and pins the acceptance record and the hardware
+names 19 gates, each with an owner and its lifting condition. The gate
+`trace-replay` reads `lifted: true`; the 18 others read `lifted: false` and
+keep failover closed. The record pins the acceptance record and the hardware
 and fault-injection profile manifests, the game-day catalog and the runbook
 index by SHA-256. A change to a file whose pin is not null updates that pin in
 the record in the same change, so the pin matches the final bytes, a resolved
