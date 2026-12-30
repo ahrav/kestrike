@@ -550,9 +550,13 @@ The stating places of DEPLOYED-COMPOSITION are HOST-GATE, STANDBY-GATE and the c
 - HOST-GATE. `crates/kestrike/src/host/mod.rs`, the module's invariants:
   "HOST-GATE: every entry point that drives a device or a store write for an owner process takes a [`HostGate`]."
   "Test builds construct one, and so does a build under the lab cfg from a qualification, which names the"
-  instance and the volume of an assignment that verified under the key its caller passed, and
-  "No manifest, Cargo configuration, workflow or unit file sets that cfg, so no"
+  "instance and the volume of an assignment that verified under the key its caller passed ([`gate`]). The gate"
+  "binds no host and no volume: that the key is the host's own and the names are the running host's is the"
+  "caller's to show. No manifest, Cargo configuration, workflow or unit file sets that cfg, so no"
   "production path reaches the composition."
+  `docs/runbooks/failover/RB-activation.md` names the tree's one setter of that cfg:
+  "A setter of the cfg built it: on this"
+  "tree that is the lab step of the `workspace` lane alone".
   `crates/kestrike/src/host/gate.rs`, the module's documentation: "Crate tests can call `HostGate::qualified`"
   and "A build under the lab cfg can call `HostGate::lab`". The same documentation states the guard of a
   lab build:
@@ -577,6 +581,11 @@ The stating places of DEPLOYED-COMPOSITION are HOST-GATE, STANDBY-GATE and the c
   `HostGate::lab` (`crates/kestrike/src/host/gate.rs`) and `StandbyGate::lab`
   (`crates/kestrike/src/failover/reconcile.rs`) each stand under `#[cfg(kestrike_lab)]`, with the sentence
   "Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:".
+  `OperatorRelease` has no lab constructor. Each of the two lab constructors takes a `LabQualification`, whose
+  documentation (`crates/kestrike/src/host/gate.rs`) says what it does not show:
+  "Neither the type nor a lab constructor shows that the key is"
+  "this host's own, or that the assignment names the running instance and the volume a sequence serves: the"
+  "caller owes both."
 
 The places differ: `crates/kestrike/src/host/mod.rs` says that
 "Test builds construct one, and so does a build under the lab cfg",
