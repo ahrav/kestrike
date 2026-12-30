@@ -458,7 +458,11 @@ fn slot_of_a_foreign_session(reader: fn(u64) -> u64) -> Observed {
         let mut fed = Fed::read_by(units.len(), reader);
         fed.land(unit as usize, &units[unit as usize][..]);
         let (damage, _) = damaged(fed.finish());
-        assert_eq!(damage.first, UnitDamage::Header { unit, mismatch });
+        assert_eq!(
+            damage.first,
+            UnitDamage::Header { unit, mismatch },
+            "unit {unit} of session {SESSION:#x} decoded alone by a reader of session {reader:#x}"
+        );
         let unfed: Vec<u32> = all.iter().copied().filter(|&at| at != unit).collect();
         assert_eq!((damage.failed, damage.unread), (vec![unit], unfed));
     }
@@ -724,6 +728,15 @@ const CASES: &[Case] = &[
 #[test]
 fn every_matrix_case_ends_in_its_declared_refusal_and_action() {
     let rows = rows(TABLE).expect("the table parses");
+    let earlier = CASES.iter().map(|case| case.name);
+    assert_eq!(
+        (earlier.filter(|name| name.ends_with("under another generation"))).collect::<Vec<_>>(),
+        [
+            "slot under another generation",
+            "block under another generation"
+        ],
+        "the cases of state that an earlier generation wrote"
+    );
     for case in CASES {
         eprintln!("case: {}", case.name);
         let observed = (case.run)();

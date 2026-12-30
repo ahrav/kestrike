@@ -664,14 +664,22 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         let roots = lost.old.borrow().clone();
         let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
         let before = live_from(owned, &control, &lost.store);
-        assert_eq!(before.outcome, MetadataOutcome::OtherDevice, "{reach:?}");
+        assert_eq!(
+            before.outcome,
+            MetadataOutcome::OtherDevice,
+            "{reach:?}: the old device at the open ahead of the label"
+        );
         assert!(device_refused(&before), "{reach:?}: {before:?}");
         assert_eq!((before.writes, before.label), (0, None), "{reach:?}");
         let (owned, control) = successor_tenure(&lost, &lost.blank, &mut local, &arena);
         let id = enrolled(&live_from(owned, &control, &lost.store));
         let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
         let after = live_from(owned, &control, &lost.store);
-        assert_eq!(after.outcome, MetadataOutcome::OtherDevice, "{reach:?}");
+        assert_eq!(
+            after.outcome,
+            MetadataOutcome::OtherDevice,
+            "{reach:?}: the old device at the open behind the label"
+        );
         assert!(device_refused(&after), "{reach:?}: {after:?}");
         assert_eq!(after.writes, 0, "{reach:?}");
         assert_eq!(
