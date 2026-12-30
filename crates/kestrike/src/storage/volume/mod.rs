@@ -355,9 +355,11 @@ pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};
 pub(crate) use helpers_tests::helpers_run_on_one_thread;
 #[cfg(test)]
 pub(crate) use helpers_tests::{Bomb, Dropped};
+#[cfg(test)]
+pub(crate) use hit_checks::take_ring_words;
 pub use hit_checks::{
     CUT_EDGE, ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS,
-    RESULT_WORDS,
+    RESULT_WORDS, result_words,
 };
 #[cfg(test)]
 pub(crate) use read::RawRead;

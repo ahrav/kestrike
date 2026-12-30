@@ -83,6 +83,8 @@ impl End {
 pub(super) struct Answer {
     /// `sent` is the instant the peer handed over the send's first frame: the GET, or the fill's BEGIN.
     pub(super) sent: u64,
+    /// Zero marks a missing `wrote` timestamp.
+    pub(super) wrote: u64,
     /// `first_data` is the instant the peer handed over a fill's first DATA frame.
     pub(super) first_data: u64,
     /// `end` is the clock's reading once the peer has counted the send's last datagram in its ring. A get's compare follows it.
@@ -95,7 +97,11 @@ pub(super) struct Answer {
     pub(super) again: u32,
     /// The frames of the send that the peer's end wrote into a posted buffer of the owner behind a clock reading ahead of the send's planned instant. A fill's body laid ahead is no frame.
     pub(super) written_ahead: u16,
+    /// For each fill, the phase diagnostic reports `ahead` as counts of headers, count raises, and commands ahead of the fill's planned instant, in that order.
+    pub(super) ahead: [u16; 3],
     pub(super) end_kind: End,
+    /// The offset in the fill's body of the byte that the peer changed in its laid buffer.
+    pub(super) changed: Option<u32>,
 }
 
 /// `Half` and `NineTenths` hold the stated rate in sends per second.
@@ -748,14 +754,18 @@ impl Times {
     }
 }
 
-/// The most sends begun inside one millisecond of a phase, and those planned in that one. A fill behind a get has no instant of
-/// its own and counts on neither side.
-fn bunched(begin: u64, sends: &[Planned], answers: &[Answer]) -> Option<(u64, u64)> {
+/// `bunched` returns the peak begin count in a phase-relative millisecond and the planned count in that same millisecond. Both counts use sends with `behind == false`; a nonzero `of(answer)` supplies the begin timestamp.
+fn bunched(
+    begin: u64,
+    sends: &[Planned],
+    answers: &[Answer],
+    of: fn(&Answer) -> u64,
+) -> Option<(u64, u64)> {
     let mut spans: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
     for (send, answer) in sends.iter().zip(answers).filter(|(send, _)| !send.behind) {
         spans.entry(send.at / MS).or_default().1 += 1;
-        if answer.sent != 0 {
-            let at = answer.sent.saturating_sub(begin) / MS;
+        if of(answer) != 0 {
+            let at = of(answer).saturating_sub(begin) / MS;
             spans.entry(at).or_default().0 += 1;
         }
     }
@@ -806,6 +816,8 @@ pub(super) struct Stated {
     longest_ns: u64,
     /// The most sends begun inside one millisecond, and those planned in it.
     bunch: Option<(u64, u64)>,
+    /// Phase timing metrics based on [`Answer::wrote`].
+    wrote: Wrote,
     /// Sends that began late behind a wait for a place in the owner. Their latency runs from the planned instant.
     pub(super) waited: u64,
     pub(super) flood: [(u64, u64); 2],
@@ -820,6 +832,10 @@ pub(super) struct Stated {
     pub(super) laid: u64,
     /// The sum of the sends' [`Answer::written_ahead`].
     pub(super) written_ahead: u64,
+    /// Each entry sums the corresponding [`Answer::ahead`] entry across fills.
+    pub(super) ahead: [u64; 3],
+    /// The fill whose laid body had one byte changed: its place among the phase's sends, the byte's offset in the body, how the fill ended and whether the peer copied the body again.
+    pub(super) changed: Option<(usize, u32, End, bool)>,
     pub(super) unanswered: u64,
     pub(super) unlike: u64,
     pub(super) fills_offered: u64,
@@ -837,7 +853,17 @@ pub(super) struct Stated {
     pub(super) answers: Option<(String, u64)>,
 }
 
-pub(super) const ROW: usize = 48;
+pub(super) const ROW: usize = 56;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Wrote {
+    /// `sends` counts nonzero [`Answer::wrote`] readings, including those with `answer.waited == true`.
+    sends: u64,
+    over_1us: u64,
+    late: u64,
+    longest_ns: u64,
+    bunch: Option<(u64, u64)>,
+}
 
 /// The class that carries more than half of the bytes that `sends` plan, and the last planned instant.
 fn carrying(classes: usize, sends: &[Planned]) -> Option<(usize, u64)> {
@@ -888,7 +914,8 @@ fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
     let own = u32::try_from(answer.own).unwrap_or(u32::MAX);
     row[40..44].copy_from_slice(&own.to_le_bytes());
     let fill = u8::from(send.op == Op::Fill);
-    row[44..].copy_from_slice(&[send.class, fill, kind, code]);
+    row[44..48].copy_from_slice(&[send.class, fill, kind, code]);
+    row[48..].copy_from_slice(&answer.wrote.to_le_bytes());
     row
 }
 
@@ -921,11 +948,14 @@ impl Stated {
             over_1us: 0,
             longest_ns: 0,
             bunch: None,
+            wrote: Wrote::default(),
             copied: 0,
             again: [0; 2],
             laid: 0,
             written_ahead: 0,
+            ahead: [0; 3],
             unanswered: 0,
+            changed: None,
             unlike: 0,
             fills_offered: 0,
             hits_asked: 0,
@@ -996,7 +1026,10 @@ impl Stated {
             self.carries = carrying(self.flood_by.len(), sends);
         }
         if paced {
-            self.bunch = self.bunch.or_else(|| bunched(begin, sends, answers));
+            let by_sent = || bunched(begin, sends, answers, |answer| answer.sent);
+            self.bunch = self.bunch.or_else(by_sent);
+            let by_wrote = || bunched(begin, sends, answers, |answer| answer.wrote);
+            self.wrote.bunch = self.wrote.bunch.or_else(by_wrote);
         }
         if self.keeps {
             if self.rows.try_reserve(ROW * sends.len()).is_err() {
@@ -1014,6 +1047,15 @@ impl Stated {
             let due = begin.checked_add(send.at);
             let asked = (index.checked_sub(1)).filter(|_| send.behind);
             let asked = asked.map(|get| answers[get]);
+            if fill && answer.ahead != [0; 3] {
+                let [headers, counts, commands] = answer.ahead.map(u64::from);
+                for (sum, more) in self.ahead.iter_mut().zip([headers, counts, commands]) {
+                    *sum = sum.saturating_add(more);
+                }
+                self.fail(|| {
+                    format!("send {index}, a fill, had ahead of its planned instant: headers {headers}, raises of a count {counts}, commands at most {commands}")
+                });
+            }
             if answer.written_ahead > 0 {
                 let frames = u64::from(answer.written_ahead);
                 self.written_ahead = self.written_ahead.saturating_add(frames);
@@ -1045,6 +1087,10 @@ impl Stated {
             let known = class < self.gets.len() && send.op != Op::Invalidate;
             if !said || !timely || ahead || !known {
                 self.fail(|| format!("the peer's answer to send {index} contradicts the send"));
+                continue;
+            }
+            if let Some(byte) = answer.changed {
+                self.changed = Some((index, byte, answer.end_kind, answer.copied));
                 continue;
             }
             if answer.end_kind == End::Hit {
@@ -1088,6 +1134,15 @@ impl Stated {
             if !answer.waited {
                 self.over_1us += u64::from(behind_ns > 1_000);
                 self.longest_ns = self.longest_ns.max(behind_ns);
+            }
+            if answer.wrote != 0 {
+                let behind_ns = answer.wrote.saturating_sub(ready);
+                self.wrote.sends += 1;
+                if !answer.waited {
+                    self.wrote.over_1us += u64::from(behind_ns > 1_000);
+                    self.wrote.late += u64::from(behind_ns > self.late_ns);
+                    self.wrote.longest_ns = self.wrote.longest_ns.max(behind_ns);
+                }
             }
             self.late += u64::from(late && !answer.waited);
             self.waited += u64::from(late && answer.waited);
@@ -1188,6 +1243,11 @@ impl Stated {
     }
 
     pub(super) fn judge(&mut self) {
+        if let Some((send, byte, End::Stored, false)) = self.changed {
+            self.fail(|| {
+                format!("the owner stored send {send}, a fill, from a laid body whose byte {byte} was changed")
+            });
+        }
         let (late, offered, late_ns) = (self.late, self.offered, self.late_ns);
         if self.pace == (Pace::Given { flood: true }) {
             if self.flood_sign().is_none() {
@@ -1217,6 +1277,8 @@ impl Stated {
             owner_refused,
             hashed: (tag, crc),
             evicted,
+            record_waits,
+            dropped_by,
             work,
             turned_away,
             passes,
@@ -1253,9 +1315,18 @@ impl Stated {
             "waited_for_a_place": self.waited,
             "late_ns": self.late_ns,
             "copied": self.copied,
-            "laid_ahead": {"fills": self.laid},
+            "laid_ahead": {
+                "fills": self.laid,
+                "headers": self.ahead[0],
+                "counts": self.ahead[1],
+                "commands": self.ahead[2],
+                "commands_are": "at most: the fragments handed over ahead of the instant",
+                "into": "posted buffers alone",
+                "by": "off the thread and the processor of the owner",
+            },
             "sent_again": {"gets": self.again[0], "puts": self.again[1]},
             "frames_written_ahead": self.written_ahead,
+            "record_waits": {"fills": record_waits, "from": RECORD_WAITS},
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,
@@ -1275,13 +1346,49 @@ impl Stated {
         }
         let ppm = |count: u64| count.saturating_mul(1_000_000).checked_div(self.offered);
         let thousandth = |thousandths: u64| thousandths as f64 / 1_000.0;
-        stated["over_1us_ppm"] = json!(ppm(self.over_1us));
-        stated[format!("over_{}us_ppm", self.late_ns / 1_000)] = json!(ppm(self.late));
-        stated["longest_ms"] = json!(thousandth(self.longest_ns / 1_000));
-        let bunch = self
-            .bunch
-            .map(|(begun, planned)| begun * 1_000 / planned.max(1));
-        stated["bunch"] = json!(bunch.map(thousandth));
+        let over_late = format!("over_{}us_ppm", self.late_ns / 1_000);
+        let begins = |over_1us: u64, late: u64, longest_ns: u64, bunch: Option<(u64, u64)>| {
+            let bunch = bunch.map(|(begun, planned)| begun * 1_000 / planned.max(1));
+            let mut begins = Map::new();
+            begins.insert("over_1us_ppm".to_owned(), json!(ppm(over_1us)));
+            begins.insert(over_late.clone(), json!(ppm(late)));
+            begins.insert(
+                "longest_ms".to_owned(),
+                json!(thousandth(longest_ns / 1_000)),
+            );
+            begins.insert("bunch".to_owned(), json!(bunch.map(thousandth)));
+            begins
+        };
+        let by_sent = begins(self.over_1us, self.late, self.longest_ns, self.bunch);
+        for (name, share) in &by_sent {
+            stated[name.as_str()] = share.clone();
+        }
+        let Wrote {
+            sends,
+            over_1us,
+            late,
+            longest_ns,
+            bunch,
+        } = self.wrote;
+        let mut by_wrote = begins(over_1us, late, longest_ns, bunch);
+        by_wrote.insert("sends".to_owned(), json!(sends));
+        stated["begins"] = json!({
+            "judged_by": "sent",
+            "sent_is": "the clock's reading behind the hand-over of the send's first frame",
+            "wrote_is": "the reading ahead of the write of that frame into a posted buffer",
+            "sent": by_sent,
+            "wrote": by_wrote,
+        });
+        if let Some((send, byte, end, copied)) = self.changed {
+            let ended = match end {
+                End::Stored if copied => "stored from a second copy of the body".to_owned(),
+                End::Stored => "stored from the changed body".to_owned(),
+                End::Refused(code) => format!("refused {}", reason(code)),
+                other => format!("{other:?}"),
+            };
+            stated["changed_byte"] =
+                json!({"send": send, "byte": byte, "ended": ended, "owner_dropped": dropped_by});
+        }
         if let Some((rate, _)) = self.pace.even() {
             stated["stated_rate"] = json!(rate);
         }
@@ -1302,16 +1409,21 @@ impl Stated {
             (stated["begin_ns"], stated["end_ns"]) = (json!(begin), json!(end));
         }
         if let Some((file, rows)) = &self.answers {
-            stated["answers"] = json!({"file": file, "rows": rows, "begin_ns": self.begin});
+            stated["answers"] =
+                json!({"file": file, "rows": rows, "row_bytes": ROW, "begin_ns": self.begin});
         }
         stated
     }
 }
 
+pub(super) const RECORD_WAITS: &str = "the owner's PutReport::record_waits";
+
 pub(super) struct Told {
     pub(super) owner_refused: Value,
     pub(super) hashed: (u64, u64),
     pub(super) evicted: u64,
+    /// The growth of the owner's `PutReport::record_waits` over the phase.
+    pub(super) record_waits: u64,
     pub(super) work: Value,
     pub(super) turned_away: u64,
     pub(super) passes: Value,
@@ -1319,6 +1431,8 @@ pub(super) struct Told {
     pub(super) commands: Value,
     /// How the laid set stood at the phase's end: in the order of the lay until the owner evicts.
     pub(super) stands: &'static str,
+    /// The datagrams the owner dropped in the phase, by the reason of each.
+    pub(super) dropped_by: Value,
     pub(super) index: usize,
 }
 
@@ -1349,16 +1463,23 @@ pub(super) const TURNED_AWAY: [&str; 15] = [
     "put_failed_other",
 ];
 
-fn unread(value: &Value, path: &str) -> Option<String> {
+fn unread(value: &Value, path: &str, at_work: Option<&Value>) -> Option<String> {
     match value {
+        Value::Null if at_work.is_some_and(|end| std::ptr::eq(end, value)) => None,
         Value::Null => Some(path.to_owned()),
         Value::Array(entries) => (entries.iter().enumerate())
-            .find_map(|(at, entry)| unread(entry, &format!("{path}[{at}]"))),
-        Value::Object(members) => {
-            (members.iter()).find_map(|(name, member)| unread(member, &format!("{path}.{name}")))
-        }
+            .find_map(|(at, entry)| unread(entry, &format!("{path}[{at}]"), at_work)),
+        Value::Object(members) => (members.iter())
+            .find_map(|(name, member)| unread(member, &format!("{path}.{name}"), at_work)),
         _ => None,
     }
+}
+
+/// When `at_the_end` is `a pass at work`, the final `each` pair's null end marks a pass still open at phase close. `unread` accepts only that null.
+fn at_work(phase: &Value) -> Option<&Value> {
+    let working = phase.get("at_the_end").and_then(Value::as_str) == Some("a pass at work");
+    let last = phase.get("each")?.as_array()?.last()?;
+    last.get(1).filter(|end| working && end.is_null())
 }
 
 pub(super) const CONDITIONED: &str = "once, at the begin of the boot";
@@ -1457,6 +1578,12 @@ pub(super) fn record(
     let work = phased("phase_work")?.iter();
     let evicted: Option<Vec<u64>> = phased("evicted")?.iter().map(Value::as_u64).collect();
     let evicted = evicted.ok_or("the owner's report states no count in evicted")?;
+    let waits: Option<Vec<u64>> = phased("record_waits")?.iter().map(Value::as_u64).collect();
+    let waits = waits.ok_or("the owner's report states no count in record_waits")?;
+    let dropped = phased("dropped_by")?;
+    if !dropped.iter().all(Value::is_object) {
+        return Err("the owner's report states no object in dropped_by".to_owned());
+    }
     let bounded = |entry: &&Value| {
         let left = entry
             .get("left_out")
@@ -1487,7 +1614,12 @@ pub(super) fn record(
         turned_away.ok_or("the owner's report states no count for each cause in owner_refused")?;
     let (passes, stood, commands) = (phased("passes")?, phased("stood")?, phased("commands")?);
     for name in ["plan", "ran", "owner_refused", "passes", "stood"] {
-        if let Some(path) = unread(&stated[name], name) {
+        let path = match name {
+            "passes" => (passes.iter().enumerate())
+                .find_map(|(at, phase)| unread(phase, &format!("passes[{at}]"), at_work(phase))),
+            _ => unread(&stated[name], name, None),
+        };
+        if let Some(path) = path {
             return Err(format!("the owner's report could not read {path}"));
         }
     }
@@ -1556,10 +1688,12 @@ pub(super) fn record(
         .zip(evicted)
         .enumerate())
     .map(|(at, (((refused, hashed), work), evicted))| Told {
+        dropped_by: dropped[at].clone(),
         owner_refused: refused.clone(),
         hashed,
         work: work.clone(),
         evicted,
+        record_waits: waits[at],
         turned_away: turned_away[at],
         passes: passes[at].clone(),
         drain: drains.get(at).cloned().unwrap_or_default(),
@@ -1612,6 +1746,8 @@ pub(super) fn record(
                     | "passes"
                     | "stood"
                     | "commands"
+                    | "record_waits"
+                    | "dropped_by"
             )
         })
         .map(|(name, member)| (name.as_str(), member.clone()));

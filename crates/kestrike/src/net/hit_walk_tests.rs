@@ -425,3 +425,45 @@ fn a_cut_command_with_a_half_that_made_no_result_hands_nothing() {
         assert_eq!(taken.whole, (1 << count) - 1);
     }
 }
+
+#[test]
+fn a_result_whose_count_is_not_the_command_s_fragments_hands_nothing() {
+    let (keys, bytes) = (keys(), payload(68_064, 39));
+    let len = bytes.len() as u64;
+    let note = noted(Some(SESSION));
+    let mut walk = ThreadWalk::new(Crc32c::detect());
+    let mut walks = Walks::new(Crc32c::detect(), 4, 17);
+    let made = folded(
+        &mut walk,
+        &keys,
+        Some(&note),
+        &bytes,
+        &chunks(len, 148, 0..10),
+    );
+    let inside = 8192 - 148..len;
+    for (range, count, taken_of) in [
+        (0..len, 9, 9),
+        (0..len, 8, 0),
+        (0..len, 10, 0),
+        (0..len, 0, 0),
+        (inside.clone(), 9, 9),
+        (8192..len, 9, 0),
+        (0..len - 8192, 9, 0),
+        (0..len, 9, 9),
+    ] {
+        let mut result = made;
+        result[0] = made[0] & !0xff | count;
+        let upto = range.end;
+        let taken = taken(
+            &mut walks,
+            Some(SESSION),
+            range.clone(),
+            upto,
+            &note,
+            &result,
+        );
+        let case = format!("{count} fragments for {range:?}");
+        assert_eq!(taken.crcs.len(), taken_of, "{case}");
+        assert_eq!(taken.whole, (1 << taken_of) - 1, "{case}");
+    }
+}

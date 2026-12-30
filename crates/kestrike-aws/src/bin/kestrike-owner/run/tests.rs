@@ -568,8 +568,9 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     let staged = state.join("mappings.tmp");
     private(&staged, &text);
     let refused = kept(dirs, &line(&staged, "1", "none"));
-    let unplaced = "kestrike-owner: run: the configuration is refused: the name of the configuration is a \
-                    staging name, which a record write removes\n";
+    let unplaced = "kestrike-owner: run: the configuration is refused: the name of the configuration ends in \
+                    \".tmp\" or \".displaced\", in some ASCII case, which the record writer reserves for its own \
+                    entries\n";
     assert_eq!(refused, (2, unplaced.to_owned()));
     std::fs::remove_file(&staged).expect("the case's own file");
     // The owner's source ports run from its base port, and none lies past 65535.
@@ -945,7 +946,10 @@ fn several_run(
             cpus: &|| Ok(cpus),
             mapped: &|_| Ok(drive.clone()),
             memory: &|| Ok(BUDGETS),
-            entered: &|_, _, _, sample| seated(sample),
+            entered: &|_, _, _, sample| {
+                let said = vec!["body checks: what the seat lacks".to_owned()];
+                seated(sample).map(|seat| Seated { said, ..seat })
+            },
             locks,
             err: &mut direct,
             lines: &handoffs,
@@ -1016,12 +1020,13 @@ fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahea
         "the road of one owner says nothing of owners: {}",
         unstated.1
     );
-    assert!(
-        unstated
-            .1
-            .contains("kestrike-owner: run: body checks: 0 of "),
-        "a start on one recovery processor says which checking threads its plan lacks: {}",
-        unstated.1
+    let checks: Vec<&str> = (unstated.1.lines())
+        .filter(|line| line.contains("body checks: "))
+        .collect();
+    assert_eq!(
+        checks,
+        ["kestrike-owner: run: body checks: what the seat lacks"],
+        "a start writes what its seat lacks, and once"
     );
     removed([files, state]);
 }

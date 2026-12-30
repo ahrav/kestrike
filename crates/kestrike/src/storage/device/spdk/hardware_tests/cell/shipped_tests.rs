@@ -380,8 +380,10 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.passes,
             &report.stood,
             &report.commands,
+            &report.record_waits,
+            &report.dropped_by,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 8], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 10], "{report:?}");
         for (seconds, commands) in report.drive_seconds.iter().zip(&report.commands) {
             let listed = seconds.as_array().expect("a list of seconds").iter();
             let sizes = listed.flat_map(|second| (4..8).map(|at| second[at].as_u64()));
@@ -470,6 +472,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
 /// stop answers each key that the first one answered, but for as many as were evicted.
 #[test]
 fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_answered() {
+    let _memory = crate::host::plan::tests::holding_mib(330);
     const LAID: u64 = 1_100;
     const FILLS: u64 = 64;
     for kind in [DeviceKind::Hdd, DeviceKind::Nvme] {
@@ -720,6 +723,7 @@ fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
 
 #[test]
 fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches() {
+    let _memory = crate::host::plan::tests::holding_mib(790);
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let pairs = [
         ("OWNER", "product".to_owned()),
@@ -882,7 +886,14 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
         ("OWNERS_SEATS", "4/5-10/11,12;13/14-19/20,21"),
         ("OWNERS_RECORD", "/var/tmp/owners.json"),
     ];
-    let split = refusal(&whole, &two).expect("a volume of 1 GiB gives two owners no whole GiB");
+    assert_eq!(
+        refusal(&whole, &two),
+        None,
+        "two owners of one drive, each with a range of the stated bytes"
+    );
+    let mut above = two.to_vec();
+    above.push(("KEYS_ABOVE", "1099511627776"));
+    let split = refusal(&whole, &above).expect("two owners and more keys than a range holds");
     let names = "KESTRIKE_CELL_STORE_MS, KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_KEYS_ABOVE, KESTRIKE_CELL_OWNERS: ";
     assert!(split.starts_with(names), "{split}");
     let small = refusal(&whole, &[("ENGINE_BYTES", "4096")]).expect("4096 bytes");

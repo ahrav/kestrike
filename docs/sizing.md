@@ -388,9 +388,10 @@ entries takes longer in proportion. A unit's write and its read-back take
 8,192 bytes of the recovery share, and the share sets the interval between
 unit writes. A pass on an EBS volume and on a rotating disk writes one unit
 of 41 entries each 122,071 nanoseconds, under a share of 64 MiB a second.
-On a rotating disk it does so only while the journal presses it, or while a
-stop, a roll or the tenure's first publication waits for it. Any other pass
-there takes 2 MiB a second, one unit each 3,906,250 nanoseconds: 39 s for
+On a rotating disk it does so while the journal presses it, while a stop, a
+roll or the tenure's first publication waits for it, and where a slower pass
+would let in half the delta region or more at the tenure's own pace. Any other
+pass there takes 2 MiB a second, one unit each 3,906,250 nanoseconds: 39 s for
 410,000 entries, and above 629,760 entries longer than the capture ceiling.
 Above 3,358,679 entries its paced writes alone pass the roll cap of 10
 seconds. Above 20,152,197 entries the
@@ -470,7 +471,11 @@ open, and past its room each PUT fails until that pass publishes: the reach
 is the widest at which that pass fits the room at the pace the tenure
 measured, so no PUT fails for the room while that pace holds. Past the
 reach, and behind a pass's Publish, the
-request waits as a first request does. A transfer, a roll and a restart
+request waits as a first request does. On a rotating disk an exit that meets a
+slow pass whose Publish is unsent reads that wider reach at its first request,
+less what a pass at 64 MiB a second lets in: beside a slow pass the log can
+pass the half on a tenure of a few hundred blocks a second, and the rest of
+the pass can outlast the cap on a loaded volume. Beside any other pass a transfer, a roll and a restart
 request 60 seconds or more behind the resume read the half.
 
 Another session ran a restart request, and a second one 22 s behind it, at
@@ -1978,7 +1983,9 @@ each run but the last, 122,071 nanoseconds a unit on an EBS volume and a
 rotating disk and 40,960 on an NVMe device, each counted up to a whole microsecond; the units' writes and read-backs above the share's
 bulk room, at what the recovery share leaves beside the journal's blocks at
 the fastest of those three paces; and, behind a tenure's first pass, that
-pass's measured time a run for each run. Beside its units a pass takes, ahead
+pass's measured time a run for each run. A slow pass on a rotating disk counts
+3,906,250 nanoseconds a unit for the first, and its measured time a run leaves
+out the wait between runs. Beside its units a pass takes, ahead
 of a tenure's first pass, a turn of the owner for each 41 key slots of the
 walk, or ten times as many on an NVMe device, or twenty times the time the
 batches of the tenure's last whole walk took where that is longer, and the publication's two store calls, and behind it the time the last

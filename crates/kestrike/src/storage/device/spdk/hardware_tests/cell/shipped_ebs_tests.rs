@@ -21,7 +21,7 @@ use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
 use super::shipped::{
     Behind, Card, Control, Device, Drive, HeldBack, Marks, Parts, Plan, Report, STORE_MS, Seats,
-    Sizes, life,
+    Sizes, life, states_seconds,
 };
 use super::shipped_tests::{BOOT, bound, entry, words};
 use super::sim::Sim;
@@ -141,32 +141,34 @@ struct Shared<'x, 'c> {
     paged: (u32, usize),
 }
 
-/// The counters of the volume's operations and bytes and the instance's, page by page of one phase: they move in
-/// two seconds and stand from then on.
-const PAGES: [[u64; 4]; 3] = [
-    [1_000, 2_000, 3_000, 4_000],
-    [401_000, 2_010, 3_300, 4_005],
-    [901_000, 2_030, 3_700, 4_011],
+/// The counters of the volume's operations and bytes and the instance's, and the commands that the volume ended, page by
+/// page of one phase. The limits move in two seconds and stand from then on; the commands move in the first alone.
+const PAGES: [[u64; 5]; 3] = [
+    [1_000, 2_000, 3_000, 4_000, 5_000],
+    [401_000, 2_010, 3_300, 4_005, 5_611],
+    [901_000, 2_030, 3_700, 4_011, 5_611],
 ];
 
 /// Answers the request `asked` with `counters`, or with a failed command.
-fn answer(page: &StatisticsHandle, asked: StatisticsReceipt, counters: Option<[u64; 4]>) {
+fn answer(page: &StatisticsHandle, asked: StatisticsReceipt, counters: Option<[u64; 5]>) {
     let outcome = counters.ok_or(StatisticsFailure::Status(1)).map(|held| {
         let mut read = parse(&statistics_tests::page(1, &[])).expect("a page");
         read.volume_exceeded_iops_us = held[0];
         read.volume_exceeded_throughput_us = held[1];
         read.instance_exceeded_iops_us = held[2];
         read.instance_exceeded_throughput_us = held[3];
+        (read.read_ops, read.write_ops) = (held[4] / 4, held[4] - held[4] / 4);
         read
     });
     page.0.publish(asked, outcome);
 }
 
-const HELD: [&str; 4] = [
+const HELD: [&str; 5] = [
     "volume_iops_us",
     "volume_bytes_us",
     "instance_iops_us",
     "instance_bytes_us",
+    "commands",
 ];
 
 fn unauthorized<D>(refused: AdmissionError) -> ConnectError<D> {
@@ -540,7 +542,7 @@ fn the_record_states_for_each_second_how_long_the_limits_held_commands_back() {
     let seconds: Vec<_> = seconds.iter().filter(|held| held["index"] == 2).collect();
     let read = |second: &&serde_json::Value| HELD.map(|name| second[name].as_u64());
     let held: Vec<_> = seconds.iter().map(read).collect();
-    let moved = [[400_000, 10, 300, 5], [500_000, 20, 400, 6], [0; 4]];
+    let moved = [[400_000, 10, 300, 5, 611], [500_000, 20, 400, 6, 0], [0; 5]];
     assert_eq!(held, moved.map(|second| second.map(Some)), "{held_back}");
     let asked = held_back["asked"].as_u64().expect("a count");
     assert!(asked >= 5 && held_back["turns"].as_u64() > Some(asked));
@@ -569,6 +571,12 @@ fn each_turn_under_which_a_page_is_owed_counts_as_work() {
     assert!(seconds.iter().all(|second| second["index"] == 1));
 }
 
+#[test]
+fn an_ebs_and_an_st1_volume_state_their_seconds_and_a_local_drive_states_none() {
+    let stated = [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme].map(states_seconds);
+    assert_eq!(stated, [true, true, false]);
+}
+
 /// Each step is one turn, 1.01 s behind the last one: the page that the driver answers ahead of the next, if any, and
 /// the seconds stated behind it.
 #[test]
@@ -578,7 +586,7 @@ fn a_second_whose_page_failed_or_came_late_gives_no_number() {
     assert!(!held_back.look(5_000_000), "no phase runs");
     held_back.begins(1, 5_000_000);
     let mut next = 5_000_000;
-    let mut answered = |held_back: &mut HeldBack, counters: Option<Option<[u64; 4]>>| {
+    let mut answered = |held_back: &mut HeldBack, counters: Option<Option<[u64; 5]>>| {
         let now = next;
         next += 1_010_000;
         assert!(held_back.look(now), "the turn asks");
@@ -590,7 +598,7 @@ fn a_second_whose_page_failed_or_came_late_gives_no_number() {
             assert!(!held_back.look(now + 2_010), "nothing is owed");
         }
     };
-    let whole = |volume: u64| Some(Some([volume, 0, 0, 0]));
+    let whole = |volume: u64| Some(Some([volume, 0, 0, 0, 0]));
     answered(&mut held_back, whole(100));
     answered(&mut held_back, whole(107));
     answered(&mut held_back, Some(None));
@@ -642,7 +650,7 @@ fn a_volume_that_holds_an_early_page_gives_each_second_and_no_later_ask_is_held(
                 && let Some(asked) = asked.take()
             {
                 held += 1_000;
-                answer(&page, asked, Some([held, 0, 0, 0]));
+                answer(&page, asked, Some([held, 0, 0, 0, 0]));
                 ended = Some(now);
             }
         }

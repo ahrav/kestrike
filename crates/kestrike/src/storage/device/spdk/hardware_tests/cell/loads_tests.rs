@@ -65,6 +65,7 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
     let fill = send.op == Op::Fill;
     Answer {
         sent,
+        wrote: sent,
         first_data: if fill { sent + 10 } else { 0 },
         end: sent + took,
         own: 0,
@@ -72,7 +73,9 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
         waited: false,
         again: 0,
         written_ahead: 0,
+        ahead: [0; 3],
         end_kind: if fill { End::Stored } else { End::Hit },
+        changed: None,
     }
 }
 
@@ -366,6 +369,55 @@ fn a_paced_phase_states_its_fullest_millisecond_over_the_sends_planned_in_it() {
     assert_eq!(bunch(pace, 0), json!(1.0));
     assert_eq!(bunch(pace, 1_000_000), json!(2.0));
     assert_eq!(bunch(Pace::Closed, 0), Value::Null);
+}
+
+/// Five `sent` readings exceed the 10 us bound; every `wrote` reading meets it. The phase must fail because `sent` governs the verdict.
+#[test]
+fn a_phase_states_its_late_begins_by_both_readings_and_the_one_behind_the_hand_over_judges() {
+    let mut load = load(4, Compare::Whole);
+    load.phase(Ask::Standing).unwrap();
+    let pace = Pace::Half(8_000);
+    let sends = load.phase(Ask::Hits { pace, sends: 1_000 }).unwrap().sends;
+    let late = |index: usize| match index {
+        0 => (0, 11_000),
+        1 => (2_000, 3_000),
+        4..8 => (0, 1_000_000),
+        _ => (0, 0),
+    };
+    let answers = sends.iter().enumerate();
+    let answers: Vec<Answer> = answers
+        .map(|(index, send)| Answer {
+            wrote: BEGIN + send.at + late(index).0,
+            ..answered(send, late(index).1, 40_000)
+        })
+        .collect();
+    let mut stated = counted_of(pace, &sends, &answers, 10_000);
+    let failed = "5 of 1000 sends began more than 10000 ns behind their planned instants";
+    assert_eq!(stated.failed.as_deref(), Some(failed));
+    let said = stated.json(told());
+    let by_sent =
+        json!({"over_1us_ppm": 6_000, "over_10us_ppm": 5_000, "longest_ms": 1.0, "bunch": 2.0});
+    let by_wrote = json!({"over_1us_ppm": 1_000, "over_10us_ppm": 0, "longest_ms": 0.002, "bunch": 1.0, "sends": 1_000});
+    assert_eq!(said["begins"]["sent"], by_sent);
+    assert_eq!(said["begins"]["wrote"], by_wrote);
+    assert_eq!(said["begins"]["judged_by"], "sent");
+    for (name, share) in by_sent.as_object().unwrap() {
+        assert_eq!(&said[name.as_str()], share, "{name}");
+    }
+    let unread: Vec<Answer> = answers
+        .iter()
+        .map(|answer| Answer {
+            wrote: 0,
+            ..*answer
+        })
+        .collect();
+    let said = counted_of(pace, &sends, &unread, 10_000).json(told());
+    assert_eq!(said["begins"]["sent"], by_sent);
+    let none = [
+        &said["begins"]["wrote"]["sends"],
+        &said["begins"]["wrote"]["over_1us_ppm"],
+    ];
+    assert_eq!(none, [&json!(0); 2]);
 }
 
 #[test]
@@ -669,6 +721,8 @@ fn report() -> Value {
         "commands": [{"writes": 40}, {"writes": 0}],
         "hits_hashed": [{"tag": 0, "crc": 0}, {"tag": 9_448, "crc": 9_448}],
         "evicted": [0, 0],
+        "record_waits": [0, 3],
+        "dropped_by": [{}, {"Unauthenticated": 1}],
         "phase_work": [
             {"busy_ns": 700, "own_ns": 200, "left_out": {"over_shortest_ns": 0}},
             {"busy_ns": 900, "own_ns": 100, "left_out": {"over_shortest_ns": 30}},
@@ -711,6 +765,10 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     assert_eq!(made["phases"][1]["passes"], json!({"begun": 0}));
     assert_eq!(made["phases"][0]["commands"], json!({"writes": 40}));
     assert_eq!(made.get("owner_refused"), None);
+    let waits = json!({"fills": 3, "from": "the owner's PutReport::record_waits"});
+    assert_eq!(made["phases"][1]["record_waits"], waits);
+    assert_eq!(made["phases"][0]["record_waits"]["fills"], 0);
+    assert_eq!(made.get("record_waits"), None);
     assert_eq!(made["conditioned"], "once, at the begin of the boot");
     assert_eq!(made["since_trim_bytes"], 1_u64 << 40);
     assert_eq!(made["executable"], "test");
@@ -739,7 +797,11 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         unread,
         Err("the owner's report could not read ran.gets".to_owned())
     );
-    let refused: [&dyn Fn(&mut Value); 13] = [
+    let refused: [&dyn Fn(&mut Value); 17] = [
+        &|report| report["dropped_by"] = json!([{}]),
+        &|report| report["dropped_by"] = json!([{}, 1]),
+        &|report| report["record_waits"] = json!([0]),
+        &|report| report["record_waits"] = json!([0, null]),
         &|report| report["owner_refused"] = json!([{}]),
         &|report| report["owner_refused"] = json!([{}, 3]),
         &|report| report["owner_refused"] = json!([{"serve_errors": null}, refusals(0)]),
@@ -772,6 +834,39 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     assert_eq!(
         record(twice, &said(), &report(), &mut phases(), None),
         Err("the record holds card twice".to_owned())
+    );
+}
+
+/// `record` accepts a null only as the end of the final `each` pair when `at_the_end` is `a pass at work`: the pass is still open at phase close.
+#[test]
+fn the_record_takes_the_null_end_of_a_pass_at_work_at_a_phase_s_end_and_no_other_null() {
+    let phases = || {
+        vec![
+            Stated::new("lay", Pace::Closed, 2, 1_000),
+            Stated::new("hits", Pace::Half(1_000), 2, 1_000),
+        ]
+    };
+    let made = |at_the_end: &str, each: Value| {
+        let mut report = report();
+        report["passes"][1] = json!({"begun": 2, "at_the_end": at_the_end, "each": each});
+        record(Map::new(), &said(), &report, &mut phases(), None)
+    };
+    let at_work = json!([[5, 9], [12, null]]);
+    let record = made("a pass at work", at_work.clone()).expect("a pass at work has no end");
+    assert_eq!(record["phases"][1]["passes"]["each"], at_work);
+    let unread = |path: &str| Err(format!("the owner's report could not read {path}"));
+    assert_eq!(
+        made("a pass at work", json!([[5, null], [12, 20]])),
+        unread("passes[1].each[0][1]")
+    );
+    assert_eq!(
+        made("a pass at work", json!([[5, null], [12, null]])),
+        unread("passes[1].each[0][1]")
+    );
+    assert_eq!(made("no pass", at_work), unread("passes[1].each[1][1]"));
+    assert_eq!(
+        made("a pass at work", json!([[5, 9], [null, null]])),
+        unread("passes[1].each[1][0]")
     );
 }
 
@@ -1067,6 +1162,8 @@ fn told() -> Told {
         owner_refused: json!({}),
         hashed: (0, 0),
         evicted: 0,
+        record_waits: 0,
+        dropped_by: json!({}),
         work: json!({}),
         turned_away: 0,
         passes: json!({}),
@@ -1833,21 +1930,27 @@ fn the_lives_of_a_paced_phase_begin_50_ms_and_a_share_of_a_gap_apart_and_those_o
     );
 }
 
-fn row_of(words: [u64; 5], own: u32, tail: [u8; 4]) -> Vec<u8> {
+fn row_of(words: [u64; 5], own: u32, tail: [u8; 4], wrote: u64) -> Vec<u8> {
     let words = words.into_iter().flat_map(u64::to_le_bytes);
-    words.chain(own.to_le_bytes()).chain(tail).collect()
+    let first = words.chain(own.to_le_bytes()).chain(tail);
+    first.chain(wrote.to_le_bytes()).collect()
 }
 
+/// The script's `wrote` lies 700 ns ahead of `sent`, and a refused send carries 0. A row that repeats `sent` in its last 8 bytes fails this case.
 #[test]
-fn each_phase_s_answers_stand_in_a_file_of_48_byte_rows_that_the_record_names() {
+fn each_phase_s_answers_stand_in_a_file_of_56_byte_rows_that_the_record_names() {
     let scratch = Scratch::new();
     let mut load = load(4, Compare::Whole);
     let mut peer = Scripted::new(|round, index, send: &Planned| match (round, index) {
         (0, 1) => Answer {
             own: u64::MAX,
+            wrote: 0,
             ..ended(send, End::Refused(STORAGE_PRESSURE))
         },
-        _ => answered(send, 0, 90_000),
+        _ => Answer {
+            wrote: BEGIN + send.at - 700,
+            ..answered(send, 0, 90_000)
+        },
     });
     let hits = Ask::Hits {
         pace: Pace::Half(2_000),
@@ -1860,24 +1963,24 @@ fn each_phase_s_answers_stand_in_a_file_of_48_byte_rows_that_the_record_names() 
     let (mut tenure, ..) = ran_beside(&mut load, &[Ask::Standing, hits], &mut peer, beside);
     assert_eq!(tenure.cut, None);
     let lay = std::fs::read(scratch.path().join("cell-answers-1-lay")).expect("the lay's file");
-    assert_eq!((ROW, lay.len()), (48, 5 * 48));
+    assert_eq!((ROW, lay.len()), (56, 5 * 56));
     let stored = |key: u64, class: u8| {
         let instants = [BEGIN, BEGIN, BEGIN + 10, BEGIN + 90_000, key];
-        row_of(instants, 0, [class, 1, 2, 0])
+        row_of(instants, 0, [class, 1, 2, 0], BEGIN - 700)
     };
-    assert_eq!(lay[..48], stored(0, 0));
+    assert_eq!(lay[..56], stored(0, 0));
     let refused = [BEGIN, BEGIN, 0, BEGIN + 50, 1];
-    assert_eq!(lay[48..96], row_of(refused, u32::MAX, [1, 1, 3, 9]));
-    assert_eq!(lay[192..], stored(1, 1));
+    assert_eq!(lay[56..112], row_of(refused, u32::MAX, [1, 1, 3, 9], 0));
+    assert_eq!(lay[224..], stored(1, 1));
     let got = std::fs::read(scratch.path().join("cell-answers-2-hits")).expect("the hits' file");
-    assert_eq!(got.len(), 2 * 48);
+    assert_eq!(got.len(), 2 * 56);
     let due = BEGIN + 1_000_000;
     let second = [due, due, 0, due + 90_000, 1];
-    assert_eq!(got[48..], row_of(second, 0, [1, 0, 0, 0]));
+    assert_eq!(got[56..], row_of(second, 0, [1, 0, 0, 0], due - 700));
     let made = record(Map::new(), &said(), &report(), &mut tenure.phases, None).unwrap();
     assert_eq!(
         made["phases"][0]["answers"],
-        json!({"file": "cell-answers-1-lay", "rows": 5, "begin_ns": BEGIN})
+        json!({"file": "cell-answers-1-lay", "rows": 5, "row_bytes": 56, "begin_ns": BEGIN})
     );
     assert_eq!(made["phases"][1]["answers"]["rows"], 2);
     assert_eq!(

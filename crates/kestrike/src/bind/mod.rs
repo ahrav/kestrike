@@ -300,7 +300,14 @@
 //!   `kept_threads::descriptor::of_child` opened for it, behind that
 //!   function's wait and parent check. It signals through that descriptor
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
-//!   (`supervise`, `descriptor`).
+//!   (`supervise`, `descriptor`). The kill of the lab exercise, a function
+//!   of the same module that another process than the supervisor calls,
+//!   sends one `SIGKILL` through a descriptor of its own, which
+//!   `kept_threads::descriptor::of_process` opened for the process ID of the
+//!   supervisor's record. From that open on the signal cannot move to
+//!   another process; ahead of it the process is taken for that child where
+//!   its start tick and its command line are the ones that record states
+//!   (`supervise::exercise`).
 //! - The device lock directory holds one locked budget entry per running
 //!   owner. `owner_budgets` rejects a start if adding the owner's budget
 //!   would push the total above the host's `MemTotal`.
@@ -674,4 +681,54 @@ pub fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Optio
     let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
     let spelled = digits.first().is_some_and(u8::is_ascii_digit);
     (spelled && number.to_string().as_bytes() == digits).then_some(number)
+}
+
+/// The host agent of a supervisor's process (`supervise::agent`), for a supervisor whose one read
+/// (`supervise::keyed`) returned `assignment`, verified under its host's key: the agent's constructor over
+/// this build's gate and `time`, with its other inputs as that constructor takes them.
+///
+/// The gate is a local of this function and goes to that one call (HOST-GATE of `host::gate`): a lab build
+/// makes it from the assignment's qualification, and a build without the lab cfg, which compiles this
+/// function for its tests alone, takes the fixture's gate behind the same verified assignment. Nothing else
+/// of the shell holds, takes or returns a gate.
+///
+/// What the gate's caller owes, as `host::gate` states it of a lab build's qualification, and what this
+/// caller does with each of the two. That the key is this host's own: the read took it under the owner lock
+/// from the state directory the supervisor holds, and verified the assignment under it (ONE-READ of
+/// `supervise::keyed`). That the assignment names the running instance and the volume a sequence serves:
+/// the assignment names the instance the supervision's configuration names for the attachment and the
+/// volume the directory's mappings record binds (AS-INTENDED of `supervise::keyed`), and the premise has no
+/// further object here, since this caller runs no sequence behind the gate, admits no attach by it, and
+/// writes no ownership, durability or fencing state: the gate reaches this constructor alone. The instance
+/// the host shows of itself, where it shows one, is compared with nothing here and is sealed as report
+/// data. A reader compares it with the assignment's instance or with the volume's listed attachment, which
+/// it takes from another source: the report's entries name no instance. That the instance is the running
+/// one is a child's admission to confirm.
+///
+/// # Errors
+///
+/// The constructor's.
+#[cfg(any(test, kestrike_lab))]
+fn supervised_agent(
+    assignment: &crate::failover::assignment::AuthenticatedAssignment,
+    time: &crate::host::time_namespace::Source<'_>,
+    host: (crate::failover::records::Host, [u8; 16], u64),
+    (watch, keys): (
+        crate::failover::detect::host::WatchBounds,
+        crate::host::agent::Keys,
+    ),
+    report: (
+        crate::failover::report::Writer,
+        crate::failover::report::BuildIdentity,
+        Option<crate::failover::attachments::InstanceId>,
+    ),
+) -> Result<crate::host::agent::Agent, crate::host::agent::Unbuilt> {
+    #[cfg(kestrike_lab)]
+    let gate = crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment));
+    #[cfg(not(kestrike_lab))]
+    let gate = {
+        let _ = assignment;
+        crate::host::HostGate::qualified()
+    };
+    crate::host::agent::Agent::new((&gate, time), host, watch, keys, report)
 }

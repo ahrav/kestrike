@@ -16,7 +16,7 @@ use super::owner_tests::Scratch;
 use super::owners::{
     Laid, Lease, Member, Offered, Ranges, Served, judged, lived, phase, record, run, seated,
 };
-use super::peer::{Form, Watch};
+use super::peer::{Form, LaidLines, Watch};
 use super::shipped::{Behind, Device, KILLED, Plan, Report, Seats, Sizes};
 use super::sim::Sim;
 use super::timed::Row;
@@ -426,14 +426,17 @@ struct Told {
     simulated: Simulated,
     stands: bool,
     record: serde_json::Value,
+    /// Held until the simulated owners' memory is freed.
+    _memory: crate::host::plan::tests::SharedMemory,
 }
 
-/// One run of `owners` owners through the command's own process, with each owner's part cut down to its end.
+/// `told` runs the command with `owners` simulated owners and pairs each owner's termination details with the command-generated tenure record.
 fn told(owners: u8, plant: Plant) -> Told {
     told_of(Simulated::new(owners, plant))
 }
 
 fn told_of(simulated: Simulated) -> Told {
+    let memory = crate::host::plan::tests::holding_mib(170 * simulated.setups.len() as u32);
     let (owners, plant) = (simulated.setups.len() as u64, simulated.plant);
     let (run_of, laid) = simulated.owners();
     let mut loads: Vec<Load> = (0..owners).map(load).collect();
@@ -448,6 +451,12 @@ fn told_of(simulated: Simulated) -> Told {
         how,
     );
     let (_, served): (_, Served) = ran.expect("the process's loop returns");
+    let words = [
+        ("OWNER", "product".to_owned()),
+        ("SINCE_TRIM_BYTES", "0".to_owned()),
+    ];
+    let turned = asked_of(&super::shipped_tests::words(&words)).expect("the words read");
+    let turned = turned.expect("the product's owner is named");
     let mut part = |_: usize, tenure: Tenure<Report>| {
         let failed: Vec<_> = tenure
             .phases
@@ -458,7 +467,9 @@ fn told_of(simulated: Simulated) -> Told {
         let clean = report.is_ok_and(|report| report.closed_cleanly);
         let stands = clean && failed.is_empty() && tenure.cut.is_none();
         let ended = report.map_or_else(Clone::clone, |report| report.ended_by.clone());
-        let life = serde_json::json!({"clean": clean, "ended": ended, "cut": tenure.cut, "failed": failed});
+        let cut = tenure.cut.clone();
+        let said = super::counted::said(&turned, (1, None, super::shipped_tests::BOOT), tenure);
+        let life = serde_json::json!({"clean": clean, "ended": ended, "cut": cut, "failed": failed, "record": said});
         (stands, life)
     };
     let made = (
@@ -474,11 +485,13 @@ fn told_of(simulated: Simulated) -> Told {
         simulated,
         stands,
         record,
+        _memory: memory,
     }
 }
 
 fn owners_are_served(owners: u8) {
     let Told {
+        _memory,
         simulated,
         stands,
         record,
@@ -521,6 +534,21 @@ fn owners_are_served(owners: u8) {
         assert_eq!(foreign, &stated, "owner {at}");
         assert_eq!(part["base"], at as u64 * (2 << 30), "owner {at}");
         assert_eq!(part["range"], format!("{DRIVE}{owners}{at}"));
+        let life = &part["life"]["record"];
+        let phases = life["phases"].as_array();
+        let phases = phases.unwrap_or_else(|| panic!("owner {at}: {life:#}"));
+        let names: Vec<_> = phases.iter().map(|phase| phase["phase"].as_str()).collect();
+        let played = ["lay", "own", "hits", "new", "absent"].map(Some);
+        assert_eq!(names, played, "owner {at}: {life:#}");
+        for phase in phases {
+            assert!(phase["record_waits"]["fills"].is_u64(), "{phase:#}");
+            let laid = &phase["laid_ahead"];
+            let ahead = ["headers", "counts", "commands"].map(|count| &laid[count]);
+            assert_eq!(ahead, [&serde_json::json!(0); 3], "owner {at}: {phase:#}");
+        }
+        let words = [&life["seats"]["laid_lines"], &life["seats"]["changed_byte"]];
+        let said = [serde_json::json!("cache"), serde_json::json!(false)];
+        assert_eq!(words, said.each_ref(), "owner {at}: {life:#}");
     }
     let seats = &simulated.seats;
     let counts = (
@@ -768,6 +796,7 @@ fn asked(op: Op, at: u64) -> Planned {
 fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
     Answer {
         sent,
+        wrote: 0,
         first_data: 0,
         end,
         own: 0,
@@ -776,6 +805,8 @@ fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
         end_kind,
         again: 0,
         written_ahead: 0,
+        ahead: [0; 3],
+        changed: None,
     }
 }
 
@@ -879,6 +910,22 @@ fn a_paced_phase_times_a_send_from_its_planned_instant_and_a_refused_fill_is_no_
         (&0.into(), &1.into()),
         "every place in the owner was taken at its instant"
     );
+    first[0].changed = Some(7);
+    let owners = [
+        offered(1_000, &sends, &first),
+        offered(2_000, &sends, &second),
+    ];
+    let fills = &phase("fills", true, &owners).unwrap()["fills"];
+    let counts = [
+        &fills["owners"][0]["count"],
+        &fills["sum"]["count"],
+        &fills["sum"]["waited_for_a_place"],
+    ];
+    assert_eq!(
+        counts,
+        [&serde_json::json!(0), &1.into(), &0.into()],
+        "a fill whose laid body had a byte changed is no counted send"
+    );
 }
 
 #[test]
@@ -922,6 +969,8 @@ fn seated_as(
         peers: threads.1.to_vec(),
         form: Form::Laid,
         watch,
+        lines: LaidLines::Cache,
+        changes: false,
     };
     let at = (setup.state.as_path(), instance);
     Plan::of_owner(&SIZES, &drive.drive, at, seats, 0, of).unwrap()
@@ -936,7 +985,7 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
         placed(&ground, 2, 1, 13, (&[14, 15, 16, 17, 18, 19], &[20, 21])),
     ];
     let stated = seated(&two.iter().collect::<Vec<_>>(), 22).unwrap();
-    let owner = |turn: u32, lane: &[usize], checks: &[usize], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "watcher": null, "node": 0});
+    let owner = |turn: u32, lane: &[usize], checks: &[usize], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "watcher": null, "laid_lines": "cache", "changed_byte": false, "node": 0});
     let nine = serde_json::json!({
         "custody": 22,
         "processors": 19,
@@ -1101,6 +1150,7 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
 /// On a full range the oldest laid keys are evicted, and a get of one is a miss that the drive never answers.
 #[test]
 fn the_gets_of_each_of_two_owners_ask_its_youngest_laid_keys_alone() {
+    let _memory = crate::host::plan::tests::holding_mib(2_080);
     let product = [
         ("OWNER", "product"),
         ("SINCE_TRIM_BYTES", "0"),
@@ -1201,6 +1251,7 @@ fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_wor
 /// A load of several owners that compared every hit whole, whatever the run's word, spends the peers' processors on it.
 #[test]
 fn the_load_of_each_owner_takes_the_run_s_compare_and_reads_its_own_keys_whole() {
+    let _memory = crate::host::plan::tests::holding_mib(2_080);
     let compared = |word: Option<&'static str>| {
         let mut words = vec![
             ("OWNER", "product"),

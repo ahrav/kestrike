@@ -76,6 +76,8 @@ mod gated;
 #[cfg(test)]
 mod io2;
 #[cfg(test)]
+mod io2_ceiling;
+#[cfg(test)]
 mod io2_duties;
 #[cfg(test)]
 mod io2_journal;
@@ -975,7 +977,7 @@ fn locked_as_read(
 
 /// Aborts the process when dropped during an unwind, so a failed check never
 /// returns buffers the controller may still write.
-struct AbortOnUnwind;
+pub(crate) struct AbortOnUnwind;
 
 impl Drop for AbortOnUnwind {
     fn drop(&mut self) {
@@ -3951,7 +3953,7 @@ fn stop_released<N: Native>(
     match released {
         Release::Driver(disk) => super::connect::stop(disk, registration, patience),
         Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
-        Release::Unconnected => Err("the fencer never attached".to_owned()),
+        Release::Unconnected | Release::Refused => Err("the fencer never attached".to_owned()),
     }
 }
 

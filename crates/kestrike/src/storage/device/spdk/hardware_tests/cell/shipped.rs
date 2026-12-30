@@ -26,7 +26,7 @@ use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::{Form, Watch, Wire};
+use super::peer::{Form, LaidLines, Watch, Wire};
 use super::seconds::SECOND_US;
 use crate::bind::{DeviceKind, FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
@@ -62,7 +62,7 @@ use crate::native::{
     ArenaRegistration, DeviceStopped, DmaPolicy, DmaReport, Environment, Unregistered, Watchdog,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::net::{Datagrams, KeyEntry, Keys, Owner, PacketPool};
+use crate::net::{Datagrams, DropReason, KeyEntry, Keys, Owner, PacketPool};
 use crate::storage::device::connect::{
     ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
     connect_single_restart,
@@ -221,6 +221,8 @@ pub(super) struct Seats {
     pub peers: Vec<usize>,
     pub form: Form,
     pub watch: Watch,
+    pub lines: LaidLines,
+    pub changes: bool,
 }
 
 impl Seats {
@@ -233,6 +235,8 @@ impl Seats {
             peers: Vec::new(),
             form: Form::Laid,
             watch: Watch::None,
+            lines: LaidLines::Cache,
+            changes: false,
         }
     }
 }
@@ -580,6 +584,10 @@ pub(super) struct Report {
     pub passes: Vec<serde_json::Value>,
     pub stood: Vec<serde_json::Value>,
     pub commands: Vec<serde_json::Value>,
+    /// For each phase, the fills that began to wait for a fill record: the growth of the owner's `PutReport::record_waits`.
+    pub record_waits: Vec<serde_json::Value>,
+    /// For each phase, the datagrams the owner dropped, by the name of each `DropReason` that grew.
+    pub dropped_by: Vec<serde_json::Value>,
     pub arena_bytes: u64,
     pub hugepages: serde_json::Value,
     pub engine_bytes: u64,
@@ -697,6 +705,20 @@ const REFUSALS: [&str; 32] = [
     "writes_refused",
     "reads_failed",
     "writes_failed",
+];
+
+/// Each `DropReason`, at the index of its count in `OwnerReport::dropped_by`.
+const DROPS: [DropReason; DropReason::COUNT] = [
+    DropReason::NoPeer,
+    DropReason::Vacant,
+    DropReason::Truncated,
+    DropReason::Version,
+    DropReason::Malformed,
+    DropReason::Unauthenticated,
+    DropReason::Session,
+    DropReason::Kind,
+    DropReason::Body,
+    DropReason::Declined,
 ];
 
 fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
@@ -915,8 +937,13 @@ impl Reports {
 }
 
 /// The four counters of a statistics page that say for how many microseconds a limit held commands back: the volume's
-/// operations and bytes, then the instance's.
-type Limited = [u64; 4];
+/// operations and bytes, then the instance's. Behind them the commands that the volume ended.
+type Limited = [u64; 5];
+
+/// Whether a device of `kind` has a statistics page of its own: each EBS volume has one.
+pub(super) fn states_seconds(kind: DeviceKind) -> bool {
+    kind != DeviceKind::Nvme
+}
 
 fn limited(page: &EbsStatistics) -> Limited {
     [
@@ -924,6 +951,7 @@ fn limited(page: &EbsStatistics) -> Limited {
         page.volume_exceeded_throughput_us,
         page.instance_exceeded_iops_us,
         page.instance_exceeded_throughput_us,
+        page.read_ops.wrapping_add(page.write_ops),
     ]
 }
 
@@ -935,7 +963,8 @@ const REST_US: u64 = 1_005_000;
 /// The time that a turn gives the driver behind a page for its own read of the changed namespaces.
 const LIST_US: u64 = 2_000;
 
-/// The time for which its limits held a volume's commands back, second by second of each phase.
+/// The time for which its limits held a volume's commands back and the commands that it ended, second by second of each
+/// phase. A second with no command is one in which the volume stood idle or held every command back.
 ///
 /// Two readings of one phase that stand next to each other bound a second. A reading that failed, or that was owed for
 /// a whole second, bounds none with the one before it. One ask is out at a time, so an ask that the volume holds back
@@ -1026,6 +1055,7 @@ impl HeldBack {
                 "volume_bytes_us": held[1],
                 "instance_iops_us": held[2],
                 "instance_bytes_us": held[3],
+                "commands": held[4],
             })
         };
         serde_json::json!({
@@ -1264,8 +1294,8 @@ where
         let ran = AttachShape::admit_serving(storage, arena, disk, depth, &grant).ok();
         let pairs = super::device::granted(disk.attach_facts()).map(|(_, queue)| queue.pairs);
         joined.ran.set(ran.zip(pairs));
-        let limited = plan.mapped().kind == DeviceKind::Ebs;
-        let page = limited.then(|| device.borrow().statistics(disk));
+        let states = states_seconds(plan.mapped().kind);
+        let page = states.then(|| device.borrow().statistics(disk));
         joined.page.set(page.flatten());
     };
     if plan.reach() == Reach::Shared {
@@ -1483,6 +1513,10 @@ where
     let (passes, stood) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let driven = RefCell::new(Vec::new());
     let mut passed = Passed::default();
+    let waits = RefCell::new(Vec::new());
+    let mut waits_before = 0_u64;
+    let drops = RefCell::new(Vec::new());
+    let mut drops_before = [0_u64; DropReason::COUNT];
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -1520,7 +1554,10 @@ where
             (&gate, standby),
             composition,
             now_us,
-            (vet, lane, opened),
+            // This owner runs under no supervisor that keeps a restart's request to retire: its intake
+            // refuses, and the request comes back in the incarnation's end, which this caller does not
+            // read.
+            (vet, lane, opened, |_: crate::host::incarnation::Retiring| false),
             |owner: &mut Owner<'_, '_, '_, P, V::Disk, T>,
              duties: &Duties<'_, Behind, FileLog, P>,
              now: u64| {
@@ -1606,6 +1643,23 @@ where
                         );
                         evicted_before = evicted;
                     }
+                    let waited = owner.put_report().record_waits;
+                    if phase != 0 {
+                        let share = waited.saturating_sub(waits_before);
+                        placed(phase as usize - 1, share.into(), &mut waits.borrow_mut());
+                    }
+                    waits_before = waited;
+                    let dropped = owner.report().dropped_by;
+                    if phase != 0 {
+                        let grown = DROPS.iter().filter_map(|&reason| {
+                            let at = reason as usize;
+                            let more = dropped[at].saturating_sub(drops_before[at]);
+                            (more > 0).then(|| (format!("{reason:?}"), more.into()))
+                        });
+                        let grown: serde_json::Map<String, serde_json::Value> = grown.collect();
+                        placed(phase as usize - 1, grown.into(), &mut drops.borrow_mut());
+                    }
+                    drops_before = dropped;
                     hashed_before = (tag, crc);
                     let span = passed.closed();
                     if phase != 0 {
@@ -1686,7 +1740,12 @@ where
                         device.contain(owner);
                         (Err(Cut::unproven("the owner")), None)
                     }
-                    Held::Transport(transport) => (device.untaken(), Some(transport)),
+                    // A connect that refused kept no controller: what it opened it stopped, and the device's own
+                    // record says where such a stop stayed unproven. What is left is the controller that stands
+                    // attached ahead of the records.
+                    Held::Transport(transport) | Held::Refused(transport) => {
+                        (device.untaken(), Some(transport))
+                    }
                     Held::Unwound(transport) => {
                         (Err(Cut::unproven("a release that unwound")), transport)
                     }
@@ -1800,6 +1859,8 @@ where
             "peers": seats.peers,
             "peers_run": seats.form.word(),
             "watcher": seats.watch.seat(seats.form, &seats.peers),
+            "laid_lines": seats.lines.word(),
+            "changed_byte": seats.changes,
             "node": seats.node,
         }),
         work,
@@ -1810,6 +1871,8 @@ where
         phase_work,
         hits_hashed: hashed.take(),
         evicted: evictions.take(),
+        record_waits: waits.take(),
+        dropped_by: drops.take(),
         passes: passes.take(),
         stood: stood.take(),
         commands: driven.take(),

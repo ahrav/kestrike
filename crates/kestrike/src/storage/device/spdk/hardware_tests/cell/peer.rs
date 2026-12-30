@@ -67,7 +67,13 @@ struct Event {
     at: u64,
 }
 
-const TAPPED_OUT: [Kind; 4] = [Kind::Get, Kind::PutBegin, Kind::PutData, Kind::Invalidate];
+const TAPPED_OUT: [Kind; 5] = [
+    Kind::Get,
+    Kind::PutBegin,
+    Kind::PutPrepare,
+    Kind::PutData,
+    Kind::Invalidate,
+];
 const TAPPED_IN: [Kind; 2] = [Kind::PutReady, Kind::PutAck];
 
 fn tapped(frame: &[u8], taps: &[Kind]) -> Option<(u8, u64)> {
@@ -240,6 +246,38 @@ pub(crate) struct Setup<'e> {
     pub(crate) cpus: Vec<usize>,
     pub(crate) form: Form,
     pub(crate) watch: Watch,
+    pub(crate) lines: LaidLines,
+    /// The first thread changes one byte of one laid body in each paced phase.
+    pub(crate) changes: bool,
+}
+
+/// Where the cache lines of a fragment's body stand once a session of `ahead` has written them into a posted buffer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum LaidLines {
+    /// In the caches of the peer's processor, as its copy left them.
+    #[default]
+    Cache,
+    /// In memory: the session cleans and invalidates each line behind its copy.
+    Memory,
+}
+
+impl LaidLines {
+    pub(crate) const RULE: &str = "cache or memory";
+
+    pub(crate) fn worded(word: &str) -> Option<Self> {
+        match word {
+            "cache" => Some(Self::Cache),
+            "memory" => Some(Self::Memory),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Cache => "cache",
+            Self::Memory => "memory",
+        }
+    }
 }
 
 /// Who hands a session's finished datagrams over, each at its instant.
@@ -382,6 +420,8 @@ impl<'s> Peer<'s> {
             mut cpus,
             form,
             watch,
+            lines,
+            changes,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
@@ -413,13 +453,21 @@ impl<'s> Peer<'s> {
             let (theirs, cpu) = (std::mem::replace(&mut lanes, rest), cpus.next());
             let shared = Arc::new(Shared::default());
             let state = Arc::clone(&shared);
+            let changes = changes && peer.threads.is_empty();
             let thread = std::thread::Builder::new()
                 .name("cell-peer".to_owned())
                 .spawn_scoped(scope, move || {
                     let load = (bodies, classes);
                     let ran = match form {
                         Form::Client => run(theirs, &wire, load, cpu, &state),
-                        _ => super::ahead::run(theirs, &wire, load, (cpu, form), &state),
+                        _ => super::ahead::run(
+                            theirs,
+                            &wire,
+                            load,
+                            (cpu, form, lines),
+                            changes,
+                            &state,
+                        ),
                     };
                     if let Err(failed) = ran {
                         state.mail().failed.get_or_insert(failed);
@@ -499,6 +547,8 @@ struct Flight {
     instant: u64,
     /// The tapped frames of the send whose clock reading behind their hand-over lay ahead of `instant`.
     written_ahead: u16,
+    /// For a fill, the tapped frames ahead of `instant`: its headers, its datagrams and its fragments, in that order.
+    ahead: [u16; 3],
 }
 
 /// One thread's sends of a phase: those of `sends` at the places `mine`.
@@ -688,6 +738,7 @@ enum Stand {
 
 const UNSENT: Answer = Answer {
     sent: 0,
+    wrote: 0,
     first_data: 0,
     end: 0,
     own: 0,
@@ -695,6 +746,8 @@ const UNSENT: Answer = Answer {
     waited: false,
     again: 0,
     written_ahead: 0,
+    ahead: [0; 3],
+    changed: None,
     end_kind: End::Unsent,
 };
 
@@ -984,6 +1037,12 @@ impl Turn<'_, '_> {
                 let out = TAPPED_OUT.iter().any(|tapped| *tapped as u8 == kind);
                 if out && event.at < flight.instant {
                     flight.written_ahead = flight.written_ahead.saturating_add(1);
+                    if flight.op == Op::Fill {
+                        let data = u16::from(kind == Kind::PutData as u8);
+                        for (count, more) in flight.ahead.iter_mut().zip([1, 1, data]) {
+                            *count = count.saturating_add(more);
+                        }
+                    }
                 }
                 if kind == Kind::PutData as u8 {
                     if flight.first_data == 0 {
@@ -998,7 +1057,7 @@ impl Turn<'_, '_> {
                     }
                 } else if kind == Kind::PutAck as u8 {
                     flight.acked = true;
-                } else if flight.sent == 0 {
+                } else if flight.sent == 0 && kind != Kind::PutPrepare as u8 {
                     flight.sent = event.at;
                 }
             }
@@ -1061,6 +1120,7 @@ impl Turn<'_, '_> {
                 acked: false,
                 instant: begin.saturating_add(planned.at),
                 written_ahead: 0,
+                ahead: [0; 3],
             };
             let slot = self.free.pop().unwrap_or_else(|| {
                 self.flights.push(None);
@@ -1184,6 +1244,7 @@ impl Turn<'_, '_> {
             flight.send,
             Answer {
                 sent: flight.sent,
+                wrote: 0,
                 first_data: flight.first_data,
                 end: match end_kind {
                     End::Unanswered => 0,
@@ -1197,6 +1258,8 @@ impl Turn<'_, '_> {
                     _ => 1,
                 }),
                 written_ahead: flight.written_ahead,
+                ahead: flight.ahead,
+                changed: None,
                 end_kind,
             },
         );

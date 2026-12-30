@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
 use super::{
-    Round, Stepping, UploadOutcome, classed_hdd, classed_serving, one_of_two_at_400_mib, opened,
-    put, turning_key,
+    Round, Stepping, UploadOutcome, classed_hdd, classed_serving, holding_mib, opened, put,
+    turning_key,
 };
 use crate::host::serve::loop_tests::ROUND_US;
 use crate::storage::IO_UNIT;
@@ -173,7 +173,7 @@ fn paced(seed: u64, answer_us: u64) -> Paced {
 #[test]
 fn an_hdd_owner_at_nine_tenths_of_its_rate_fills_its_commands_and_sends_a_short_one_below_two_writes_out_alone()
  {
-    let _turn = one_of_two_at_400_mib();
+    let _memory = holding_mib(640);
     for (seed, answer_us) in [(7, 1_300), (11, 2_000)] {
         let paced = paced(seed, answer_us);
         let bytes: u64 = paced.payload.iter().sum();
