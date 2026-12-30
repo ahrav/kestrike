@@ -95,6 +95,19 @@ fn a_receipt_directory_another_user_can_write_is_used() {
         "{}",
         done.shown()
     );
+    // The line states what `stat` reads of the directory: this user as its owner and the mode set
+    // above, then this user's ID.
+    let me = me();
+    let read = format!(
+        "; {} reads as owned by the user id {me} at mode 0777",
+        shared.display()
+    );
+    assert!(done.stderr.contains(&read), "{}", done.shown());
+    assert!(
+        done.stderr.contains(&format!(", and your user id is {me}")),
+        "{}",
+        done.shown()
+    );
 }
 
 #[test]

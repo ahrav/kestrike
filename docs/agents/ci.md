@@ -8447,7 +8447,15 @@ pull request that cites a mutation report, follow
   `--artifacts` and each of its parents as given: a user who can write one of
   them can replace the run directory, send the runner's writes by name into
   files the starter owns, and supply the evidence the receipt digests, so name
-  a directory only you control. When the command refuses
+  a directory only you control. The command makes the legs' worktrees below
+  the temporary directory and builds them under the checkout's `target`, or
+  under `CARGO_TARGET_DIR` where that is set, and rejects a run where another
+  user owns or can write one of the two directories or a directory above it;
+  its line states the owner and the mode it read. In a user namespace that
+  leaves root unmapped each directory of root's reads as another user's, so a
+  temporary directory below the home directory is rejected there: `TMPDIR`,
+  and `CARGO_TARGET_DIR` for a checkout below such a directory, name a
+  directory with none of root's above it. When the command refuses
   because the test body or its `mod` line sits in the fixed production file, or
   because the base crashes as the declared defect, the pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed

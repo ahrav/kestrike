@@ -81,6 +81,50 @@ pub const TEMP_PREFIX: &str = "kestrike-red-green-";
 /// The remote-tracking ref whose merge base with the head is the default base.
 const MAIN: &str = "refs/remotes/origin/main";
 
+/// The file that holds the kernel's overflow user ID, the owner's ID that `stat` gives for an entry
+/// whose owner the process's user namespace leaves unmapped.
+const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
+
+/// `read_as` states, for the line of a refused directory, what was read of the entries the line names.
+/// `entries` holds each named entry that `stat` read, with the owner's ID and the mode. The text gives
+/// both values of each entry and then `uid`, the ID that judged them, so a reader tells the entry at
+/// fault from one that is named for a link or a directory on the way to it. Where an owner's ID is
+/// neither `uid` nor root's and equals `overflow`, the text says what the kernel shows that ID for: in
+/// a user namespace that leaves root unmapped, each directory of root's reads so, and no directory
+/// below one passes. The text is empty for no entry.
+fn read_as(entries: &[(Text, u32, u32)], uid: u32, overflow: Option<u32>) -> Text {
+    let Some(last) = entries.len().checked_sub(1) else {
+        return Text::new();
+    };
+    let mut read = Text::from("; ");
+    for (at, (name, owner, mode)) in entries.iter().enumerate() {
+        let verb = if at == 0 { " reads as" } else { " as" };
+        let behind = match last - at {
+            0 => "",
+            1 => " and ",
+            _ => ", ",
+        };
+        let values = format!(
+            "{verb} owned by the user id {owner} at mode {:04o}{behind}",
+            mode & 0o7777
+        );
+        read = text!(read, name, Text::from(values));
+    }
+    read = text!(read, Text::from(format!(", and your user id is {uid}")));
+    let unmapped = entries
+        .iter()
+        .map(|(_, owner, _)| *owner)
+        .find(|owner| ![uid, 0].contains(owner) && Some(*owner) == overflow);
+    if let Some(id) = unmapped {
+        let said = format!(
+            "; {id} is the kernel's overflow id, which each owner that this process's user \
+             namespace leaves unmapped reads as, root among them"
+        );
+        read = text!(read, Text::from(said));
+    }
+    read
+}
+
 /// Git prints an object ID as its digits and one line feed. `full_id` accepts that exact form at `len`
 /// digits, so a name, an abbreviated ID and an ID of the other hash width each give `None`.
 fn full_id(reply: &[u8], len: usize) -> Option<Text> {
@@ -542,7 +586,11 @@ impl Checks<'_> {
         }
     }
 
-    fn shared(&self, found: Vec<PathBuf>, then: &str) -> Result<(), Halt> {
+    /// `shared` rejects a run for which `found` names an entry. The line names each entry of `found`,
+    /// says `so`, states what [`read_as`] gives of the entries, and ends with `way`. The readings and
+    /// the overflow ID word the line alone: `found` decided the rejection.
+    fn shared(&self, found: Vec<PathBuf>, so: &str, way: &str) -> Result<(), Halt> {
+        use std::os::unix::fs::MetadataExt;
         if found.is_empty() {
             return Ok(());
         }
@@ -550,10 +598,23 @@ impl Checks<'_> {
             .iter()
             .map(|path| Text::from_os(path.as_os_str()))
             .collect();
+        let read: Vec<(Text, u32, u32)> = found
+            .iter()
+            .zip(&shown)
+            .filter_map(|(path, name)| {
+                let status = fs::metadata(path).ok()?;
+                Some((name.clone(), status.uid(), status.mode()))
+            })
+            .collect();
+        let overflow = fs::read_to_string(OVERFLOW)
+            .ok()
+            .and_then(|id| id.trim_ascii().parse().ok());
         Err(Halt::Rejected(text!(
             "another user owns or can write ",
             Text::join(", ", &shown),
-            then
+            so,
+            read_as(&read, self.facts.uid, overflow),
+            way
         )))
     }
 
@@ -588,8 +649,9 @@ impl Checks<'_> {
             .map_err(|error| Self::failed(&error))?;
         self.shared(
             foreign,
-            ", and so can configure Cargo or rustup in the leg worktrees; set TMPDIR to a directory only \
-             you control",
+            ", and so can configure Cargo or rustup in the leg worktrees",
+            "; set TMPDIR to a directory only you control, below no directory that another user owns \
+             or can write",
         )?;
         process::refuse_ignored_sigchld()
             .map_err(|sentence| Halt::Rejected(Text::from(sentence)))?;
@@ -652,8 +714,9 @@ impl Checks<'_> {
             .map_err(|error| Self::failed(&error))?;
         self.shared(
             shared,
-            ", and so can replace what the legs build and run; set CARGO_TARGET_DIR to a directory only \
-             you control",
+            ", and so can replace what the legs build and run",
+            "; set CARGO_TARGET_DIR to a directory only you control, below no directory that another \
+             user owns or can write",
         )?;
         options::check_receipt_directory(&parent).map_err(Halt::Rejected)?;
         self.stop()?;

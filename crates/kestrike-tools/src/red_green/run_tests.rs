@@ -5,8 +5,9 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Output, Stdio};
 
-use super::{settled, temp_root, write_new};
+use super::{read_as, settled, temp_root, write_new};
 use crate::process::{Interrupt, Interrupted};
+use crate::text::Text;
 
 /// `collected` starts `command` with standard input inherited and both output streams piped, as a
 /// Git step starts, and reads it as the step does.
@@ -122,6 +123,47 @@ fn the_temporary_root_is_tmpdir_when_set_and_not_empty() {
         temp_root(Some(OsString::from("/scratch/t"))),
         PathBuf::from("/scratch/t")
     );
+}
+
+/// The modes are written as `stat` gives them, with the file type's bits, and each expected text is
+/// worked by hand: the owner and the four octal digits of the permission bits of each entry, the
+/// judging ID, and the overflow sentence only for an owner that is neither the judging ID nor root's.
+#[test]
+fn the_reading_of_a_refused_directory_gives_each_owner_and_mode_and_says_what_an_overflow_owner_is()
+{
+    let entry = |name: &str, owner: u32, mode: u32| (Text::from(name), owner, mode);
+    let overflow = "; 65534 is the kernel's overflow id, which each owner that this process's user \
+                    namespace leaves unmapped reads as, root among them";
+    let unmapped_root = [
+        entry("/home", 65534, 0o040_755),
+        entry("/home/u/.cargo", 2000, 0o040_755),
+        entry("/home/u/.cargo/config.toml", 2000, 0o100_644),
+    ];
+    let three = "; /home reads as owned by the user id 65534 at mode 0755, /home/u/.cargo as owned \
+                 by the user id 2000 at mode 0755 and /home/u/.cargo/config.toml as owned by the \
+                 user id 2000 at mode 0644, and your user id is 2000";
+    assert_eq!(
+        read_as(&unmapped_root, 2000, Some(65534)),
+        Text::from(format!("{three}{overflow}"))
+    );
+    assert_eq!(read_as(&unmapped_root, 2000, None), Text::from(three));
+    assert_eq!(
+        read_as(&unmapped_root, 2000, Some(65533)),
+        Text::from(three)
+    );
+    let own = [entry("/x", 65534, 0o041_777), entry("/y", 0, 0o040_775)];
+    assert_eq!(
+        read_as(&own, 65534, Some(65534)),
+        Text::from(
+            "; /x reads as owned by the user id 65534 at mode 1777 and /y as owned by the user id \
+             0 at mode 0775, and your user id is 65534"
+        )
+    );
+    assert_eq!(
+        read_as(&own[1..], 1000, Some(0)),
+        Text::from("; /y reads as owned by the user id 0 at mode 0775, and your user id is 1000")
+    );
+    assert_eq!(read_as(&[], 2000, Some(65534)), Text::new());
 }
 
 #[test]

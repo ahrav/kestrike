@@ -237,6 +237,20 @@ the toolchain the invoking environment provides, through `PATH`, `--cargo`,
 the Cargo home and the rustup home, and the command examines those locations
 only where they are entries of the temporary directory's ancestors.
 
+The line that rejects the temporary directory or the build directory names
+each entry the check found. Behind the names it gives the owner's ID and the
+mode that `stat` reads of each one, and the invoking user's ID, so an entry
+that reads as the user's own and closed to its group and other users is one
+named for a link or a directory on the way to it. An owner's ID that is
+neither the user's nor root's and equals the ID in
+`/proc/sys/kernel/overflowuid` is named as the kernel's overflow ID: each
+owner that the process's user namespace leaves unmapped reads as that ID. In
+a namespace that leaves root unmapped, as one that maps the invoking user
+alone, each directory of root's reads so and is another user's to these
+checks, so no directory below one passes, the home directory below `/home`
+among them. `TMPDIR` then names a directory with none of root's above it, and
+so does `CARGO_TARGET_DIR` for a checkout below one.
+
 The invoking checkout keeps its index and working tree. The worktrees are
 removed on exit by their own paths, and the temporary directory by a walk by
 directory descriptors that follows no link and leaves a directory more than 512
