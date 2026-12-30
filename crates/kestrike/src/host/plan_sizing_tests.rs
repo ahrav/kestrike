@@ -4139,6 +4139,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
          0.71 near 2.2 times that. That first count is {} touches for each page of 4,096 bytes.",
         118_000_000 / pages_a_stretch
     ));
+    let hourly = |crossed_at_16_places: u64, units: u64| {
+        let touches_at_16_places = 16 * units * (118_000_000 / pages_a_stretch / 2);
+        let read = 11_200 * 3_600 * crossed_at_16_places;
+        (read + touches_at_16_places * 500) / (touches_at_16_places * 1_000)
+    };
+    page.states(&format!(
+        "At {} MB/s of hits, which one 5.6 TB drive gave over a volume of 68.7 GB, the shares come to {} GB written \
+         an hour for bodies of 8 KiB, whose records take three pages, and to {} for 64 KiB: 4.6 and 1.4 times the \
+         drive a day.",
+        grouped(11_200),
+        grouped(hourly(16 + 2, 3)),
+        hourly(16 * 2, 17)
+    ));
     page.states(
         "Every hit of a volume whose reads move under 7,500 bytes for each block they touch",
     );
