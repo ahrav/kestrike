@@ -1337,7 +1337,8 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 }
 
 /// What an owner's command has its entry do under the owner lock, ahead of the tenure record: one step, or none.
-pub(crate) type Step<'s> = Option<&'s dyn Fn() -> Result<(), String>>;
+/// Beside the step stands the count of the names that it can leave in the state directory.
+pub(crate) type Step<'s> = Option<(usize, &'s dyn Fn() -> Result<(), String>)>;
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
@@ -1347,7 +1348,8 @@ pub(crate) type Step<'s> = Option<&'s dyn Fn() -> Result<(), String>>;
 /// the start's own records first: an entry of any type at one of their names answers `entered`, also one that
 /// the listing of `none_above` would refuse.
 /// `step` runs behind that admission and ahead of the tenure record. An owner whose step fails leaves no tenure
-/// record, and an owner that is refused ahead of it takes no step.
+/// record, and an owner that is refused ahead of it takes no step. The names that the step can leave count toward
+/// the owner's reserve, so an owner that enters is not refused behind its attach for the room they took.
 pub(crate) fn entered(
     base: &Base,
     ordinal: u64,
@@ -1368,12 +1370,13 @@ pub(crate) fn entered(
             ..Refused::new("history")
         });
     }
-    if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
+    let names = step.map_or(0, |(names, _)| names);
+    if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE + names) {
         drop(lock);
         told(format_args!("{reason}"));
         return Err(Refused::new("history"));
     }
-    if let Some(Err(reason)) = step.map(|step| step()) {
+    if let Some(Err(reason)) = step.map(|(_, step)| step()) {
         drop(lock);
         told(format_args!("{reason}"));
         return Err(Refused::new("step"));

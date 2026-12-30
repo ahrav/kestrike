@@ -993,7 +993,9 @@ pub(crate) fn served(
         takeover::lodged(base, ordinal, crash.takeover)?;
         Armed::lodged(&base.state, base, ordinal, crash)
     };
-    let exit = commands::owner_held(&exercise.base, ordinal, Some(&lodge), |lock| {
+    // The step leaves the form's record and the armed record, each only where the start was given one.
+    let names = usize::from(crash.takeover.is_some()) + usize::from(crash.instant.is_some());
+    let exit = commands::owner_held(&exercise.base, ordinal, Some((names, &lodge)), |lock| {
         let clean = tenure(
             exercise,
             (ordinal, lock),

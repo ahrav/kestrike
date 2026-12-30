@@ -6320,7 +6320,7 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
     };
     let entry = |ordinal| {
         let lock = acquired_once_free(dir).unwrap();
-        let entry = entered(&base, ordinal, lock, Some(&step)).map(drop);
+        let entry = entered(&base, ordinal, lock, Some((0, &step))).map(drop);
         entry.map_err(|refused| refused.code)
     };
     assert_eq!((entry(1), runs.get()), (Err("superseded".to_owned()), 0));
@@ -6357,7 +6357,7 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
             named(&["cell-end.1", "cell-start.1", "cell-tenure.1"])
         )
     );
-    assert_eq!(published(Some(&|| Ok(()))), none);
+    assert_eq!(published(Some((0, &|| Ok(())))), none);
 }
 
 /// A gated owner writes ten of these records of its start behind that start's tenure record, the fixture owner
@@ -10810,6 +10810,42 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
     }
 }
 
+/// The names that an owner's step leaves take room of the directory as the owner's own records do. With a step that
+/// leaves two, an owner enters with room for 15 names and is not refused behind its attach. With room for 14 or for 13
+/// it is refused at its entry: its step does not run and no tenure record stands, so the start is not spent. An entry
+/// that counted the owner's own 13 names alone would pass both, and the second would be refused behind its attach.
+#[test]
+fn an_owner_whose_step_leaves_two_names_enters_only_with_room_for_them() {
+    use super::exercise::SCAN_ENTRIES;
+    let _quiet = super::binding::spawn_quiet();
+    for (room, enters) in [(15, true), (14, false), (13, false)] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        started(&scratch.anchored(), 1);
+        let lock = acquired_once_free(dir).unwrap();
+        filled_to(dir, SCAN_ENTRIES - room);
+        let step = || {
+            for name in ["cell-takeover.1", "cell-armed.1"] {
+                std::fs::File::create_new(dir.join(name)).unwrap();
+            }
+            Ok(())
+        };
+        let entry = entered(&base, 1, lock, Some((2, &step)));
+        let tenured = dir.join(record_name("tenure", 1)).is_file();
+        assert_eq!(tenured, enters, "room for {room}");
+        match entry {
+            Ok(lock) => {
+                let kept = held_last(&base, 1, (lock, ()), |()| Ok(()));
+                assert!(enters && kept.is_some(), "room for {room}");
+            }
+            Err(refused) => {
+                assert_eq!((refused.code.as_str(), enters), ("history", false));
+                assert_eq!(counted(dir), SCAN_ENTRIES - room, "no step ran");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifecycle_lock() {
     use super::commands::idle_with_room;
@@ -10867,7 +10903,7 @@ fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
         r#"reserved(&exercise.base.state, "start", START_RESERVE)?;"#,
         r#"reserved(&exercise.base.state, "fill", FILL_RESERVE)?;"#,
         r#"reserved(&base.state, "check", CHECK_RESERVE)?;"#,
-        r#"if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {"#,
+        r#"if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE + names) {"#,
         r#"match reserved(&base.state, "start", START_RESERVE) {"#,
         r#"reserved(&base.state, "the owner", OWNER_REMAINDER);"#,
         r#"roomed(&exercise.base, "fill", FILL_RESERVE)?"#,
