@@ -10804,6 +10804,7 @@
             "storage::window_tests::an_object_published_behind_a_first_reading_that_is_short_is_spared",
             "storage::window_tests::an_object_published_while_expiry_defers_the_stage_s_first_reading_is_spared",
             "storage::window_tests::runs_named_for_four_uploads_stay_out_until_the_give_back_has_returned_their_slots",
+            "storage::window_tests::runs_named_for_two_uploads_stand_as_out_while_a_reader_in_grace_holds_their_slots",
             "storage::window_tests::expired_pool::a_call_under_the_mark_is_the_policy_s_while_the_window_rests",
             "storage::window_tests::expired_pool::fills_of_three_sizes_find_two_runs_a_call_while_the_free_units_that_meet_the_mark_are_holes_of_one_unit",
             "storage::window_tests::expired_pool::a_hand_whose_victims_hold_under_the_smallest_extent_of_late_loses_the_count_and_candidates_that_hold_it_give_it_back",
