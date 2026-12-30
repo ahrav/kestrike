@@ -141,6 +141,13 @@ restarted one after another left a shard without service for 737 to 1,028 s in t
 each owned shard ahead of its host's restart for 14 s. A standby nominates only where its host runs an agent that
 takes syncs, which no program of this tree starts yet.
 
+**A handoff off a host that stays `active` can leave a third attachment on the volume.** Where the loop names
+another host than the former owner as the new standby, the former owner's attach stands with its pair:
+`Zone::ends` in `failover/zone_loop/plan.rs` ends it only where that host reads lost, is `active` in the directory
+no longer, or is stuck. It takes one of the instance's attachments and carries no role, and no row of the alarm
+catalog counts it. The host's drain (step 5) ends it. [Sizing a
+zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attachments for each two roles.
+
 ### Step 1: Prove the target
 
 - **Effect:** READ-ONLY
