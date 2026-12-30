@@ -879,6 +879,46 @@ fn the_reads_stop_at_2_625_ms_of_the_stated_operations_and_the_writes_keep_the_p
     );
 }
 
+#[test]
+fn an_ebs_plan_of_172_856_operations_a_second_or_more_holds_a_write_command_for_each_slot_its_reads_leave()
+ {
+    let of = |operations, free| {
+        let stated = HostGrant::stated(DeviceKind::Ebs, Some(operations), Some(4_194_304_000));
+        let host = HostGrant {
+            clients: 2,
+            free_slots: Some(free),
+            ..stated
+        };
+        let shaped = ebs(192, &host).expect("the rate plans");
+        let counts = (shaped.puts, shaped.open_writes, shaped.write_buffers);
+        (
+            [
+                u32::from(shaped.shape.table_depth),
+                shaped.gets,
+                shaped.write_commands,
+            ],
+            counts,
+        )
+    };
+    let standing = ([179, 128, 48], (48, 49, 96));
+    let raised = ([192, 128, 61], (48, 62, 109));
+    for (operations, held) in [
+        (64_000, standing),
+        (128_000, standing),
+        (172_855, standing),
+        (172_856, raised),
+        (200_000, raised),
+        (256_000, raised),
+    ] {
+        assert_eq!(of(operations, 96), held, "{operations} operations a second");
+    }
+    assert_eq!(
+        of(256_000, 64),
+        ([192, 128, 61], (32, 62, 109)),
+        "the 32 PUTs of 64 free slots leave the writes the same 61"
+    );
+}
+
 /// A volume of 100 operations a second ends 4 commands in the 45 ms that half of 100 ms leaves beside a
 /// Report's own 5 ms, under the 16 of the `ebs` shape: the rule refuses with both numbers and raises nothing
 /// to 16. The other grants are refused by the first member they hold under that shape's.

@@ -8867,6 +8867,7 @@
             "storage::device::shape_tests::a_report_keeps_5_ms_of_half_its_deadline_so_1_000_commands_a_second_hold_45_commands",
             "storage::device::shape_tests::a_table_holds_6_ms_of_the_stated_operations_and_no_fewer_than_the_16_of_the_ebs_shape",
             "storage::device::shape_tests::the_reads_stop_at_2_625_ms_of_the_stated_operations_and_the_writes_keep_the_places_of_6_ms",
+            "storage::device::shape_tests::an_ebs_plan_of_172_856_operations_a_second_or_more_holds_a_write_command_for_each_slot_its_reads_leave",
             "storage::device::shape_tests::a_bound_and_a_grant_under_the_ebs_shape_are_each_refused_by_name_with_both_numbers",
             "storage::device::shape_tests::with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_does_not_follow",
             "storage::device::shape_tests::the_open_writes_are_the_puts_commands_under_what_the_lending_gives_and_the_caller_s_bound",
