@@ -357,6 +357,9 @@ const fn uploads(follows: Follows, operations: Option<u64>, bytes: Option<u64>) 
 const RECEIVE_WHOLE: (u32, u32) = (2_048, 1_056);
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
+/// What a warm load of a storage that shares tail pages holds beside [`WARM_AN_ENTRY`]: a word for each slot's page
+/// and three for each entry's.
+const WARM_A_MEMBER: usize = 32;
 const CUT_AN_ENTRY: usize = 88;
 const TERMS_MARGIN: usize = 32;
 /// Shards of the index.
@@ -761,6 +764,7 @@ fn warm_terms(
     guard: usize,
     buffer_bytes: u32,
     (side, backing, place, queue): (usize, usize, usize, usize),
+    tails: bool,
 ) -> Option<usize> {
     let entries = layout.entries as usize;
     let limits = LoadLimits {
@@ -771,7 +775,7 @@ fn warm_terms(
         n_max: entries,
         record_chunk_len: CHUNK,
         extents: EXTENTS,
-        tails: false,
+        tails,
     };
     let named = NamedCheckpoint {
         units: layout.slot_units,
@@ -797,8 +801,13 @@ fn warm_terms(
         warm_windows(buffer_bytes),
     );
     let read = SlotReader::estimate(layout, (named, 0, &chain), (&limits, SHARDS), held).ok()?;
-    let terms = (entries.checked_mul(WARM_AN_ENTRY))
-        .and_then(|install| install.checked_add(read))
+    let (an_entry, pages) = match tails {
+        true => (WARM_AN_ENTRY + WARM_A_MEMBER, payload.div_ceil(8)),
+        false => (WARM_AN_ENTRY, 0),
+    };
+    let terms = (entries.checked_mul(an_entry))
+        .and_then(|install| install.checked_add(pages))
+        .and_then(|sum| sum.checked_add(read))
         .and_then(|sum| sum.checked_add(guard.checked_mul(2)?))
         .and_then(|sum| sum.checked_add(side))
         .and_then(|sum| sum.checked_add(backing))
@@ -1024,10 +1033,8 @@ pub(super) fn lowered(
     Ok(Requests::of(shaped, clients, uploads)?.counted(config))
 }
 
-/// The work of one turn's maintenance call of an owner over `storage`: the storage's least, which is never
-/// zero, times `multiple`, the count a shape states for its kind ([`Shaped::maintain`]).
 pub(crate) fn maintain_work<P: Platform>(storage: &Storage<P>, multiple: u32) -> usize {
-    (storage.maintain_minimum()).saturating_mul(multiple as usize)
+    storage.maintain_steps(multiple as usize)
 }
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
@@ -1107,6 +1114,17 @@ fn free_slots(slots: usize, keys: usize, share: usize, kept: usize) -> Option<us
         .map(|(spare, floor)| spare.max(floor))
 }
 
+const KEPT_PAGES: usize = 2;
+const AMPLE_ENGINE: u64 = 1 << 48;
+
+fn every_place(configured: &StorageConfig, total: usize) -> u64 {
+    let volume = &configured.volume;
+    let places = volume
+        .slot_count
+        .saturating_mul(volume.kept_bytes.place_bytes());
+    (total.saturating_add(KEPT_PAGES * configured.page_size)).saturating_add(places) as u64
+}
+
 /// `keeping` reserves two pages beyond `total` and sizes `volume.kept_tails` at one place per [`KeptBytes::place_bytes`] of remaining budget, capped at `storage.volume().slot_count`. It returns the candidate only if the count is positive, the configuration validates, and the engine budget accepts the recomputed charge including `index`; otherwise it returns `(configured, storage)`.
 pub(crate) fn keeping(
     configured: StorageConfig,
@@ -1115,7 +1133,7 @@ pub(crate) fn keeping(
     total: usize,
 ) -> (StorageConfig, ValidatedConfig) {
     let room = (storage.engine_budget().limit()).saturating_sub(total);
-    let spare = room.saturating_sub(2 * storage.page_size());
+    let spare = room.saturating_sub(KEPT_PAGES * storage.page_size());
     let places =
         (spare / configured.volume.kept_bytes.place_bytes()).min(storage.volume().slot_count);
     let mut kept = configured;
@@ -1228,6 +1246,7 @@ pub struct Plan {
     spread_unit_ns: u64,
     rest: Rest,
     keeps: bool,
+    every_place: u64,
     region: (Form, AskedRegion),
 }
 
@@ -1420,12 +1439,39 @@ impl Plan {
         Ok(plan)
     }
 
+    /// TAILS-IF-THEY-FIT: where the engine budget has no room for the tables of shared pages, the plan shares none.
+    /// So each configuration that planned under a build that shares none plans under this one.
     fn with_free(
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
         form: Form,
-        free_slots: Option<u32>,
+        free: Option<u32>,
+    ) -> Result<Self, Refused> {
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let plan = |shares| Self::with_tails(config, recovery, mapped, form, (free, shares));
+        match AttachShape::shares_tails(kind) {
+            true => plan(true).or_else(|_| {
+                let mut plan = plan(false)?;
+                let ample = Config {
+                    engine_bytes: AMPLE_ENGINE,
+                    ..config.clone()
+                };
+                if let Ok(ample) = Self::with_tails(&ample, recovery, mapped, form, (free, true)) {
+                    plan.every_place = ample.every_place;
+                }
+                Ok(plan)
+            }),
+            false => plan(false),
+        }
+    }
+
+    fn with_tails(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        form: Form,
+        (free_slots, shared_tails): (Option<u32>, bool),
     ) -> Result<Self, Refused> {
         let most = form.most;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
@@ -1588,7 +1634,7 @@ impl Plan {
             block_roots: 0,
             kept_tails: 0,
             kept_bytes: AttachShape::facts(kind).kept_bytes,
-            shared_tails: false,
+            shared_tails,
             reserve_units: RESERVE_UNITS,
             record: RecordConfig { chunk_len: CHUNK },
             nodes: node_zero(),
@@ -1609,7 +1655,8 @@ impl Plan {
             body_cap: body,
             metadata_cap: Some(METADATA_CAP),
             lease_limit: 2 * requests.slots() as usize + 16,
-            object_rights: (requests.slots() as usize + 1).max(8),
+            object_rights: (requests.slots() as usize + 1 + usize::from(volume.shared_tails))
+                .max(8),
             reader_limit: 2,
             volume,
         };
@@ -1635,6 +1682,7 @@ impl Plan {
         let charged = storage.engine_budget().charge(total);
         charged.map_err(|error| refused(&ENGINE)(format!("storage: {error:?}; {ENGINE_WORDS}")))?;
         let keeps = AttachShape::facts(kind).kept_bytes != KeptBytes::NONE;
+        let every_place = every_place(&configured, total);
         let (configured, storage) = match keeps {
             true => keeping(configured, storage, &index, total),
             false => (configured, storage),
@@ -1679,7 +1727,14 @@ impl Plan {
         // warm-start allowance.
         let queue = suffix.limits.queue_blocks.saturating_mul(IO_UNIT);
         let fixed = (side.used(), backing, storage.place_bytes(), queue);
-        let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed);
+        let terms = warm_terms(
+            &layout,
+            payload,
+            guard,
+            shape.buffer_bytes,
+            fixed,
+            shared_tails,
+        );
         let passes = pass_bytes(&layout);
         let (Some(allowance), Some(headroom)) = (
             terms.map(|terms| terms.max(BUDGET)),
@@ -1728,6 +1783,7 @@ impl Plan {
             spread_unit_ns,
             rest,
             keeps,
+            every_place,
             region: (form, AskedRegion::of(config, mapped)),
         };
         let arena = (planned.arena().validate())
@@ -1935,6 +1991,11 @@ impl Plan {
         self.keeps.then_some((volume.kept_tails, volume.slot_count))
     }
 
+    /// The least `engine_bytes` at which each slot of a kind that keeps tails has a place for its record's last bytes.
+    pub fn every_place(&self) -> u64 {
+        self.every_place
+    }
+
     /// `backing` returns the backing length in bytes of the plan's validated arena configuration.
     pub fn backing(&self) -> Result<u64, String> {
         let arena = self.arena().validate();
@@ -1997,6 +2058,10 @@ impl Plan {
 
     pub fn body_check_cpus(&self) -> &[usize] {
         &self.checks.cpus
+    }
+
+    pub fn shares_tails(&self) -> bool {
+        self.configured.volume.shared_tails
     }
 
     pub fn lends(&self) -> bool {

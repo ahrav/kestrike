@@ -86,7 +86,7 @@ use super::probe::{self, Primitive};
 use super::tables::{
     EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, release_extent,
 };
-use super::tail_page::leave_tail_unit;
+use super::tail_page::{TailPromise, leave_tail_unit};
 use super::word::{
     self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,
     WRITE_MARKS,
@@ -284,7 +284,7 @@ impl<P: Platform> Storage<P> {
         if self.is_closed() {
             return Err(ReserveError::Closed);
         }
-        let reservation = self.reserve_layout(live, layout, None, budget)?;
+        let (reservation, _) = self.reserve_layout(live, layout, None, budget)?;
         // The caller completes into the slot's record next, which has usually
         // stayed untouched since the previous object left; asking for its line
         // for writing now lets those stores land as local hits, so the
@@ -308,7 +308,7 @@ impl<P: Platform> Storage<P> {
         layout: AllocationLayout,
         fingerprint: Option<u64>,
         budget: &mut WorkBudget,
-    ) -> Result<ExtentReservation<'_, P>, ReserveError> {
+    ) -> Result<(ExtentReservation<'_, P>, Option<TailPromise<'_>>), ReserveError> {
         #[cfg(test)]
         if let Ok(Some(interpose)) = INTERPOSE_AFTER_OPEN_READ.try_with(|hook| hook.take()) {
             interpose(self.closed());
@@ -349,6 +349,8 @@ impl<P: Platform> Storage<P> {
         // a thread that was already unwinding.
         let window = window.map(|start| (start, &self.returned));
         let claimed = claim(&mut access, live, &layout, window, budget);
+        let promises = claimed.is_ok() && layout.is_member();
+        let promise = promises.then(|| TailPromise::taken(&mut access.tables(), self.pool()));
         if claimed.is_ok() {
             let kept = live.telemetry().kept_run();
             self.maintain.take_runs(kept, layout.units() as u64, 1);
@@ -370,13 +372,8 @@ impl<P: Platform> Storage<P> {
         access.release();
         let claim = claimed?;
         let id = AllocationId::new(SlotIndex(claim.slot), claim.incarnation);
-        Ok(ExtentReservation::new(
-            self,
-            id,
-            claim.locator,
-            layout,
-            lineage,
-        ))
+        let reservation = ExtentReservation::new(self, id, claim.locator, layout, lineage);
+        Ok((reservation, promise))
     }
 }
 
@@ -439,11 +436,12 @@ fn claim(
     // the free units read under the gate are the actual ones, so concurrent
     // claims serialize on this check and none spends the reserve or a
     // promise.
-    if let Some(refusal) = claim_refusal(tables, live, u64::from(units)) {
+    let page = u64::from(layout.is_member());
+    if let Some(refusal) = claim_refusal(tables, live, u64::from(units) + page) {
         return Err(refusal);
     }
     let (slot, incarnation) = take_slot(tables, live, window, budget)?;
-    let payload = layout.payload();
+    let payload = layout.held_payload();
     // The search and the restoring give-back together, so a search that
     // finds no fit still leaves the give-back its step.
     let limit = live.image.extent_bound;
@@ -481,15 +479,11 @@ fn claim(
         }
     };
     // The locator records where the record ends, so a read stops at its last sector.
-    let locator = locator.ending_at(layout.record().record_len());
-    install_filling(
-        tables,
-        live,
-        slot,
-        incarnation,
-        locator,
-        layout.record().record_len(),
-    );
+    let locator = locator.ending_at(layout.held_len());
+    install_filling(tables, live, slot, incarnation, locator, layout.tail());
+    if layout.is_member() {
+        live.tail_places().begin(slot);
+    }
     Ok(Claim {
         slot,
         incarnation,
@@ -556,7 +550,7 @@ pub(super) fn install_filling(
     slot: usize,
     incarnation: u32,
     locator: ExtentLocator,
-    record_len: u64,
+    tail: u16,
 ) {
     // Installs the next incarnation and the `Filling` state over the `Free`
     // word the take read. The
@@ -594,7 +588,7 @@ pub(super) fn install_filling(
     }
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
-    tables.tails[slot] = (record_len % IO_UNIT as u64) as u16;
+    tables.tails[slot] = tail;
     tables.state.ledger.free -= 1;
     tables.state.ledger.filling += 1;
 }
@@ -834,22 +828,22 @@ pub(crate) fn return_extent(
     if previous & (word::ABANDONED | word::RETIRED) == word::ABANDONED {
         unmark_parked_slot(pool.parked_slots(), slot);
     }
-    // A slot whose record keeps no tail leaves its place zero, a line that the return then does not touch. A member of
-    // a tail page keeps bytes at any count of units, so a pool that shares pages clears each place.
+    // A slot whose record keeps no tail leaves its place zero, a line that the return then does not touch.
+    let apart = !pool.tail_places().is_empty() && tables.may_end_apart(slot);
     let mut keeps = true;
     if let Held::Direct(locator) = tables.held(slot) {
         pool.place.unlink(slot, locator.start_unit());
         if phase == HeldPhase::Reserved {
             tables.extents().record_in(locator.start_unit());
         }
-        keeps = super::kept::keeps(locator.len_units()) || !pool.tail_places().is_empty();
+        keeps = super::kept::keeps(locator.len_units()) || apart;
     }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
     // panic poisons the gate the caller holds.
     let mut returned = return_held(tables, pool, slot, phase, previous & WRITE_MARKS);
     let units = returned.units;
-    if let Some(place) = pool.tail_places().take(slot) {
+    if apart && let Some(place) = pool.tail_places().take(slot) {
         returned.visits += leave_tail_unit(tables, pool, place, 1);
     }
     #[cfg(test)]
@@ -2041,6 +2035,7 @@ mod tests {
         let before = WRITE_HINTS.with(std::cell::Cell::get);
         let allocation = storage
             .reserve_layout(live, layout, Some(fingerprint), &mut budget())
+            .map(|(reservation, _)| reservation)
             .unwrap();
         let hinted = WRITE_HINTS.with(std::cell::Cell::get) - before;
         assert_eq!(hinted, CLAIM_HINTS + BUCKET_HINTS);
