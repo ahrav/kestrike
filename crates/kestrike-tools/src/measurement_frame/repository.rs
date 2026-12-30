@@ -38,6 +38,10 @@ const LITERAL: &str = ":(literal)";
 /// turns a target off and outranks the configured one.
 const UNTRACED: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"];
 
+/// The most bytes of a reply of Git, or of its standard error, that a fault or a refusal quotes.
+/// Two records of a listing at the wider id width fit whole, for a path of up to 434 bytes.
+const QUOTED: usize = 1024;
+
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
 /// where Cargo and the lister start, the environment of each child, the Cargo command, the timeout
 /// that `with_limit` sets and the limit of a blob. Each Git child starts in the environment that
@@ -152,7 +156,10 @@ impl Sources {
 /// full object id of the width of the first id Git printed for the read, and `path`. The
 /// blob is then read by that id with `cat-file -t`, `-s` and `blob`, each status read before its
 /// output and before the next start, and its bytes are held to the size Git gave and to the id.
-/// Refusals and faults name `revision` as the caller gave it.
+/// Refusals name `revision` as the caller gave it, and so does each fault that carries an end or
+/// a reply of Git; the fault of a Git that does not start and of an environment Git cannot be
+/// given names what failed and no revision. A fault quotes at most [`QUOTED`] bytes of a reply or
+/// of Git's standard error, and behind a cut the count of the bytes it leaves out.
 ///
 /// The names `git_show` is held to are a commit's id, a branch, `HEAD`, a tag's name or id
 /// where the tag ends at a commit, to which Git peels it, and each other name that Git resolves
@@ -354,8 +361,10 @@ fn answered(command: &str, named: &Text, done: &Output) -> Result<bool, Refusal>
 /// `failed` is the fault of a Git child that ended in another way than the ends its caller reads
 /// as answers, or that reported an error beside such an end: the command's words, `named`, which
 /// is the lookup or `<revision>:<path>` as the caller of the read wrote it, Git's status, a
-/// signal's number negated, and Git's standard error.
+/// signal's number negated, and at most [`QUOTED`] bytes of Git's standard error, stripped, with
+/// the count of the bytes left out behind a cut.
 fn failed(command: &str, named: &Text, done: &Output) -> Refusal {
+    let (shown, more) = cut(&done.stderr);
     Refusal::fault(text!(
         "git ",
         command,
@@ -364,8 +373,23 @@ fn failed(command: &str, named: &Text, done: &Output) -> Refusal {
         " exited ",
         returncode(done.status),
         ": ",
-        lossy(&done.stderr).strip()
+        lossy(shown).strip(),
+        more
     ))
+}
+
+/// `cut` is the first [`QUOTED`] bytes of `reply`, a reply of Git or its standard error, and the
+/// words for the count of the bytes behind them, ` [<count> more bytes]`, which are empty for a
+/// reply of at most [`QUOTED`] bytes. A fault converts the cut piece alone, so it copies no more
+/// of a reply than it shows, and the count is that of the bytes as Git wrote them. What
+/// classifies a reply, as `record`, `blob_size` and [`reported`] do, reads the whole of it.
+fn cut(reply: &[u8]) -> (&[u8], String) {
+    let shown = &reply[..reply.len().min(QUOTED)];
+    let more = match reply.len() - shown.len() {
+        0 => String::new(),
+        more => format!(" [{more} more bytes]"),
+    };
+    (shown, more)
 }
 
 /// `resolved` returns the id of the commit that `revision` resolves to, or `None` where Git
@@ -459,13 +483,15 @@ fn blob_at(
         return Ok(None);
     }
     let Some((kind, id)) = record(&listing.stdout, asked.as_bytes(), width) else {
+        let (shown, more) = cut(&listing.stdout);
         return Err(Refusal::fault(text!(
             "the entry of ",
             path,
             " at ",
             revision,
             " is no one record of a full object id: ",
-            lossy(&listing.stdout).repr()
+            lossy(shown).repr(),
+            more
         )));
     };
     let at = |tail: &str| Refusal::refused(text!(path, " at ", revision, tail));
@@ -482,13 +508,15 @@ fn blob_at(
         return Err(at(" is no readable blob"));
     }
     let size_fault = |tail: &str| {
+        let (shown, more) = cut(&sized.stdout);
         Refusal::fault(text!(
             "the size of ",
             path,
             " at ",
             revision,
             tail,
-            lossy(&sized.stdout).repr()
+            lossy(shown).repr(),
+            more
         ))
     };
     let Some(size) = blob_size(&sized.stdout) else {
@@ -592,7 +620,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 ///
 /// `tracked` refuses with `the tracked files cannot be listed: <reason>` a Git that does not start,
 /// a listing for which [`command_within`] returns [`Ended::Passed`] (`git ls-files timed out after
-/// <limit> seconds`), a Git that exits other than 0, a Git that exits 0 and wrote, on its
+/// <limit> seconds`), a Git that exits other than 0, with at most [`QUOTED`] bytes of its standard
+/// error and the count of the bytes left out, a Git that exits 0 and wrote, on its
 /// standard error, a line that opens with `error:` or `fatal:` (`git ls-files exited 0: <that
 /// line>`, the line [`reported`] gives), a listing whose last record has no NUL behind
 /// it, and a record that starts with `/`. Git can leave a directory it cannot read out of a
@@ -638,11 +667,13 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
         }
     };
     if !done.status.success() {
+        let (shown, more) = cut(&done.stderr);
         return Err(unlisted(text!(
             "git ls-files exited ",
             returncode(done.status),
             ": ",
-            lossy(&done.stderr).strip()
+            lossy(shown).strip(),
+            more
         )));
     }
     if let Some(line) = reported(&done.stderr) {

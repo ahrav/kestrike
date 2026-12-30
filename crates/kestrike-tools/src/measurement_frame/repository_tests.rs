@@ -2810,3 +2810,116 @@ fn a_symbolic_link_reads_as_its_text_and_an_executable_file_as_its_bytes() {
         Ok(Some(b"#!/bin/sh\n".to_vec()))
     );
 }
+
+/// A fault quotes at most 1,024 bytes of a reply and the count of the bytes it leaves out. The
+/// commit holds a file under a path of 970 bytes, whose honest record in this repository of
+/// SHA-1 ids is 1,024 bytes. The stand-in prints that record and 8,976 bytes behind it: the
+/// listing is off its form, and the fault shows the record and `[8976 more bytes]`. A size of
+/// 10,000 bytes that is no number, 10,000 bytes of standard error beside a listing that ends
+/// with 128, and as many beside an `ls-files` that exits 3 each show their first 1,024 bytes
+/// and the same count. A lookup that exits 1 behind 2,000 bytes of standard error, a line feed
+/// and a `fatal:` line is the fault, with 1,024 bytes and `[989 more bytes]`: the line stands
+/// behind the quoted piece, and what decides the fault reads the whole. That rejects a fault
+/// that quotes a reply whole, a reader that cuts the listing ahead of reading its record, which
+/// takes the honest record and reads the blob, and one that looks for Git's error in the quoted
+/// piece alone.
+#[test]
+fn a_fault_quotes_at_most_1024_bytes_of_a_reply_and_the_count_of_the_bytes_left_out() {
+    let long = [
+        "a".repeat(240),
+        "b".repeat(240),
+        "c".repeat(240),
+        "d".repeat(247),
+    ]
+    .join("/");
+    let files: [(&str, &[u8]); 2] = [("file", b"bytes\n"), (long.as_str(), b"long\n")];
+    let scratch = repository("quoted-reply", &files);
+    let root = &scratch.0;
+    commit(root, "Hold a file and one under a long path");
+    let id = answer(root, &["rev-parse", &format!("HEAD:{long}")]);
+    assert_eq!(
+        format!("100644 blob {id}\t{long}\0").len(),
+        1024,
+        "the honest record has the count of bytes that a fault quotes"
+    );
+    let head = Text::from("HEAD");
+    let file = Text::from("file");
+    let real = shell_word(real_git());
+    let filled = |count: usize, byte: char| {
+        format!("/usr/bin/head -c {count} /dev/zero | /usr/bin/tr '\\0' {byte}")
+    };
+    let bin = Scratch::new("quoted-reply-bin");
+    let reading = |answers: &str| {
+        let log = bin.0.join("git.log");
+        Sources::new(
+            root.clone(),
+            root.clone(),
+            git_stand_in(&bin.0, &log, answers),
+        )
+    };
+    let answers = format!(
+        "*\"ls-tree\"*) {real} \"$@\"; {}; exit 0;;",
+        filled(8976, 'x')
+    );
+    assert_eq!(
+        refused(git_show(
+            &reading(&answers),
+            &head,
+            &Text::from(long.as_str())
+        )),
+        (
+            Kind::Fault,
+            format!(
+                "the entry of {long} at HEAD is no one record of a full object id: '100644 blob \
+                 {id}\\t{long}\\x00' [8976 more bytes]"
+            )
+        )
+    );
+    let answers = format!("*\"cat-file -s\"*) {}; exit 0;;", filled(10_000, 'x'));
+    assert_eq!(
+        refused(git_show(&reading(&answers), &head, &file)),
+        (
+            Kind::Fault,
+            format!(
+                "the size of file at HEAD is no decimal number: '{}' [8976 more bytes]",
+                "x".repeat(1024)
+            )
+        )
+    );
+    let answers = format!("*\"ls-tree\"*) {} >&2; exit 128;;", filled(10_000, 'e'));
+    assert_eq!(
+        refused(git_show(&reading(&answers), &head, &file)),
+        (
+            Kind::Fault,
+            format!(
+                "git ls-tree of 'HEAD:file' exited 128: {} [8976 more bytes]",
+                "e".repeat(1024)
+            )
+        )
+    );
+    let answers = format!(
+        "*\"^{{commit}}\") {} >&2; echo >&2; echo 'fatal: late' >&2; exit 1;;",
+        filled(2000, 'w')
+    );
+    assert_eq!(
+        refused(git_show(&reading(&answers), &head, &file)),
+        (
+            Kind::Fault,
+            format!(
+                "git rev-parse of 'HEAD^{{commit}}' exited 1: {} [989 more bytes]",
+                "w".repeat(1024)
+            )
+        )
+    );
+    let answers = format!("*\"ls-files\"*) {} >&2; exit 3;;", filled(10_000, 'e'));
+    assert_eq!(
+        refused(tracked(&mut reading(&answers))),
+        (
+            Kind::Refused,
+            format!(
+                "the tracked files cannot be listed: git ls-files exited 3: {} [8976 more bytes]",
+                "e".repeat(1024)
+            )
+        )
+    );
+}
