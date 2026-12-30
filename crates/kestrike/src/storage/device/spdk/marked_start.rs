@@ -419,9 +419,10 @@ pub(crate) fn under_mark(
             pool.display()
         );
     }
-    let room = match (several, cleared) {
-        (true, Err(_)) => " where the pool holds its pages beside them",
-        _ => "",
+    // The scan reads this pool alone, so files under another mount can hold pages behind a scan that found none.
+    let room = match several {
+        true => " where the pool has room for it",
+        false => "",
     };
     #[cfg(test)]
     crate::bind::removal_step();

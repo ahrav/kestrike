@@ -1100,19 +1100,27 @@ fn a_lift_whose_proof_takes_no_record_on_the_directory_gives_the_files_back_all_
     let line = several_line(&place);
     crate::bind::UNRECORDED.set(false);
     assert!(
-        line.ends_with("went back to the pool; the next start goes on"),
+        line.ends_with(
+            "went back to the pool; the next start goes on where the pool has room for it"
+        ),
         "{line}"
     );
     assert!(dead.iter().all(|start| !start.exists()), "{line}");
 }
 
-/// A start of several owners lifts ahead of the host's table and of every owner's memory.
+/// A start of several owners lifts ahead of the host's table and of every owner's memory. Its scan finds nothing in an
+/// empty pool, as behind a changed mount, and the files of the other mount can still hold the host's pages: so the line
+/// makes the next start's way a condition and names the boot.
 #[test]
 fn a_lift_by_a_start_that_took_no_memory_ahead_of_it_says_so() {
     let place = Place::new("0000:c8:14.0");
     place.killed();
     let line = LIFTED.replace("took its memory ahead of", "took no memory ahead of");
-    assert_eq!(several_line(&place), lifted_bare(&line, &place));
+    let bare = lifted_bare(&line, &place);
+    assert_eq!(
+        several_line(&place),
+        format!("{bare} where the pool has room for it")
+    );
 }
 
 /// A start of several owners notes the proof on the directory of what stays, and its line sends the next one there. A
@@ -1141,7 +1149,7 @@ fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_a
                 several_line(&place),
                 starts.to_owned(),
                 "; each later start tries again what holds the record of a proof, and a reboot of the host gives \
-                 every page back; the next start goes on where the pool holds its pages beside them",
+                 every page back; the next start goes on where the pool has room for it",
                 ahead | 0o4000,
             ),
         };
