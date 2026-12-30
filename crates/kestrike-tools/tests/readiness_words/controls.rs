@@ -6,6 +6,8 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::readiness;
@@ -17,7 +19,8 @@ use super::held::{document_in, flat_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk, word_rows_hold};
 use super::{Cut, Reading, Region, Row, Step, cut, document, hand, held, table, top, written};
-use crate::pre_push_checks::file_size::soft_file_size_at_least;
+use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
+use crate::restart::bounded;
 use crate::scratch_support::{Held, scratch_root};
 
 /// `Tree` holds a newly created mode-0700 directory open under a fresh name in the scratch root.
@@ -2177,6 +2180,44 @@ fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
         read_file(&tree.0, Path::new("long.txt")),
         Err("it holds more than 16777216 bytes".to_owned())
     );
+}
+
+/// Each size control runs alone in a child whose soft file size limit of 16 MiB is below the file it
+/// makes, and fails by name with the limit and the file's length. The first control holds the check
+/// of [`Tree::write`], the second its own ahead of `set_len`: with either check gone, or that of
+/// [`Tree::write`] one byte short, the control's child ends by `SIGXFSZ`.
+#[test]
+fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
+    for (name, needed) in [
+        (
+            "a_word_row_refuses_a_document_one_byte_over_sixteen_mib",
+            "16777217 bytes",
+        ),
+        (
+            "a_file_far_over_the_limit_is_refused_from_its_first_bytes",
+            "1099511627776 bytes",
+        ),
+    ] {
+        let case = crate::case_id(module_path!(), name);
+        let mut child = Command::new(std::env::current_exe().expect("the test executable"));
+        child
+            .args(["--exact", &case, "--nocapture", "--test-threads", "1"])
+            // A coverage profile written at the child's exit could pass the limit.
+            .env("LLVM_PROFILE_FILE", "/dev/null");
+        started(&mut child, libc::SIG_DFL, Some(16 << 20));
+        let run = bounded(child, Duration::from_secs(60));
+        let shown = [run.stdout, run.stderr].concat();
+        let shown = String::from_utf8_lossy(&shown);
+        assert_eq!(
+            run.status.code(),
+            Some(101),
+            "{case}: {}: {shown}",
+            run.status
+        );
+        for figure in ["limit of 16777216 bytes", needed] {
+            assert!(shown.contains(figure), "{case}: no {figure:?}: {shown}");
+        }
+    }
 }
 
 /// A row reads a runbook as the readiness check reads one. A reader that opens the joined path with
