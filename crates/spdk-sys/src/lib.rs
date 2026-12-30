@@ -70,7 +70,7 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for seven of the ten patches of
+//! The build checks the install for seven of the twelve patches of
 //! `native/patches`, using `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
@@ -103,6 +103,24 @@
 //! `0010-ena-keep-queues-of-a-failed-start.patch` and accepts the install
 //! regardless of the result. [`ENA_START_MARKED`] records whether the
 //! archive contains the mark.
+//!
+//! It checks no install for the last two.
+//! `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` gives the EAL
+//! `eal_memalloc_set_page_hold`, which the shim names by a weak reference:
+//! [`spdk_sys_page_hold_set`] returns `-ENOSYS` over an install built
+//! without the patch.
+//! `0012-config-find-no-optional-library-of-the-build-host.patch` changes
+//! what DPDK's configuration is given and no archive. The configuration
+//! looks for libfdt, libarchive, libbsd, jansson and libpcap on the build
+//! host, and for each one it finds it writes a line into
+//! `rte_build_config.h`, a header the digest below covers. Under the patch
+//! it finds none of the five on any host, so an install built from the
+//! patch set holds none of those lines, and the header check refuses an
+//! install that holds one. The configuration's other lookups stand: the
+//! hosts of the install records hold libnuma with `numaif.h`, `execinfo.h`,
+//! `linux/userfaultfd.h` and the pkg-config metadata of OpenSSL, the
+//! records' headers hold the lines those write, and `install.sh build` ends
+//! ahead of its clone on a host that lacks one, by its name.
 //!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
 //! `COMMIT_PATCHES` when all seven patch checks pass.

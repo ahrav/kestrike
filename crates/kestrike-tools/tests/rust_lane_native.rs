@@ -2814,6 +2814,171 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
     }
 }
 
+/// Lines 229 to 294 of `config/meson.build` at the DPDK commit the install script pins: the
+/// configuration's lookups of the build host's libraries, each ahead of the line of
+/// `rte_build_config.h` it writes for a library it finds.
+const HOST_LOOKUPS: &str = r"# check for libraries used in multiple places in DPDK
+has_libnuma = false
+find_libnuma = true
+if meson.is_cross_build() and not meson.get_external_property('numa', true)
+    # don't look for libnuma if explicitly disabled in cross build
+    find_libnuma = false
+endif
+if find_libnuma
+    numa_dep = cc.find_library('numa', required: false)
+    if numa_dep.found() and cc.has_header('numaif.h')
+        dpdk_conf.set10('RTE_HAS_LIBNUMA', true)
+        has_libnuma = true
+        add_project_link_arguments('-lnuma', language: 'c')
+        dpdk_extra_ldflags += '-lnuma'
+    endif
+endif
+
+has_libfdt = false
+fdt_dep = cc.find_library('fdt', required: false)
+if fdt_dep.found() and cc.has_header('fdt.h')
+    dpdk_conf.set10('RTE_HAS_LIBFDT', true)
+    has_libfdt = true
+    add_project_link_arguments('-lfdt', language: 'c')
+    dpdk_extra_ldflags += '-lfdt'
+endif
+
+libexecinfo = cc.find_library('execinfo', required: false)
+if libexecinfo.found()
+    add_project_link_arguments('-lexecinfo', language: 'c')
+    dpdk_extra_ldflags += '-lexecinfo'
+endif
+dpdk_conf.set('RTE_BACKTRACE', cc.has_header('execinfo.h') or is_windows)
+
+libarchive = dependency('libarchive', required: false, method: 'pkg-config')
+if libarchive.found()
+    dpdk_conf.set('RTE_HAS_LIBARCHIVE', 1)
+endif
+
+# check for libbsd
+libbsd = dependency('libbsd', required: false, method: 'pkg-config')
+if libbsd.found()
+    dpdk_conf.set('RTE_USE_LIBBSD', 1)
+endif
+
+jansson_dep = dependency('jansson', required: false, method: 'pkg-config')
+if jansson_dep.found()
+    dpdk_conf.set('RTE_HAS_JANSSON', 1)
+endif
+
+# check for OpenSSL
+openssl_dep = dependency('openssl', required: false, method: 'pkg-config')
+if openssl_dep.found()
+    dpdk_conf.set('RTE_HAS_OPENSSL', 1)
+endif
+
+# check for pcap
+pcap_dep = dependency('libpcap', required: false, method: 'pkg-config')
+pcap_lib = is_windows ? 'wpcap' : 'pcap'
+if not pcap_dep.found()
+    # pcap got a pkg-config file only in 1.9.0
+    pcap_dep = cc.find_library(pcap_lib, required: false)
+endif
+if pcap_dep.found() and cc.has_header('pcap.h', dependencies: pcap_dep)
+    dpdk_conf.set('RTE_HAS_LIBPCAP', 1)
+    dpdk_extra_ldflags += '-l@0@'.format(pcap_lib)
+endif
+";
+
+/// The five libraries no part of the install uses: the variable that holds the configuration's
+/// lookup of each, and the line it writes into `rte_build_config.h` where the lookup finds one.
+const UNUSED_LOOKUPS: [(&str, &str); 5] = [
+    ("fdt_dep", "dpdk_conf.set10('RTE_HAS_LIBFDT', true)"),
+    ("libarchive", "dpdk_conf.set('RTE_HAS_LIBARCHIVE', 1)"),
+    ("libbsd", "dpdk_conf.set('RTE_USE_LIBBSD', 1)"),
+    ("jansson_dep", "dpdk_conf.set('RTE_HAS_JANSSON', 1)"),
+    ("pcap_dep", "dpdk_conf.set('RTE_HAS_LIBPCAP', 1)"),
+];
+
+/// The lookups that the host of each install record answers with "found", as the pinned text
+/// holds them: the records' headers hold the lines they write.
+const KEPT_LOOKUPS: [&str; 4] = [
+    "    numa_dep = cc.find_library('numa', required: false)",
+    "    if numa_dep.found() and cc.has_header('numaif.h')",
+    "dpdk_conf.set('RTE_BACKTRACE', cc.has_header('execinfo.h') or is_windows)",
+    "openssl_dep = dependency('openssl', required: false, method: 'pkg-config')",
+];
+
+/// An install record's header digest covers `rte_build_config.h`, into which the pinned DPDK's
+/// configuration writes a line for each of five libraries it finds on the build host, so a host
+/// with the development files of one built headers no record holds. The case applies the
+/// checkout's patches that name the configuration's file to [`HOST_LOOKUPS`], through the word
+/// `apply` of the tool `native-install`, as `install.sh build` applies them. One patch names
+/// that file. Behind it each of the five lookups is one assignment of Meson's dependency that
+/// is never found, so no answer of a build host reaches the header, and the line the lookup
+/// guards still stands behind it: the patch edits what the configuration is given, and the
+/// header's lines are the configuration's own. The lookups the records' hosts answer with
+/// "found" stand as the pinned text holds them. A checkout with no such patch fails the case at
+/// the count of patches, and one whose patch leaves the compiler's second lookup of libpcap in
+/// place at that library's assignments.
+#[test]
+fn the_checkout_s_patches_hold_dpdk_s_lookups_of_five_unused_libraries_to_not_found() {
+    let lane = Lane::new();
+    let git = executable_on("git", &own_path());
+    let (root, tree) = (lane.path("root"), lane.path("tree"));
+    let file = tree.join("dpdk/config/meson.build");
+    made(&root.join("patches"));
+    made(&tree.join("dpdk/config"));
+    written(&file, HOST_LOOKUPS);
+    let init = host_git(&lane, &git, &tree, &["init", "--quiet"].map(OsStr::new));
+    assert_eq!(init.code, Some(0), "{}", init.stderr);
+    let patches = top().join(PATCHES);
+    let mut changing = Vec::new();
+    for name in entries(&patches) {
+        let text = bytes(&patches.join(&name));
+        if String::from_utf8_lossy(&text).contains("\n+++ b/dpdk/config/meson.build\n") {
+            written(&root.join("patches").join(&name), &text);
+            changing.push(name);
+        }
+    }
+    assert_eq!(
+        changing.len(),
+        1,
+        "one patch of {PATCHES} changes dpdk/config/meson.build: {changing:?}"
+    );
+    let mut apply = lane.command("bash");
+    apply
+        .arg(top().join("scripts/tool.sh"))
+        .args(["native-install", "apply"])
+        .arg(&root)
+        .arg(lane.path("copy"))
+        .arg(&tree);
+    let applied = lane.run(apply);
+    assert_eq!(applied.code, Some(0), "{}", applied.stderr);
+    let patched = read(&file);
+    let assigned = |variable: &str| -> Vec<&str> {
+        let opening = format!("{variable} = ");
+        patched
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix(&opening))
+            .collect()
+    };
+    for (variable, line) in UNUSED_LOOKUPS {
+        assert_eq!(
+            assigned(variable),
+            ["dependency('', required: false)"],
+            "{variable}:\n{patched}"
+        );
+        let guard = patched.find(&format!("\nif {variable}.found()"));
+        let guarded = patched.find(line);
+        assert!(
+            guard.is_some() && guard < guarded,
+            "{line} stands behind the lookup {variable}:\n{patched}"
+        );
+    }
+    for kept in KEPT_LOOKUPS {
+        assert!(
+            patched.lines().any(|line| line == kept),
+            "the patched text holds no line `{kept}`:\n{patched}"
+        );
+    }
+}
+
 #[test]
 fn measure_refuses_a_failed_read_of_the_build_inputs() {
     let lane = Lane::new();

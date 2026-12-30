@@ -435,6 +435,66 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
         block_words.contains(&make),
         "{make} not found in {block_words}"
     );
+    // The patches are an input of the recipe as the options are: the manual build applies each
+    // patch of the directory, so the documented list names each by its file and counts them.
+    let directory = top().join("crates/spdk-sys/native/patches");
+    let mut patches: Vec<String> = std::fs::read_dir(&directory)
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
+        .map(|entry| file_name(&entry.expect("an entry of the patch directory").path()))
+        .filter_map(|name| name.into_string().ok())
+        .filter(|name| name.ends_with(".patch") && !name.starts_with('.'))
+        .collect();
+    patches.sort();
+    const COUNTS: [&str; 21] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+    ];
+    let counted = &matched(
+        r"//! The build checks the install for \w+ of the (\w+) patches of\n//! `native/patches`",
+        &documented,
+    )[1];
+    assert_eq!(
+        COUNTS.iter().position(|word| *word == counted),
+        Some(patches.len()),
+        "crates/spdk-sys/src/lib.rs counts {counted} patches, and the directory holds {patches:?}"
+    );
+    for patch in &patches {
+        assert!(
+            documented.contains(&format!("`{patch}`")),
+            "crates/spdk-sys/src/lib.rs names no `{patch}`"
+        );
+    }
+    // The patch that holds DPDK's lookups of the build host to one answer is an input of every
+    // record's header digest: it stands in the directory under the name the documented list gives.
+    assert_eq!(
+        patches
+            .iter()
+            .filter(
+                |patch| patch.ends_with("-config-find-no-optional-library-of-the-build-host.patch")
+            )
+            .count(),
+        1,
+        "{patches:?}"
+    );
 }
 
 #[test]
