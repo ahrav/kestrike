@@ -8903,7 +8903,17 @@ records with `"outcome": "timeout"`, without a class:
   Rust gate on every event, and reviews, one fresh machine per job. The
   workflow `tracker-references` runs its one job there on pull requests and on
   pushes to `main`, outside the lanes' order: it installs the pinned stable
-  and runs `bash scripts/tool.sh tracker-references --commit HEAD`.
+  and runs `bash scripts/tool.sh tracker-references --commit HEAD`. Only
+  this job builds the scanner without optimization or debug information.
+  It gives Cargo a private configuration under the runner's temporary
+  directory. The job restores Rust's incremental compilation data for the
+  runner platform, toolchain, manifests, lockfile, tools build script, Cargo
+  configuration, workflow and tools source tree. When the source tree changes,
+  the job can start with the most recent entry matching the other inputs.
+  Only a successful push run on `main` fills a missing entry for that tree.
+  The launcher builds the tool and scans the checked-out tree on every run,
+  including a cache hit. Closing a pull request cancels its pending or
+  running scan through the same concurrency group and starts no runner.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
   legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new
