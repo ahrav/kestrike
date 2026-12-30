@@ -5282,6 +5282,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "two owners over 97.5 GB gave 12,440 MB/s ahead of it and 10,749 at 606 million blocks touched a stretch.",
     );
+    page.states(
+        "**On a volume of 16,000 operations a second with a standby, plan at most 11,000 PUTs a second.**",
+    );
+    page.states(
+        "PUTs of 8,076, 8,192, 15,743 and 241,011 bytes in equal parts by count and the second host attached and idle. \
+         Sent all that it takes, the owner wrote 1,085, 1,106 and 1,118 MB/s, where a bare program that sends each \
+         large body in four pieces and each small body alone wrote 2,185 and 2,179.",
+    );
+    page.states(
+        "Some 15,900 PUTs a second, evenly spaced, were carried for 96 s, and with a queue standing the owner gave out \
+         11,500 to 13,600 a second.",
+    );
+    page.states(
+        "a bare program whose writes the volume joins wrote 3,594 MB/s for the 1,771 to 1,783 of the one above;",
+    );
+    page.states("No volume stated between 16,000 and 256,000 operations was read with two hosts.");
     page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
