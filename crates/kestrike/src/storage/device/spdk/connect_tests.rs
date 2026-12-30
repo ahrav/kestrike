@@ -1443,9 +1443,9 @@ fn a_park_whose_every_wait_the_host_refuses_begins_no_second_wait() {
 /// control fails where the count does not show the handle's block and where the road made the handle ahead of
 /// the count, so no arm passes on a count that could not have risen.
 ///
-/// The case is built for glibc, whose `mallinfo2` it reads, and under neither sanitizer, whose allocator stands
-/// in the C library's place.
-#[cfg(all(target_env = "gnu", not(kestrike_asan), not(kestrike_tsan)))]
+/// The case is built for glibc, whose `mallinfo2` it reads, and without the address sanitizer. Under the thread
+/// sanitizer it returns at once. Each sanitizer's allocator stands in the C library's place.
+#[cfg(all(target_env = "gnu", not(kestrike_asan)))]
 #[test]
 fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle() {
     use std::os::unix::fs::FileExt;
@@ -1514,6 +1514,9 @@ fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle(
         if road == 0 { hold_once(WHY) } else { hold(WHY) }
     }
 
+    if cfg!(kestrike_tsan) {
+        return;
+    }
     exact_child::run(
         "storage::device::spdk::connect_tests::a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle",
         DEADLINE,
