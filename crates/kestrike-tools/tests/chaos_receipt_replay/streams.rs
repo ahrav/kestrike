@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
@@ -153,6 +154,66 @@ pub(crate) fn polling(pid: u32, polls: &[libc::c_long]) -> std::io::Result<bool>
     )
 }
 
+/// The descriptor on which a tool sleeps while the pipe that a caller gave it is full, and the call it
+/// sleeps in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asleep {
+    /// `write` on the descriptor that the caller gave it, which no signal record ends.
+    InWrite,
+    /// `poll` on that descriptor.
+    OnGiven,
+    /// `poll` on another descriptor of the same pipe that holds `O_NONBLOCK`, where the given one
+    /// holds none.
+    OnSecond,
+}
+
+/// `asleep` reads where the first thread of the process `pid` sleeps on the pipe that its descriptor
+/// `given` names: its system call from `/proc/<pid>/syscall`, the descriptor of a `poll` from its
+/// memory, and the pipe and the status flags of the two descriptors from `/proc/<pid>`. It returns
+/// `None` for a thread that runs or sleeps elsewhere.
+///
+/// # Errors
+///
+/// The read of the system call fails: `PermissionDenied` where the host's ptrace setting refuses it.
+pub(crate) fn asleep(pid: u32, given: libc::c_int) -> std::io::Result<Option<Asleep>> {
+    let call = fs::read_to_string(format!("/proc/{pid}/syscall"))?;
+    let mut words = call.split_whitespace();
+    let number = words
+        .next()
+        .and_then(|number| number.parse::<libc::c_long>().ok());
+    let mut word = || u64::from_str_radix(words.next()?.strip_prefix("0x")?, 16).ok();
+    let (Some(number), Some(first), Some(second)) = (number, word(), word()) else {
+        return Ok(None);
+    };
+    if number == libc::SYS_write {
+        return Ok((libc::c_int::try_from(first) == Ok(given)).then_some(Asleep::InWrite));
+    }
+    if second != 1 || !POLLS.is_some_and(|polls| polls.contains(&number)) {
+        return Ok(None);
+    }
+    let polled = || {
+        let mut descriptor = [0; size_of::<libc::c_int>()];
+        let memory = File::open(format!("/proc/{pid}/mem")).ok()?;
+        memory.read_exact_at(&mut descriptor, first).ok()?;
+        Some(libc::c_int::from_ne_bytes(descriptor))
+    };
+    let pipe = |descriptor| fs::read_link(format!("/proc/{pid}/fd/{descriptor}")).ok();
+    let waits = |descriptor| {
+        let info = fs::read_to_string(format!("/proc/{pid}/fdinfo/{descriptor}")).ok()?;
+        let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+        let flags = libc::c_int::from_str_radix(flags.trim(), 8).ok()?;
+        Some(flags & libc::O_NONBLOCK == 0)
+    };
+    Ok(polled().and_then(|polled| {
+        if polled == given {
+            return Some(Asleep::OnGiven);
+        }
+        let same = pipe(polled).is_some() && pipe(polled) == pipe(given);
+        let second = (waits(polled), waits(given)) == (Some(false), Some(true));
+        (same && second).then_some(Asleep::OnSecond)
+    }))
+}
+
 /// `watchable` returns an error reason when `POLLS` is `None` or `polling` returns `PermissionDenied`.
 /// For every other `polling` result, including other read errors, `watchable` returns the target's
 /// poll calls.
@@ -166,7 +227,7 @@ pub(crate) fn watchable(pid: u32) -> Result<&'static [libc::c_long], String> {
     }
 }
 
-fn status_flags(end: &OwnedFd) -> libc::c_int {
+pub(crate) fn status_flags(end: &impl AsRawFd) -> libc::c_int {
     // SAFETY: `fcntl` with `F_GETFL` takes the descriptor by value.
     unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) }
 }

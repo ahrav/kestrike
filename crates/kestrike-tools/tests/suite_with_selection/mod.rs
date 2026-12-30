@@ -38,6 +38,8 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use kestrike_tools::tools::suite_with_selection::refused;
 
+use crate::chaos_receipt_replay::streams::{Asleep, asleep, status_flags};
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
 /// The library target whose controls the cases plant a skip and a failure among.
@@ -1135,6 +1137,17 @@ fn unread(end: &impl AsRawFd) -> usize {
     let asked = unsafe { libc::ioctl(end.as_raw_fd(), libc::FIONREAD, &raw mut held) };
     assert_eq!(asked, 0, "the pipe's unread bytes are counted");
     usize::try_from(held).expect("a count of bytes")
+}
+
+/// Whether a poll with no wait reports that the pipe behind the write end `end` takes a page.
+fn takes(end: &impl AsRawFd) -> bool {
+    let mut state = libc::pollfd {
+        fd: end.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
+    unsafe { libc::poll(&raw mut state, 1, 0) > 0 }
 }
 
 /// `poll` reports `POLLERR` on a pipe's write end once every read end is closed. A child that another test thread
@@ -4021,6 +4034,114 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
             "{form}"
         );
     }
+}
+
+/// A second open of the pipe behind the write end `end`, for writes that wait for no room.
+fn second_open(end: &File) -> File {
+    File::options()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", end.as_raw_fd()))
+        .expect("the pipe opens a second time")
+}
+
+/// The pages that [`contended`] frees at most ahead of its end.
+const PAGES: usize = 1024;
+
+/// Frees the full pipe `output` page by page and fills each page again through `filler`, a second open
+/// of the pipe that does not block, while the tool `pid` has text to write there on its descriptor 1.
+/// The tool polls that pipe and then writes, and the fill comes a while behind the free, so that for
+/// some page it takes the room between the two: by the page's number from none to 16 microseconds, about
+/// the time in which an idle host wakes the tool, and at every other page to 192, for a host that is
+/// slower. Once
+/// the pipe is full again and the tool sleeps, `contended` looks where. It returns that place, behind
+/// the look that finds the tool in a `write` on the descriptor the case gave it, which it then leaves
+/// asleep, and else behind [`PAGES`] pages.
+///
+/// # Panics
+///
+/// The case is not reached: the host refuses the look, or the tool does not come to rest in [`LIMIT`].
+fn contended(mut output: &File, mut filler: &File, pid: u32) -> Asleep {
+    let mut page = [0; libc::PIPE_BUF];
+    for freed in 0.. {
+        let limit = Instant::now() + LIMIT;
+        let at = loop {
+            let seen = asleep(pid, 1);
+            let seen = seen.unwrap_or_else(|error| {
+                panic!("not reached: the host refuses the look at the tool's system call: {error}")
+            });
+            if let (false, Some(at)) = (takes(filler), seen) {
+                break at;
+            }
+            assert!(
+                Instant::now() < limit,
+                "not reached: the tool sleeps on no full pipe behind {freed} pages: {seen:?}"
+            );
+            std::thread::yield_now();
+        };
+        if at == Asleep::InWrite || freed == PAGES {
+            return at;
+        }
+        output.read_exact(&mut page).expect("a page is freed");
+        let step = u32::try_from(freed / 2 % 64).expect("a step below 64");
+        let unit = if freed % 2 == 0 { 250 } else { 3_000 };
+        let fill = Instant::now() + Duration::from_nanos(unit) * step;
+        while Instant::now() < fill {
+            std::hint::spin_loop();
+        }
+        if let Err(error) = filler.write_all(&page) {
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
+        }
+    }
+    unreachable!("the loop returns behind its last page")
+}
+
+/// A stop signal ends the tool with 128 plus its number also while another process keeps the tool's
+/// output pipe full. A `poll` that reports room says nothing of the write behind it where another
+/// writer takes that room between the two: on a descriptor that blocks, that write sleeps until the
+/// pipe's reader takes data, and a stop signal that arrives then is read when it returns. The case
+/// holds a second writer on the tool's standard output and frees the pipe page by page, as
+/// [`contended`] does, while the first stream's text is longer than the pages it frees. It is reached
+/// where the tool sleeps in such a write, or where it polls a second open of the pipe that does not
+/// block behind every page. Then nobody reads, and SIGTERM goes to the tool: the tool ends 143 with its
+/// line on standard error, each of the three calls that ran has got the signal once and is gone, and no
+/// file is left. The descriptor that the case gave the tool keeps its file status flags: another
+/// process can hold the same open pipe, and its writes would fail under a flag of the tool's.
+#[test]
+fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full() {
+    let case = Case::new();
+    let (output, write) = pipe();
+    let kept = write
+        .try_clone()
+        .expect("the pipe's write end is duplicated");
+    let flags = status_flags(&kept);
+    let filler = second_open(&kept);
+    let mut planned = passing();
+    planned.held(&case.dir);
+    planned.quiet_build();
+    let text = PAGES * libc::PIPE_BUF + 2 * pipe_size(&output);
+    let line = "the suite prints a line beside another writer\n";
+    let first = line.repeat(text / line.len() + 1);
+    planned.step("tools").chunks.insert(0, out(first));
+    let (errors, second) = pipe();
+    let mut started = case.start_on(&planned, write, second);
+    let (streams, _) = case.stream_calls();
+    let at = contended(&output, &filler, started.id());
+    assert_ne!(
+        at,
+        Asleep::OnGiven,
+        "not reached: no page of {PAGES} was taken between the tool's poll and its write"
+    );
+    assert!(signal(started.id(), libc::SIGTERM));
+    let code = ends(
+        &mut started,
+        "TERM beside another writer of its output pipe",
+    );
+    assert!(streams.into_iter().all(gone));
+    let err = rest(errors);
+    assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
+    assert_eq!(status_flags(&kept), flags, "the caller's descriptor");
+    assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
 }
 
 /// A write to a stream that the caller has closed fails, and the tool then ends each call it runs before
