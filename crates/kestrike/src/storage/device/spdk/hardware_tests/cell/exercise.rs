@@ -569,9 +569,10 @@ or cold open with no pattern record, which it reads ahead of the end record; a c
 boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
 own fill, with no pattern record and no ledger; and a check whose caller proves, from the records of the cycle's
 first start, that its owner was held ahead of its open and sent no fill judges the last start with no pattern
-record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of any key and,
-where the first start's record states that its store named no checkpoint, check:3 for a warm open and for a
-cold one with the code of a first acquisition, while with any other ledger it exits 2 as with no proof. fill
+record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of any key,
+check:3 for an open with the code of a first acquisition or under the first attempt's epoch and, where the
+first start's record states that its store named no checkpoint, check:3 for a warm open, while with any
+other ledger it exits 2 as with no proof. fill
 and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names
 another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:

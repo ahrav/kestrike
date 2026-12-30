@@ -3601,20 +3601,32 @@ fn checked_held_with<'p, C: Call>(
     exit
 }
 
+/// The activated epoch of a generation's first attempt. A session is the generation times 2^32 plus the
+/// activated epoch, and attempt `n` of a generation activates the epoch `2n + 2`.
+const FIRST_EPOCH: u64 = 2;
+
 /// `cut_ruled` is `result` for a cycle whose caller proved that it was cut ahead of its first open, where `note`
 /// is the checkpoint note of the first start's gated record as the proof read it. With no proof, `None`, it is
-/// `result` as it stands. Where the note says that the store named no checkpoint, the held start, which stood
-/// at a write of its open behind its acknowledged bump of the attempt counter and served and published
-/// nothing, leaves a restart that finds no checkpoint and opens cold with the restart's code: a warm open, and
-/// a cold one with the code of a first acquisition, are opens no such start gives, and a result that passed
-/// reads `check:3`. Where the note names a checkpoint, `result` is returned as it is.
+/// `result` as it stands. The held start counted its attempt, acknowledged by its store, ahead of its held
+/// write, and it served and published nothing. So a later open of its generation is no first acquisition's
+/// and has a later epoch than the first attempt's: a second open coded `opened fresh`, and one whose session
+/// states that epoch, are opens no such restart gives. Where the note says that the store named no checkpoint
+/// the restart finds none, so a warm open is none either. A result that passed reads `check:3` for each of
+/// them, and one that failed keeps its code. Where the note names a checkpoint, the held start's own attempt
+/// has a later epoch than the first, which no record of the proof states, so its reuse is not told.
 fn cut_ruled(
     mut result: serde_json::Value,
     opening: &Opening,
     note: Option<bool>,
 ) -> serde_json::Value {
-    let unread = opening.open == Opened::Warm || opening.reason_code == OPENED_FRESH;
-    if note == Some(false) && unread && result["ok"] == true {
+    let Some(named) = note else {
+        return result;
+    };
+    let fresh = opening.reason_code == OPENED_FRESH;
+    let epoch = |session: u64| session & u64::from(u32::MAX);
+    let first = opening.session.map(epoch) == Some(FIRST_EPOCH);
+    let warm = !named && opening.open == Opened::Warm;
+    if (fresh || first || warm) && result["ok"] == true {
         result["ok"] = false.into();
         result["reason_code"] = "check:3".into();
     }
@@ -3747,10 +3759,10 @@ pub(crate) fn check_report(
 /// once and under the lock the check then keeps, and an absent one is created as every check creates it.
 /// Behind that read it reads the pattern record once more and refuses, exit 2, a record that a `fill` wrote
 /// since its first read. It then judges as in every other cycle, except that no version was issued: a hit is
-/// resolved against none and rule 1 credits none, so a hit of any key reads `check:1`; and that, where the
-/// first start's gated record, as the proof read it, names no checkpoint, a second open that is no restart's
-/// cold open reads `check:3` ([`cut_ruled`]). The note is the proof's own: the record is not read again
-/// behind the proof's answer. With no proof, and with
+/// resolved against none and rule 1 credits none, so a hit of any key reads `check:1`; and that a second open
+/// coded `opened fresh` or under the first attempt's epoch reads `check:3`, as does a warm one where the first
+/// start's gated record, as the proof read it, names no checkpoint ([`cut_ruled`]). The note is the proof's
+/// own: the record is not read again behind the proof's answer. With no proof, and with
 /// a ledger that holds a row or a torn tail or does not read, the refusal stands as it reads for every such
 /// open and the ledger stays as it stood.
 pub(crate) fn checked<'p, C: Call>(

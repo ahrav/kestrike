@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use super::super::super::cell::channel::{Call, Replied};
+use super::super::super::cell::channel::{Call, Replied, Reply};
 use super::super::super::cell::commands::{self, Seam, Seen, Var, readied};
 use super::super::super::cell::exercise::{Ended, Exercise, GATED_READ, end_record};
 use super::super::super::cell::inputs::Reader;
@@ -841,6 +841,8 @@ const UNSERVED: &str = "a status of start 1 with no entry";
 const WARM: &str = "a warm second open behind a first start that named no checkpoint";
 const WARM_NAMED: &str = "a warm second open behind a first start that named a checkpoint";
 const FRESH: &str = "a second open coded as a first acquisition's behind a held first start";
+const FRESH_NAMED: &str =
+    "a second open coded as a first acquisition's behind a first start that named a checkpoint";
 
 /// A held first start of the cell's own gated owner leaves three records, of which the simulated tenure
 /// leaves one: the took record, which the cell's owner writes behind its tenure record and ahead of the hold;
@@ -855,7 +857,9 @@ const FRESH: &str = "a second open coded as a first acquisition's behind a held 
 /// name of start 2's endings record. And the second open is held to what such a first start leaves: behind a
 /// first start whose record names no checkpoint, a warm second open and a cold one coded as a first
 /// acquisition's read `check:3`, exit 0; the same warm open passes behind a first start whose record names a
-/// checkpoint and no seeded store.
+/// checkpoint and no seeded store; and behind that first start too a cold open coded as a first
+/// acquisition's, beside its own start's record of no named checkpoint, reads `check:3`, since the held start
+/// counted its attempt whatever its store named.
 #[test]
 fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_proof() {
     for instant in STATES {
@@ -1046,6 +1050,9 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             put(&opened, &line(&fresh));
             put(&started, &line(&second));
             read.push((FRESH, cut.checked().read()));
+            put(&gated, &line(&named));
+            read.push((FRESH_NAMED, cut.checked().read()));
+            put(&gated, &whole);
             put(&opened, &line(&cold));
             read.push(("restored", cut.checked().read()));
             read
@@ -1055,7 +1062,7 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
         for (at, (what, read)) in read.into_iter().enumerate() {
             let expected = match what {
                 "ahead of the rows" | "restored" | UNSERVED => passed(),
-                WARM | FRESH => failed("check:3"),
+                WARM | FRESH | FRESH_NAMED => failed("check:3"),
                 WARM_NAMED => (0, Some((true, OPENED_WARM.to_owned()))),
                 _ => REFUSED,
             };
@@ -1187,6 +1194,93 @@ fn the_note_of_the_proof_s_read_rules_the_second_open() {
         let rule = Some((false, "check:3".to_owned()));
         let expected: Vec<_> = (read.iter())
             .map(|(what, ..)| (*what, Some(Some(false)), 0, rule.clone()))
+            .collect();
+        assert_eq!(read, expected, "{name}");
+    }
+}
+
+/// An owner of the case's own that answers every request with a miss under one session.
+struct Missing(u64);
+
+impl Call for Missing {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        Ok(Reply {
+            session: self.0,
+            replied: Replied::Miss,
+        })
+    }
+}
+
+/// The held start counted its attempt, so no later open of its generation has the first attempt's epoch, 2.
+/// A second open whose record states generation 1 with that epoch, over an owner that answers a miss of every
+/// key under that session, reads `check:3`, exit 0: behind a first start whose record names no checkpoint, and
+/// behind one whose record names one. The same owner under the session that the restart's own open record
+/// states passes.
+#[test]
+fn a_second_open_under_the_first_attempt_s_epoch_reads_check_3() {
+    const OWN: &str = "the restart's own session";
+    for instant in STATES {
+        let name = instant.name();
+        let read = cut_direct(instant, (2, Unit::Left), |cut| {
+            let (dir, exercise) = (cut.dir(), cut.exercise());
+            let put = |entry: &str, bytes: &[u8]| state::publish(dir, entry, bytes).unwrap();
+            let line = |record: &Value| format!("{record}\n").into_bytes();
+            let (gated, opened) = (record_name("gated", 1), record_name("open", 2));
+            let ahead = cut.record(&gated);
+            let mut named = ahead.clone();
+            named["checkpoint_named"] = json!(true);
+            named["seeded"] = json!([]);
+            let cold = cut.record(&opened);
+            let own = cold["session"].as_u64().expect("the second open's session");
+            let generation = (own >> 32, cold["generation"].as_u64());
+            assert_eq!(generation, (1, Some(1)), "{name}: the cycle's generation");
+            let first = (1 << 32) | 2;
+            assert!(
+                own > first,
+                "{name}: the restart's own epoch is a later one"
+            );
+            let mut reused = cold.clone();
+            reused["session"] = json!(first);
+            let rows = [
+                (OWN, &cold, &ahead, own),
+                (
+                    "the first epoch behind no named checkpoint",
+                    &reused,
+                    &ahead,
+                    first,
+                ),
+                (
+                    "the first epoch behind a named checkpoint",
+                    &reused,
+                    &named,
+                    first,
+                ),
+            ];
+            let mut read = Vec::new();
+            for (what, open, start, session) in rows {
+                put(&opened, &line(open));
+                put(&gated, &line(start));
+                let proving = |exercise: &Exercise, last: u64, open: &Opening| {
+                    held_ahead(instant, exercise, last, open)
+                };
+                let answers = |_: &Exercise, _: &Acts, _: &Opening| Ok(Missing(session));
+                let mut out = Vec::new();
+                let seams = (commands::answering, answers);
+                let proving = Seam::proving(&proving);
+                let seen = hostless();
+                let exit =
+                    commands::checked(&exercise, &seen, seams, &mut clock_us, &mut out, proving);
+                read.push((what, exit, resulted(&out)));
+            }
+            put(&opened, &line(&cold));
+            put(&gated, &line(&ahead));
+            read
+        });
+        let expected: Vec<_> = (read.iter())
+            .map(|(what, ..)| match *what {
+                OWN => (*what, 0, Some((true, "opened cold".to_owned()))),
+                _ => (*what, 0, Some((false, "check:3".to_owned()))),
+            })
             .collect();
         assert_eq!(read, expected, "{name}");
     }
