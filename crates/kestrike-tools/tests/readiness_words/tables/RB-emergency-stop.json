@@ -342,7 +342,7 @@
   {"case": "a_committed_emergency_stop_names_the_ledger_s_limit_and_the_deploy_queue_s_three_refusals",
    "document": "crates/kestrike/src/host/duties_roll.rs",
    "region": [{"after": "fn admit_request<"}, {"before": "owner.exit_received(request.request().operation);"}],
-   "in": [".get_or_insert_with(|| Ledger::new(owner.tenure()));",
+   "in": ["let binding = roll.ledger(owner.tenure()).admit(&request, state);",
           "let Some((_, cap)) = roll.requests.filter(|_| binding == Binding::Accept) else {\n            return;"]},
   {"case": "a_committed_emergency_stop_bounds_an_unresolved_submission_and_names_the_send_the_transit_bound_counts_from",
    "document": "docs/runbooks/failover/RB-emergency-stop.md",
