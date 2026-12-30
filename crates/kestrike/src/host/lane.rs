@@ -772,7 +772,7 @@ where
         // The client is read in its place here and leaves it at one of the two takes below.
         const OFFERED: &str = "a client to start the lane over";
         let started = client.as_ref().expect(OFFERED).outcomes();
-        // An inline lane drops the hook: a hold on the submitting thread would stop the owner's turn.
+        // An inline lane takes no hook: a hold on the submitting thread would stop the owner's turn.
         #[cfg(test)]
         let hook = LANE_HOOK.take();
         #[cfg(test)]
@@ -1020,7 +1020,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
     /// `job` runs on the calling thread even when `holding` delays its completion delivery.
     fn run(&mut self, kind: Kind, job: Job) {
         let client = self.client.as_mut().expect("a live lane holds its client");
+        // The submitting thread runs the job, and a hold there would stop the owner's turn.
+        let hook = LANE_HOOK.take();
         let done = ran(job, client, self.storage);
+        LANE_HOOK.set(hook);
         if let Done::Open { opened, .. } = &done {
             let opened = opened.as_ref().map(|(_, opened)| *opened);
             self.opens.push(opened.map_err(|refused| *refused));

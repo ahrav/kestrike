@@ -131,8 +131,9 @@ impl Instant {
         }
     }
 
-    /// Whether the owner's record states a hold at this instant's word: at each but `streaming`. Beside an instant
-    /// of the pass the record states a hold of the pass, and no thread of the owner is parked.
+    /// Whether this is the instant of a hold: each but `streaming`. The hold of a write parks the owner, and the
+    /// owner's record states it at this instant's word. The hold of the pass parks no thread of the owner, and the
+    /// same record states it. A point's hold is stated by the trip record of the writes and not by the owner's.
     pub(crate) fn held(self) -> bool {
         self != Self::Streaming
     }
@@ -743,8 +744,9 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
 /// `ordering` is [`ask`] with `order` for the pass of the tenure. The order goes with its ask's entry: an ask that
 /// replaces the entry ahead of the owner's look at it takes the order away with it, so an asker waits for its own
 /// answer, or for the record of the hold it ordered, ahead of its next ask. The hold's record can replace an
-/// answer to its order ahead of every read of that answer. A release goes behind the hold's record: one ahead of
-/// the hold is answered and changes nothing.
+/// answer to its order ahead of every read of that answer. A release goes behind the hold's record: one that was
+/// given ahead of that record is answered and changes nothing. One command at a time orders, and it reads the
+/// effect of its order from the record's member `pass`: an answered number shows that an ask of that number was read.
 ///
 /// # Errors
 ///
@@ -943,7 +945,8 @@ impl Record {
     /// `read` returns [`recorded`]'s error, and an error for a record whose word and ask do not pair: an answer
     /// states [`ASKED`] with its ask's number, which is above 0, and a hold states a held instant's word with no
     /// number. It returns an error for a hold's record that states what no hold writes, as [`Record::held`]
-    /// reads it, and for a record, an answer and a hold's alike, that counts more owed acts than acknowledged
+    /// reads it, for a record whose member of the pass no armed owner states ([`Record::passing`]), and for a
+    /// record, an answer and a hold's alike, that counts more owed acts than acknowledged
     /// ones: the owner counts its owed acts among its acknowledged ones.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let record: Option<Self> = recorded(dir, "instant", ordinal, base)?;
@@ -960,6 +963,10 @@ impl Record {
                 "{} states a hold that no hold writes",
                 record_name("instant", ordinal)
             )),
+            Some(record) if !record.passing() => Err(format!(
+                "{} states a pass that no armed owner states",
+                record_name("instant", ordinal)
+            )),
             Some(record) if record.owed > record.acked => Err(format!(
                 "{} counts more owed acts than acknowledged ones",
                 record_name("instant", ordinal)
@@ -968,18 +975,24 @@ impl Record {
         }
     }
 
+    /// Whether the member `pass`, where the record holds one, is one that an armed owner of the record's session
+    /// states, as [`Passing::stated_by`] reads it, beside no range and no reuse.
+    fn passing(&self) -> bool {
+        let alone = self.ranges.is_empty() && self.reuse.is_none();
+        (self.pass).is_none_or(|pass| alone && pass.stated_by(self.session))
+    }
+
     /// Whether the record states what a hold at its word writes: no reuse, since a tenure behind an earlier start
     /// arms no hold; an operation of the instant's kind outstanding; beside `suffix-write-outstanding` a persisted
-    /// prefix below the head; and no range without a fill in flight. At an instant of the pass it is no reuse, no
-    /// range, and the pass at that instant, as [`Passing::stands_at`] reads it; at an instant of a write the record
-    /// states nothing of a pass.
+    /// prefix below the head; and no range without a fill in flight. At an instant of the pass it is the pass at
+    /// that instant, as [`Passing::stands_at`] reads it; at an instant of a write the record states nothing of a
+    /// pass.
     fn held(&self) -> bool {
         let Some(instant) = Instant::parse(&self.instant).filter(|instant| instant.held()) else {
             return false;
         };
         if let Some(stage) = instant.pass() {
-            let stands = self.pass.is_some_and(|pass| pass.stands_at(stage));
-            return self.reuse.is_none() && self.ranges.is_empty() && stands;
+            return self.pass.is_some_and(|pass| pass.stands_at(stage));
         }
         let filling = (self.in_flight.as_ref()).is_some_and(|flight| flight.op == Op::Fill.word());
         let written = instant != Instant::SuffixWrite || self.journal.persisted < self.journal.head;
@@ -1017,7 +1030,7 @@ pub(super) struct Turn<'t> {
     pub(super) ending: bool,
     /// Whether the tenure is stopping at the call: a stop is requested or raised, the unit's stop is asked, or
     /// the host loop's exit predicate names an exit, as it does for a lost volume. A hold calls it once, as its
-    /// last read ahead of its record.
+    /// last read ahead of its record, and so does an order of the pass ahead of its effect.
     pub(super) stopped: &'t dyn Fn() -> bool,
     pub(super) dir: &'t Path,
     pub(super) publish: &'t dyn Fn(&str, &[u8]) -> io::Result<()>,
@@ -1213,8 +1226,8 @@ impl Watch {
     }
 
     /// `pass_held` publishes the hold's record on the first turn on which the pass holds at its armed instant and
-    /// the journal's words are read, and parks nothing. It tries that one publication: behind one that failed, a
-    /// command that waits for the record ends at its limit.
+    /// the journal's words are read, and parks nothing. It publishes none on a turn that saw the tenure ending. It
+    /// tries that one publication: behind one that failed, a command that waits for the record ends at its limit.
     fn pass_held(&mut self, turn: &Turn<'_>) -> bool {
         let Some(stage) = self.pass.as_ref().and_then(Pass::unrecorded) else {
             return false;
@@ -1222,9 +1235,14 @@ impl Watch {
         let Some((journal, _)) = self.sampled(turn) else {
             return false;
         };
-        self.published(turn, Cause::Held(Instant::Pass(stage)), journal);
+        if turn.ending || (turn.stopped)() {
+            return false;
+        }
+        let standing = Ask::read(turn.dir, &self.base, self.ordinal);
+        let standing = standing.ok().flatten().map_or(0, |ask| ask.ask);
+        let published = self.published(turn, Cause::Held(Instant::Pass(stage)), journal);
         if let Some(pass) = &mut self.pass {
-            pass.record();
+            pass.record(published, standing);
         }
         true
     }
@@ -1248,7 +1266,8 @@ impl Watch {
 
     /// Each acknowledgment takes the journal end of its turn: the head, and one block past it where the open
     /// block holds a record. The act's journal record lies below that end, whether its block is sealed or open.
-    /// It reads that end through [`Watch::sampled`], the one reader of the journal the watch has. Where the
+    /// It reads that end through [`Watch::sampled`]. The watch's one other reader of the journal is
+    /// [`Pass::note_removal`], beside an invalidation alone. Where the
     /// turn's try of the capture mutex fails, the acknowledgment takes the end of the first later try
     /// that succeeds, which is no earlier an end: the try of a later turn, or the try of a publisher of the
     /// owner's record on this turn.
@@ -1318,9 +1337,10 @@ impl Watch {
     /// `asked` looks for an ask at most once in `ASK_PERIOD_US` and answers one whose number is above the last
     /// it answered. Where the try of the capture mutex fails, the ask stands for the next look. An answer is
     /// written and synced on the owner's thread, inside the turn, so a tenure that is asked pays one publication
-    /// of its record a look. An ask's order for the pass is taken ahead of its answer. Where the pass cannot take
-    /// it yet, the ask stands for the next look too; a tenure armed at no instant of the pass answers and orders
-    /// nothing.
+    /// of its record a look. The owner takes an ask's order for the pass ahead of its answer, once, whether or not
+    /// the answer is published, and a release ends the hold behind its published answer alone. Where the pass cannot
+    /// take the order yet, or the turn saw the tenure ending, the ask stands with no answer; a tenure armed at no
+    /// instant of the pass answers and orders nothing.
     pub(super) fn asked(&mut self, turn: &Turn<'_>) {
         if turn.now_us.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;
@@ -1336,13 +1356,15 @@ impl Watch {
         let Some((journal, _)) = self.sampled(turn) else {
             return;
         };
-        if let Some((pass, order)) = self.pass.as_ref().zip(ask.order)
-            && !pass.ordered(order)
+        if let (Some(pass), Some(order)) = (&mut self.pass, ask.order)
+            && (turn.ending || (turn.stopped)() || !pass.ordered(order, ask.ask))
         {
             return;
         }
-        if self.published(turn, Cause::Asked(ask.ask), journal) {
-            self.answered = ask.ask;
+        let published = self.published(turn, Cause::Asked(ask.ask), journal);
+        self.answered = ask.ask;
+        if let Some(pass) = &mut self.pass {
+            pass.answered(published);
         }
     }
 

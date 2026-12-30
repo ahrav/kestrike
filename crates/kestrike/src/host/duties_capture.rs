@@ -246,13 +246,15 @@ pub(super) enum Unit {
 
 #[cfg(test)]
 impl Pass {
-    /// The point the pass stands at, `None` while it moves between two of them.
+    /// The point the pass stands at, `None` while it moves between two of them. A unit whose write failed was
+    /// submitted, so its retry stands at none.
     fn point(&self) -> Option<Point> {
         match self {
             Self::Idle => Some(Point::Idle),
             Self::Walked { .. } => Some(Point::WalkDone),
             Self::Writing {
                 unit: Unit::Write(at),
+                retries: 0,
                 ..
             } => (*at > 0).then_some(Point::UnitWritten(*at)),
             Self::Proving { .. } => Some(Point::UnitsVerified),
@@ -515,6 +517,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     #[cfg(test)]
     pub(crate) fn passing(&self) -> bool {
         (self.capture.as_ref()).is_some_and(|capture| !matches!(capture.pass, Pass::Idle))
+    }
+
+    /// The checkpoint that the shard record named where the owner's warm load took it, and `None` for an owner that
+    /// stands behind no warm load.
+    #[cfg(test)]
+    pub(crate) fn loaded_from<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<NamedCheckpoint> {
+        super::super::serve::named_read(owner)?.value().checkpoint
     }
 
     #[cfg(test)]
@@ -2107,45 +2119,63 @@ mod held_tests {
     use std::sync::atomic::Ordering;
 
     use super::super::capture_tests::{capture_duties_under, policy_every};
-    use super::{PASS_HOOK, Pass, Point, Unit};
+    use super::{NamedCheckpoint, PASS_HOOK, Pass, Point, Unit};
     use crate::host::Exit;
+    use crate::host::lane::LANE_HOOK;
     use crate::host::serve::loop_tests::staged_over;
     use crate::host::serve::tests::warm_volume_certified;
 
     thread_local! {
         static HOLDS: Cell<bool> = const { Cell::new(true) };
+        /// Whether the hook of the pass was last handed a checkpoint.
+        static NAMED: Cell<bool> = const { Cell::new(false) };
     }
 
+    /// The set stands on the owner's thread at each hold, and the lane is inline: the Publish of the pass that
+    /// follows runs no hook of the lane.
     #[test]
     fn a_drop_that_arrives_while_a_pass_is_held_abandons_it_on_the_first_turn_behind_the_hold() {
         const HELD_TURNS: u32 = 3;
         for at in [Point::WalkDone, Point::UnitWritten(1), Point::UnitsVerified] {
             HOLDS.set(true);
-            PASS_HOOK.set(Some(Box::leak(Box::new(move |point, _| {
-                point == Some(at) && HOLDS.get()
-            }))));
+            PASS_HOOK.set(Some(Box::leak(Box::new(
+                move |point, named: Option<NamedCheckpoint>| {
+                    NAMED.set(named.is_some());
+                    point == Some(at) && HOLDS.get()
+                },
+            ))));
+            LANE_HOOK.set(Some(&|point| {
+                panic!("an inline lane told its hook {point:?}")
+            }));
             let turns = staged_over(warm_volume_certified(0), |mut stage| {
                 let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
-                let (held, ended) = (Cell::new(0), Cell::new(None));
+                let (held, ended, published) = (Cell::new(0), Cell::new(None), Cell::new(false));
                 let (served, _) = stage.serve_until(
                     |_, _, stop| {
-                        if ended.get().is_some() {
+                        if published.get() {
                             stop.store(true, Ordering::Release);
                         }
                     },
                     |owner, now| {
                         let exit = duties.turn(owner, now);
+                        let read = duties
+                            .read
+                            .as_ref()
+                            .and_then(|read| read.value().checkpoint);
                         let capture = duties.capture.as_mut().unwrap();
+                        published.set(capture.published > 0);
                         if HOLDS.get() && capture.pass.point() == Some(at) {
-                            let stands = match &capture.pass {
-                                Pass::Walked { .. } => at == Point::WalkDone,
-                                Pass::Writing { unit, .. } => {
-                                    *unit == Unit::Write(1) && at == Point::UnitWritten(1)
+                            let stands = match (&capture.pass, at) {
+                                (Pass::Walked { .. }, Point::WalkDone)
+                                | (Pass::Proving { .. }, Point::UnitsVerified) => true,
+                                (Pass::Writing { unit, .. }, Point::UnitWritten(1)) => {
+                                    *unit == Unit::Write(1)
                                 }
-                                Pass::Proving { .. } => at == Point::UnitsVerified,
                                 _ => false,
                             };
                             assert!(stands, "the pass at {at:?}");
+                            // The warm record names the checkpoint of another session.
+                            assert!(read.is_some() && !NAMED.get(), "{read:?}");
                             // The drop arrives once, ahead of further held turns.
                             capture.dropped |= held.get() == 0;
                             held.set(held.get() + 1);
@@ -2165,5 +2195,6 @@ mod held_tests {
             assert_eq!(turns, (HELD_TURNS + 1, Some((true, 1))), "{at:?}");
         }
         PASS_HOOK.set(None);
+        LANE_HOOK.set(None);
     }
 }

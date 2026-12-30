@@ -1520,7 +1520,8 @@ record and its staging name lie inside the 64 entries a start reserves.
 
 A crash exercise has four cases of its own, in `storage::device::spdk::hardware_tests::gated::crash`, each
 started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
-to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands.
+to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands. Beside
+an instant of the capture pass it relays none, as "The instants of a capture pass" states.
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
 On a host with no IOMMU a killed tenure stands under the stop mark of its boot, and the release then leaves
 the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a signalled unit that ended, and
@@ -1603,15 +1604,16 @@ Five words of `KESTRIKE_CELL_INSTANT` name an instant of a capture pass or of it
 | Word | Where the pass stands |
 | --- | --- |
 | `walk-done` | The walk ended, and the encode is not dispatched. |
-| `unit-written` | A unit that is not the stage's last is written and read back, and the next one is not submitted. A stage holds unit 0 and one unit for every 41 rows, so a membership of one object or more at the pass gives a stage of two units, and the hold then stands behind unit 0. A stage of one unit passes the instant by. |
+| `unit-written` | A unit that is not the stage's last is written and read back, and the next one is not submitted. A stage holds unit 0 and one unit for every 41 rows, so a membership of one object or more at the pass gives a stage of at least two units, and the hold then stands behind unit 0. A stage of one unit passes the instant by. |
 | `units-verified` | Every unit read back equal, and the Publish is not submitted. |
 | `publish-submitted` | The store lane holds the Publish, and its store write is not made. |
 | `publish-committed` | The Publish's store write committed, and the duties have not adopted its completion. |
 
 This hold is of another kind than the hold of a write. It parks no thread of the owner and waits for no device
 write: the pass makes no transition, or the lane's thread waits inside the Publish, and the owner serves reads
-and fills. An invalidation that lands while the lane is held is taken and not acknowledged, since the lane
-writes its page. On the kinds `nvme` and `hdd` a view read renews the serving window, and the duties read no
+and fills. An invalidation that lands while the lane is held and needs its coverage page written is taken and
+not acknowledged, since the lane writes that page; one that an acknowledged page write of the tenure covers
+already is answered. On the kinds `nvme` and `hdd` a view read renews the serving window, and the duties read no
 view while the lane holds the Publish: there a hold at `publish-submitted` or `publish-committed` that outlasts
 the window of 10 s has the owner refuse reads and fills until the release. A start that stands behind an earlier
 accepted open of its cycle arms no hold.
@@ -1621,9 +1623,11 @@ which the open record waits for. From then on no pass starts until an ask orders
 `cell-ask.<ordinal>`, and its member `order` is `start` or `release`; an ask for the record alone holds no such
 member. The owner takes one `start` a tenure, and one pass runs under it. The duties start no pass while the
 journal holds nothing behind the current checkpoint, so an order stands until a fill or an invalidation landed.
-`release` ends the hold: the pass goes on to its end. It goes behind the hold's record, and one ahead of the
-hold changes nothing. Behind the ordered pass's end, published or abandoned, no later pass starts. No case of
-this guide sends an order.
+`release` ends the hold: the pass goes on to its end. It goes behind the hold's record, and one that was given
+ahead of that record is answered and changes nothing. The owner publishes its answer first, which states no
+stage, and ends the hold behind it: where that answer fails, the hold stands to the tenure's end. An owner that
+is ending takes no order and leaves it unanswered. Behind the ordered pass's end, published or abandoned, no
+later pass starts. No case of this guide sends an order.
 
 **The record.** On the turn of the hold the owner publishes `cell-instant.<ordinal>` with the instant's word and
 a null `ask`, and it answers each later ask in the same record. The record of an armed tenure holds the member
@@ -1631,17 +1635,18 @@ a null `ask`, and it answers each later ask in the same record. The record of an
 
 | Member | Value |
 | --- | --- |
-| `stage` | `idle` or one of the five words, and null while the pass moves between two of them |
+| `stage` | `idle` or one of the five words, and null while the pass moves between two of them. Beside an answer it names the pass at the head of the turn, so the hold's record alone, with its null `ask`, shows the pass at the instant. |
 | `unit` | beside `unit-written` alone: the stage's units below this index are written and read back |
 | `ahead` | the checkpoint that the store named ahead of the ordered pass, by its `slot`, `session`, `capture` and `units` |
 | `published` | the checkpoint that the ordered pass committed, null ahead of its commit. At `publish-committed` it is the one that the lane's store write returned. |
-| `removal` | an invalidation that the owner took and has not acknowledged: its `key`, its `version`, and `persisted`, whether the removal's journal record lies below the journal's persisted prefix. It stays when the wire's own wait of 5 s has ended the flight and `in_flight` reads null. |
+| `removal` | an invalidation that the owner took, until an acknowledgment ends a flight of it: its `key`, its `version` and `persisted`. It stays when the wire's own wait of 5 s has ended the flight and `in_flight` reads null, also where the owner acknowledged behind that end. `persisted` is true where the take appended a journal record and the journal's end at that turn lies below the persisted prefix; false does not show the record unwritten. |
 
 A Publish whose store write returned an error holds nothing at `publish-committed`, and the record then does not
 show the instant.
 
-**The end.** A kill at a hold leaves the pass where it stands. A clean stop ends a hold of the lane with the
-Publish abandoned: at `publish-submitted` its store write is never made.
+**The end.** A kill at a hold leaves the pass where it stands. A clean stop ends a hold of the lane with no
+release: at `publish-submitted` its store write is never made, and at `publish-committed` the store names the
+new checkpoint and the duties never adopt it.
 
 **The fill.** `fill` takes the start's word and relays nothing for it: it sends the pattern and waits until
 the owner's record counts every acknowledged act as owed, as it does with no instant. Under
@@ -1651,13 +1656,15 @@ the whole pattern, and another word exits 2, as `mutation` does beside `streamin
 variable. The pattern that a `fill`
 sends is one round, also where the ledger holds a former round's rows, so the leave word counts in that round.
 
-**The check.** `gated::crash::check` gives no result for a cycle whose interrupted start was armed at one of
-these words, unless `check:1` or `check:2` stands ahead of that rule. The other rules of that check read a
-parked owner.
+**The check.** `gated::crash::check` gives no result for a cycle with an interrupted start that was armed at one
+of these words, the last one or an earlier one, unless `check:1` or `check:2` stands ahead of that rule. The
+other rules of that check read a parked owner.
 
-**The loaded checkpoint.** Beside each accepted open, armed or not, a gated owner writes
+**The loaded checkpoint.** Ahead of each accepted open, armed or not, a gated owner writes
 `cell-loaded.<ordinal>`: the form, the run, the cycle, the ordinal and `checkpoint`, the checkpoint that the
-start's recovery loaded, by the same four members. It is null for a start that opened cold or fresh.
+shard record named where the start's warm load took it, by the same four members. It is null for a start that
+opened cold or fresh. It states what the load was given and not which slot it read. A gated owner refuses with 2
+ahead of its tenure where an entry stands at that name for its own start.
 
 ## The point of a crash exercise's kill
 
@@ -1865,7 +1872,7 @@ On kind `ebs`, `prepare` lays the one record `authority` and reads no zone.
 `stop` is the kinds' own case of `storage::device::spdk::hardware_tests::cell::binding::kinds`.
 One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
 `start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
-`KESTRIKE_CELL_INSTANT` or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
+`KESTRIKE_CELL_INSTANT` that `fill` relays or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
 point of a crash exercise's kill" state. A word of a state of the write path exits 2 at `start` and at
 `owner`: those states are read on the network disk alone.
 

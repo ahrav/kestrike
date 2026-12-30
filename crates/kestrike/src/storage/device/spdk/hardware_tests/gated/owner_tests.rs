@@ -5112,6 +5112,8 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
     };
     let (first, open) = (at("cell-gated.1", true), at("cell-open.1", false));
     assert!(first.is_some() && first < open, "{order:?}");
+    let loaded = at("cell-loaded.1", false);
+    assert!(first < loaded && loaded < open, "{order:?}");
     let opens = order
         .iter()
         .filter(|(name, _)| name == "cell-open.1")

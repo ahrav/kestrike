@@ -291,12 +291,13 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
 /// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
 /// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
 /// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
-/// return; and the endings record, which a gated owner whose start's words arm it creates behind its open
-/// record, at the first fill or invalidation it ends. An entry at such a name counts by its presence alone,
-/// whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the same five beside
-/// the tenure record. The list is not every record that an owner alone writes: the gated start's record
+/// return; the endings record, which a gated owner whose start's words arm it creates behind its open
+/// record, at the first fill or invalidation it ends; and a gated owner's loaded record, ahead of its accepted
+/// open. An entry at such a name counts by its presence alone, whatever it holds, and its absence shows nothing.
+/// The cell's admission of an owner reads the first five beside the tenure record, and a gated owner's admission
+/// the last. The list is not every record that an owner alone writes: the gated start's record
 /// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
-const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
+const OWNED: [&str; 6] = ["open", "ready", "took", "end", "endings", "loaded"];
 
 /// `left` is the name of the first record of [`OWNED`] at which an entry stands in `dir` for the start
 /// `ordinal`, or `None` where none stands. It looks each name up and opens no entry, so an entry of any

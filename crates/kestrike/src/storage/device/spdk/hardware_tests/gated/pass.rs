@@ -14,6 +14,7 @@
 //!   job then unwinds with no further store request. So a tenure that ends at `publish-submitted` leaves the store
 //!   as a kill there leaves it.
 
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -96,17 +97,11 @@ pub(crate) struct Named {
 
 impl From<NamedCheckpoint> for Named {
     fn from(named: NamedCheckpoint) -> Self {
-        let NamedCheckpoint {
-            slot,
-            session,
-            capture,
-            units,
-        } = named;
         Self {
-            slot,
-            session,
-            capture,
-            units,
+            slot: named.slot,
+            session: named.session,
+            capture: named.capture,
+            units: named.units,
         }
     }
 }
@@ -114,10 +109,12 @@ impl From<NamedCheckpoint> for Named {
 /// The member `pass` of the owner's record, which an owner armed at one of the pass's instants states alone.
 ///
 /// `stage` is null while the pass moves between two of its points, and `unit` stands beside `unit-written` alone:
-/// the stage's units below it are written and read back. `ahead` is the checkpoint of this tenure that the store
+/// the stage's units below it are written and read back. Beside an answer the two name the point at the head of the
+/// turn, which the turn can have moved the pass from; a hold's record alone shows that the pass stands there. The
+/// answer to a release that the owner takes states neither. `ahead` is the checkpoint of this tenure that the store
 /// named ahead of the ordered pass, and with no pass ordered the one it names. `published` is the checkpoint that
 /// the ordered pass committed: at `publish-committed` by the read that the lane's store write returned, ahead of
-/// the duties' adoption of it. `removal` is null while no invalidation stands taken and not acknowledged.
+/// the duties' adoption of it. `removal` is null while no invalidation stands as [`Removal`] words it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Passing {
@@ -128,10 +125,12 @@ pub(crate) struct Passing {
     pub(crate) removal: Option<Removal>,
 }
 
-/// An invalidation from the turn on which the owner took it until its acknowledgment ends a flight of the same act.
+/// An invalidation from the turn on which the owner took it until an acknowledgment ends a flight of the same act.
 /// The wire can end its flight with no answer while the owner still holds it, as it does beside a held lane, so the
-/// key and the version stand here and not in the record's `in_flight` alone. `persisted` states whether the
-/// removal's journal record lies below the persisted prefix.
+/// key and the version stand here and not in the record's `in_flight` alone. They also stay where the owner
+/// acknowledged with no flight open. `persisted` is true where the take appended a journal record and the journal's
+/// end read on that turn, or on the first later one that reads it, lies below the persisted prefix. So it is false
+/// for a take that appended none, and a false value does not show the removal's record unwritten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Removal {
@@ -141,16 +140,29 @@ pub(crate) struct Removal {
 }
 
 impl Passing {
-    /// Whether the member states what a hold at `stage` writes.
-    pub(super) fn stands_at(&self, stage: Stage) -> bool {
-        let unit = match stage {
-            Stage::UnitWritten => self.unit.is_some_and(|unit| unit > 0),
+    /// Whether an armed owner of `session` can state the member so, at a hold or beside an answer: a unit beside
+    /// `unit-written` alone, checkpoints of its own session with a unit each, and a committed one that is a later
+    /// capture in another slot than the one ahead of it.
+    pub(super) fn stated_by(&self, session: u64) -> bool {
+        let unit = match self.stage {
+            Some(Stage::UnitWritten) => self.unit.is_some_and(|unit| unit > 0),
             _ => self.unit.is_none(),
         };
-        unit && self.stage == Some(stage)
+        let own = |named: &Named| named.session == session && named.units > 0;
+        let later = |published: Named| {
+            let behind =
+                |ahead: Named| published.capture > ahead.capture && published.slot != ahead.slot;
+            self.ahead.is_some_and(behind)
+        };
+        unit && self.published.is_none_or(later)
+            && [self.ahead, self.published].iter().flatten().all(own)
+    }
+
+    /// Whether the member states what a hold at `stage` writes, beside [`Passing::stated_by`].
+    pub(super) fn stands_at(&self, stage: Stage) -> bool {
+        self.stage == Some(stage)
             && self.ahead.is_some()
             && self.published.is_some() == (stage == Stage::PublishCommitted)
-            && self.ahead != self.published
     }
 }
 
@@ -197,13 +209,14 @@ impl Gate {
     }
 
     /// Runs on the owner's thread once a turn, ahead of the pass's transition, and returns whether the turn makes
-    /// none. While the lane's thread holds, the pass waits for its completion by itself.
+    /// none. While the lane's thread holds, the pass waits for its completion by itself. A checkpoint of no unit is
+    /// none that a Publish of the tenure wrote, as the gated open reads it.
     fn turned(&self, point: Option<Point>, named: Option<Named>) -> bool {
         let mut standing = self.standing();
         let at = point.map(Stage::of);
         let idle = at == Some(Stage::Idle);
         standing.point = point;
-        standing.named = named.or(standing.named);
+        standing.named = named.filter(|named| named.units > 0).or(standing.named);
         standing.step = match standing.step {
             Step::First if idle && standing.named.is_some() => Step::Waiting,
             Step::Ordered | Step::Running if at == Some(self.armed) => Step::Held,
@@ -244,21 +257,52 @@ impl Gate {
     }
 }
 
-/// The pass of a tenure that was armed at `armed`, as the tenure's watch holds it on the owner's thread.
+/// The last invalidation that left the client, by key and version. A flight that ended with no acknowledgment stays
+/// here with `live` false, since the owner can still take a frame of it. `held` is the count of INVALIDATEs that
+/// the owner held as the flight began, and `seq` the journal's next record number last read ahead of the take.
+struct Sent {
+    act: (u64, u64),
+    live: bool,
+    held: usize,
+    seq: Option<u64>,
+}
+
+/// The last invalidation that the owner took, until an acknowledgment ends a flight of it. The pattern's sender
+/// sends no act behind one with no acknowledgment, so one stands. `end` is the journal's end at the first reading
+/// from the take on, and `Some(None)` where the record number had not risen: the take appended nothing. Where it
+/// rose, the owner appended the removal's record in the call that took the INVALIDATE, so the record lies below that
+/// end. A gated pool holds each key of its pattern, so no eviction's record raises the number in the take's place.
+struct Taken {
+    act: (u64, u64),
+    seq: Option<u64>,
+    end: Option<Option<u64>>,
+}
+
+/// The pass of a tenure that was armed at `armed`, as the tenure's watch holds it on the owner's thread. Its drop
+/// ends a hold of the lane's thread, as [`Pass::end`] does.
 pub(super) struct Pass {
     gate: Arc<Gate>,
-    /// The invalidation in flight, by key and version, with the count of INVALIDATEs the owner held as it took off.
-    flight: Option<((u64, u64), usize)>,
-    /// The last invalidation that the owner took and has not acknowledged, with the journal's end read on that turn
-    /// or behind it. The owner appends the removal's record in the call that takes the INVALIDATE, so the record
-    /// lies below that end. The pattern's sender sends no act behind one with no acknowledgment, so one stands.
-    taken: Option<((u64, u64), Option<u64>)>,
+    sent: Option<Sent>,
+    taken: Option<Taken>,
     acked: u64,
-    recorded: bool,
+    /// Whether the hold's one record was published, once that was tried.
+    recorded: Option<bool>,
+    /// The number of the ask that stood as the hold's record was written. An order up to it was given ahead of the
+    /// hold that the record shows.
+    overtaken: u64,
+    /// The owner took a release, whose answer is not published yet.
+    releasing: bool,
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 impl Pass {
     pub(super) fn new(armed: Stage) -> Self {
+        assert!(Stage::HELD.contains(&armed), "no hold stands at {armed:?}");
         let gate = Gate {
             armed,
             standing: Mutex::default(),
@@ -266,10 +310,12 @@ impl Pass {
         };
         Self {
             gate: Arc::new(gate),
-            flight: None,
+            sent: None,
             taken: None,
             acked: 0,
-            recorded: false,
+            recorded: None,
+            overtaken: 0,
+            releasing: false,
         }
     }
 
@@ -298,17 +344,20 @@ impl Pass {
 
     /// The armed instant on each turn on which the pass holds there and [`Pass::record`] has not run.
     pub(super) fn unrecorded(&self) -> Option<Stage> {
-        let holds = self.gate.standing().step == Step::Held;
-        (!self.recorded && holds).then_some(self.gate.armed)
+        let held = || self.gate.standing().step == Step::Held;
+        (self.recorded.is_none() && held()).then_some(self.gate.armed)
     }
 
-    pub(super) fn record(&mut self) {
-        self.recorded = true;
+    /// Notes whether the hold's record was `published`, beside the number of the ask that stood ahead of its write.
+    pub(super) fn record(&mut self, published: bool, standing: u64) {
+        (self.recorded, self.overtaken) = (Some(published), standing);
     }
 
-    /// Takes `order` and returns `true`, or `false` for a start ahead of the tenure's first named checkpoint,
-    /// which stands for a later turn. A start behind another one, and a release with no hold, change nothing.
-    pub(super) fn ordered(&self, order: Order) -> bool {
+    /// Takes the order of ask `number` and returns `true`, or `false` for a start ahead of the tenure's first named
+    /// checkpoint, which stands for a later turn. A start behind another one changes nothing, and neither does a
+    /// release with no published record of the hold or one that was given ahead of that record. A release that it
+    /// takes ends the hold in [`Pass::answered`].
+    pub(super) fn ordered(&mut self, order: Order, number: u64) -> bool {
         let mut standing = self.gate.standing();
         match (order, standing.step) {
             (Order::Start, Step::First) => return false,
@@ -316,12 +365,20 @@ impl Pass {
                 (standing.step, standing.ahead) = (Step::Ordered, standing.named);
             }
             (Order::Release, Step::Held) => {
-                standing.step = Step::Over;
-                self.gate.moved.notify_all();
+                self.releasing = self.recorded == Some(true) && number > self.overtaken;
             }
             _ => {}
         }
         true
+    }
+
+    /// Ends the hold behind the `published` answer to the release that the owner took, so no record of the hold
+    /// stands beside a pass that moved on. Behind an answer that failed the hold stands to the tenure's end.
+    pub(super) fn answered(&mut self, published: bool) {
+        if std::mem::take(&mut self.releasing) && published {
+            self.gate.standing().step = Step::Over;
+            self.gate.moved.notify_all();
+        }
     }
 
     /// Notes on each turn the invalidation that the owner took. An INVALIDATE leaves the client no earlier than the
@@ -330,41 +387,72 @@ impl Pass {
         let act = (turn.acts.flight)
             .filter(|request| request.op == Op::Invalidate)
             .map(|request| (request.key, request.version));
-        let flown = self.flight.map(|(act, _)| act);
-        if flown != act {
-            // One act flies at a time, so a count that rose as this flight ended counts this act.
-            let acked = turn.acts.acked > self.acked;
-            self.taken = (self.taken).filter(|(taken, _)| !acked || Some(*taken) != flown);
-            self.flight = act.map(|act| (act, turn.held_invalidations));
+        // One act flies at a time, so a count that rose as a flight ended counts that flight's act.
+        let acked = turn.acts.acked > std::mem::replace(&mut self.acked, turn.acts.acked);
+        if let Some(sent) = (self.sent.as_mut()).filter(|sent| sent.live && act != Some(sent.act)) {
+            sent.live = false;
+            if acked {
+                let ended = self.sent.take().map(|sent| sent.act);
+                self.taken = (self.taken.take()).filter(|taken| Some(taken.act) != ended);
+            }
         }
-        self.acked = turn.acts.acked;
-        if let Some((act, held_before)) = self.flight
-            && turn.held_invalidations > held_before
-            && self.taken.is_none_or(|(taken, _)| taken != act)
-        {
-            self.taken = Some((act, None));
+        if let Some(act) = act {
+            match &mut self.sent {
+                Some(sent) if sent.act == act => sent.live = true,
+                sent => {
+                    *sent = Some(Sent {
+                        act,
+                        live: true,
+                        held: turn.held_invalidations,
+                        seq: None,
+                    });
+                }
+            }
         }
-        if let Some((_, behind @ None)) = &mut self.taken {
-            *behind = turn.storage.with_suffix(|log| end(log)).ok();
+        let Some(sent) = &mut self.sent else {
+            return;
+        };
+        let fresh = (self.taken.as_ref()).is_none_or(|taken| taken.act != sent.act);
+        if fresh && turn.held_invalidations > sent.held {
+            self.taken = Some(Taken {
+                act: sent.act,
+                seq: sent.seq,
+                end: None,
+            });
+        }
+        let read = || (turn.storage.with_suffix(|log| (log.next_seq(), end(log)))).ok();
+        match &mut self.taken {
+            Some(taken) if taken.act == sent.act => {
+                if taken.end.is_none() {
+                    let rose =
+                        |(seq, end)| taken.seq.is_some_and(|ahead| seq > ahead).then_some(end);
+                    taken.end = read().map(rose);
+                }
+            }
+            _ => sent.seq = read().map(|(seq, _)| seq).or(sent.seq),
         }
     }
 
-    /// The record's member for a turn whose journal is persisted below `persisted`.
+    /// The record's member for a turn whose journal is persisted below `persisted`. At an instant of the lane it
+    /// states the hold while the duties' read names no later checkpoint: one that they adopted shows a completion
+    /// that no hold kept back.
     pub(super) fn stated(&self, persisted: u64) -> Passing {
         let standing = self.gate.standing();
         let ahead = standing.ahead.or(standing.named);
         let moved = standing.named.filter(|named| Some(*named) != ahead);
-        let removal = self.taken.map(|((key, version), behind)| Removal {
-            key,
-            version,
-            persisted: behind.is_some_and(|behind| behind <= persisted),
+        let removal = self.taken.as_ref().map(|taken| Removal {
+            key: taken.act.0,
+            version: taken.act.1,
+            persisted: taken.end.flatten().is_some_and(|end| end <= persisted),
         });
+        let on_lane = standing.step == Step::Held && self.gate.armed.on_lane() && moved.is_none();
+        let point = standing.point.filter(|_| !self.releasing);
         Passing {
-            stage: match standing.step {
-                Step::Held if self.gate.armed.on_lane() => Some(self.gate.armed),
-                _ => standing.point.map(Stage::of),
+            stage: match on_lane && !self.releasing {
+                true => Some(self.gate.armed),
+                false => point.map(Stage::of),
             },
-            unit: match standing.point {
+            unit: match point {
                 Some(Point::UnitWritten(unit)) => Some(unit),
                 _ => None,
             },
@@ -376,7 +464,8 @@ impl Pass {
 }
 
 /// The record `cell-loaded.<ordinal>`, which stands beside each accepted open of a gated start. `checkpoint` is
-/// the one that the start's recovery loaded, and null for a start that opened cold or fresh.
+/// the one that the shard record named where the start's warm load took it, and null for a start that opened cold or
+/// fresh. It states what the load was given and not which slot the load read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Loaded {
@@ -389,6 +478,17 @@ pub(crate) struct Loaded {
 
 impl Loaded {
     pub(super) const KIND: &'static str = "loaded";
+
+    /// Refuses a second owner of start `ordinal` where an entry of any type stands at the record's name: one owner
+    /// wrote it behind its first Publish. The cell's admission of an owner does not count the name, which a gated
+    /// owner alone writes.
+    pub(super) fn unwritten(dir: &Path, ordinal: u64) -> Result<(), String> {
+        let name = record_name(Self::KIND, ordinal);
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(format!("an owner of start {ordinal} has run: {name}")),
+        }
+    }
 
     /// The record's name and its text for start `ordinal` of `(run, cycle)`.
     pub(super) fn of(

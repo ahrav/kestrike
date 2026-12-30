@@ -953,6 +953,9 @@ pub(crate) fn served(
         Err(why) => return usage(&why),
     };
     let (base, of) = (&exercise.base, (ordinal, exercise.keys));
+    if let Err(why) = super::pass::Loaded::unwritten(&base.state, ordinal) {
+        return usage(&why);
+    }
     let watch = instants::Watch::of(&base.state, base, of, crash.instant, instants::parked());
     let watch = match watch {
         Ok(watch) => watch,

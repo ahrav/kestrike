@@ -1,5 +1,6 @@
 //! The four commands of a crash with device writes outstanding on the gated owner. `fill` sends the cycle's pattern
-//! to the instant its start was armed with, `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
+//! to the instant its start was armed with, or whole beside an instant of the capture pass, which it relays none of;
+//! `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
 //! next start until the recorded ranges are covered, and `check` judges the cycle.
 //!
 //! Invariants:
@@ -72,7 +73,8 @@
 //!   neither, `check` prints `RESULT` only for a cycle whose records it can place, and then leaves the standing
 //!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result where
 //!   the judged start was given an instant and has no interrupted start, unless a carried miss that fails a
-//!   verdict that holds stands ahead of that refusal; where the interrupted start was armed
+//!   verdict that holds stands ahead of that refusal; where an interrupted start of the cycle was armed at an
+//!   instant of the capture pass; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered; where
 //!   the reuse record or an owner's record is refused or is not the judged cycle's own; where the hold's
@@ -687,8 +689,10 @@ fn left(
         sent += 1;
     }
     let line = json!({"acts": sent, "session": session}).to_string();
-    tagged(&mut Printed, "FILLED", &line)
-        .map_err(|error| format!("standard output: {:?}", error.kind()))
+    tagged(&mut Printed, "FILLED", &line).map_err(|error| {
+        let sent = "the acts that the fill sent stand in the ledger";
+        format!("standard output: {:?}; {sent}", error.kind())
+    })
 }
 
 /// `filling` sends the cycle's pattern through the standing fill and goes on as `given`'s instant says, under
@@ -711,7 +715,8 @@ fn left(
 /// It exits 2 for a state directory it cannot hold, where the standing fill exits 2, where the start history,
 /// the last start's armed record or its open record is refused, where `given` is not what the last start was
 /// armed with, and where `given` holds a held instant and the last start stands behind an earlier start of the
-/// cycle, which arms no hold. With an instant it exits 0 where the instant was relayed and the fill sent every
+/// cycle, which arms no hold. Beside an instant of the pass it exits as with none. With another instant it exits 0
+/// where the instant was relayed and the fill sent every
 /// act or was cut at the instant: its call ended with no reply or at its limit, as [`unanswered`] reads the
 /// call's error, and that error found [`Noted::word`] taken by the watcher. A kill on the flushed `INSTANT` line
 /// is such a cut wherever the watcher stands behind its flush, and so is an error that the channel held ahead of
@@ -1060,7 +1065,10 @@ impl Interrupted {
     /// `read` returns an error for such a record where its start holds no armed record with a held instant,
     /// where its start stands behind an earlier start, as for a hold's record, and where the record states no
     /// fill in flight. An answer to an ask stands with no armed record, since a fill with no instant asks, and
-    /// names a range only where an armed watch could have written it. [`Interrupted::halved`] holds the third
+    /// names a range only where an armed watch could have written it. A record that states a pass claims that its
+    /// start was armed at an instant of the pass, an answer's and a hold's alike, and `read` returns an error for it
+    /// where the armed record shows no such instant or the start stands behind an earlier one.
+    /// [`Interrupted::halved`] holds the third
     /// condition of the arming, the count of acknowledged acts, for a reader that has the count of keys.
     ///
     /// `read` adds the ordinal and accepted-open context to errors from `started`.
@@ -1109,17 +1117,27 @@ impl Interrupted {
             }
         }
         let ranged = record.as_ref().filter(|record| !record.ranges.is_empty());
-        let held = armed.as_ref().is_some_and(|armed| armed.instant.held());
+        let passed = record.as_ref().filter(|record| record.pass.is_some());
+        let on_pass = armed
+            .as_ref()
+            .is_some_and(|armed| armed.instant.pass().is_some());
+        if passed.is_some() && !on_pass {
+            return Err(format!(
+                "{name} states a pass, and start {ordinal} holds no armed record of an instant of the pass"
+            ));
+        }
+        let held = !on_pass && armed.as_ref().is_some_and(|armed| armed.instant.held());
         if !held && ranged.is_some() {
             return Err(format!(
                 "{name} names a range, and start {ordinal} holds no armed record of a held instant"
             ));
         }
-        // A hold's record and a record that names a range each claim that the watch of the start was armed.
-        let claim = match (hold, ranged) {
-            (Some(_), _) => Some("states a hold"),
-            (None, Some(_)) => Some("names a range"),
-            (None, None) => None,
+        // A hold's record and a record that names a range or a pass each claim that the start's watch was armed.
+        let claim = match (hold, ranged, passed) {
+            (Some(_), ..) => Some("states a hold"),
+            (None, Some(_), _) => Some("names a range"),
+            (None, None, Some(_)) => Some("states a pass"),
+            (None, None, None) => None,
         };
         if let Some(claim) = claim
             && let Some((before, _)) = instants::earlier(dir, base, ordinal)?
@@ -1820,9 +1838,7 @@ pub(super) struct Stream {
 /// an ask's number, a number that is not held to the fill's own ask; the reuse
 /// record covers fewer ranges than the record names and names no hit with other bytes, at which
 /// a reuse ends; or the instant is `streaming` and the interrupted session's rows behind the stream's `acts`
-/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill. A cycle behind a start
-/// that was armed at an instant of the pass is no result either: the rules here read a parked owner, and an owner
-/// that holds its pass serves on behind its record.
+/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -1833,12 +1849,6 @@ pub(super) fn unreached(
         .instant()
         .filter(|instant| instant.point().is_none())?;
     let (start, word) = (interrupted.ordinal, instant.word());
-    if instant.pass().is_some() {
-        return Some(format!(
-            "start {start} was armed with {word}, an instant of the capture pass, and no rule of this check \
-             judges a cycle behind one"
-        ));
-    }
     let Some(record) = &interrupted.record else {
         return Some(format!(
             "start {start} was armed with {word} and its owner left no record"
@@ -2935,7 +2945,9 @@ pub(crate) fn ledger_named(dir: &Path) -> Result<(), String> {
 /// `withheld` names the rule that withholds a result for a cycle behind `interrupted`, where one does, in the
 /// order [`ruled`] holds them: an interrupted start that opened under the session of another interrupted start
 /// or of another start of `opens`; a ledger row under a session that no start of `opens` names, as [`unbound`]
-/// reads the rows; what [`unreached`] names for the latest interrupted start and `reused`, its reuse record;
+/// reads the rows; any interrupted start that was armed at an instant of the pass, since the rules read a parked
+/// owner and an owner that holds its pass serves on behind its record; what [`unreached`] names for the latest
+/// interrupted start and `reused`, its reuse record;
 /// an interrupted session that holds ledger rows and whose owner left no record; and an interrupted session
 /// whose rows cannot be placed against its record's acknowledged acts. The doc of [`ruled`] states each rule.
 /// [`ruled`] holds the judged start to them, and [`unserved`] holds an earlier recovery to them ahead of its
@@ -3038,8 +3050,19 @@ fn withheld(
             ))
         })
     };
+    let paced = || {
+        interrupted.iter().find_map(|interrupted| {
+            let instant = interrupted.instant().filter(|instant| instant.pass().is_some())?;
+            let (start, word) = (interrupted.ordinal, instant.word());
+            Some(format!(
+                "start {start} was armed with {word}, an instant of the capture pass, and no rule of this \
+                 check judges a cycle behind one"
+            ))
+        })
+    };
     doubled
         .or_else(|| unbound(ledger, opens))
+        .or_else(paced)
         .or_else(|| unreached(latest, reused, stream, ledger))
         .or_else(unrecorded)
         .or_else(short)
