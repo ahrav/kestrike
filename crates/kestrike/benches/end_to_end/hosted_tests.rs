@@ -17,13 +17,13 @@ use super::hosted::{mapped, shown};
 
 /// The handle's counters stand under their field paths, an array's places numbered from zero,
 /// and a member the handle holds as absent gives no name: before a turn has finished the
-/// snapshot names the table's three counts and the driver's count of strangers alone, and
-/// never a zero in an engine's count's place, and it holds no count of the port and no instant
-/// of a read. The port's six counts and the instant of their read stand as the handle gives
-/// them, a zero that a read gave among them, and under no name. The last failure's error
-/// number and the link's state have no name, and the count of the polling thread's turns
-/// stands as the snapshot's turns and under no name. Each count below is another number, so
-/// two members named in each other's place show.
+/// snapshot names the table's three counts, the driver's count of strangers and the count of
+/// decided rekeys alone, and never a zero in an engine's count's place, and it holds no count
+/// of the port and no instant of a read. The port's six counts and the instant of their read
+/// stand as the handle gives them, a zero that a read gave among them, and under no name. The
+/// last failure's error number, the link's state and the key epoch have no name, and the count
+/// of the polling thread's turns stands as the snapshot's turns and under no name. Each count
+/// below is another number, so two members named in each other's place show.
 #[test]
 fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_no_name() {
     let table = Counters {
@@ -46,15 +46,18 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         port_recoveries: None,
         link: Link::Up,
         poll_turns: 7,
+        key_epoch: 8,
+        rekeys_decided: 9,
     };
-    let four = [
+    let five = [
         ("busy", 4),
         ("entries_in_use", 3),
         ("late_results", 5),
         ("strangers", 6),
+        ("rekeys_decided", 9),
     ];
     let absent = Snapshot {
-        counters: BTreeMap::from(four.map(|(name, count)| (name.to_owned(), count))),
+        counters: BTreeMap::from(five.map(|(name, count)| (name.to_owned(), count))),
         turns: Some(7),
         ..Snapshot::default()
     };
@@ -121,9 +124,9 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
     );
     // Three counts of the table and the count of strangers, seven and one of the fetch report
     // with its eight outcomes, eight places of one array and 24 of the other, four refusals,
-    // and the three further counts of the runtime's life.
+    // the three further counts of the runtime's life, and the count of decided rekeys.
     let names = read.counters;
-    assert_eq!(names.len(), 3 + 1 + 7 + 1 + 8 + 8 + 24 + 4 + 3);
+    assert_eq!(names.len(), 3 + 1 + 7 + 1 + 8 + 8 + 24 + 4 + 3 + 1);
     for (name, count) in [
         ("fetch.get_retries", 10),
         ("fetch.ack_retries", 11),
@@ -154,6 +157,7 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         ("failed_polls", 50),
         ("port_resets", 52),
         ("port_recoveries", 53),
+        ("rekeys_decided", 9),
     ] {
         assert_eq!(names.get(name), Some(&count), "{name}");
     }

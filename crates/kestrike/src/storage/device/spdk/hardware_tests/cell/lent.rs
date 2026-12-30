@@ -23,7 +23,7 @@ use crate::native::{
     ArenaRegistration, DeviceStopped, DmaPolicy, DriveStage, Environment, Registrations, Watchdog,
 };
 use crate::storage::device::connect::{
-    ConnectError, FreshAdmission, SingleConnected, admit_lent, connect_lent,
+    ConnectError, FreshAdmission, SingleConnected, admit_range, connect_range,
 };
 use crate::storage::device::held::HeldDrive;
 use crate::storage::test_platform::TestPlatform;
@@ -73,7 +73,7 @@ impl<'x, 'l> Device<'x, LinuxPlatform> for Range<'_, '_, 'l> {
         let lent = self.seat.as_ref().filter(|_| reach == Reach::Instance);
         let lent = lent.ok_or(SpdkAttachError::Authority(AdmissionError::Binding))?;
         let entry = lent.entry();
-        admit_lent(self.host, self.lock, self.metadata, self.config, entry)
+        admit_range(self.host, self.lock, self.metadata, self.config, entry)
     }
 
     fn connect(
@@ -89,7 +89,7 @@ impl<'x, 'l> Device<'x, LinuxPlatform> for Range<'_, '_, 'l> {
             let twice = SpdkAttachError::Authority(AdmissionError::Binding);
             return Err(ConnectError::Attach(twice));
         };
-        let connected = connect_lent(self.host, self.lock, self.registration, entry, seat);
+        let connected = connect_range(self.host, self.lock, self.registration, entry, seat);
         let (disk, pair, compared) = match connected {
             Ok(connected) => connected,
             Err(ConnectError::Attach(error)) => {
@@ -391,7 +391,7 @@ pub(super) fn held(
     // `host::owner_body::body` holds `Owner::serial` around both. Its `guarded` holder frees the queue pairs under the
     // same lock. The holder allocated every queue pair above, and no port pool exists in a process with no network
     // card, so no other call changes the size of DPDK's heap until the last undo.
-    let frames = unsafe { Linux::new(custody.env.registrations(), Arc::new(Unreachable)) };
+    let frames = unsafe { Linux::new(custody.env.registrations(), Arc::default()) };
     let ranges = Drives {
         frames,
         host: custody.host,
@@ -416,9 +416,9 @@ pub(super) fn held(
         }
     };
     // The environment was allowed the controller alone, so the process holds no network function to show stopped.
-    match several::close(ran, || Ok(()), registration, &watchdog) {
+    match several::close(ran, || Ok(()), registration, &watchdog, None) {
         Closed::Released { .. } => (Ok(served), End::Whole),
-        Closed::Kept { held, drive, left } => {
+        Closed::Kept { held, drive, left, .. } => {
             std::mem::forget((drive, left));
             watchdog.disarm();
             (Ok(served), End::Kept(held.to_string()))

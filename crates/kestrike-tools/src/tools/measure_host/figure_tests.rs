@@ -106,11 +106,21 @@ fn a_settled_rate_leaves_out_the_burst_s_seconds_and_asks_five_behind_them() {
 }
 
 #[test]
-fn a_settled_rate_leaves_out_the_burst_s_bytes_in_the_order_in_which_they_ended() {
-    let ends = [700, 701, 900, 1_000].map(|bytes| read(Burst::Bytes(bytes), 30_000_000));
-    let first = Some((1_500_000, 28_500_000, vec![240, 60]));
-    let second = Some((20_999_999, 9_000_001, vec![40, 60]));
-    assert_eq!(ends, [first, second.clone(), second, None]);
+fn a_settled_rate_leaves_out_each_owner_s_own_part_of_the_burst_s_bytes() {
+    let lagging = (20_999_999, 9_000_001, vec![40, 60]);
+    let later = (21_000_000, 9_000_000, vec![0, 60]);
+    for (burst, settled, sum) in [
+        (
+            400,
+            Some(lagging),
+            "200 each: 700 at 1.5 s, 200 at 20.999999 s",
+        ),
+        (401, Some(later.clone()), "201 each: 200 + 40 at 21 s"),
+        (480, Some(later), "240 each: 200 + 40 at 21 s"),
+        (481, None, "241 each: owner 0 ends 240"),
+    ] {
+        assert_eq!(read(Burst::Bytes(burst), 30_000_000), settled, "{sum}");
+    }
     assert_eq!(read(Burst::Bytes(1_001), 40_000_000), None);
 }
 

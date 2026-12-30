@@ -4,7 +4,7 @@ use super::super::device::Disk;
 use super::super::os::Platform;
 #[cfg(test)]
 use super::super::portable::plant::{Plant, planted};
-use super::super::portable::{ClockReport, PhysicalClock, PortableExpiry, Reading, Trust};
+use super::super::portable::{Absent, ClockReport, PhysicalClock, PortableExpiry, Reading, Trust};
 use super::super::slot::deadline_seconds;
 use super::attach::Volume;
 
@@ -17,6 +17,8 @@ pub(super) struct Clock {
     /// The latest provider reading and the monotonic sample after it; `None` until the first publication.
     /// EXPIRY-SHORTENS holds for every deadline converted from a pair whose reading precedes its sample, so a pair serves each publication made within [`PAIR_NS`] of its sample. A reading that converts to no pair, such as one its provider reports untrusted, yields the same absence for each of those publications, so they share it too: publications read the provider at most once in each [`PAIR_NS`] of the monotonic clock while its samples succeed.
     pair: Option<(Reading, Option<u64>)>,
+    /// The last conversion under `pair`: the live deadline in whole seconds and what it gave.
+    converted: Option<(u32, Result<PortableExpiry, Absent>)>,
     pub(super) report: ClockReport,
 }
 
@@ -25,6 +27,7 @@ impl Clock {
         Self {
             provider,
             pair: None,
+            converted: None,
             report: ClockReport::default(),
         }
     }
@@ -51,6 +54,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             None => {
                 let pair = self.sample_clock();
                 self.clock.pair = Some(pair);
+                self.clock.converted = None;
                 pair
             }
         };
@@ -66,7 +70,15 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             contract
         };
         let live_s = deadline_seconds(expires_at_ticks);
-        match PortableExpiry::of(&reading, &contract, sample, live_s) {
+        let converted = match self.clock.converted {
+            Some((of, converted)) if of == live_s => converted,
+            _ => {
+                let converted = PortableExpiry::of(&reading, &contract, sample, live_s);
+                self.clock.converted = Some((live_s, converted));
+                converted
+            }
+        };
+        match converted {
             #[cfg(test)]
             Ok(expiry) if planted(Plant::ClampAsNever) && expiry.lifetime_ms == u32::MAX => {
                 PortableExpiry {

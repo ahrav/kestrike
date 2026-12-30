@@ -95,6 +95,7 @@ const LIMITS: LoadLimits = LoadLimits {
     n_max: 1 << 10,
     record_chunk_len: 8192,
     extents: super::geometry::EXTENT_LIMIT as usize,
+    tails: false,
 };
 
 const FOREIGN: &str =
@@ -490,7 +491,7 @@ impl Generation {
             *into = *unit(bytes, (lsn - first.lsn) as usize);
             true
         };
-        let bounds = (&prefix, &LIMITS);
+        let bounds = (&prefix, &LIMITS, None);
         let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
         report.installable().then_some(live)
@@ -685,7 +686,12 @@ fn packed(parts: &[Part]) -> Vec<u8> {
         payload.extend_from_slice(&head.count.to_le_bytes());
         let whole = (head.count == 1).then(|| Record::decode(head.kind, body));
         match whole.flatten() {
-            Some(record) => changed(&record).write(&mut payload),
+            Some(Record::Move(moved)) => moved.write(&mut payload),
+            Some(record) => {
+                changed(&record).write(&mut payload);
+                let place = delta::place_of(head.kind, body).map(u64::to_le_bytes);
+                payload.extend(place.into_iter().flatten());
+            }
             None => payload.extend_from_slice(body),
         }
     }
@@ -697,6 +703,7 @@ fn changed(record: &Record) -> Change<'_> {
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, cause } => (Some((identity, *cause)), None),
         Record::Replace { old, cause, new } => (Some((old, *cause)), Some(new)),
+        Record::Move(_) => (None, None),
     };
     Change { removed, inserted }
 }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
@@ -44,10 +44,12 @@ again, and only then its owner. An owner that fails behind its own restart is th
 holds the new keys, and one of the shard's two processes is up at every moment of the procedure. An owner that
 restarted ahead of its standby and then failed would be followed by a takeover that admits the leaked key again.
 
-The principal's service holds the credential of its start for the life of its process: the hosted client takes
+The principal's service takes the new key by a start in a fresh process: the hosted client takes
 one start a process
 ([the hosted client's guide](../../agents/hosted-client.md#one-start-in-a-process-and-which-failed-starts-may-be-tried-again)),
-and `kestrike-client serve` reads its `--key-file` at its start (`crates/kestrike/src/bin/kestrike-client.rs`).
+`kestrike-client serve` reads its `--key-file` at its start and calls no rekey
+(`crates/kestrike/src/bin/kestrike-client.rs`), and a service that links the client can call `Handle::rekey`,
+which is refused at the key source's one epoch.
 Behind the restart of its shard's owner, the owner drops each frame of the service as `Unauthenticated`, since
 the frame's tag fails under the key of the owner's start (`DropReason` in `crates/kestrike/src/net/owner.rs`).
 The service's opening gets no answer, spends its resends and ends failed, a get that goes out on the session from

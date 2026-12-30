@@ -82,17 +82,20 @@ use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use spdk_sys as sys;
 
+use super::arrivals::Arrivals;
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
+use super::egress::EgressRead;
 use super::ena_reset::{DeviceRegisters, PortRegisters, kernel_reset_behind, reset_behind};
 use super::env::{Environment, Registrations, capture, echo};
 use super::handoff::Handoff;
 use super::mempool::PacketMempool;
-use super::pci::Function;
+use super::pci::{BUS_MASTER, Function};
 use super::registration::{
     ArenaRegistration, DeviceLease, DeviceStopped, RegistrationId, Unregistered,
 };
@@ -332,6 +335,7 @@ enum Driver {
         /// Returns the close's result.
         close: Box<dyn Fn() -> c_int>,
         registers: std::rc::Rc<dyn DeviceRegisters>,
+        wire: Option<Rc<std::cell::RefCell<super::mock::MockPort>>>,
     },
 }
 
@@ -350,6 +354,7 @@ pub struct EnaPort<'e> {
     /// Whether a transmit burst or cleanup ran since the last counter read.
     transmitted: bool,
     cadence: Cadence,
+    arrivals: Arrivals,
     receive: Option<NonNull<sys::rte_mempool>>,
     report: PortReport,
     state: State,
@@ -365,6 +370,7 @@ pub struct EnaPort<'e> {
     lines: Option<&'e Handoff>,
     contained: bool,
     shared: Option<&'e Registrations>,
+    left: Option<Rc<Cell<Option<DeviceStopped>>>>,
     _thread: PhantomData<*mut ()>,
 }
 
@@ -580,6 +586,10 @@ pub(crate) fn unkept(marked: bool, mark: &str) -> Option<String> {
     )
 }
 
+pub fn rings_kept() -> Result<(), String> {
+    unkept(sys::ENA_START_MARKED, sys::ENA_START_MARK).map_or(Ok(()), Err)
+}
+
 fn lacking(marked: bool, mark: &str, repair: &str) -> Option<String> {
     (!marked).then(|| {
         format!(
@@ -769,6 +779,7 @@ impl<'e> EnaPort<'e> {
             allowance_ids: Cell::new([None; ALLOWANCES.len()]),
             transmitted: false,
             cadence: Cadence::START,
+            arrivals: Arrivals::UNKNOWN,
             receive: None,
             report: PortReport {
                 port: id,
@@ -794,9 +805,10 @@ impl<'e> EnaPort<'e> {
             lines: None,
             contained: false,
             shared: Some(shared),
+            left: None,
             _thread: PhantomData,
         };
-        port.leased_behind(registration, Self::configure, |port| {
+        port.leased_behind(registration, Self::prepare, |port| {
             let _table = shared.table();
             // SAFETY: the callback only stores to the leaked flag, which outlives every delivery.
             native("callback", unsafe {
@@ -825,6 +837,19 @@ impl<'e> EnaPort<'e> {
         callback(&self)?;
         self.lease = Some(registration.device_attached());
         Ok(self)
+    }
+
+    pub(super) fn prepare(&mut self) -> Result<(), PortError> {
+        let command = self.pci.register().command();
+        let command = command.map_err(|e| PortError::Pci(e.kind()))?;
+        if command & BUS_MASTER != 0 {
+            return self.configure();
+        }
+        let revived = self.revive_function().and_then(|()| self.revive_driver());
+        if revived.is_err() {
+            let _ = self.pci.set_bus_master(false);
+        }
+        revived
     }
 
     /// Configures one queue pair with the qualified offloads, the MTU and the effective rings.
@@ -942,6 +967,7 @@ impl<'e> EnaPort<'e> {
         // The first service after a start reads the reset-cause counters against this baseline; receives may reach the new ring at once.
         self.cadence = Cadence::START;
         self.transmitted = false;
+        self.arrivals = Arrivals::of(id, rx_ring);
         Ok(())
     }
 
@@ -969,6 +995,10 @@ impl<'e> EnaPort<'e> {
 
     pub(crate) fn contained(&mut self, contained: bool) {
         self.contained = contained;
+    }
+
+    pub(crate) fn leave_proof_in(&mut self, left: Rc<Cell<Option<DeviceStopped>>>) {
+        self.left = Some(left);
     }
 
     /// Raises the reset flag as the driver's reset event does, for the host-pair recovery test; service reads it on its next counter-read turn.
@@ -1121,7 +1151,7 @@ pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
     }
 }
 
-pub const LEFT: &str = "this process ends with its files left in the hugepage pool and the mark of this boot in place: this owner's next start proves the devices quiet, or asks for a reboot of the host";
+pub const LEFT: &str = "this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none";
 
 pub(crate) fn unstopped(
     mut lines: &Handoff,
@@ -1185,6 +1215,10 @@ unsafe impl Port for EnaPort<'_> {
     }
 
     fn rx_burst(&mut self, out: &mut [*mut sys::rte_mbuf]) -> usize {
+        #[cfg(test)]
+        if let Some(wire) = self.wire() {
+            return wire.borrow_mut().rx_burst(out);
+        }
         if self.state != State::Started || !self.cadence.receives() {
             return 0;
         }
@@ -1197,10 +1231,16 @@ unsafe impl Port for EnaPort<'_> {
         if written.uncommitted {
             self.cadence.fault();
         }
+        self.arrivals.took(written.count);
         written.count
     }
 
     unsafe fn tx_prepare(&mut self, packets: &mut [*mut sys::rte_mbuf]) -> Prepared {
+        #[cfg(test)]
+        if let Some(wire) = self.wire() {
+            // SAFETY: the caller's contract, which the scripted port has too.
+            return unsafe { wire.borrow_mut().tx_prepare(packets) };
+        }
         let n = packets.len().min(usize::from(u16::MAX)) as u16;
         // SAFETY: the caller's contract; the error number is this thread's.
         let count = unsafe {
@@ -1216,6 +1256,11 @@ unsafe impl Port for EnaPort<'_> {
     }
 
     unsafe fn tx_burst(&mut self, packets: &mut [*mut sys::rte_mbuf]) -> TxBurst {
+        #[cfg(test)]
+        if let Some(wire) = self.wire() {
+            // SAFETY: the caller's contract, which the scripted port has too.
+            return unsafe { wire.borrow_mut().tx_burst(packets) };
+        }
         if self.state != State::Started {
             return TxBurst {
                 accepted: 0,
@@ -1235,6 +1280,10 @@ unsafe impl Port for EnaPort<'_> {
     }
 
     fn tx_cleanup(&mut self, budget: NonZeroU32) -> i32 {
+        #[cfg(test)]
+        if let Some(wire) = self.wire() {
+            return wire.borrow_mut().tx_cleanup(budget);
+        }
         if self.state != State::Started {
             return 0;
         }
@@ -1251,11 +1300,15 @@ unsafe impl Port for EnaPort<'_> {
         u32::from(self.report.rx_ring)
     }
 
-    fn egress_exceeded(&self) -> Option<u64> {
-        if self.is_stopped() {
-            return None;
+    fn egress_read(&self) -> Option<EgressRead> {
+        #[cfg(test)]
+        if let Some(wire) = self.wire() {
+            return wire.borrow().egress_read();
         }
-        xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?).map(|[count]| count)
+        let id = self.id;
+        Some(EgressRead::new(move || {
+            xstats(id, &xstat_ids(id, [ALLOWANCES[1]])?).map(|[count]| count)
+        }))
     }
 
     fn counts(&self) -> PortCounts {
@@ -1268,6 +1321,7 @@ unsafe impl Port for EnaPort<'_> {
 
     #[inline(always)]
     fn service(&mut self) -> Health {
+        self.arrivals.hint();
         if self.cadence.check_due() {
             self.check()
         } else {
@@ -1316,6 +1370,10 @@ unsafe impl Port for EnaPort<'_> {
 impl EnaPort<'_> {
     #[inline(never)]
     fn check(&mut self) -> Health {
+        #[cfg(test)]
+        if let Some(wire) = self.wire() {
+            return wire.borrow_mut().service();
+        }
         // SAFETY: the timer subsystem is initialized and this is the lcore the port started on.
         unsafe { sys::rte_timer_manage() };
         let announced =
@@ -1354,13 +1412,17 @@ impl EnaPort<'_> {
             return Err(PortError::State);
         }
         self.leased_ready()?;
-        let pci = |e: io::Error| PortError::Pci(e.kind());
         // From here the device may reach memory again, so only a later stop proves it stopped.
         self.state = State::Restarting;
-        self.pci.reset().map_err(pci)?;
-        self.pci.set_bus_master(true).map_err(pci)?;
+        self.revive_function()?;
         self.state = State::Reset;
         Ok(())
+    }
+
+    fn revive_function(&self) -> Result<(), PortError> {
+        let pci = |e: io::Error| PortError::Pci(e.kind());
+        self.pci.reset().map_err(pci)?;
+        self.pci.set_bus_master(true).map_err(pci)
     }
 
     /// Re-initializes the driver over the reset function with the attach-time low-latency placement, then configures the port.
@@ -1370,6 +1432,12 @@ impl EnaPort<'_> {
         }
         self.leased_ready()?;
         self.state = State::Restarting;
+        self.revive_driver()?;
+        self.state = State::Reinitialized;
+        Ok(())
+    }
+
+    fn revive_driver(&mut self) -> Result<(), PortError> {
         // The allowance IDs are one initialization's: they are let go ahead of the reset, so a reset that fails leaves none of them either.
         self.allowance_ids.set([None; ALLOWANCES.len()]);
         let table = self.shared.map(Registrations::table);
@@ -1385,9 +1453,7 @@ impl EnaPort<'_> {
         if llq(&log) != Some(self.report.llq) {
             return Err(PortError::Llq);
         }
-        self.configure()?;
-        self.state = State::Reinitialized;
-        Ok(())
+        self.configure()
     }
 
     /// Starts the port re-initialized by [`reinitialize_driver`](Self::reinitialize_driver).
@@ -1499,6 +1565,7 @@ impl EnaPort<'_> {
             allowance_ids: Cell::new([None; ALLOWANCES.len()]),
             transmitted: false,
             cadence: Cadence::START,
+            arrivals: Arrivals::UNKNOWN,
             receive,
             report: PortReport {
                 port: u16::MAX,
@@ -1529,10 +1596,12 @@ impl EnaPort<'_> {
                 reset: Box::new(|| (-libc::ENODEV, String::new())),
                 close: Box::new(|| 0),
                 registers: std::rc::Rc::new(super::ena_reset::tests::Card::default()),
+                wire: None,
             },
             lines: None,
             contained: false,
             shared: None,
+            left: None,
             _thread: PhantomData,
         }
     }
@@ -1611,6 +1680,21 @@ impl EnaPort<'_> {
 
 #[cfg(test)]
 impl<'e> EnaPort<'e> {
+    pub(crate) fn wired(mut self, over: Rc<std::cell::RefCell<super::mock::MockPort>>) -> Self {
+        let Driver::Scripted { wire, .. } = &mut self.driver else {
+            unreachable!("a detached port's driver is scripted");
+        };
+        *wire = Some(over);
+        self
+    }
+
+    fn wire(&self) -> Option<Rc<std::cell::RefCell<super::mock::MockPort>>> {
+        match &self.driver {
+            Driver::Scripted { wire, .. } => wire.clone(),
+            Driver::Native => None,
+        }
+    }
+
     pub(crate) fn sharing(mut self, shared: &'e Registrations) -> Self {
         self.shared = Some(shared);
         self
@@ -1648,6 +1732,11 @@ impl Drop for EnaPort<'_> {
         ) && self.receive.is_some()
         {
             let _ = Port::stop(self);
+        }
+        if let Some(left) = self.left.take()
+            && let Some(proof) = self.stop_proof()
+        {
+            left.set(Some(proof));
         }
         // A lost port keeps its PCI address claimed for the life of the process.
         if self.state == State::Lost {

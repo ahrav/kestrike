@@ -173,14 +173,18 @@ fn a_frame_of_a_get_the_owner_ended_or_of_a_live_get_draws_no_cancel() {
     }
     let (_, get) = fetched(&mut client, [9; 32]);
     let (data, bytes) = data_for(&get, 0, 2 * FRAGMENT);
-    for _ in 0..2 {
-        client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
-        assert_eq!(
-            polled(&mut client, 4),
-            [(Kind::Ack, get.request, 0)],
-            "a live GET answers fragment 0 with its ACK"
-        );
-    }
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
+    assert_eq!(
+        polled(&mut client, 4),
+        [],
+        "the receipt of fragment 0 waits"
+    );
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
+    assert_eq!(
+        polled(&mut client, 4),
+        [(Kind::Ack, get.request, 0)],
+        "a live GET answers a second copy of fragment 0 with its ACK"
+    );
 }
 
 #[test]
