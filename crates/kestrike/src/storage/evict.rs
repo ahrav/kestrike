@@ -87,9 +87,10 @@
 //!
 //! Gate topology: selection releases the pool gate before the commit takes
 //! the shard gate, and the commit makes one nonblocking pool-gate try under
-//! the shard gate only when an in-flight pass needs the member's entry or a
-//! required suffix its identity, a failed try refusing the commit; every
-//! acquisition is one nonblocking try, and nothing waits under the pool gate.
+//! the shard gate only when an in-flight pass needs the member's entry, a
+//! failed try refusing the commit; the selection's hold copies the identity
+//! that a required suffix records. Every acquisition is one nonblocking try,
+//! and nothing waits under the pool gate.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -103,6 +104,7 @@ use super::owner::{Pool, Storage};
 use super::policy::{Domain, MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
 use super::prefetch::{hint, hint_read};
 use super::probe::{self, Event, Primitive};
+use super::recovery::delta::Identity;
 use super::recovery::{epoch_of, reusable};
 use super::remove::RemoveError;
 use super::slot::Record;
@@ -557,17 +559,17 @@ impl<P: Platform> Storage<P> {
         let mut access = access.poison_on_unwind();
         let mut tables = access.tables();
         framed.stale_marks += usize::from(apply_mark(&mut tables, live));
-        let candidate = choose(&mut tables, budget);
-        if let Some(victim) = &candidate {
+        let candidate = choose(&mut tables, budget).map(|victim| {
             // The commit's walk reads the victim's base bucket first, after
             // the shard gate's exchange; hinted here, from the fingerprint
             // the selection copied, the bucket's lines are in flight across
             // the gate release, the route derivation and the shard gate
             // tries.
             self.prefetch_bucket(victim.fingerprint, true);
-        }
+            (victim, live.capture_identity(&tables, victim.id))
+        });
         access.release();
-        if let Some(victim) = candidate {
+        if let Some((victim, identity)) = candidate {
             #[cfg(test)]
             if let Some(observe) = OBSERVE_COMMIT.with(std::cell::Cell::get) {
                 observe(victim.id, None);
@@ -576,7 +578,8 @@ impl<P: Platform> Storage<P> {
             if let Some(interpose) = INTERPOSE_BEFORE_COMMIT.with(std::cell::Cell::take) {
                 interpose();
             }
-            let commit = self.commit(live, &victim, (refuse_replacing, at), budget);
+            let step = (refuse_replacing, at, Some(&identity));
+            let commit = self.commit(live, &victim, step, budget);
             #[cfg(test)]
             if let Some(observe) = OBSERVE_COMMIT.with(std::cell::Cell::get) {
                 observe(victim.id, Some(commit));
@@ -694,14 +697,14 @@ impl<P: Platform> Storage<P> {
         &self,
         live: &Pool,
         victim: &Victim,
-        (refuse_replacing, at): (bool, Option<u64>),
+        step: (bool, Option<u64>, Option<&Identity>),
         budget: &mut WorkBudget,
     ) -> Commit {
         let Victim {
             id: victim,
             fingerprint,
         } = *victim;
-        let step = (refuse_replacing, at);
+        let (refuse_replacing, ..) = step;
         match self.remove_exact(fingerprint, victim, step, COMMIT_TRIES, budget) {
             Ok(retirement) => {
                 // `expire_step` passes `false` for `refuse_replacing`, and its commit records `Departure::Expired`.
@@ -1706,7 +1709,8 @@ impl<P: Platform> Storage<P> {
     /// the hand names, which the next selection reads when it passes `ahead`,
     /// as it does when `ahead` keeps a hit; and for the base bucket of
     /// `ahead` itself, which the next commit walks first when `ahead` is the
-    /// next victim.
+    /// next victim, beside the lines its retirement touches: the hold that
+    /// chooses it copies its key, session and version from three of them.
     ///
     /// `ahead`'s record was hinted under the selection hold, so by the end of
     /// the step its line is usually cached. Its `prev` link and its
@@ -1724,6 +1728,7 @@ impl<P: Platform> Storage<P> {
                 hint_read(records.as_ptr().wrapping_add(after as usize).cast());
             }
             self.prefetch_bucket(record.fingerprint_hint(), false);
+            live.prefetch_retirement(ahead as usize);
         }
     }
 }

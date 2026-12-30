@@ -154,7 +154,7 @@ fn a_whole_fragment_and_a_short_one_pass_with_the_crc32c_of_their_bytes() {
                 "form {cpu:?}, {len} bytes"
             );
             assert_eq!(verdict.checksum, Crc32c::detect().checksum(&body));
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = verdict.frame(lease.bytes());
             let frame = frame.expect("the datagram parses");
             let authenticated = ring.authenticate_checked(&frame, PEER, &verdict);
             let authenticated = authenticated.expect("a passed verdict of the ring's epoch");
@@ -188,7 +188,7 @@ fn a_changed_body_a_changed_tag_and_another_key_fail_and_authenticate_nothing() 
             let lies = Crc32c::detect().checksum(&datagram[HEADER_LEN + HEADER_TAG_LEN..]);
             assert_eq!(verdict.checksum, lies);
             assert_eq!(lies == Crc32c::detect().checksum(&body), intact);
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = verdict.frame(lease.bytes());
             let frame = frame.expect("the datagram parses");
             let refused = ring
                 .authenticate_checked(&frame, PEER, &verdict)
@@ -213,7 +213,7 @@ fn a_verdict_authenticates_the_frame_at_its_own_address_alone() {
         checker.publish();
         let verdict = taken(&mut checker);
         let frame = |lease: &PacketLease<'_>| {
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = verdict.frame(lease.bytes());
             let frame = frame.expect("it parses");
             ring.authenticate_checked(&frame, PEER, &verdict)
                 .map(|_| ())
@@ -244,7 +244,7 @@ fn a_verdict_of_an_earlier_epoch_authenticates_no_frame_behind_the_ring_s_rekey(
             let verdict = taken(&mut checker);
             assert_eq!((verdict.passed, verdict.key_epoch), (true, 1));
             rekeyed(&mut ring, next, 2);
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = verdict.frame(lease.bytes());
             let frame = frame.expect("the datagram parses");
             let refused = ring
                 .authenticate_checked(&frame, PEER, &verdict)
@@ -374,7 +374,10 @@ fn a_header_altered_in_the_packet_behind_the_verdict_changes_nothing_of_the_verd
         lease.buffer_mut()[..BODY_AT].fill(0xEE);
         assert!(verdict.passed, "form {cpu:?}");
         assert!(parse(crc, lease.bytes(), false).is_err());
-        let frame = verdict.frame(crc, lease.bytes()).expect("the kept header");
+        for short in [0, HEADER_LEN - 1, HEADER_LEN, BODY_AT - 1] {
+            assert!(verdict.frame(&lease.bytes()[..short]).is_none(), "{short}");
+        }
+        let frame = verdict.frame(lease.bytes()).expect("the kept header");
         let settled = ring.authenticate_checked(&frame, PEER, &verdict);
         let settled = settled.expect("the verdict's own frame");
         assert_eq!(settled.header(), sent.header(), "form {cpu:?}");

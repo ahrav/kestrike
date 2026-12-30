@@ -1,5 +1,3 @@
-//! An upload of one fragment toward a session whose READY states `put_ahead` above zero stages BEGIN, PREPARE and fragment 0 in one send round.
-//!
 //! Each case inspects the headers `UploadCore::poll` and `UploadCore::data` stage for the client namespace.
 
 use crate::storage::owner_fixture::arena;
@@ -9,6 +7,7 @@ use super::client_namespace::ClientRequests;
 use super::datagram::PeerId;
 use super::fetch::Releases;
 use super::frame::{Header, Kind, PUT_AHEAD, Status};
+use super::geometry::FRAGMENT_LEN;
 use super::memory::sources;
 use super::owner_tests::{key, payload};
 use super::requests::{RequestId, RequestTable};
@@ -360,4 +359,91 @@ fn a_result_behind_the_three_frames_publishes_and_one_ahead_of_the_fragment_is_d
         assert!(bench.reply(Kind::PutResult, 10, |_| {}));
         assert_eq!(bench.outcome(), Some(UploadOutcome::Published));
     });
+}
+
+const BOTH: u16 = 1 << 8 | 1;
+const TWO: u32 = 8192 + 1000;
+const PREPARE_TWO: Staged = (Kind::PutPrepare, PUT_AHEAD, 0, 0, 0, 2);
+
+#[test]
+fn a_body_of_two_fragments_sends_its_prepare_with_its_begin_and_no_fragment_ahead_of_the_ready() {
+    bench(BOTH, |mut bench| {
+        let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+        assert_eq!(core.prepare(requests, id, 0, TWO, TTL_MS), Ok(()));
+        let piece = payload(8192, 72);
+        assert_eq!(
+            core.supply(requests, id, 0, &piece),
+            Err(SupplyRefused::NotReady),
+            "the cut is the READY's to name"
+        );
+        assert_eq!(bench.round(0, 8), (vec![BEGIN, PREPARE_TWO], vec![]));
+        assert_eq!(bench.round(RETRY_US - 1, 8), (vec![], vec![]));
+        assert_eq!(
+            bench.round(RETRY_US, 8),
+            (vec![BEGIN, PREPARE_TWO], vec![]),
+            "a retry sends the two headers"
+        );
+        assert!(bench.reply(Kind::PutAuthority, RETRY_US + 10, |_| {}));
+        let named = (Kind::PutPrepare, 0, SERIAL, 0, 0, 2);
+        assert_eq!(
+            bench.round(2 * RETRY_US + 10, 8),
+            (vec![named], vec![]),
+            "behind the AUTHORITY the PREPARE goes again under the serial"
+        );
+    });
+}
+
+#[test]
+fn a_ready_ahead_of_the_authority_names_the_serial_and_a_lent_cut_for_a_body_of_two_fragments() {
+    const CUT: u64 = 120;
+    bench(BOTH, |mut bench| {
+        let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+        assert_eq!(core.prepare(requests, id, 0, TWO, TTL_MS), Ok(()));
+        bench.round(0, 8);
+        let taken = bench.reply(Kind::PutReady, 10, |header| {
+            header.body_len = TWO;
+            header.total = u64::from(TWO);
+            header.count = 2;
+            header.grant = 2;
+            header.offset = CUT;
+        });
+        assert!(taken, "no fragment went ahead, so the READY's cut stands");
+        let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+        let first = FRAGMENT_LEN - CUT as u32;
+        assert_eq!(core.first(requests, id), Some(first));
+        let object = payload(TWO as usize, 73);
+        let (head, rest) = object.split_at(first as usize);
+        assert_eq!(core.supply(requests, id, 0, head), Ok(head.len()));
+        assert_eq!(core.supply(requests, id, 1, rest), Ok(rest.len()));
+        let cut = CUT << 48;
+        let data = |start: u64| (Kind::PutData, 0, SERIAL, 0, cut | start, 2);
+        assert_eq!(
+            bench.round(10, 8),
+            (vec![], vec![data(0), data(u64::from(first))])
+        );
+    });
+}
+
+#[test]
+fn a_body_of_two_fragments_waits_for_authority_where_the_ready_states_no_word_for_it() {
+    for stated in [1, 1 << 8, 2 << 8 | 1, 1 << 8 | 2] {
+        bench(stated, |mut bench| {
+            let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+            assert_eq!(
+                core.prepare(requests, id, 0, TWO, TTL_MS),
+                Err(PrepareRefused::Phase),
+                "stated {stated:#x}"
+            );
+            assert_eq!(bench.round(0, 8), (vec![BEGIN], vec![]));
+        });
+    }
+    for stated in [1 << 8, 2] {
+        bench(stated, |mut bench| {
+            assert_eq!(
+                bench.lengths(),
+                Err(PrepareRefused::Phase),
+                "stated {stated:#x}: a word of another form sends no fragment ahead"
+            );
+        });
+    }
 }

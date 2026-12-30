@@ -24,8 +24,9 @@ module saturation {
   /// no success settled. `named`: the slot the store names, -1 for none. `exposed`: the slots a unit write of this
   /// tenure reached. `wrote`: the slot of the last unit write, -1 for none. `inflight`: the store's side, the slots of
   /// sent Publishes that expect the store's current version, so the store may still apply them whatever the set
-  /// holds.
-  type Slots = { status: int -> str, named: int, exposed: Set[int], wrote: int, inflight: Set[int] }
+  /// holds. `step`: -2 with no suffix step on the store lane. A step takes the set with it and leaves a copy of its
+  /// reservation, the slot `step` or -1 for none, and a unit write reads that copy until the step ends.
+  type Slots = { status: int -> str, named: int, exposed: Set[int], wrote: int, inflight: Set[int], step: int }
 
   var log: Log
   var slots: Slots
@@ -36,6 +37,10 @@ module saturation {
   pure def minOf(a: int, b: int): int = if (a < b) a else b
   pure def maxOf(a: int, b: int): int = if (a < b) b else a
   pure def count(s: Slots, status: str): int = SLOTS.filter(k => s.status.get(k) == status).size()
+
+  /// The reserved slot, -1 for none.
+  pure def reservedOf(s: Slots): int =
+    SLOTS.fold(-1, (found, k) => if (s.status.get(k) == "reserved") k else found)
 
   /// The log part's inductive invariant: the tenure's LSNs run start, durable, head, reserved end, capacity in
   /// order, the capacity lies within `J` of the lower of the floor and the start, the blocks awaiting durability
@@ -60,14 +65,15 @@ module saturation {
   pure def historyOwnsUnits(l: Log): bool = l.head - l.floor <= J and l.head - l.start <= J
 
   /// The slot part's inductive invariant: at most one named and one reserved slot, the store's slot named or
-  /// pending in the set, no slot a unit write reached free, and every Publish the store may still apply pending in
-  /// the set.
+  /// pending in the set, no slot a unit write reached free, every Publish the store may still apply pending in the
+  /// set, and beside a step no Publish recorded and unsent and the step's copy equal to the set's reservation.
   pure def slotInv(s: Slots): bool = and {
     s.status.keys() == SLOTS,
     count(s, "named") <= 1, count(s, "reserved") <= 1,
     if (s.named == -1) true else s.status.get(s.named) == "named" or s.status.get(s.named) == "pending",
     s.exposed.subseteq(SLOTS), s.exposed.forall(k => s.status.get(k) != "free"),
     s.inflight.subseteq(SLOTS), s.inflight.forall(k => s.status.get(k) == "pending"),
+    s.step == -2 or (count(s, "submitted") == 0 and s.step == reservedOf(s)),
   }
   /// P7 for the slots: the slot the store names is never the reserved slot, the only slot a unit write targets.
   pure def namedNotReserved(s: Slots): bool = if (s.named == -1) true else s.status.get(s.named) != "reserved"
@@ -78,7 +84,13 @@ module saturation {
   pure def left(s: Slots, k: int): str = if (s.exposed.contains(k)) "quarantined" else "free"
 
   pure val L0: Log = { floor: 0, start: 0, head: 0, durable: 0, reserved: 0, capacity: J, chain: 0, own: false }
-  pure val S0: Slots = { status: SLOTS.mapBy(k => "free"), named: -1, exposed: Set(), wrote: -1, inflight: Set() }
+  pure val S0: Slots = { status: SLOTS.mapBy(k => "free"), named: -1, exposed: Set(), wrote: -1, inflight: Set(), step: -2 }
+  /// The slot half of an own write's success that names no new checkpoint, at the version that ends every Publish in
+  /// flight: the set becomes the store's slot alone, and every other slot of the set leaves through `left`.
+  pure def settled(s: Slots): Slots = { ...s, inflight: Set(), status: SLOTS.mapBy(k =>
+    if (k == s.named) "named"
+    else if (Set("named", "pending").contains(s.status.get(k))) left(s, k)
+    else s.status.get(k)) }
 
   action advance(name: str): bool = all { turn < BOUND, turn' = turn + 1, ev' = name, prior' = (log, slots) }
   action logStep(name: str, after: Log): bool = all { log' = after, slots' = slots, advance(name) }
@@ -106,7 +118,8 @@ module saturation {
     nondet e = SLOTS.powerset().oneOf()
     nondet w = Set(-1, 0, 1, 2).oneOf()
     nondet f = SLOTS.powerset().oneOf()
-    val s = { status: m, named: n, exposed: e, wrote: w, inflight: f }
+    nondet a = Set(-2, -1, 0, 1, 2).oneOf()
+    val s = { status: m, named: n, exposed: e, wrote: w, inflight: f, step: a }
     all { slotInv(s), slots' = s, log' = L0, prior' = (L0, s), turn' = 0, ev' = "init" }
   }
 
@@ -143,21 +156,23 @@ module saturation {
   }
 
   action reserve(k: int): bool = any {
-    all { count(slots, "reserved") == 0, slots.status.get(k) == "free",
+    all { slots.step == -2, count(slots, "reserved") == 0, slots.status.get(k) == "free",
           slotStep("reserve", { ...slots, status: slots.status.set(k, "reserved") }) },
-    all { count(slots, "reserved") == 0, count(slots, "free") == 0, refused("refusedSlot") },
+    all { slots.step == -2, count(slots, "reserved") == 0, count(slots, "free") == 0, refused("refusedSlot") },
   }
+  /// A unit write asks the set for the reservation, and beside a step the copy that the step left.
   action writeUnit(k: int): bool = all {
-    slots.status.get(k) == "reserved",
+    if (slots.step == -2) slots.status.get(k) == "reserved" else slots.step == k,
     slotStep("writeUnit", { ...slots, exposed: slots.exposed.union(Set(k)), wrote: k }),
   }
+  /// A stage ends over the set, so not beside a step.
   action abandonStage(k: int): bool = all {
-    slots.status.get(k) == "reserved",
+    slots.step == -2, slots.status.get(k) == "reserved",
     slotStep("abandon", { ...slots, status: slots.status.set(k, left(slots, k)) }),
   }
   /// The stage's Publish is recorded in the set before it is sent, ending its reservation.
   action submit(k: int): bool = all {
-    slots.status.get(k) == "reserved", slotStep("submit", { ...slots, status: slots.status.set(k, "submitted") }),
+    slots.step == -2, slots.status.get(k) == "reserved", slotStep("submit", { ...slots, status: slots.status.set(k, "submitted") }),
   }
   /// The recorded Publish is sent; the store may apply it, and its outcome is unknown until a success settles the
   /// set.
@@ -179,6 +194,7 @@ module saturation {
   /// The acknowledged success of the write the store's slot came from, with no Publish sent after it still in
   /// flight: the set becomes that slot alone.
   action settle = all {
+    slots.step == -2,
     if (slots.named == -1) false else slots.status.get(slots.named) == "pending",
     slots.inflight == Set(),
     slotStep("settle", { ...slots, status: SLOTS.mapBy(k =>
@@ -186,16 +202,28 @@ module saturation {
       else if (Set("named", "submitted", "pending").contains(slots.status.get(k))) left(slots, k)
       else slots.status.get(k)) }),
   }
-  /// The slot half of the acknowledged success of a later own write that names no new checkpoint, a suffix record,
-  /// extension or certification, whose log half is `recordSuffix` or `extend`: with no Publish recorded and unsent,
-  /// the write followed every Publish still in the set, so the set becomes the store's slot alone, every other slot
-  /// leaves through `left`, and the version it committed ends every Publish in flight.
+  /// The acknowledged success of a later own write that names no new checkpoint, a suffix record, extension or
+  /// certification, whose log half is `recordSuffix` or `extend`: with no Publish recorded and unsent, the write
+  /// followed every Publish still in the set.
   action settleByWrite = all {
-    count(slots, "submitted") == 0,
-    slotStep("settleByWrite", { ...slots, inflight: Set(), status: SLOTS.mapBy(k =>
-      if (k == slots.named) "named"
-      else if (Set("named", "pending").contains(slots.status.get(k))) left(slots, k)
-      else slots.status.get(k)) }),
+    slots.step == -2, count(slots, "submitted") == 0,
+    slotStep("settleByWrite", settled(slots)),
+  }
+  /// A suffix step takes the set to the store lane and leaves a copy of its reservation. Its write names no new
+  /// checkpoint.
+  action stepOut = all {
+    slots.step == -2, count(slots, "submitted") == 0,
+    slotStep("stepOut", { ...slots, step: reservedOf(slots) }),
+  }
+  /// The step ends and the set is back: acknowledged, refused with nothing applied, or with an unknown outcome,
+  /// applied or not, which leaves the set as it stood.
+  action stepEnd = all {
+    slots.step != -2,
+    any {
+      slotStep("stepAcknowledged", { ...settled(slots), step: -2 }),
+      slotStep("stepRefused", { ...slots, step: -2 }),
+      slotStep("stepUnknown", { ...slots, step: -2, inflight: Set() }),
+    },
   }
   /// Timing-only release of a quarantined slot: outside `step`, the control the grace mutant adds.
   action graceRelease(k: int): bool = all {
@@ -209,7 +237,7 @@ module saturation {
     log' = { ...log, start: log.reserved, head: log.reserved, durable: log.reserved, own: false,
              capacity: minOf(log.floor, log.reserved) + J },
     slots' = { status: SLOTS.mapBy(k => if (k == slots.named) "named" else "free"), named: slots.named,
-               exposed: Set(), wrote: -1, inflight: Set() },
+               exposed: Set(), wrote: -1, inflight: Set(), step: -2 },
     advance("takeover"),
   }
 
@@ -227,12 +255,18 @@ module saturation {
     nondet k = SLOTS.oneOf() commit(k),
     settle,
     settleByWrite,
+    stepOut,
+    stepEnd,
     nondet k = SLOTS.oneOf() abandonPending(k),
     takeover,
   }
 
   val LogInductive = logInv(log) and historyOwnsUnits(log) and typedLog(log)
-  val SlotInductive = slotInv(slots) and namedNotReserved(slots)
+  /// RESERVED-APART: the set that a step returns holds the reservation that the step's copy named, whatever the step's
+  /// end, so the stage that wrote under the copy goes on under the set.
+  val StepKeepsReservation =
+    Set("stepAcknowledged", "stepRefused", "stepUnknown").contains(ev) implies reservedOf(slots) == prior._2.step
+  val SlotInductive = slotInv(slots) and namedNotReserved(slots) and StepKeepsReservation
   /// A unit write lands on a slot other than the one the store names.
   val WriteMissesNamed = ev == "writeUnit" implies slots.wrote != slots.named
   val RefusalChangesNothing =
@@ -252,4 +286,6 @@ module saturation {
   val witnessWriteBesideNamed = ev == "writeUnit" and slots.named != -1
   val witnessAbandonedPending = ev == "abandonPending"
   val witnessSettledByWrite = ev == "settleByWrite" and prior._2.inflight != Set()
+  /// A step ends unknown, applied at the store, behind a unit write that its copy admitted.
+  val witnessWriteBesideStep = ev == "stepUnknown" and prior._2.step != -2 and slots.wrote == prior._2.step
 }

@@ -15,6 +15,8 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use kestrike::failover::loss::Health;
+use kestrike::failover::report::status::{ZonePart, health_at};
 use serde::Deserialize;
 
 use crate::config::Target;
@@ -37,6 +39,22 @@ struct File {
     run: Run,
     directory_read: Option<Read>,
     directory_held: Option<Held>,
+    #[serde(default)]
+    part: Counts,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub(crate) struct Counts {
+    pub volumes: Lost,
+    pub stale_serving: u32,
+    pub stale_oldest_us: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub(crate) struct Lost {
+    pub lost: u32,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +67,8 @@ struct Read {
     outcome: String,
     #[serde(default)]
     sha256: Option<String>,
+    #[serde(default)]
+    succession: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -85,8 +105,10 @@ pub struct Document {
     pub outcome: Outcome,
     /// A refusal states the SHA-256 of the bytes its tick read, and `None` for a refusal ahead of the read.
     pub read: Option<String>,
+    pub succession: Option<String>,
     /// The version and the SHA-256 of `directory_held`.
     pub held: Option<(u64, String)>,
+    pub(crate) counts: Counts,
 }
 
 #[derive(Debug)]
@@ -268,9 +290,13 @@ pub(crate) fn read(target: &Target) -> Result<Document, Unbased> {
             configured: target.directory.clone(),
         });
     }
-    let (outcome, read) = match file.directory_read {
-        None => (Ok(Outcome::Unstated), Ok(None)),
-        Some(Read { outcome, sha256 }) => {
+    let (outcome, read, succession) = match file.directory_read {
+        None => (Ok(Outcome::Unstated), Ok(None), None),
+        Some(Read {
+            outcome,
+            sha256,
+            succession,
+        }) => {
             let outcome = match outcome.as_str() {
                 "admitted" => Ok(Outcome::Admitted),
                 "refused" => Ok(Outcome::Refused),
@@ -281,7 +307,7 @@ pub(crate) fn read(target: &Target) -> Result<Document, Unbased> {
                 ),
             };
             let read = sha256.map(|text| digest("directory_read.sha256", text));
-            (outcome, read.transpose())
+            (outcome, read.transpose(), succession)
         }
     };
     let held = file.directory_held.map(|Held { version, sha256 }| {
@@ -293,12 +319,48 @@ pub(crate) fn read(target: &Target) -> Result<Document, Unbased> {
             observed_at_us: file.observed_at_us,
             outcome,
             read,
+            succession,
             held,
+            counts: file.part,
         }),
         (Err(shape), ..) | (_, Err(shape), _) | (.., Err(shape)) => {
             Err(Unbased::Shape(path, shape))
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Left {
+    pub sha256: String,
+    pub succession: String,
+    pub held: status::Held,
+    pub counts: Counts,
+}
+
+impl Left {
+    pub(crate) fn count(&self, part: &mut ZonePart) {
+        part.volumes[health_at(Some(Health::Lost))] = self.counts.volumes.lost;
+        if let (1.., Some(oldest_us)) = (self.counts.stale_serving, self.counts.stale_oldest_us) {
+            part.stale_serving = self.counts.stale_serving;
+            part.stale_oldest_us = Some(oldest_us);
+        }
+    }
+}
+
+pub(crate) fn left(target: &Target) -> Option<Left> {
+    let document = read(target).ok()?;
+    let word = |text: &String| {
+        let rule = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'(' | b')');
+        (1..=64).contains(&text.len()) && text.bytes().all(rule)
+    };
+    let (version, sha256) = document.held?;
+    (document.outcome == Outcome::Refused).then_some(())?;
+    Some(Left {
+        sha256: document.read?,
+        succession: document.succession.filter(word)?,
+        held: status::Held { version, sha256 },
+        counts: document.counts,
+    })
 }
 
 pub(crate) struct Named<'a> {
@@ -322,6 +384,8 @@ impl Document {
             outcome,
             read,
             held,
+            succession: _,
+            counts: _,
         } = self;
         let bound_us = PERIODS.saturating_mul(target.tick_us);
         let age_us = now_us.checked_sub(observed_at_us);

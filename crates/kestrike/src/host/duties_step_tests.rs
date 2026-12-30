@@ -4,10 +4,10 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use super::capture::{Pass, Unit, nanos};
+use super::capture::{Behind, Pass, Unit, nanos};
 use super::capture_tests::{
     CaptureDuties, Unanswered, capture_duties_under, change_behind, cut_covers_the_log,
-    owe_each_slot, policy_bounded, policy_every, published, replaced, shard_record,
+    owe_each_slot, policy_bounded, policy_every, published, replaced, shard_record, slot_pass,
 };
 use super::tests::{Filling, records};
 use super::view_tests::{Events, Listing};
@@ -26,8 +26,8 @@ use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{
-    LostTries, PlacementRefusal, ReserveRefusal, SUBMITTED, StageRefusal, SuffixBounds, SuffixDue,
-    WriteRefused,
+    Checkpoint, LostTries, PlacementRefusal, PossiblyNamed, ReserveRefusal, SUBMITTED,
+    StageRefusal, StagedCheckpoint, SuffixBounds, SuffixDue, UNIT_LEN, UnitTerms, WriteRefused,
 };
 use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::{reserve_at, set_clock, try_reserve_at};
@@ -473,6 +473,15 @@ fn duties_that_step_at_the_period_alone_stop_at_their_first_reservation() {
 
 #[test]
 fn a_step_due_by_need_goes_out_ahead_of_a_proved_pass_s_publish() {
+    a_needed_step_goes_ahead_of_a_proved_pass(false);
+}
+
+#[test]
+fn a_needed_step_whose_period_has_passed_goes_out_ahead_of_a_proved_pass_s_publish() {
+    a_needed_step_goes_ahead_of_a_proved_pass(true);
+}
+
+fn a_needed_step_goes_ahead_of_a_proved_pass(overdue: bool) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties_every(&stage, Some(policy_every(1_000_000)), 1 << 40);
         let storage = stage.storage;
@@ -528,6 +537,9 @@ fn a_step_due_by_need_goes_out_ahead_of_a_proved_pass_s_publish() {
                     .unwrap();
                 if held && !released && proving && needed {
                     assert!(duties.viewing.is_some(), "a held view keeps the lane");
+                    if overdue {
+                        duties.step_at = now;
+                    }
                     duties.lane.inline_mut().release_all();
                     released = true;
                 }
@@ -1128,6 +1140,10 @@ impl Store for Throttling {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 const BILLED: u64 = 40;
@@ -1223,11 +1239,8 @@ fn a_store_that_throttles_one_write_in_ten_receives_one_view_more_for_each_run_o
     );
 }
 
-/// A due step waits for an idle lane: a listing due on the turn a step is due goes out first, and the step stays
-/// unsubmitted while the listing's completion is unadopted, so a step is the lane's one outstanding job at its
-/// submit. The step goes out once the listing is adopted.
 #[test]
-fn a_due_step_waits_for_the_adoption_of_a_listing() {
+fn a_due_step_goes_out_on_the_turn_of_a_listing_and_is_adopted_beside_it() {
     const WINDOW_US: u64 = 8 * ROUND_US;
     staged_over(warm_volume_certified(0), |mut stage| {
         let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
@@ -1248,37 +1261,35 @@ fn a_due_step_waits_for_the_adoption_of_a_listing() {
             |owner, now| {
                 let named =
                     (duties.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_some());
-                let due = duties.open == Open::Opened
+                let begins = listing.is_none()
+                    && duties.open == Open::Opened
                     && named
                     && duties.plane.is_some()
                     && duties.lane.outstanding() == 0
                     && now >= duties.step_at
                     && now + 2 * WINDOW_US < duties.view_at;
-                if listing.is_none() && due {
+                if begins {
                     duties.listing_at = now;
                     duties.lane.inline_mut().hold();
-                    listing = Some((now, duties.step_at));
+                    listing = Some(now);
                 }
                 let exit = duties.turn(owner, now);
-                assert!(
-                    !duties.stepping || duties.lane.outstanding() == 1,
-                    "a step beside another unadopted job"
-                );
-                let Some((at, step_at)) = listing else {
+                let Some(at) = listing else {
                     return exit;
                 };
-                if now >= at + WINDOW_US {
-                    while duties.lane.inline_mut().release() {}
-                }
-                if duties.plane.is_none() {
-                    assert_eq!(
-                        duties.step_at, step_at,
-                        "a step went out beside an unadopted listing"
+                assert!(duties.plane.is_none(), "the listing is unadopted");
+                if begins {
+                    assert!(
+                        duties.stepping,
+                        "the step goes out on the turn of the listing"
                     );
-                } else if duties.step_at != step_at {
-                    assert!(duties.stepping, "the step went out after the listing");
+                } else if !duties.stepping {
                     return Some(Exit::Stopped);
                 }
+                if now == at + WINDOW_US {
+                    assert!(duties.lane.inline_mut().release());
+                }
+                assert!(now <= at + 2 * WINDOW_US, "the step is adopted");
                 exit
             },
         );
@@ -1287,6 +1298,7 @@ fn a_due_step_waits_for_the_adoption_of_a_listing() {
             listing.is_some(),
             "a listing and a step fell due on one turn"
         );
+        assert_eq!(duties.step_refusal, None, "the step committed");
     });
 }
 
@@ -2447,6 +2459,7 @@ pub(crate) fn publishing_cycles(
     let mut lines = Vec::new();
     let (mut publications, mut fills, mut removals, mut checks) = (0, 0, 0, 0);
     for seed in seeds.clone() {
+        let _run = crate::storage::device::sim::Run::hold(seed);
         let mut choices = Choices::of(seed);
         let mut held = warm_objects();
         let mut reached = Reached::default();
@@ -2917,73 +2930,190 @@ fn a_step_whose_write_regresses_withdraws_the_tenure_under_regression_at_its_ado
     );
 }
 
-/// A step that lands while the pass is in its unit commands holds the pass in place, whatever its unit: no unit
-/// command is staged and no device result is taken while the lane holds the step's completion, so a result that ends
-/// the stage meets the set on the owner thread. The pass goes on once that completion returns the set. A hold that
-/// covered no unit awaiting its device result is released and taken again.
-#[test]
-fn a_step_outstanding_during_the_unit_commands_holds_the_pass() {
+/// What a pass met whose step's completion the lane held from the pass's unit commands on.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PassBeside {
+    /// The pass proved its stage while the step held the set.
+    proved: bool,
+    /// The step's answer was unknown.
+    unknown: bool,
+    /// The pass waited at `Unit::Ended` for the set.
+    ended: bool,
+    /// The passes published and abandoned, and the slots quarantined, once the set was back.
+    after: (u64, u64, usize),
+}
+
+/// Runs a capturing tenure whose pass stages three units, and holds the completion of the first suffix step that
+/// leaves while the pass has unit commands to stage or to take. The set comes back [`BESIDE_TURNS`] turns later. With `lost` the step's write is
+/// not applied and its answer is unknown. With `dropped` a planned exit asks on each of those
+/// turns to drop the pass.
+fn beside_a_step(lost: bool, dropped: bool) -> PassBeside {
+    const BESIDE_TURNS: u32 = 60;
+    const BESIDE_UNITS: u32 = 3;
     staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(1_000_000)));
-        let (mut holding, mut window, mut witnessed, mut moved) = (false, None, None, false);
-        let ended = Cell::new(false);
+        let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
+        let armed = Rc::clone(&store.armed);
+        let mut duties = step_duties_on(&stage, store, Some(policy_every(1_000_000)), STEP_US);
+        let mut read = PassBeside::default();
+        let storage = stage.storage;
+        let mut churn = Churn::new();
+        let (mut turns, mut away, mut back) = (0_u32, None::<u32>, false);
         let (served, _) = stage.serve_until(
-            |_, _, stop| {
-                if ended.get() {
-                    stop.store(true, Ordering::Release);
-                }
-            },
+            |_, _, _| {},
             |owner, now| {
-                let at = duties.step_at;
+                turns += 1;
+                let writing =
+                    |duties: &Duties<'_, _, _, _>| match &duties.capture.as_ref().unwrap().pass {
+                        Pass::Writing { unit, .. } => Some(*unit),
+                        _ => None,
+                    };
+                let staging = away.is_none() && writing(&duties).is_some() && !duties.stepping;
+                let idle = duties.lane.outstanding() == 0;
+                if staging && idle {
+                    slot_pass(&mut duties, owner, Some(BESIDE_UNITS), true);
+                    duties.lane.inline_mut().hold();
+                    armed.set(lost);
+                }
+                if dropped && away.is_some() {
+                    duties.capture.as_mut().unwrap().dropped = true;
+                }
                 let exit = duties.turn(owner, now);
-                let writing = match &duties.capture.as_ref().unwrap().pass {
-                    Pass::Writing { unit, .. } => Some(*unit),
-                    _ => None,
-                };
-                // A step submitted on this turn, after the hold was armed, has its completion held.
-                let submitted = duties.stepping && duties.step_at != at;
-                let inline = duties.lane.inline_mut();
-                if !holding {
-                    if writing.is_some() {
-                        inline.hold();
-                        holding = true;
-                    }
-                    return exit;
+                if lost && duties.open == Open::Opened && away.is_none() {
+                    churn.step(owner, storage, now);
                 }
-                if let Some(unit) = witnessed {
-                    while inline.release() {}
-                    moved |= writing != Some(unit);
-                    ended.set(moved);
-                    return exit;
-                }
-                match window {
-                    None if submitted && writing.is_some() => window = Some((writing.unwrap(), 0)),
-                    None => while inline.release() {},
-                    Some((unit, turns)) if turns < 20 => {
-                        assert_eq!(
-                            writing,
-                            Some(unit),
-                            "the pass holds its unit while a step holds the set"
+                match away {
+                    None if duties.stepping && writing(&duties).is_some() => away = Some(0),
+                    None => while duties.lane.inline_mut().release() {},
+                    Some(held) if held < BESIDE_TURNS => {
+                        assert!(duties.stepping, "premise: the step holds the set");
+                        let pass = &duties.capture.as_ref().unwrap().pass;
+                        assert!(
+                            !matches!(pass, Pass::Publishing { .. } | Pass::Finishing { .. }),
+                            "the pass neither publishes nor ends without the set"
                         );
-                        window = Some((unit, turns + 1));
+                        read.proved |= matches!(pass, Pass::Proving { .. });
+                        let ended = writing(&duties) == Some(Unit::Ended);
+                        assert!(ended || !read.ended, "a pass that ends stays at its end");
+                        read.ended |= ended;
+                        away = Some(held + 1);
                     }
-                    Some((unit, _)) => {
-                        while inline.release() {}
-                        window = None;
-                        if matches!(unit, Unit::Written(_) | Unit::Reading(..)) {
-                            witnessed = Some(unit);
-                        }
+                    Some(_) => {
+                        while duties.lane.inline_mut().release() {}
+                        back |= !duties.stepping;
+                        read.unknown |=
+                            duties.step_refusal == Some(WriteRefused::Store(StoreError::Unknown));
                     }
                 }
-                exit
+                let capture = duties.capture.as_ref().unwrap();
+                let ends = (capture.published, capture.abandoned);
+                let over = back && duties.set_here() && ends != (0, 0);
+                if over {
+                    read.after = (ends.0, ends.1, duties.here().quarantined().len());
+                }
+                exit.or((over || turns > 4_000).then_some(Exit::Stopped))
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert!(
-            witnessed.is_some(),
-            "a step held the set over a unit awaiting its device result"
+            back,
+            "premise: a step left beside the pass's unit commands: {read:?}"
         );
-        assert!(moved, "the pass went on after the step returned the set");
+        read
+    })
+}
+
+/// The pass writes and reads back its whole stage over what the step left of the set, and its Publish waits for the
+/// set. A pass that waits for the set at its unit commands proves nothing in that span.
+#[test]
+fn a_pass_proves_its_stage_while_a_step_holds_the_set_and_publishes_once_the_set_is_back() {
+    let read = beside_a_step(false, false);
+    let expected = PassBeside {
+        proved: true,
+        after: (1, 0, 0),
+        ..PassBeside::default()
+    };
+    assert_eq!(read, expected);
+}
+
+#[test]
+fn a_step_that_ends_unknown_beside_a_pass_leaves_the_stage_to_the_set_that_returns_and_it_publishes()
+ {
+    let read = beside_a_step(true, false);
+    let expected = PassBeside {
+        proved: true,
+        unknown: true,
+        after: (1, 0, 0),
+        ..PassBeside::default()
+    };
+    assert_eq!(read, expected);
+}
+
+#[test]
+fn a_pass_dropped_while_a_step_holds_the_set_ends_once_the_set_is_back_and_quarantines_its_slot() {
+    let read = beside_a_step(false, true);
+    let expected = PassBeside {
+        ended: true,
+        after: (0, 1, 1),
+        ..PassBeside::default()
+    };
+    assert_eq!(read, expected);
+}
+
+/// A tenure that drained its predecessor's commands stages in a quarantined slot until a write of its own strays. The
+/// owner reads that mark for a stage whose set a step holds, and a certify leaves nothing to stage over.
+#[test]
+fn a_stray_beside_a_step_bars_a_stage_in_a_quarantined_slot_and_a_certify_leaves_the_pass_to_wait()
+{
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(1_000_000)));
+        let mut read = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let mut set = PossiblyNamed::new((shard(), 1), layout(), None).drained(true);
+                let staged = |set: &mut PossiblyNamed, capture| {
+                    let checkpoint = Checkpoint {
+                        shard: shard(),
+                        session: 1,
+                        capture,
+                    };
+                    StagedCheckpoint::reserved_at(set, checkpoint, 1, vec![Box::new([0; UNIT_LEN])])
+                };
+                let mut earlier = staged(&mut set, 1);
+                earlier.wrote(0);
+                earlier.returned();
+                earlier.abandon(&mut set);
+                assert_eq!(set.quarantined(), [1], "premise");
+                let later = staged(&mut set, 2);
+                duties.possible = super::Set::Away(Some(UnitTerms::from(&set)));
+                let clear = duties.held(owner).admits(&later);
+                owner.storage().stray();
+                let strayed = duties.held(owner).admits(&later);
+                (duties.possible, duties.stepping) = (super::Set::Away(None), true);
+                let pass = duties.unit(
+                    owner,
+                    (2, later),
+                    (Unit::Write(0), 0, Behind::None),
+                    (now + VIEW_US, false),
+                );
+                let waits = matches!(
+                    pass,
+                    Pass::Writing {
+                        unit: Unit::Write(0),
+                        behind: Behind::None,
+                        ..
+                    }
+                );
+                read = Some((clear, strayed, waits));
+                Some(Exit::Stopped)
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            read,
+            Some((true, false, true)),
+            "(admitted, admitted behind the stray, the pass keeps its unit beside a certify)"
+        );
     });
 }
 
@@ -4056,7 +4186,6 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
     use crate::failover::records::Host;
     use crate::failover::retire::Target;
     use crate::host::lane::{Done, Job};
-    use crate::storage::checkpoint::PossiblyNamed;
     use crate::storage::device::BlockWrite;
     assert!(!default_signal(), "premise: no default signal stands in");
     let key = Key::Shard(shard());

@@ -1613,9 +1613,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(()) if !suffix.other.is_empty() => {
                 Some((LoadRefusal::OtherEncoding, Some(LoadCause::Limit)))
             }
+            Ok(()) if suffix.crowded.is_some() && suffix.damage.is_empty() => {
+                Some((LoadRefusal::Entries, Some(LoadCause::Limit)))
+            }
             Ok(()) if !load.installable() => Some((LoadRefusal::StaleWrite, suffix.damage_cause())),
             Ok(()) if lost => Some((LoadRefusal::StaleWrite, loss)),
-            Ok(()) if load.slot_withheld > 0 || !suffix.withheld.is_empty() => {
+            Ok(()) if load.slot_withheld > 0 || suffix.withheld > 0 => {
                 Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
             }
             Ok(()) => None,
@@ -1624,7 +1627,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let refused = match refused {
             Some((LoadRefusal::OtherEncoding, _))
                 if WITHHELD_AHEAD_OF_ENCODING.with(std::cell::Cell::get)
-                    && (load.slot_withheld > 0 || !suffix.withheld.is_empty()) =>
+                    && (load.slot_withheld > 0 || suffix.withheld > 0) =>
             {
                 Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
             }
@@ -1852,12 +1855,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let window = reading.window;
         reading.reader.expire(self.recovery.now());
         resume_windows(&mut reading.reader, helpers, window);
-        for cell in self
-            .metadata
-            .commands
-            .iter_mut()
-            .filter(|cell| cell.is_none())
-        {
+        for cell in 0..self.metadata.commands.len() {
+            if self.metadata.commands[cell].is_some() {
+                continue;
+            }
             if !helpers.reserve(window) {
                 break;
             }
@@ -1870,9 +1871,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 break;
             };
             let unit = range.start() / IO_UNIT as u64;
-            // The loop borrows the cells, so the read writes the staged command into its cell in place and counts it in
-            // `staged`, as `Metadata::stage` does.
-            *cell = Some(Command::unit(Target::Slot, unit, range, buffer));
+            let command = Command::unit(Target::Slot, unit, range, buffer);
+            self.metadata.commands.put(cell, command);
             self.metadata.staged += 1;
         }
         if !reading.reader.done() {

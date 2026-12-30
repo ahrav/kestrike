@@ -46,7 +46,7 @@ fn filled(address: &str, kind: DeviceKind, pointers: Pointers) -> Sent {
     let env = Environment::detached();
     let arena = pools_with(
         TestPlatform::heap(4096),
-        (40, 16_384),
+        (40, row.transfer),
         (4, row.transfer),
         16_384,
         2,

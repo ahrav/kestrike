@@ -28,8 +28,8 @@ const COMPLETED: &str = "expected a completed check without violation (exit 0)";
 const KINDS: [(&str, &str, &str, bool, &str, bool); 5] = [
     ("siblings-safety", COMPLETED, "safety", false, "16", false),
     ("siblings-reach-witnessKept", VIOLATION, "unreached", false, "16", false),
-    ("siblings-run-restart-beside-sibling", COMPLETED, "runSafety", true, "10", false),
-    ("siblings-run-restart-beside-sibling-reached", VIOLATION, "runWitness", true, "10", false),
+    ("siblings-run-restart-beside-sibling", COMPLETED, "runSafety", true, "11", false),
+    ("siblings-run-restart-beside-sibling-reached", VIOLATION, "runWitness", true, "11", false),
     ("siblings-mutant-start-ahead-of-the-drain", VIOLATION, "tenuresLandInOrder", true, "6", true),
 ];
 
@@ -72,7 +72,7 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_invariant_bound_and_mo
 }
 
 #[rustfmt::skip]
-const CHANGES: [(&str, &str, &str); 8] = [
+const CHANGES: [(&str, &str, &str); 10] = [
     ("siblings-mutant-start-ahead-of-the-drain", "drained(r), rng(r).tenure", "rng(r).tenure"),
     (
         "siblings-mutant-made-up-completion-counts",
@@ -89,6 +89,8 @@ const CHANGES: [(&str, &str, &str); 8] = [
     ("siblings-mutant-loss-stops-one-owner", "if (lost)", "if (lost and r == 0)"),
     ("siblings-mutant-disable-ahead-of-a-give-up", "noneServes, allGaveUp,", "noneServes,"),
     ("siblings-mutant-end-with-a-write-open", r#"st.ctrl == "disabled","#, "noneServes,"),
+    ("siblings-mutant-disable-ahead-of-an-overdue-owner", r#" and rng(r).word != "overdue""#, ""),
+    ("siblings-mutant-older-tenure-moves-the-word", "own == old.tenure", "own < old.tenure"),
 ];
 
 #[test]
@@ -109,7 +111,7 @@ fn each_mutant_s_model_is_the_tracked_model_with_one_part_of_one_line_replaced()
     }
 }
 
-const CASES: [(&str, &str); 26] = [
+const CASES: [(&str, &str); 28] = [
     ("siblings-typecheck", "ok"),
     ("siblings-safety", "ok safety"),
     (
@@ -186,6 +188,14 @@ const CASES: [(&str, &str); 26] = [
     (
         "siblings-mutant-end-with-a-write-open",
         "violation noEndWithOpenCommand",
+    ),
+    (
+        "siblings-mutant-disable-ahead-of-an-overdue-owner",
+        "violation disableWaitsForEvery",
+    ),
+    (
+        "siblings-mutant-older-tenure-moves-the-word",
+        "violation resetEndsEveryTenure",
     ),
 ];
 

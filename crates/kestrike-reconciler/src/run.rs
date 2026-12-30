@@ -54,12 +54,12 @@ use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike_aws::CallFaults;
 
 use crate::change::{self, Keyed};
-use crate::config::{ConfigError, GuardError, Service};
+use crate::config::{ConfigError, GuardError, Service, Target};
 use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources, Timed};
 use crate::state::{LockedState, StateError, Watermarks};
 use crate::status::DirectoryRead;
-use crate::{check, cli, directory, signal, status};
+use crate::{base, check, cli, directory, signal, status};
 
 /// How a run ended.
 #[derive(Debug)]
@@ -347,7 +347,14 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
-    let mut held: Option<status::Held> = None;
+    let mut left = base::left(&Target {
+        zone,
+        directory: directory_path.clone(),
+        state: service.state.clone(),
+        capped: service.capped,
+        tick_us,
+    });
+    let mut held = left.as_ref().map(|left| left.held.clone());
     let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
     cli::report(format_args!(
@@ -389,12 +396,18 @@ where
         }
         let wall_us = wall();
         let (read_sha256, read) = read_directory(&directory_path, zone);
+        let refused_before = (left.as_ref())
+            .filter(|left| read.is_ok() && read_sha256.as_deref() == Some(left.sha256.as_str()));
         let (read, keys, rejected) = match read {
+            Ok(_) if refused_before.is_some() => (Err(Unreachable), None, None),
             Ok((directory, keys)) => (Ok(directory), Some(keys), None),
             Err(unread) => (Err(Unreachable), None, Some(unread)),
         };
         let version = read.as_ref().ok().map(Directory::version);
-        let tick = zone_loop.tick(read, sources, now_us);
+        let mut tick = zone_loop.tick(read, sources, now_us);
+        if let Some(before) = refused_before {
+            before.count(&mut tick.part);
+        }
         // The loop admits the directory before reading the stores, so a store read failure still updates `held`
         // with the admitted directory's version and SHA-256.
         let unadmitted = matches!(
@@ -407,10 +420,14 @@ where
         }
         let (failed, lost) = (sources.failures.take(), faults());
         let spans = marks.spans();
-        let directory_read = match &rejected {
-            Some(unread) => DirectoryRead::failed(unread),
-            None => DirectoryRead::observed(&tick.survey.observation().zone),
+        let directory_read = match (&rejected, refused_before) {
+            (Some(unread), _) => DirectoryRead::failed(unread),
+            (None, Some(before)) => DirectoryRead::Left(before.succession.clone()),
+            (None, None) => DirectoryRead::observed(&tick.survey.observation().zone),
         };
+        if !unadmitted {
+            left = None;
+        }
         let report_failed = || {
             let number = tick.survey.status().tick;
             if let Some(rejected) = &rejected {
@@ -437,6 +454,15 @@ where
                      so the tick read no store record; {SUCCESSION}",
                     tick.survey.status().tick,
                     directory_path.display()
+                ));
+            }
+            if let (DirectoryRead::Left(rule), Some(held)) = (&directory_read, &held) {
+                cli::report(format_args!(
+                    "tick {}: directory file {}: refused by succession ({rule}) in the run before this one, which held \
+                     version {}, so the tick read no store record; {SUCCESSION}",
+                    tick.survey.status().tick,
+                    directory_path.display(),
+                    held.version
                 ));
             }
         };
@@ -523,8 +549,8 @@ where
         if !foreign && warming && tick.survey.observation().records_foreign() == Some(true) {
             foreign = true;
             cli::report(format_args!(
-                "tick {}: no live attach entry in store table {:?} names an instance of directory file {}, so the \
-                 loop holds every step",
+                "tick {}: no live attach entry in store table {:?} names an instance of this zone in directory file \
+                 {}, so the loop holds every step",
                 tick.survey.status().tick,
                 service.table,
                 directory_path.display()

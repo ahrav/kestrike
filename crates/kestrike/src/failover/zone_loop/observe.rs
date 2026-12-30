@@ -1,8 +1,8 @@
 //! One tick's observation of a zone, with the completeness of each source.
 //!
 //! - OBSERVE-ORDER: [`ZoneLoop::observe`] reads each zone host's report, the instance listing, the volume listing,
-//!   the census `Key::Standbys(zone)`, and then shard by shard the shard record, its active volume's record, its
-//!   spare's record when named, and its receipt `Key::Replacement(shard)`, then the record of the volume a `Shared`
+//!   the census `Key::Standbys(zone)`, and then, for one group of shards at a time, the shard records, the records of
+//!   their active volumes and named spares, and their receipts `Key::Replacement(shard)`, then the record of the volume a `Shared`
 //!   shard's later-generation receipt names when its volume ID differs from the active ID and any spare ID
 //!   (CENSUS-COVERS in `failover::standbys`). When a read shard's active volume has an error run on the tick
 //!   (`VolumeMemory::erring`), or a read Shared shard holds a receipt of a later generation, the call then reads the
@@ -12,7 +12,7 @@
 //!   a failure. On any other call whose volume listing, census and shard reads all succeeded, `ZoneLoop::count_unnamed`
 //!   runs last. For `ZoneView::unnamed`, it reads records for listed impaired or lost volumes missing from both the
 //!   records already read and the loop's `uncounted` set.
-//!   Each read is its own request, so the observation is advisory: every `Reconciler` step rereads the records its
+//!   One tick's reads see the store at different times, so the observation is advisory: every `Reconciler` step rereads the records its
 //!   write depends on.
 //! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, wrapping at the
 //!   end. It starts at the shard `ZoneLoop::read_from` holds where the directory lists that shard, and at index
@@ -252,14 +252,15 @@ pub struct ShardView {
 pub enum Exit {
     /// The survey holds a pending volume-loss receipt, or holds zero pending receipts.
     Outside,
-    /// The receipt's cause names another owner than the shard record, or page 0 reads [`PageZero::Fenced`].
+    /// `receipt.cause.names(&self.record)` returns `false`, page 0 reads [`PageZero::Fenced`], or the shard record
+    /// names a standby while page 0 reads [`PageZero::Unfenced`].
     Ended,
     /// The page read failed, the store holds zero bytes for page 0, the page reads [`PageZero::Unjudged`], or the
     /// survey skipped the read.
     Unread,
     /// Page 0 reads [`PageZero::Sealed`].
     Sealed,
-    /// Page 0 reads [`PageZero::Unfenced`].
+    /// Page 0 reads [`PageZero::Unfenced`], and the shard record names no standby.
     Unfenced,
 }
 
@@ -325,7 +326,7 @@ impl ZoneView {
         if bound.peek().is_none() {
             return false;
         }
-        let hosts = self.directory.hosts().iter();
+        let hosts = self.directory.zone_hosts();
         let listed: BTreeSet<InstanceId> = hosts.map(|entry| entry.instance).collect();
         !bound.any(|instance| listed.contains(&instance))
     }
@@ -597,6 +598,7 @@ impl ShardRecords {
         match self.page_zero {
             Some(Ok(PageZero::Fenced)) => Exit::Ended,
             Some(Ok(PageZero::Sealed)) => Exit::Sealed,
+            Some(Ok(PageZero::Unfenced)) if self.record.standby.is_some() => Exit::Ended,
             Some(Ok(PageZero::Unfenced)) => Exit::Unfenced,
             Some(Ok(PageZero::Unjudged) | Err(_)) | None => Exit::Unread,
         }

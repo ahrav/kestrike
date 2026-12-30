@@ -82,10 +82,10 @@
 //! - Debug builds recheck each payload segment's IOVA against the
 //!   registration once the descriptor is written.
 //! - A datagram to a peer leaves from the source port its first frame's wire
-//!   slot selects, to the peer's base port, and a DATA fragment leaves one
-//!   port further, modulo the host's source-port count, for each
+//!   slot selects, to the peer's base port, and a DATA or PUT DATA fragment
+//!   leaves one port further, modulo the host's source-port count, for each
 //!   [`STRIPE_FRAGMENTS`] fragments of its request before it. One request's
-//!   lone datagrams of every other kind share one flow, and so do the DATA
+//!   lone datagrams of every other kind share one flow, and so do the
 //!   fragments of one stripe; the datagrams of one flow keep their order
 //!   through per-flow paths and queues. A peer's requests whose wire slots
 //!   differ modulo the source-port count leave from different source ports,
@@ -100,6 +100,12 @@
 //!   whose wire slot a request still holds. Packed datagrams whose first
 //!   frames' wire slots are equal modulo the source-port count leave from one
 //!   source port.
+//! - The port's egress count is read by another thread, which
+//!   [`Burst::read_apart`] lends the read to. The burst takes the read back
+//!   ahead of each stop of the port and ahead of giving the port out, waiting
+//!   for one under way, so no read runs beside a stop, a restart or a
+//!   successor of the port, and no answer from ahead of a stop is given
+//!   behind it (HOME-FIRST and OWN-LIFE of the `egress` module).
 //! - An uncertain post ends admission. Each turn's reclaim services the
 //!   device first and runs quiesced recovery instead of cleanup when a reset
 //!   is pending or a post was uncertain. A caller may run the reclaim in two
@@ -132,10 +138,12 @@ use std::iter;
 use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
 use std::ptr;
+use std::task::Poll;
 use std::time::Instant;
 
 use spdk_sys as sys;
 
+use super::egress::{Asks, EgressRead, EgressReader};
 use super::mempool::{OpsState, PacketMempool, Role, Token};
 use super::recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 use super::registration::{ArenaRegistration, DeviceLease};
@@ -261,8 +269,8 @@ pub unsafe trait Port {
     fn max_segments(&self) -> u16;
     /// Receive buffers the device keeps posted: its effective ring size.
     fn rx_ring(&self) -> u32;
-    /// The count of outbound packets the host's bandwidth allowance has queued or dropped so far, where the device reports it. Each read may use the device's admin queue.
-    fn egress_exceeded(&self) -> Option<u64> {
+    /// The port's read of the count of outbound packets the host's bandwidth allowance has queued or dropped so far, where the device reports it. Each run may use the device's admin queue and wait for the device, and another thread than the port's may make it: beside the port's receives, transmits, cleanups, services and [`counts`](Self::counts), and never beside a stop, a reset, a re-initialization or a start, on a port that is not started, or once the burst logic gave the port back.
+    fn egress_read(&self) -> Option<EgressRead> {
         None
     }
     /// The port's five allowance-exceeded counts and its count of missed frames, each by itself, as one read gives them. A port that reports none of them answers each absent, and the native port answers the count of missed frames absent at every read: it makes no call of the device's basic statistics. Each read may use the device's admin queue, so its caller reads at a period of its own and never in each turn.
@@ -342,7 +350,7 @@ struct Route {
     headers: [u8; FRAME_OVERHEAD],
 }
 
-/// DATA fragments of one request that leave from one source port before the
+/// DATA or PUT DATA fragments of one request that leave from one source port before the
 /// request moves to the next port. A request of `n` fragments leaves over
 /// `min(n, ports)` flows, and the sum of those flows' rate limits bounds the
 /// request's rate.
@@ -350,8 +358,8 @@ pub(super) const STRIPE_FRAGMENTS: u32 = 1;
 
 /// The offset from the base port of the source port a datagram leaves from,
 /// modulo the host's `ports`: its first frame's wire slot, the high 16 bits of
-/// the wire ID at byte [`REQUEST_AT`] of `header`, plus, for a DATA fragment,
-/// its stripe, the fragment index at byte [`INDEX_AT`] divided by
+/// the wire ID at byte [`REQUEST_AT`] of `header`, plus the stripe for DATA or PUT DATA
+/// fragments, the fragment index at byte [`INDEX_AT`] divided by
 /// [`STRIPE_FRAGMENTS`]. A header too short to carry a wire slot leaves from
 /// the base port, and one too short to carry a fragment index leaves from its
 /// wire slot's port.
@@ -362,7 +370,7 @@ fn source_offset(header: &[u8], ports: u16) -> u16 {
         None => 0,
     };
     let stripe = match (header.get(KIND_AT), header.get(INDEX_AT..INDEX_AT + 4)) {
-        (Some(&kind), Some(index)) if kind == Kind::Data as u8 => {
+        (Some(&kind), Some(index)) if kind == Kind::Data as u8 || kind == Kind::PutData as u8 => {
             u32::from_be_bytes([index[0], index[1], index[2], index[3]]) / STRIPE_FRAGMENTS
         }
         _ => 0,
@@ -379,6 +387,12 @@ fn resent_offset(first: u16, resend: u8, ports: u16) -> u16 {
     }
     let moved = 1 + (u32::from(resend) - 1) % (u32::from(ports) - 1);
     ((u32::from(first) + moved) % u32::from(ports)) as u16
+}
+
+/// The offset of the source port that send `resend` of the datagram under `header` leaves from; the first send is 0.
+#[inline(always)]
+pub(crate) fn port_offset(header: &[u8], resend: u8, ports: u16) -> u16 {
+    resent_offset(source_offset(header, ports), resend, ports)
 }
 
 /// Writes the source port and the IPv4 and UDP lengths of a datagram of `payload_len` UDP payload bytes into a [`Route`]'s headers; `build` bounds the payload below the IPv4 limit.
@@ -477,6 +491,8 @@ impl Translation for ArenaRegistration<'_> {
 
 /// The transmit and receive halves over one owned port, its pools and its addressing.
 pub struct Burst<'a, P: Port> {
+    /// The asks for the port's egress count, once [`read_apart`](Self::read_apart) lent them a thread. It stands ahead of `port`, so a burst that drops has its read back before its port drops.
+    asks: Option<Asks>,
     port: P,
     wire: Wire<'a>,
     header: &'a OpsState,
@@ -644,6 +660,7 @@ impl<'a, P: Port> Burst<'a, P> {
             })
             .collect();
         let burst = Self {
+            asks: None,
             port,
             wire,
             header,
@@ -689,6 +706,20 @@ impl<'a, P: Port> Burst<'a, P> {
         self.report
     }
 
+    /// Has the port's reads of its egress count made by the thread that runs the returned reader, and `None` where the port reads no such count. The reader's thread runs [`EgressReader::answer`] behind each call of `wake`, which the polling thread makes with an ask: `wake` waits for nothing and answers `false` where it could not leave its mark, to be called again. Until this call the burst reports no count ([`Datagrams::egress_exceeded`]).
+    pub fn read_apart(&mut self, wake: impl Fn() -> bool + 'static) -> Option<EgressReader> {
+        let (asks, reader) = Asks::new(self.port.egress_read()?, wake);
+        self.asks = Some(asks);
+        Some(reader)
+    }
+
+    /// Takes back the right to read the port's egress count, waiting for a read under way, so none runs until the burst asks again.
+    fn recall(&mut self) {
+        if let Some(asks) = &mut self.asks {
+            asks.recall();
+        }
+    }
+
     /// Whether an uncertain native post poisoned the transport.
     pub fn poisoned(&self) -> bool {
         self.quarantine.is_some()
@@ -706,8 +737,18 @@ impl<'a, P: Port> Burst<'a, P> {
     /// running, so the expiry may postdate every episode. Disarming first ends
     /// a deadline still running and waits out a containment in progress, so
     /// no request follows the settling stop.
+    ///
+    /// A read of the port's egress count that another thread has under way is
+    /// waited for first, under the watch's deadline: a read that outlives it
+    /// has the watch's supervisor asked to contain, and the wait goes on.
     pub fn into_port(mut self) -> P {
-        let expired = self.watch.disarm();
+        let mut expired = self.watch.disarm();
+        if self.asks.as_ref().is_some_and(Asks::out) {
+            // A watch that refuses the arm has asked to contain already or has no worker.
+            let _armed = self.watch.arm();
+            self.recall();
+            expired = self.watch.disarm();
+        }
         if !expired && self.poisoned() {
             let _unproven = self.settle();
         }
@@ -854,6 +895,9 @@ impl<'a, P: Port> Burst<'a, P> {
     /// link lost. A failed restart stage stops the device again, and a proven
     /// stop leaves the link down.
     fn restore(&mut self, episode: &mut RecoveryEpisode) -> Link {
+        if (self.staged(episode, RecoveryStage::Stop, Self::recall)).is_none() {
+            return Link::Lost;
+        }
         match self.staged(episode, RecoveryStage::Stop, |burst| burst.port.stop()) {
             Some(Ok(())) => self.reconcile(),
             None | Some(Err(Unproven)) => return Link::Lost,
@@ -1153,8 +1197,7 @@ impl<'a, P: Port> Burst<'a, P> {
             .ok_or(Unbuilt::Unsendable)?;
         let local = self.wire.local();
         *wire = route.headers;
-        let first = source_offset(datagram.header, local.ports);
-        let offset = resent_offset(first, resend, local.ports);
+        let offset = port_offset(datagram.header, resend, local.ports);
         stamp(wire, local.port + offset, (total - FRAME_OVERHEAD) as u16);
         let mut at = FRAME_OVERHEAD + datagram.header.len();
         // A lone frame header, `HEADER_LEN` bytes long, copies as one fixed-size block; a packed or short header copies by its length.
@@ -1443,8 +1486,12 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
         self.report.received
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
-        self.port.egress_exceeded()
+    /// `Ready(None)` while no thread makes the port's read ([`Burst::read_apart`]) and while the link is not up, whose port does not run.
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
+        match &mut self.asks {
+            Some(asks) if self.link == Link::Up => asks.take(),
+            _ => Poll::Ready(None),
+        }
     }
 
     /// While the link is up, services the device once, then runs recovery when
@@ -1622,8 +1669,13 @@ mod tests {
     /// neither does a DATA header that ends before its index.
     #[test]
     fn a_data_fragment_leaves_one_port_further_for_each_fragment_before_it() {
+        one_port_further_a_fragment(Kind::Data);
+        one_port_further_a_fragment(Kind::PutData);
+    }
+
+    fn one_port_further_a_fragment(data: Kind) {
         const SLOT: u16 = 6;
-        let offset = |index: u32| source_offset(&header(HEADER_LEN, Kind::Data, SLOT, index), 8);
+        let offset = |index: u32| source_offset(&header(HEADER_LEN, data, SLOT, index), 8);
         assert_eq!(STRIPE_FRAGMENTS, 1, "each fragment is a stripe");
         let own = SLOT % 8;
         assert_eq!(
@@ -1646,11 +1698,11 @@ mod tests {
             "the last index a header can carry wraps too"
         );
         assert_eq!(
-            source_offset(&header(HEADER_LEN, Kind::Data, SLOT, 5), 1),
+            source_offset(&header(HEADER_LEN, data, SLOT, 5), 1),
             0,
             "a host with one source port has one flow"
         );
-        for kind in [Kind::Ack, Kind::Error, Kind::PutData] {
+        for kind in [Kind::Ack, Kind::Error, Kind::PutBegin, Kind::PutPrepare] {
             assert_eq!(
                 source_offset(&header(HEADER_LEN, kind, SLOT, 3), 8),
                 own,
@@ -1658,7 +1710,7 @@ mod tests {
             );
         }
         assert_eq!(
-            source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3), 8),
+            source_offset(&header(INDEX_AT + 3, data, SLOT, 3), 8),
             own,
             "a DATA header one byte short of its index leaves from its request's port"
         );

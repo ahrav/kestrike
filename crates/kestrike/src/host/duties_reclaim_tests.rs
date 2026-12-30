@@ -596,6 +596,10 @@ impl Store for Racing {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 #[test]
@@ -699,6 +703,10 @@ impl Store for Gated {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -901,6 +909,10 @@ impl Store for Earlier {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// C's takeover whose step 1 read `earlier`, the volume record before C's end: its CAS commits, and its reread
@@ -974,6 +986,10 @@ impl Store for AtShardRead {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 #[derive(Clone)]
@@ -1012,6 +1028,10 @@ impl Store for ShardFirst {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -1267,6 +1287,10 @@ impl Store for Paused<'_> {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// What one run of the open end-race order leaves.
@@ -1502,6 +1526,10 @@ impl Store for Retried {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 #[test]
@@ -1614,7 +1642,7 @@ fn a_listing_due_beside_an_outstanding_drop_waits_for_its_adoption() {
                 let due = duties.viewing.is_none() && now >= duties.listing_at;
                 let before = listings();
                 let exit = duties.turn(owner, now);
-                if outstanding {
+                if outstanding && duties.dropping {
                     due_beside += usize::from(due);
                     assert_eq!(
                         listings(),

@@ -66,6 +66,10 @@ impl Store for Switched {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

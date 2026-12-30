@@ -34,7 +34,9 @@ use crate::failover::records::Layout;
 use crate::failover::serving::MetadataKind;
 use crate::net::ownership::Shard;
 
-use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, StagedCheckpoint};
+#[cfg(test)]
+use super::super::checkpoint::PossiblyNamed;
+use super::super::checkpoint::{Cut, Reservation, StageRefusal, StagedCheckpoint, UnitTerms};
 use super::super::device::{AttachShape, BlockWrite, DeviceRange, Disk, PoolKind};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
@@ -175,7 +177,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|command| u64::from(command.recorded.range.byte_len()))
             .sum::<u64>();
         let bytes = u64::from(units) * UNIT_LEN as u64 + waiting;
-        let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
+        let bytes = super::super::recovery::priced(self.metadata.unit_price, bytes);
         let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
         let facts = self.table.attach_facts();
         let blocks = facts.map_or(0, |facts| {
@@ -185,8 +187,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         !retried && (self.recovery_io).holds(self.recovery.now(), room, IoClass::Bulk)
     }
 
+    /// Prices the unit commands staged from now on, and with a `paired` pass the journal's blocks (JOURNAL-PRICE).
     pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
         (self.metadata.unit_price, self.metadata.paired) = (price, paired);
+        self.recovery_io.price_journal(price.filter(|_| paired));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn journal_block_charge(&self) -> u64 {
+        self.recovery_io.journal_charge(UNIT_LEN as u64)
     }
 
     /// `unit_share_span` returns the ticks the recovery I/O share needs to admit `units` checkpoint units while the
@@ -217,7 +226,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// `stage_unit_run` returns `Unreserved` if `possible.admits(staged)` is false, `Tenure` if the tenure pairs
+    /// `stage_unit_run` returns `Unreserved` if [`UnitTerms::admits`] refuses `staged`, `Tenure` if the tenure pairs
     /// differ, and `Encoding` if the block-write verdicts differ. It returns `Range` if `count` is zero or exceeds
     /// `pass_run()`, `unit + count` overflows, or the run extends past `staged.units()`. It propagates errors
     /// from `stage_unit`: `Unadmitted`, `Busy`, `Layout`, `Range` and `Buffer`, in that order.
@@ -225,11 +234,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Each error returns before `staged` records a unit as written.
     pub(crate) fn stage_unit_run(
         &mut self,
-        possible: &PossiblyNamed,
+        held: impl Into<UnitTerms>,
         staged: &mut StagedCheckpoint,
         (unit, count): (u32, u32),
     ) -> Result<(), UnitRefused> {
-        if !possible.admits(staged) {
+        let held = held.into();
+        if !held.admits(staged) {
             return Err(UnitRefused::Unreserved);
         }
         if staged.tenure() != self.tenure_pair() {
@@ -246,11 +256,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .units()
             .get(unit as usize..end as usize)
             .ok_or(UnitRefused::Range)?;
-        self.stage_unit(
-            possible.layout(),
-            (staged.slot(), unit),
-            Staging::Write(bytes),
-        )?;
+        self.stage_unit(held.layout(), (staged.slot(), unit), Staging::Write(bytes))?;
         (unit..end).for_each(|at| staged.wrote(at));
         Ok(())
     }
@@ -279,14 +285,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `Buffer`, in that order.
     pub(crate) fn stage_unit_read_run(
         &mut self,
-        possible: &PossiblyNamed,
+        held: impl Into<UnitTerms>,
         (slot, unit): (u32, u32),
         count: u32,
     ) -> Result<(), UnitRefused> {
         if count == 0 || count > self.pass_run {
             return Err(UnitRefused::Range);
         }
-        self.stage_unit(possible.layout(), (slot, unit), Staging::Read(count))
+        self.stage_unit(held.into().layout(), (slot, unit), Staging::Read(count))
     }
 
     /// Dispatches `encode` to the volume's capture pool ([`capture_helpers`](Self::capture_helpers)). The job holds no
@@ -451,12 +457,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         // A staged command leaves its cell with its buffer; one whose submit unwound gave its buffer to the driver.
         let staged = |command: &Command<'_>| command.buffer.is_some();
-        let block = self.metadata.commands[JOURNAL].take_if(|command| staged(command));
+        let block = (self.metadata.commands).take_if(JOURNAL, |command| staged(command));
         self.metadata.staged -= u32::from(block.is_some());
         let unit = |command: &Command<'_>| super::metadata::unit_failed(command.target).is_some();
         for cell in UNITS {
-            let ended = self.metadata.commands[cell]
-                .take_if(|command| unit(command) && (unwound == Some(cell) || staged(command)));
+            let ended = (self.metadata.commands).take_if(cell, |command| {
+                unit(command) && (unwound == Some(cell) || staged(command))
+            });
             if let Some(ended) = ended {
                 self.metadata.staged -= u32::from(staged(&ended));
                 self.metadata.unit[cell - UNITS[0]] = super::metadata::unit_failed(ended.target);

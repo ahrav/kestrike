@@ -189,7 +189,7 @@ impl Journal {
                 self.bounds.margin,
                 pass_us,
                 seen,
-                (moving, half, None),
+                (moving, half, false),
             );
         let asked = self.pace.due || ahead;
         let ceiling = self.policy.due(now, false, false);
@@ -273,7 +273,7 @@ mod pace_tests {
                 128,
                 pass_us,
                 seen,
-                (moving, false, None)
+                (moving, false, false)
             ),
             "12 blocks and the margin of 128 fit the room of 300, so the reading asks for no pass"
         );

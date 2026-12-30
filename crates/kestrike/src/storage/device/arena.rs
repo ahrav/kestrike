@@ -117,6 +117,7 @@ pub struct BufferArena<P: Platform> {
     pools: Rc<Pools>,
     /// Outstanding [`RegistrationHold`]s, ended or not.
     registrations: Cell<u32>,
+    held: bool,
 }
 
 /// A failed initialization: what failed, and the mapping a refused rollback
@@ -364,7 +365,7 @@ impl<P: Platform> BufferArena<P> {
         platform: P,
         budget: &mut EngineBudget,
     ) -> Result<Self, ArenaFailure> {
-        Self::initialize_over(config, platform, budget, |platform| {
+        let made = Self::initialize_over(config, platform, budget, |platform| {
             let (len, unit) = (config.backing_len(), config.hugepage());
             let page = u64::try_from(unit.bytes()).ok();
             let held = held
@@ -377,7 +378,15 @@ impl<P: Platform> BufferArena<P> {
                 (platform.map_held_hugepages(file, len, unit)).map_err(|code| code.0)
             })
             .map_err(OsCode)
+        });
+        made.map(|arena| Self {
+            held: true,
+            ..arena
         })
+    }
+
+    pub(crate) fn held(&self) -> bool {
+        self.held
     }
 
     fn initialize_over(
@@ -401,6 +410,7 @@ impl<P: Platform> BufferArena<P> {
             config: *config,
             pools,
             registrations: Cell::new(0),
+            held: false,
         };
         if let Err(error) = arena.bring_up(page_size) {
             let retained = arena.release_mapping();

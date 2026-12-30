@@ -446,3 +446,29 @@ fn behind_a_successor_that_holds_for_a_pair_out_ahead_a_rollback_of_another_rele
     run.until(renewed + 12 * WINDOW_TICKS);
     assert_eq!(run.last, (State::Done, None));
 }
+
+#[test]
+fn a_rollback_held_for_an_owner_of_its_own_color_ends_behind_one_with_the_other_color_first() {
+    for held in [BOUND_TICKS - 5, 4 * BOUND_TICKS] {
+        let mut run = Return::new(8, 1, 5);
+        Shape::Starting.leaves(&mut run.world, shard(1));
+        run.back();
+        run.until(held);
+        assert_eq!((run.last, run.on_the_build()), (OWNERLESS, 2));
+        let other = Release {
+            colors: vec![B, A],
+            ..release(3, OLD)
+        };
+        run.tick(vec![rollback(B, other.clone())]);
+        let freed = run.ticks.max(1 + BOUND_TICKS);
+        run.until(freed);
+        assert_eq!(run.admitted.last(), Some(&(freed, 5)));
+        run.tick(Vec::new());
+        Shape::Starting.returns(&mut run.world, shard(1));
+        run.until(freed + 5 * WINDOW_TICKS);
+        assert_eq!((run.last, run.on_the_build()), ((State::Done, None), 1));
+        run.tick(vec![rollback(A, other)]);
+        run.until(freed + 10 * WINDOW_TICKS);
+        assert_eq!((run.last, run.on_the_build()), ((State::Done, None), 0));
+    }
+}

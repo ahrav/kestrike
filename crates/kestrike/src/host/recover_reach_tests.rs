@@ -2443,6 +2443,10 @@ impl crate::storage::store::Store for LostShardWrite {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

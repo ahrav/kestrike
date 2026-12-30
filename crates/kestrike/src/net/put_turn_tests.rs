@@ -8,7 +8,9 @@ use super::owner::{
 };
 use super::owner_hit_checks_tests::wrongly_tagged;
 use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload};
-use super::put::{OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads};
+use super::put::{
+    GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
+};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
     scene_roomy_capped, scene_roomy_over,
@@ -2093,4 +2095,114 @@ fn a_burst_s_last_fragment_is_checked_first_and_each_verdict_is_taken_once() {
             assert_eq!(free(&scene), before, "every packet is back");
         });
     }
+}
+
+/// The first two segments of two fragments each stand whole and unchecked. The header's segment waits for the body, and the turn that takes the four verdicts sends the second.
+#[test]
+fn the_turn_that_checks_a_segment_s_last_fragment_sends_that_segment() {
+    scene_of_sixteen(|mut scene| {
+        scene.owner.lend_ahead(false);
+        let object = payload(45_000, 4321);
+        let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let before = written(&scene);
+        let held = Held::hold();
+        send(&mut scene, upload, &object, 0..4);
+        assert_eq!(written(&scene), before, "premise: no fragment is checked");
+        drop(held);
+        scene.polls(1);
+        assert_eq!(written(&scene) - before, 1, "one turn behind the verdicts");
+    });
+}
+
+/// The fifth fragment stands in the ring behind a segment whose check is out. The turn that takes the verdicts sends the segment and lends the fragment.
+#[test]
+fn the_turn_that_checks_a_segment_takes_the_fragment_that_waited_behind_it() {
+    scene_of_sixteen(|mut scene| {
+        scene.owner.lend_ahead(false);
+        let object = payload(45_000, 4322);
+        let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let before = written(&scene);
+        OFFERED_PIECES.set(0);
+        let held = Held::hold();
+        send(&mut scene, upload, &object, 0..5);
+        assert_eq!(
+            OFFERED_PIECES.get(),
+            3,
+            "premise: the fragments behind the first are lent up to the segment's end, and the fifth waits"
+        );
+        drop(held);
+        scene.polls(1);
+        assert_eq!(
+            (OFFERED_PIECES.get(), written(&scene) - before),
+            (4, 1),
+            "one turn behind the verdicts"
+        );
+    });
+}
+
+/// The last two of six fragments stand unchecked. The turn that takes their verdicts sends the last segment and the header's behind it.
+#[test]
+fn the_turn_that_checks_a_body_s_last_fragment_sends_every_segment_left() {
+    scene_of_sixteen(|mut scene| {
+        scene.owner.lend_ahead(false);
+        let object = payload(45_000, 4323);
+        let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        assert_eq!(count, 6, "premise: three segments of two fragments");
+        let before = written(&scene);
+        send(&mut scene, upload, &object, 0..4);
+        assert_eq!(written(&scene) - before, 1, "premise: the second segment");
+        let held = Held::hold();
+        send(&mut scene, upload, &object, 4..6);
+        assert_eq!(written(&scene) - before, 1, "premise: two checks are out");
+        drop(held);
+        scene.polls(1);
+        assert_eq!(written(&scene) - before, 3, "one turn behind the verdicts");
+    });
+}
+
+#[test]
+fn uploads_that_wait_for_a_write_command_count_toward_a_turn_s_grants_and_the_first_admitted_goes_first()
+ {
+    scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+        let commands = scene.owner.volume_write_room() as u32;
+        scene.owner.bound_open_writes(0);
+        for (peer, at, name) in [
+            (PEER, request(0, 1), 5),
+            (PEER, request(1, 1), 6),
+            (OTHER, request(0, 1), 7),
+            (OTHER, request(1, 1), 8),
+        ] {
+            let serial = scene.begin(peer, at, name);
+            let shape = prepare(serial, 900, 60_000);
+            let header = scene.frame(peer, Kind::PutPrepare, at, name, shape);
+            scene.inject(peer, &header);
+            scene.polls(4);
+        }
+        let ready = |scene: &mut Scene<'_, '_>| {
+            [PEER, OTHER].map(|peer| {
+                let replies = scene.replies(peer);
+                let ready = replies.iter().filter(|reply| reply.kind == Kind::PutReady);
+                ready.count()
+            })
+        };
+        assert_eq!(
+            ready(&mut scene),
+            [0, 0],
+            "premise: each waits for a command"
+        );
+        assert_eq!(scene.owner.put_report().live_peak, 4);
+        scene.owner.bound_open_writes(commands);
+        take_granted();
+        GRANTS_AT.set(2);
+        let granted = [(); 2].map(|()| {
+            scene.polls(1);
+            (take_granted(), ready(&mut scene))
+        });
+        GRANTS_AT.set(32);
+        assert_eq!(
+            granted,
+            [(2, [2, 0]), (2, [0, 2])],
+            "at two grants a turn: the grants, and the READYs of the first client and the second"
+        );
+    });
 }

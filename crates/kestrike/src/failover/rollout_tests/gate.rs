@@ -163,6 +163,7 @@ fn room_refuses_each_cap_and_each_partner_in_flight() {
     let flight = |hosts: &[u64], transfers| Flight {
         hosts: hosts.iter().copied().map(host).collect(),
         transfers,
+        rolls: Vec::new(),
     };
     let cases = [
         (flight(&[4], 0), host(2), false, 1, Err(Reason::HostCap)),
@@ -2260,8 +2261,11 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
             Reason::Roll,
         ),
         (
-            "another host in an active roll",
-            |world| world.entry(2).roll_active = Some(true),
+            "another host in the restart that a request asked for",
+            |world| {
+                world.entry(2).roll_active = Some(true);
+                world.entry(2).exit = exit(operation(9), ExitStatus::Exited);
+            },
             State::Verifying,
             Reason::HostCap,
         ),

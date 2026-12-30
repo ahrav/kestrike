@@ -2938,12 +2938,14 @@ fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
             0,
             "premise: the planted descriptor"
         );
+        // `sed` takes the status in one rendering. A shell's `read` of one line seeks back to that
+        // line's end and the kernel renders the text again. `SigQ`, ahead of `Seccomp_filters`, counts
+        // the signals queued for every process of the user, and where that count has changed its length
+        // the next line is cut or missed.
         let census = r#"for fd in /proc/$$/fd/*; do
             if [ -L "$fd" ]; then printf '%s\n' "${fd##*/}"; fi
         done
-        while read -r field count; do
-            if [ "$field" = Seccomp_filters: ]; then printf 'filters %s\n' "$count"; fi
-        done < /proc/$$/status"#;
+        sed -n 's/^Seccomp_filters:[[:space:]]*/filters /p' /proc/$$/status"#;
         let shell = sh();
         let image = flags(shell.image().as_raw_fd());
         assert_eq!(image, libc::FD_CLOEXEC, "the sealed image's descriptor");

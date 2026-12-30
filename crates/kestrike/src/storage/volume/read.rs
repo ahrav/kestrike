@@ -185,9 +185,9 @@ pub enum ControlRefusal {
 /// How an accepted [`Volume::grant_read`](super::Volume::grant_read) changed, or left unchanged, its read's held grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grant {
-    /// The read acquired a grant while holding no kept grant; a submit during the call spent it, or it stays kept for a later submit.
+    /// The read acquired a grant while holding no kept grant, or one more for a further command that waits side by side; a submit during the call spent it, or it stays kept for a later submit.
     Added,
-    /// The grant joins the read's existing kept grant, which admits one command however many grants kept it.
+    /// The grant joins the read's existing kept grants, which admit no further command for it.
     Merged,
     /// The read's submitted commands reach the end of its last extent, so the grant admits zero commands and stays unkept.
     Exhausted,
@@ -380,9 +380,9 @@ pub(super) struct ReadRecord<'a> {
     pub(super) next_chunk: u32,
     /// The current extent's layout, fixed once its header verified and cleared when the read advances; each extent's first command carries its header.
     pub(super) layout: Option<RecordLayout>,
-    /// Set by every accepted [`Volume::grant_read`](super::Volume::grant_read) that does not return [`Grant::Exhausted`] and by a read's first submit, under [`Volume::read`](super::Volume::read) or [`Volume::read_key`](super::Volume::read_key), that the read share, the table or the device queue refused as full, and cleared by every submit that succeeds, so it stays set exactly while a grant is kept and any number of kept grants admit one command.
-    /// A cancel and the delivery of the operation's `Done` clear it.
-    pub(super) granted: bool,
+    /// The kept grants, each for one command: at most one, and on a volume whose reads leave side by side up to [`kept_most`](Self::kept_most) while the read waits. An accepted [`Volume::grant_read`](super::Volume::grant_read) that returns [`Grant::Added`] adds one, as does a read's first command, under [`Volume::read`](super::Volume::read) or [`Volume::read_key`](super::Volume::read_key), that joins the waiting set; every submit that succeeds takes one.
+    /// A cancel and the delivery of the operation's `Done` clear them.
+    pub(super) grants: u8,
     /// The current command's token, until its terminal arrives.
     pub(super) token: Option<CommandToken>,
     /// Set while a submit's driver call runs. A call that unwound leaves it set: the table keeps the command under a token the volume never mapped, and the first tick after a proven stop, with every taken terminal applied, clears it.
@@ -898,6 +898,27 @@ impl ReadRecord<'_> {
         verifying || self.lends()
     }
 
+    /// Whether the read holds a kept grant.
+    pub(super) fn granted(&self) -> bool {
+        self.grants > 0
+    }
+
+    /// The kept grants a read that waits holds at most on a volume whose reads leave side by side: the commands of `windows` windows of `chunk_len` bytes that the current extent has left, at most those that `read_ahead` admits beside the ones it holds, and one for an object of several extents.
+    pub(super) fn kept_most(&self, (chunk_len, windows): (u32, u32), read_ahead: u8) -> u32 {
+        let left = match (self.sequence, self.layout) {
+            (Some(_), _) => return 1,
+            (None, Some(layout)) => layout.chunk_count() - self.next_chunk,
+            (None, None) => (self.end.div_ceil(u64::from(chunk_len)) as u32)
+                .saturating_sub(self.newest().end_window),
+        };
+        let held = match self.stage {
+            Stage::Next => 0,
+            _ => 1 + u32::from(self.ahead.len()),
+        };
+        left.div_ceil(windows)
+            .min((1 + u32::from(read_ahead)).saturating_sub(held))
+    }
+
     pub(super) fn checked(&self, hits: Option<&HitChecks>) -> bool {
         let Self { stage, .. } = self;
         match (stage, hits) {
@@ -1021,7 +1042,7 @@ impl ReadRecord<'_> {
         self.next_chunk = 0;
         self.command = Command::default();
         self.stage = Stage::Next;
-        self.granted = true;
+        self.grants = 1;
     }
 
     /// Whether a tick has work for the operation: bytes to verify, an outcome to deliver, a granted command to submit, or, once the volume `closed`, a next command to end `Quiesced`; a record whose submit unwound waits for the proven stop.
@@ -1036,7 +1057,7 @@ impl ReadRecord<'_> {
             Stage::Ended if self.lends() => Place::Ready,
             Stage::Next if self.unmapped => Place::Outside,
             Stage::Next if closed => Place::Ready,
-            Stage::Next if self.granted => Place::Waiting,
+            Stage::Next if self.granted() => Place::Waiting,
             Stage::Next | Stage::Reading | Stage::Rewrite(_) | Stage::Ended => Place::Outside,
         }
     }
@@ -1239,6 +1260,16 @@ impl ReadSpan {
 
     pub(crate) fn needed(&self) -> u64 {
         self.needed
+    }
+
+    /// READ-EDGES holds when reads and writes start at the record boundary, the read length is a multiple of the write length, and only the record end shortens a command: every edge of a read command then lies on an edge of a write command of its record or at the record's end.
+    ///
+    /// `meeting` returns the read length in windows and the write length in bytes. When `write_max` limits the write length, `meeting` rounds the read capacity down first to whole writes, then to whole windows. The second rounding preserves the write boundary when `chunk_len` divides the whole-write byte count.
+    pub(crate) fn meeting(&self, chunk_len: u32, write_max: u32) -> (u32, u32) {
+        let read = self.windows * chunk_len;
+        let part = read.min(write_max);
+        let whole = read.checked_div(part).unwrap_or(0) * part;
+        (whole / chunk_len, part)
     }
 
     /// `holds_header` reports whether the first command can hold the largest local header and the window containing the first payload byte.

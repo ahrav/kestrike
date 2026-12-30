@@ -46,16 +46,6 @@
 //!   write once more, as [`Ask::Rest`]. After a silent ask, the call returns the second ask's acknowledged
 //!   commit, and [`StoreError::Unknown`] for every other reply, because the silent ask may have moved the
 //!   version. Both asks expect one version, so at most one of them commits.
-//! - AGAIN-BEHIND-THROTTLE: inside [`Client::again`], when the store answers the first ask for an exact-version
-//!   write with [`Outcome::Throttled`], the client sends the write again: the same key and the same [`Write`], as
-//!   [`Ask::Rest`], after the store pauses for `holds.0.max(1)` microseconds. Successive pauses double up to
-//!   `holds.1`. The client sends the next ask only if admission continues, [`Store::pause`] returns a time, and the
-//!   last reply was `Throttled`; a throttled reply after a pause of `holds.1` ends the asks. The call returns a
-//!   later ask's acknowledged commit, and [`StoreError::Unknown`] for every other reply to a later ask and for
-//!   the end of the asks, because a throttled write may have committed (THROTTLED-MAY-COMMIT). Every ask expects
-//!   the same version, so at most one ask commits. A write whose short ask ended [`Pace::Silent`] follows
-//!   ASK-GIVES-WAY: the call ends with [`StoreError::Unknown`] when the store answers the second ask with
-//!   [`Outcome::Throttled`].
 
 use std::collections::BTreeSet;
 use std::io;
@@ -979,8 +969,6 @@ pub struct Client<S, L> {
     /// `beside` holds page writes during [`Client::replace_beside`] and is `None` otherwise.
     beside: Option<Beside>,
     asking: bool,
-    /// `again` holds the active [`Client::again`] scope's requested first and maximum pauses in microseconds, or
-    /// `None` outside a scope.
     again: Option<(u64, u64)>,
     patient: bool,
     silent: u64,
@@ -1077,6 +1065,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.store.call_times()
     }
 
+    pub(crate) fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
+
     /// During `step`, the client uses ASK-GIVES-WAY for each exact-version write. The scope ends when `step`
     /// returns or unwinds.
     pub(crate) fn asking<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> T {
@@ -1086,9 +1078,6 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         stepped.unwrap_or_else(|payload| panic::resume_unwind(payload))
     }
 
-    /// During `step`, the client sends an exact-version write again while the store answers it
-    /// [`Outcome::Throttled`] (AGAIN-BEHIND-THROTTLE). `holds.0.max(1)` gives the pause before the second ask and
-    /// `holds.1` the longest pause, in microseconds. The scope ends when `step` returns or unwinds.
     pub(crate) fn again<T>(&mut self, holds: (u64, u64), step: impl FnOnce(&mut Self) -> T) -> T {
         let outer = self.again.replace(holds);
         let stepped = panic::catch_unwind(AssertUnwindSafe(|| step(&mut *self)));
@@ -2298,10 +2287,6 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         }
     }
 
-    /// The client retries `write` when the store answers the first ask with [`Outcome::Throttled`]
-    /// (AGAIN-BEHIND-THROTTLE). Each throttled reply counts as an unknown outcome in the [`Tally`]. A retry that
-    /// the store reports uncommitted returns [`StoreError::Unknown`], because an earlier throttled ask may have
-    /// moved the version.
     fn asked_again(
         &mut self,
         key: &Key,

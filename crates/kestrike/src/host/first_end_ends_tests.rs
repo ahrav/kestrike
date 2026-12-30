@@ -185,7 +185,9 @@ fn a_first_start_on_a_full_disk_writes_the_path_of_its_local_record_on_its_open_
     assert_eq!(later.exit, Exit::Rerun(Rerun::Unactivated));
     let path = volume.setup.state.join("authority");
     let line = format!(
-        "open volume=vol-0123456789abcdef0 incarnation=3 refused fresh::Check::Persist \
+        "store states no longest request, so its store_deadline_us rests on the deployment's word: \
+         volume=vol-0123456789abcdef0 incarnation=3 store_deadline_us=500\n\
+         open volume=vol-0123456789abcdef0 incarnation=3 refused fresh::Check::Persist \
          error=DurableWrite(authority: sync: No space left on device (os error 28)) file={}\n",
         path.display()
     );

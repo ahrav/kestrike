@@ -66,6 +66,41 @@ thread_local! {
     static UNMARKED: Cell<bool> = const { Cell::new(false) };
     static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
     static REFUSED_ALONE: Cell<bool> = const { Cell::new(false) };
+    static SHORT_GAP: Cell<bool> = const { Cell::new(false) };
+    static BOUND_FROM_GAP: Cell<bool> = const { Cell::new(false) };
+    static UNSTARTED: Cell<bool> = const { Cell::new(false) };
+    static REARMED: Cell<bool> = const { Cell::new(false) };
+    static SPENT_KEPT: Cell<bool> = const { Cell::new(false) };
+    static UNHELD: Cell<bool> = const { Cell::new(false) };
+    static RUN_ENDS_WITH_ITS_HOLD: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn run_ends_with_its_hold() -> bool {
+    RUN_ENDS_WITH_ITS_HOLD.with(Cell::get)
+}
+
+pub(super) fn unheld() -> bool {
+    UNHELD.with(Cell::get)
+}
+
+pub(super) fn short_gap() -> bool {
+    SHORT_GAP.with(Cell::get)
+}
+
+pub(super) fn bound_from_gap() -> bool {
+    BOUND_FROM_GAP.with(Cell::get)
+}
+
+pub(super) fn unstarted() -> bool {
+    UNSTARTED.with(Cell::get)
+}
+
+pub(super) fn rearmed(ends: bool) -> bool {
+    ends && REARMED.with(Cell::get)
+}
+
+pub(super) fn spent_kept() -> bool {
+    SPENT_KEPT.with(Cell::get)
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -171,6 +206,13 @@ pub(crate) fn armed() -> bool {
         &UNMARKED,
         &FIRST_KEYS,
         &REFUSED_ALONE,
+        &SHORT_GAP,
+        &BOUND_FROM_GAP,
+        &UNSTARTED,
+        &REARMED,
+        &SPENT_KEPT,
+        &UNHELD,
+        &RUN_ENDS_WITH_ITS_HOLD,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -202,6 +244,13 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unmarked" => &UNMARKED,
         "first-keys" => &FIRST_KEYS,
         "refused-alone" => &REFUSED_ALONE,
+        "short-gap" => &SHORT_GAP,
+        "bound-from-gap" => &BOUND_FROM_GAP,
+        "unstarted" => &UNSTARTED,
+        "rearmed" => &REARMED,
+        "spent-kept" => &SPENT_KEPT,
+        "unheld" => &UNHELD,
+        "run-ends-with-its-hold" => &RUN_ENDS_WITH_ITS_HOLD,
         _ => panic!("no plant {plant}"),
     }
 }

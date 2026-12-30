@@ -1822,6 +1822,18 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
     }
 
+    /// A stopped table returns `false` regardless of [`Disk::service_waits`].
+    pub(crate) fn service_waits(&self) -> bool {
+        custody::reaches_driver(self.admission) && self.disk.service_waits()
+    }
+
+    pub(crate) fn statistics_handle(&self) -> Option<super::StatisticsHandle> {
+        match custody::reaches_driver(self.admission) {
+            true => self.disk.statistics_handle(),
+            false => None,
+        }
+    }
+
     pub fn ring_disk(&mut self) -> u32 {
         match custody::reaches_driver(self.admission) {
             true => self.disk.ring(),

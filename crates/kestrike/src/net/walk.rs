@@ -121,6 +121,10 @@ impl Walks {
         let row = &mut self.parts[slot * self.fragments..][..self.fragments];
         let follows = walk.live && walk.generation == op.generation && walk.next == at;
         if !follows {
+            let carried =
+                (walk.fresh && !walk.live && (walk.generation, walk.next) == (op.generation, at))
+                    .then_some(walk.session)
+                    .flatten();
             *walk = Walk {
                 generation: op.generation,
                 live: opens,
@@ -134,7 +138,11 @@ impl Walks {
                 fresh: at.is_multiple_of(FRAGMENT),
                 whole: 0,
             };
-            self.streams[slot] = Absorbed::default();
+            if carried.is_some() && carried == walk.session {
+                walk.fresh = true;
+            } else {
+                self.streams[slot] = Absorbed::default();
+            }
         } else if opens && close(walk, row, self.crc, &mut self.runs) {
             (walk.chunk, walk.cut, walk.at_cut) = (at, at, 0);
         }
@@ -169,6 +177,7 @@ impl Walks {
         };
         if !(walk.live && walk.generation == op.generation && walk.next == at) {
             walk.live = false;
+            walk.fresh = false;
             running.update(bytes);
             return;
         }
@@ -196,6 +205,7 @@ impl Walks {
                 let ahead = stretch(walk, upto, joint - walk.cut, *crc, runs);
                 if !enter(walk, row, joint, ahead, *crc, runs) {
                     walk.live = false;
+                    walk.fresh = false;
                     running.update(rest);
                     return;
                 }
@@ -333,6 +343,7 @@ impl Walks {
             && range.end <= walk.next;
         let entered = held && (range.end < walk.next || close(walk, row, *crc, runs));
         walk.live = false;
+        walk.fresh &= entered && range.end == walk.next;
         if !entered {
             return none;
         }

@@ -1289,7 +1289,13 @@ fn a_debit_refusal_mid_walk_leaves_the_pair_intact() {
     loop {
         let mut short = WorkBudget::new(allowance);
         let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
-        match storage.remove_exact(fingerprint, id, (true, None), COMMIT_TRIES, &mut short) {
+        match storage.remove_exact(
+            fingerprint,
+            id,
+            (true, None, None),
+            COMMIT_TRIES,
+            &mut short,
+        ) {
             Err(RemoveError::BudgetExhausted) => {
                 hit(&storage, 1);
                 assert_eq!(domain(&storage).0, [slot], "{allowance}");
@@ -1911,7 +1917,7 @@ fn a_four_way_race_on_one_key_retires_the_incumbent_once() {
                 barrier.wait();
                 let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
                 storage
-                    .remove_exact(fingerprint, id, (false, None), 64, &mut generous())
+                    .remove_exact(fingerprint, id, (false, None, None), 64, &mut generous())
                     .map(|retirement| retirement.record())
             });
             (
@@ -2127,12 +2133,13 @@ fn the_step_end_hints_the_hand_members_bucket_and_the_record_past_it() {
     };
     // The older member's `prev` names the newer one; the newest has none.
     assert_eq!(live.records()[older].prev(), newer as u32);
-    assert_eq!(counted(older as u32), (0, 4));
-    assert_eq!(counted(newer as u32), (0, 3));
+    // Beside them, seven lines that the hand's member's retirement writes and one that it reads.
+    assert_eq!(counted(older as u32), (7, 5));
+    assert_eq!(counted(newer as u32), (7, 4));
     assert_eq!(counted(POLICY_NONE), (0, 0));
 }
 
-/// Selection and commit both call `prefetch_retirement` for the victim. A victim with a tail-side neighbour adds one write hint for that neighbour's record, which unlink updates through `set_prev`. The step-end read hints are four when a member lies past the hand and three when the hand rests on the head.
+/// The selection calls `prefetch_retirement` for the victim, and the step's end for the member at the hand. A victim with a tail-side neighbour adds one write hint for that neighbour's record, which unlink updates through `set_prev`. The step-end read hints are five when a member lies past the hand and four when the hand rests on the head.
 #[test]
 fn a_selection_hints_the_victims_retirement_lines_and_its_tail_side_neighbour() {
     let step = |storage: &Storage<TestPlatform>| {
@@ -2149,22 +2156,22 @@ fn a_selection_hints_the_victims_retirement_lines_and_its_tail_side_neighbour() 
     };
     let (retirement_lines, retirement_entries, link, bucket) = (2, 7, 1, 3);
     let selection = retirement_lines + retirement_entries + link;
-    let commit = bucket + 2 + retirement_entries;
-    let tail_victim = selection + bucket + commit + 2;
-    let (selection_reads, commit_reads) = (2, 1);
-    let reads = |step_end: usize| selection_reads + commit_reads + step_end;
+    let (commit, retirement) = (bucket, 2);
+    let tail_victim = selection + bucket + commit + retirement + retirement_entries;
+    let selection_reads = 2;
+    let reads = |step_end: usize| selection_reads + step_end;
     let storage = ready(8);
     let oldest = publish(&storage, 1);
     publish(&storage, 2);
     publish(&storage, 3);
-    assert_eq!(step(&storage), (Some(oldest), tail_victim, reads(4)));
+    assert_eq!(step(&storage), (Some(oldest), tail_victim, reads(5)));
     let storage = ready(8);
     publish(&storage, 1);
     let second = publish(&storage, 2);
     publish(&storage, 3);
     let mut reader = storage.register().unwrap();
     drop(lookup(&mut reader, &key(1), RETRIES).unwrap());
-    assert_eq!(step(&storage), (Some(second), tail_victim + 1, reads(3)));
+    assert_eq!(step(&storage), (Some(second), tail_victim + 1, reads(4)));
 }
 
 /// Members 1, 2 and 3 published in order into slots 0, 1 and 2, so slot 0,

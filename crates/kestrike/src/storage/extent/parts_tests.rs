@@ -271,8 +271,6 @@ fn histories_with_drawn_counts_keep_every_invariant() {
     }
 }
 
-/// The first leaf contains only part 0 runs, so selecting part 2 requires looking beyond it. The second
-/// reservation selects part 2 regardless of whether the allocator counts the first record out.
 #[test]
 fn two_records_in_a_row_take_two_parts_where_the_first_leaf_holds_one_part_s_runs() {
     let runs = |part: u64, count: u64| (0..count).map(move |run| (part * STRIDE + 100 * run, 59));

@@ -200,28 +200,52 @@ impl<W: GateWord> Gate<W> {
     /// capped at [`WAIT_SLEEP_MAX`], which bounds both its wake-up rate and
     /// the latency it adds once the gate opens.
     pub(crate) fn lock(&self) -> Option<GateGuard<'_, W>> {
-        let mut attempt: u32 = 0;
-        let mut sleep = WAIT_SLEEP_MIN;
+        let mut backoff = Backoff::new();
         loop {
             match self.attempt(|| false) {
                 Ok(guard) => return Some(guard),
                 Err(GateError::Poisoned) => return None,
                 Err(GateError::Contended) => {}
             }
-            if attempt < WAIT_SPINS {
-                std::hint::spin_loop();
-            } else if attempt < WAIT_SPINS + WAIT_YIELDS {
-                std::thread::yield_now();
-            } else {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "whether the single-threaded simulator reaches this contended sleep is unverified"
-                )]
-                std::thread::sleep(sleep);
-                sleep = (sleep * 2).min(WAIT_SLEEP_MAX);
-            }
-            attempt = attempt.saturating_add(1);
+            backoff.pause();
         }
+    }
+}
+
+/// The pauses of a waiter between its tries: a brief spin, a few yields, then sleeps of a doubling interval capped at
+/// [`WAIT_SLEEP_MAX`].
+pub(super) struct Backoff {
+    attempt: u32,
+    sleep: std::time::Duration,
+}
+
+impl Backoff {
+    pub(super) fn new() -> Self {
+        Self {
+            attempt: 0,
+            sleep: WAIT_SLEEP_MIN,
+        }
+    }
+
+    /// Pauses once and returns the interval it slept for at the least, zero for a spin or a yield.
+    pub(super) fn pause(&mut self) -> std::time::Duration {
+        let attempt = self.attempt;
+        self.attempt = attempt.saturating_add(1);
+        if attempt < WAIT_SPINS {
+            std::hint::spin_loop();
+        } else if attempt < WAIT_SPINS + WAIT_YIELDS {
+            std::thread::yield_now();
+        } else {
+            let slept = self.sleep;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a wait for another thread's hold; one behind the simulator's own hold ends by its count of pauses"
+            )]
+            std::thread::sleep(slept);
+            self.sleep = (slept * 2).min(WAIT_SLEEP_MAX);
+            return slept;
+        }
+        std::time::Duration::ZERO
     }
 }
 

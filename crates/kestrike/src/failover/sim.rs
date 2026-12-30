@@ -911,6 +911,10 @@ impl Store for FreshStore {
         }
         outcome
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 struct SimLocal {

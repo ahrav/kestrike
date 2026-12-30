@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-held-write-extent-refuses-reservation-a-run-with-no-failed-write",
+  "kind": "contract-change",
+  "changed": "The invariant of record held-write-extent-refuses-reservation gains one run, the written case with both payload commands written whole. A place whose write failed is kept and stops every later reservation, so in the record's six cases with a failed sibling write a write right released early shows in the slot's count and no reservation can receive a unit of the extent. The added run holds no failed write: a right released early gives the extent to a reservation there, and its test judges the reservations' extents ahead of every other reading. Behind the late terminal the pool ledger's two partitions equal their reading before the fill and no unit is kept. The judgments of the six cases stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "held-write-extent-refuses-reservation"
+  }
+}

@@ -24,6 +24,9 @@ mod statistics_model;
 pub(super) const LOG_PAGE: u8 = 0xD0;
 pub(super) const PAGE_LEN: usize = 4096;
 const MAGIC: u32 = 0x3C23_B510;
+const INSTANCE_STORE_MAGIC: u32 = 0xEC2C_0D7E;
+pub(super) const INSTANCE_STORE_PAGE: StatisticsFailure =
+    StatisticsFailure::Parse(StatisticsError::Magic(INSTANCE_STORE_MAGIC));
 pub const HISTOGRAM_BINS: usize = 64;
 const READ_HISTOGRAM_AT: usize = 512;
 const BIN_LEN: usize = 24;
@@ -151,6 +154,95 @@ pub fn parse(page: &[u8; PAGE_LEN]) -> Result<EbsStatistics, StatisticsError> {
     })
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeviceNotes {
+    /// The device returned `INSTANCE_STORE_MAGIC` in the statistics page's magic field.
+    pub instance_store: bool,
+    /// The raw NVMe status word with which the controller refused the Changed Namespace List.
+    pub list_refused: Option<u16>,
+    pub grown: Option<Grown>,
+}
+
+impl DeviceNotes {
+    pub fn since(&self, told: &Self) -> impl Iterator<Item = String> {
+        let instance = (self.instance_store && !told.instance_store).then(|| {
+            "the device answers the statistics page as an instance's own drive: this owner reports no counts of \
+             its volume and asks for its list of changed namespaces alone"
+                .to_owned()
+        });
+        let refused = self
+            .list_refused
+            .filter(|_| self.list_refused != told.list_refused);
+        let grown = self.grown.filter(|_| self.grown != told.grown);
+        let refused = refused.map(|status| {
+            format!(
+                "the device refused its list of changed namespaces, log page 04h, with status {status:#06x}: this \
+                 attach asks for that page no more and serves on"
+            )
+        });
+        instance
+            .into_iter()
+            .chain(refused)
+            .chain(grown.map(|grown| grown.to_string()))
+    }
+}
+
+/// The namespace's capacity in bytes at the attach and at the latest admin poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grown {
+    pub bound: u64,
+    pub now: u64,
+}
+
+impl std::fmt::Display for Grown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { bound, now } = self;
+        write!(
+            f,
+            "the volume grew from {bound} to {now} bytes behind its bind (volume-grown): this owner serves on over \
+             the first {bound} bytes and holds its planned restarts; every next start is refused with \
+             SpdkAttachError::Geometry until a release and a new bind on each host that attaches the volume: plan \
+             them by step 3 of RB-bind-volume"
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EbsCounters {
+    pub sequence: u64,
+    pub read_ops: u64,
+    pub write_ops: u64,
+    pub read_bytes: u64,
+    pub write_bytes: u64,
+    pub read_time_us: u64,
+    pub write_time_us: u64,
+    pub volume_exceeded_iops_us: u64,
+    pub volume_exceeded_throughput_us: u64,
+    pub instance_exceeded_iops_us: u64,
+    pub instance_exceeded_throughput_us: u64,
+    pub queue_length: u64,
+}
+
+impl EbsCounters {
+    pub(crate) fn of(reading: &Reading) -> Option<Self> {
+        let page = reading.outcome.as_ref().ok()?;
+        Some(Self {
+            sequence: reading.sequence,
+            read_ops: page.read_ops,
+            write_ops: page.write_ops,
+            read_bytes: page.read_bytes,
+            write_bytes: page.write_bytes,
+            read_time_us: page.read_time_us,
+            write_time_us: page.write_time_us,
+            volume_exceeded_iops_us: page.volume_exceeded_iops_us,
+            volume_exceeded_throughput_us: page.volume_exceeded_throughput_us,
+            instance_exceeded_iops_us: page.instance_exceeded_iops_us,
+            instance_exceeded_throughput_us: page.instance_exceeded_throughput_us,
+            queue_length: page.queue_length,
+        })
+    }
+}
+
 /// The request flag, the receipts of the requests made and the latest reading, shared by the driver and its handles.
 #[derive(Debug, Default)]
 pub(super) struct Shared {
@@ -166,6 +258,7 @@ pub struct StatisticsReceipt(u64);
 #[derive(Debug, Default)]
 struct Published {
     reading: Option<Reading>,
+    notes: DeviceNotes,
     /// When set, [`StatisticsHandle::request`] publishes `DeviceGone` for its own receipt and sets no flag.
     stopped: bool,
     /// The requests made. A request's receipt is this count behind the request's own increment.
@@ -221,6 +314,10 @@ impl Shared {
         self.latest().push(answered, outcome);
     }
 
+    pub(super) fn note(&self, notes: DeviceNotes) {
+        self.latest().notes = notes;
+    }
+
     /// Sets the stop mark and publishes `DeviceGone` for a pending request.
     /// The mark and the consumption stand in one hold of the `latest` mutex, and [`StatisticsHandle::request`] decides in one hold, so a request either sets its flag ahead of this call, which consumes it, or finds the mark and answers itself: no request stands flagged behind the stop.
     pub(super) fn stop(&self) {
@@ -254,6 +351,10 @@ impl StatisticsHandle {
 
     pub fn latest(&self) -> Option<Reading> {
         self.0.latest().reading
+    }
+
+    pub fn notes(&self) -> DeviceNotes {
+        self.0.latest().notes
     }
 
     /// Whether the request of `receipt` has ended: the driver published the reading or the failure of the page command that answers it, the refusal of that command's submit, or `DeviceGone` for it.

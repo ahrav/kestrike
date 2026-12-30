@@ -530,6 +530,10 @@ impl<S: Store> Store for Recording<S> {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 /// A read a driver adds to an attach record: the keys it follows, and the key it reads.
@@ -559,6 +563,10 @@ impl<S: Store> Store for Probing<S> {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 

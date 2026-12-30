@@ -216,6 +216,9 @@ pub const UNSERVED: &str = "incarnation: the device serves no standby over the s
 /// The fault of an incarnation whose serving periods do not keep their window under the bounds of its inputs.
 pub const UNWINDOWED: &str =
     "incarnation: the serving periods pass the window of the inputs' bounds";
+/// When the store's `request_us` exceeds the serving periods' `store_deadline_us`, `incarnate` returns an
+/// `Exit::Fault` whose message starts with [`UNBOUNDED`] and reports `request_us` followed by `store_deadline_us`.
+pub const UNBOUNDED: &str = "incarnation: a store request can outlast the periods' store deadline";
 /// The fault of an incarnation whose store lane came from its start with a job outstanding: the duties are
 /// built over an idle lane alone.
 pub const OUTSTANDING: &str = "incarnation: the store lane started with a job outstanding";
@@ -1205,9 +1208,6 @@ pub struct PassShape {
     pub walk_slots: u32,
     /// [`CapturePolicy::deferring`].
     pub defer_blocks: u64,
-    /// The most journal blocks a second that the volume's stated rates carry, 0 for a volume that states none
-    /// ([`CapturePolicy::carrying`]).
-    pub stated_blocks: u64,
     /// [`CapturePolicy::spreading`].
     pub spread_unit_ns: u64,
 }
@@ -1216,9 +1216,7 @@ impl PassShape {
     pub(super) fn shapes(self, policy: CapturePolicy) -> Result<CapturePolicy, CaptureError> {
         let policy = policy.in_runs(self.run_units)?.walking(self.walk_slots)?;
         let policy = policy.deferring(self.defer_blocks);
-        Ok(policy
-            .carrying(self.stated_blocks)
-            .spreading(self.spread_unit_ns))
+        Ok(policy.spreading(self.spread_unit_ns))
     }
 }
 
@@ -1267,12 +1265,18 @@ fn handed_label(role: Role, ended: Option<Label>) -> Option<Label> {
 
 fn unserved(
     serving: &Serving,
-    bounds: &Bounds,
+    (bounds, request_us): (&Bounds, Option<u64>),
     mut engine: EngineBudget,
     (arena, indexed): (bool, bool),
 ) -> Result<usize, Exit> {
     if serving.periods.within(bounds).is_err() {
         return Err(Exit::Fault(UNWINDOWED.to_owned()));
+    }
+    let stated_us = serving.periods.store_deadline_us();
+    if let Some(request_us) = request_us.filter(|us| *us > stated_us) {
+        return Err(Exit::Fault(format!(
+            "{UNBOUNDED}: request_us={request_us} store_deadline_us={stated_us}"
+        )));
     }
     if let Err(refused) = serving.bounds.admitted() {
         return Err(Exit::Fault(format!("suffix {refused:?}")));
@@ -1532,6 +1536,9 @@ impl Opening {
 /// write joined reads as a line, which is why [`Composition::opens`] takes a writer that takes a line whole or
 /// takes nothing.
 pub const OPEN: &str = "open ";
+
+pub const UNSTATED: &str =
+    "store states no longest request, so its store_deadline_us rests on the deployment's word: ";
 
 /// One open's line without its line feed, in the form [`Composition::opens`] states, with each line feed and
 /// carriage return of a cause's text written as a space. The type is private to this module, so the driver
@@ -1836,6 +1843,15 @@ where
     // path offers a line without the report behind it, or either of them twice. The writer is the caller's: its
     // unwind is dropped as its error is, inside a boundary of its own, so the report still runs.
     let (volume, numbered) = (holder.volume, run.1);
+    if client.request_us().is_none() {
+        let line = format!(
+            "{UNSTATED}volume={} incarnation={} store_deadline_us={}\n",
+            volume.as_str(),
+            numbered.get(),
+            serving.periods.store_deadline_us()
+        );
+        let _ = contain(|| opens.write(line.as_bytes()).map(drop));
+    }
     let mut opened = Some(move |open: &Opening| {
         let line = OpenLine {
             volume,
@@ -1867,7 +1883,8 @@ where
         // told at the common end, and the client and the transport return.
         let arena = attachment.storage.has_sequence_arena();
         let indexed = attachment.storage.index_geometry().is_some();
-        let side = unserved(&serving, &inputs.bounds(), *budget, (arena, indexed));
+        let bounded = (&inputs.bounds(), client.request_us());
+        let side = unserved(&serving, bounded, *budget, (arena, indexed));
         if let Err(fault) = side.clone() {
             // On refusal, `unsequenced` drops `clock`, `device.connect`, and `admit` in that order.
             let admit = device.single.map(|single| single.admit);
@@ -2124,7 +2141,7 @@ where
             Ok(Err(kind)) => Err((Exit::Fault(format!("lane {kind:?}")), left())),
             Ok(Ok(lane)) => match contain(&mut now_us) {
                 Err(_) => Err((unwound, Kept::Lane(Box::new(lane)))),
-                Ok(_) if lane.outstanding() != 0 => {
+                Ok(_) if !lane.is_idle() => {
                     let fault = Exit::Fault(OUTSTANDING.to_owned());
                     Err((fault, Kept::Lane(Box::new(lane))))
                 }

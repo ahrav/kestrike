@@ -204,7 +204,6 @@ coded!(AttachError:
     ClockScale { provider, contract }, ChunkLenNotDividingBuffer { chunk_len, buffer_len },
     ReadCommandFit { needed, limit }, ReceiveBuffersBelowFills { buffers, needed }, Table(error),
     VolumeExceedsDevice { raw_bytes, capacity }, Envelope(error), WriteJoin { write_join, write_max },
-    WriteCut { write_cut, write_max },
     AlreadyAttached, RecoveryLimits { unit },
     NamedSlot { units, metadata_units };
     wraps Profile, Metadata

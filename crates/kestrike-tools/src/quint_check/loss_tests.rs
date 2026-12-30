@@ -63,6 +63,7 @@ fn the_recording_holds_each_case_s_fields_argv_and_input_texts_and_each_control_
         generated,
         unfenced::cases().unwrap(),
         succession::cases().unwrap(),
+        overtaken::cases().unwrap(),
     ]
     .concat();
     assert_eq!(DISPATCH.family_cases(&typecheck, None).unwrap(), family);

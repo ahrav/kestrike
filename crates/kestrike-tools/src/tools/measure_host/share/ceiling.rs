@@ -9,7 +9,6 @@ use crate::measure::workload::Workload;
 const REST_US: u64 = 60_000_000;
 const LATE_US: u64 = 1_000_000;
 pub(super) const OPENED_US: u64 = 10_000_000;
-const OFFERED_WITHIN: f64 = 0.01;
 
 pub(super) struct Ceiling {
     pub(super) settings: Settings,
@@ -261,26 +260,30 @@ impl Series {
         Ok(ceiling)
     }
 
+    pub(super) fn requests_per_s(&self) -> f64 {
+        self.workload.requests_per_second() as f64 * self.sweeps.len() as f64
+    }
+
     pub(super) fn offered_per_s(&self) -> f64 {
-        let rate = self.workload.requests_per_second() as f64;
-        rate * object_mean(&self.workload) * self.sweeps.len() as f64
+        self.requests_per_s() * object_mean(&self.workload)
     }
 
     fn held_load(&self, ceiling: &Ceiling) -> Result<(), Refusal> {
-        let share = match (self.metric, self.load) {
-            (Metric::Mixed, Load::Saturation) => 1.10,
+        let percent = match (self.metric, self.load) {
+            (Metric::Mixed, Load::Saturation) => 110.0,
             (_, Load::Saturation) => return Ok(()),
-            (_, Load::Half) => 0.50,
-            (_, Load::Ninety) => 0.90,
+            (_, Load::Half) => 50.0,
+            (_, Load::Ninety) => 90.0,
         };
         let offered = self.offered_per_s();
-        let asked = share * ceiling.payload_per_s;
-        if (offered / asked - 1.0).abs() <= OFFERED_WITHIN {
+        let asked = percent * ceiling.payload_per_s / 100.0;
+        if settings::as_asked(offered, asked) {
             return Ok(());
         }
         let why = format!(
-            "the workload offers {offered:.0} payload bytes a second, where its load is {share} of \
+            "the workload offers {offered:.0} payload bytes a second, where its load is {} of \
              the ceiling's {:.0}, which is {asked:.0}",
+            percent / 100.0,
             ceiling.payload_per_s
         );
         Err(refusal("unlike", why))

@@ -421,6 +421,10 @@ impl Store for SimStore {
     fn limit(&self, _key: &Key) -> usize {
         self.limit
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl SimStore {
@@ -499,6 +503,10 @@ impl Exchange for Faulting {
     fn namespace(&self) -> Namespace {
         NAMESPACE
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A [`SimStore`] several clients share, as several hosts share one table.
@@ -546,6 +554,10 @@ impl Store for Shared {
 
     fn limit(&self, key: &Key) -> usize {
         self.0.borrow().limit(key)
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -656,8 +668,6 @@ impl Store for Asking {
         (written, pace)
     }
 
-    /// If a nonzero pause would end `FULL_US` or more after the first throttled ask began, `pause` returns `None`
-    /// and preserves the clock reading.
     fn pause(&mut self, us: u64) -> Option<u64> {
         let now = self.clock.get()?.saturating_add(us);
         let spent =
@@ -675,6 +685,10 @@ impl Store for Asking {
 
     fn limit(&self, key: &Key) -> usize {
         self.inner.limit(key)
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -983,6 +997,10 @@ impl<S: Armed> Store for Faulted<S> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// One request a [`Recorder`] passed to its store, or a device command a test's device double traced beside them.
@@ -1000,6 +1018,7 @@ pub(crate) enum Request {
 pub(crate) struct Recorder {
     inner: Shared,
     requests: Rc<RefCell<Vec<Request>>>,
+    pub(crate) request_us: Option<u64>,
 }
 
 #[cfg(test)]
@@ -1008,6 +1027,7 @@ impl Recorder {
         Self {
             inner: inner.clone(),
             requests: Rc::default(),
+            request_us: None,
         }
     }
 
@@ -1038,6 +1058,10 @@ impl Store for Recorder {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.request_us
     }
 }
 
@@ -1097,6 +1121,10 @@ impl Store for Hook {
         let outcome = self.inner.write(key, write);
         self.run(key, Point::AfterWrite);
         outcome
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -1177,6 +1205,10 @@ impl<S: Store> Store for Counting<S> {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -1302,6 +1334,10 @@ impl<S: Store> Store for AsReconciler<S> {
     fn namespace(&self) -> Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 #[cfg(test)]
@@ -1333,5 +1369,9 @@ impl<S: Store> Store for AsProvisioner<S> {
 
     fn namespace(&self) -> Namespace {
         self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }

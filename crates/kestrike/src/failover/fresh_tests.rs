@@ -1237,6 +1237,10 @@ fn flip_for_exhaustion_is_retryable_after_four_version_losses() {
             }
             self.inner.write(key, write)
         }
+
+        fn request_us(&self) -> Option<u64> {
+            self.inner.request_us()
+        }
     }
     let store = store(shard_record(0), volume_record());
     let losses = Rc::new(std::cell::Cell::new(0));
@@ -1931,6 +1935,10 @@ impl Store for Racing {
             }
         }
         outcome
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -3157,6 +3165,10 @@ impl Store for Ordered {
             }
         }
         outcome
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

@@ -1,7 +1,3 @@
-//! `quint/rewrite.qnt` models in-place rewrites of published objects.
-//!
-//! WHOLE-SEARCH: search cases set `BOUND` to 0 to explore every reachable state.
-
 use super::dispatch::Module;
 use super::{Case, CaseFields, Expected, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;

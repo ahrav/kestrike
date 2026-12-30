@@ -1580,21 +1580,6 @@ const PHASES: [(&str, RecoveryPhase); RECOVERY_PHASES] = [
     ("fill-readiness", RecoveryPhase::FillReadiness),
 ];
 
-/// The recovery record line of `owner`'s tenure once its first-safe-hit span has closed, as the report stands at
-/// this call:
-///
-/// ```text
-/// recovery g <g> a <a> <phase> <start>..<end> operations <n> rows <n> ... installed <n> omitted <n>
-/// failed-units <n> unread-units <n> suffix-damage <n> suffix-tails <n> suffix-dropped <n> suffix-unread <n>
-/// slot-superseded <n> slot-withheld <n> failed-reads <n> failed-read-units <unit>,<unit>...
-/// ```
-///
-/// on one line. `(g, a)` is the tenure. The phases follow in the order initialization, adoption, replay,
-/// first-safe-hit, retained-readiness, fill-readiness, each with its span and its own counts. A span's ticks are
-/// the `now()` values the owner's polls took, on the caller's timeline, and `-` stands for a tick the report does
-/// not hold at this call: a phase still open then, such as a fill readiness that follows the first hit, prints
-/// `-`.
-///
 /// `recovery_line` inlines into its caller as the read of the span's end; the line is formatted out of line.
 #[inline(always)]
 pub fn recovery_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(

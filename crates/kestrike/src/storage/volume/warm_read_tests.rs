@@ -8655,7 +8655,7 @@ impl Written {
                     (
                         suffix.damage.len(),
                         suffix.tails.len(),
-                        suffix.dropped.len(),
+                        suffix.dropped as usize,
                         suffix.unread.len(),
                         suffix.missed,
                     ),

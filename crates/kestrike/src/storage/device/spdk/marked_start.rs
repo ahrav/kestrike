@@ -1,4 +1,4 @@
-//! `quiet_boot` removes a mark of the running boot once the volume's controller is proven quiet.
+//! `quiet_boot` removes a mark of the running boot after it proves the volume's controller and each recorded network function quiet.
 //!
 //! Invariants:
 //!

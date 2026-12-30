@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use spdk_sys::spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS_ALL_REGS as LAST_TYPE;
 
 use super::SoakFailure;
-use super::bound::parks_behind;
+use super::bound::{park_act, parks_behind};
 use crate::failover::evidence::Pair;
 use crate::storage::device::connect::hold;
 use crate::storage::{
@@ -336,6 +336,6 @@ pub(super) fn released<'l, N: Native, P: Platform>(
         ordinal: 0,
     };
     let outcome = (release.run().map(|()| None)).map_err(|kept| kept.line(own));
-    parks_behind(&outcome);
+    parks_behind(&outcome, park_act(arena));
     (outcome, release.into_driver(patience))
 }

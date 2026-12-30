@@ -4,20 +4,21 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::Ordering;
 
 use super::{
-    AskedTwice, CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, Round, SLOTS, Upload,
-    Volume, configured, get, lab, object_key, planned, planned_on, put, tenure, turning_key,
+    AskedTwice, CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, ROUND_US, Round, SLOTS,
+    SOURCES, Upload, Volume, configured, get, lab, object_key, planned, planned_on, put, standing,
+    tenure, turning_key,
 };
 use crate::bind::DeviceKind;
 use crate::host::Exit;
 use crate::host::config::Config;
-use crate::host::plan::{Plan, Refused};
+use crate::host::plan::{Plan, Refused, lowered};
 use crate::host::recover::Role;
 use crate::net::link::LinkEnd;
 use crate::net::{
     Client, GetRefused, Outcome as Fetched, OwnerConfig, RequestId, Status, UploadOutcome,
 };
 use crate::storage::device::Operation;
-use crate::storage::{CacheVersion, PoolKind};
+use crate::storage::{AttachShape, CacheVersion, DriverGrant, PoolKind, ReportShare};
 
 pub(super) fn crowded(config: Config, count: u8) -> Config {
     let client = |peer: u8| Peer {
@@ -277,7 +278,7 @@ fn a_plan_holds_no_small_put_where_the_class_has_fewer_places_than_the_clients()
         volume_iops: Some(16_000),
         ..configured()
     };
-    let plan = planned(&crowded(full, 32)).expect("32 clients plan at the stated rate");
+    let plan = standing(&crowded(full, 32)).expect("32 clients plan at the stated rate");
     let put = plan.owner.put;
     assert_eq!(
         (put.small_puts, put.peer_small_puts),
@@ -645,4 +646,152 @@ fn five_clients_each_hold_25_gets_and_6_puts_at_once_and_a_place_past_a_share_is
             "client {peer}: a client that held a place of another's share would leave it one fewer"
         );
     }
+}
+
+fn fast(clients: u8, volume_iops: u64, volume_bytes_per_sec: u64) -> (Config, Plan) {
+    let config = Config {
+        keys_max: CLASSED_KEYS,
+        volume_iops: Some(volume_iops),
+        volume_bytes_per_sec: Some(volume_bytes_per_sec),
+        ..lab().0
+    };
+    let config = crowded(config, clients);
+    let plan = planned(&config).expect("the clients plan at the stated rates");
+    (config, plan)
+}
+
+#[test]
+fn a_session_of_an_ebs_volume_that_outruns_its_owner_holds_a_share_of_64_uploads_beside_its_gets() {
+    const BYTES: u64 = 884_736_000;
+    let rows = [
+        (1, 64 + 64, 128),
+        (2, 64 + 32, 128),
+        (5, 25 + 12, 50),
+        (8, 16 + 8, 32),
+        (16, 8 + 4, 16),
+        (48, 2 + 1, 5),
+    ];
+    for (clients, slots, places) in rows {
+        let owner = fast(clients, 256_000, 4_194_304_000).1.owner;
+        assert_eq!(
+            (owner.caps.slots, owner.serve.slots, owner.put.peer_puts),
+            (slots, slots, places),
+            "{clients} clients"
+        );
+    }
+    for (operations, bytes, bound) in [
+        (54_000, BYTES, true),
+        (53_999, BYTES, false),
+        (54_000, BYTES - 1, false),
+    ] {
+        let plan = fast(2, operations, bytes).1;
+        let uploads = plan.owner.caps.slots - plan.shaped().gets / 2;
+        let places = plan.owner.put.peer_puts;
+        assert!(places > 100, "premise: {places} places");
+        assert_eq!(
+            uploads,
+            if bound { 32 } else { places },
+            "{operations} operations and {bytes} bytes a second"
+        );
+    }
+}
+
+#[test]
+fn a_fast_volume_s_driver_that_keeps_48_commands_leaves_a_session_its_share_of_64_uploads() {
+    let (_, plan) = fast(2, 256_000, 4_194_304_000);
+    let driver = DriverGrant {
+        queue: 48,
+        transfer: plan.shaped().shape.buffer_bytes,
+        report: Some(ReportShare::of(plan.limits)),
+    };
+    let kept = AttachShape::derive(Some(DeviceKind::Ebs), &driver, 8_192, &plan.grant());
+    let kept = kept.expect("a driver of 48 commands");
+    let lower = lowered(plan.owner, &kept, 2).expect("two clients keep a place of each class");
+    assert!(lower.put.peer_puts > 100, "premise: {:?}", lower.put);
+    assert_eq!(lower.caps.slots, kept.gets / 2 + 32);
+}
+
+fn published_beside_gets(offered: usize) -> (u64, Vec<UploadOutcome>) {
+    const GETS: usize = 64;
+    const ROUNDS: u64 = 10_000;
+    let (config, plan) = fast(2, 256_000, 4_194_304_000);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    SLOTS.set(Some(256));
+    SOURCES.set(Some(offered as u32 + 1));
+    LIMITS.set(Some(config.limits));
+    let object = vec![0x5A_u8; 4_096];
+    let mut fetches: Vec<Vec<Fetch>> = vec![vec![None; GETS]; 2];
+    let mut uploads: Vec<Vec<(Upload, u32)>> = vec![vec![(None, 0); offered]; 2];
+    let (mut seed, mut seeded, mut next) = (None, false, 0_u32);
+    let (mut from, mut published, mut ended) = (None::<u64>, 0_u64, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = round.now;
+        if !seeded {
+            let named = (object_key(1), 0);
+            seeded = put(&mut round.clients[0], &mut seed, named, &object, now)
+                .0
+                .is_some();
+            return;
+        }
+        if now >= *from.get_or_insert(now) + ROUNDS * ROUND_US {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for _ in 0..8 {
+                client.poll(now);
+            }
+            for fetch in &mut fetches[peer] {
+                if let Some((outcome, _)) = get(client, fetch, object_key(1), now) {
+                    assert_eq!(outcome, Fetched::Complete);
+                    get(client, fetch, object_key(1), now);
+                }
+            }
+            for (upload, name) in &mut uploads[peer] {
+                for _ in 0..3 {
+                    if upload.is_none() {
+                        next += 1;
+                        *name = next;
+                    }
+                    let end = upload.and_then(|(id, _, _)| Some((id, client.put_outcome(id)?)));
+                    if let Some((id, end)) = end {
+                        if client.retire(id) {
+                            *upload = None;
+                            match end {
+                                UploadOutcome::Published => published += 1,
+                                end => ended.push(end),
+                            }
+                        }
+                    } else if held(client, upload, (turning_key(*name), 4_096), now)
+                        && let Some((id, _, supplied @ 0)) = upload
+                        && client.supply(*id, 0, &object).is_ok()
+                    {
+                        *supplied = 1;
+                    }
+                }
+            }
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, true), script);
+    SLOTS.set(None);
+    SOURCES.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    (published, ended)
+}
+
+#[test]
+fn clients_that_offer_128_uploads_each_to_a_fast_volume_publish_as_many_as_with_32_and_none_is_refused()
+ {
+    let (held, _) = published_beside_gets(32);
+    let (offered, ended) = published_beside_gets(128);
+    assert_eq!(
+        ended,
+        [],
+        "an upload past the session's slots waits at its client"
+    );
+    assert!(
+        100 * offered >= 95 * held,
+        "{offered} published with 128 offered by each client, {held} with 32"
+    );
 }

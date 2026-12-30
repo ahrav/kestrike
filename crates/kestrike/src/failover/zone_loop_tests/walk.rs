@@ -59,6 +59,7 @@ fn bounds() -> WatchBounds {
         shards: 8,
         per_tick: 4,
         self_suspect: 3,
+        sync: None,
     }
 }
 

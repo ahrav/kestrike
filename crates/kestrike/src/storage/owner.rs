@@ -104,7 +104,6 @@ pub struct PoolReport {
     /// its completions and are no part of this count.
     pub capture_lost: usize,
     /// The pool counts refused holds on failed-write extents.
-    /// The pool counts a refused hold on each `keep_unreadable` call whose resulting `unreadable_units` exceeds `hold_unit_limit(payload_units)`, including calls that start above the limit.
     pub holds_refused: u64,
     /// Each refused hold of a failed write's extent adds its units, one at least. A nonzero count stops pool fills.
     pub kept_units: u64,
@@ -174,7 +173,6 @@ pub(super) struct Pool {
     pub(super) holds_refused: AtomicU64,
     /// A nonzero count stops fills in the pool.
     pub(super) kept_units: AtomicU64,
-    /// `keep_unreadable` uses the cumulative `unreadable_units` total to decide when to increment `holds_refused`.
     pub(super) unreadable_units: AtomicU64,
     pub(super) place: super::place::PlaceLists,
 }
@@ -306,8 +304,7 @@ pub struct Storage<P: Platform> {
     pub(super) metadata_commands: u32,
     /// `write_join` limits bytes per joined write command; 0 disables joining.
     pub(super) write_join: u32,
-    /// `write_cut` bounds the bytes of one write command of a record that leaves as lists; 0 leaves the bound at the largest write command.
-    pub(super) write_cut: u32,
+    pub(super) pages_out: u32,
     pub(super) hold_full: bool,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,
@@ -1349,6 +1346,14 @@ impl Pool {
                     .prefetch_claim_tables(&self.control, start)
             }
         }
+    }
+
+    /// The hints target the record and table entries that claim and bind will write for `slot`.
+    #[inline(always)]
+    pub(super) fn prefetch_slot_claim(&self, slot: usize) {
+        self.prefetch_record(slot);
+        // SAFETY: `self.control` is the control mapping `self.image` was laid out for, and the pool's construction initialized its tables.
+        unsafe { self.image.tables.prefetch_claim_tables(&self.control, slot) }
     }
 
     #[inline(always)]

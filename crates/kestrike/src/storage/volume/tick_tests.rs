@@ -24,7 +24,7 @@ fn kept(volume: &TestVolume<'_, '_>, op: ReadOp) -> Option<bool> {
     volume
         .reads
         .get(op.slot, op.generation)
-        .map(|record| record.granted)
+        .map(|record| record.granted())
 }
 
 fn device_gone() -> SubmitRefusal {

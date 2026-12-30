@@ -1137,7 +1137,6 @@ fn under_every_shorter_queue_the_gate_s_result_holds_no_count_above_the_one_it_a
             receive_buffer: shape.buffer_bytes,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
-            write_cut: 0,
             chunk: CHUNK,
         };
         let geometry = DeviceGeometry {
@@ -1668,7 +1667,7 @@ fn the_gate_holds_an_arena_s_read_buffers_to_the_length_the_stated_rates_give_a_
         let asked = AttachShape::derive(Some(DeviceKind::Ebs), &row, CHUNK, &host);
         let asked = asked.expect("the rates plan");
         let shape = asked.shape;
-        let gate = |read_buffer, write_cut| {
+        let gate = |read_buffer| {
             let held = ShapeHeld {
                 read_ops: shape.read_ops,
                 read_commands: shape.read_commands,
@@ -1677,7 +1676,6 @@ fn the_gate_holds_an_arena_s_read_buffers_to_the_length_the_stated_rates_give_a_
                 receive_buffer: shape.buffer_bytes,
                 metadata_commands: shape.metadata_commands,
                 write_join: shape.write_join,
-                write_cut,
                 chunk: CHUNK,
             };
             let granted = (geometry, None);
@@ -1689,30 +1687,15 @@ fn the_gate_holds_an_arena_s_read_buffers_to_the_length_the_stated_rates_give_a_
                 &host,
             )
         };
-        let whole = if part == 262_144 { 0 } else { part };
-        for cut in [part, whole] {
-            assert_eq!(
-                gate(part, cut),
-                Ok(asked),
-                "{operations} operations a second"
-            );
-        }
-        let departs = |member| {
+        assert_eq!(gate(part), Ok(asked), "{operations} operations a second");
+        assert_eq!(
+            gate(other),
             Err(ShapeRefusal::Departs {
-                member,
+                member: ShapeMember::ReadBuffer,
                 held: other,
                 shape: part,
-            })
-        };
-        assert_eq!(
-            gate(other, part),
-            departs(ShapeMember::ReadBuffer),
+            }),
             "{operations} operations a second"
-        );
-        assert_eq!(
-            gate(part, other),
-            departs(ShapeMember::WriteCut),
-            "{operations} operations a second: the write commands of a large record have the read commands' length"
         );
     }
 }

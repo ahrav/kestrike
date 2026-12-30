@@ -8203,6 +8203,42 @@ fn a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes(
     assert_eq!(unit_write_charge(Some((40_960, 20_480))), 4_096);
 }
 
+/// JOURNAL-PRICE: one journal block's charge on the share of a volume whose pass set `price`.
+fn journal_write_charge(price: Option<(u64, u64)>, paired: bool) -> u64 {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, _possible, _stage, first) = three_sealed_blocks(&storage, &buffers);
+    settle(&storage, &mut dev.volume, &dev.control);
+    let before = dev.volume.recovery_io_peak().0;
+    dev.volume.price_units(price, paired);
+    assert!(matches!(storage.probe_append(1), Some(Ok(_))));
+    storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(
+        log_ends(&storage),
+        (first + 4, first + 4),
+        "premise: one more block is written"
+    );
+    dev.volume.recovery_io_peak().0 - before
+}
+
+#[test]
+fn a_journal_block_beside_a_pressed_pass_that_pairs_its_commands_is_charged_the_part_that_a_unit_is_charged()
+ {
+    assert_eq!(
+        journal_write_charge(None, false),
+        4_096,
+        "control: beside no pressed pass a block is charged its 4,096 bytes"
+    );
+    assert_eq!(
+        journal_write_charge(Some((1, 4)), false),
+        4_096,
+        "beside a pass whose policy has one pressed rate, as on nvme, a block is charged its bytes"
+    );
+    assert_eq!(journal_write_charge(Some((1, 4)), true), 1_024);
+    assert_eq!(journal_write_charge(Some((1, 3)), true), 1_366);
+}
+
 /// UNIT-BESIDE-JOURNAL: a read-back that the device answers late holds the unit cell. Three blocks sealed beside it
 /// take the journal cell one after another and persist while the read-back is outstanding, and the read-back then
 /// verifies its unit. With unit commands in the journal cell the three blocks stay unwritten behind the read-back.
@@ -8538,7 +8574,7 @@ fn a_checkpoint_unit_waits_from_a_journal_command_s_posted_error_until_its_retry
 #[test]
 fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the_tail_by_the_command_its_blocks_name()
  {
-    use super::super::super::recovery::delta_replay::replay;
+    use super::super::super::recovery::delta_replay_oracle::replay;
     use super::super::super::recovery::delta_replay_tests::limits;
     use super::super::super::recovery::delta_tests::wide;
     let _kind = of_hdd();
@@ -9698,3 +9734,5 @@ fn a_part_of_a_journal_command_that_posts_an_error_fails_the_command_and_its_blo
     assert_eq!(log_ends(&storage), (16, 16));
     assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
 }
+#[path = "cut_identity_tests.rs"]
+mod cut_identity;

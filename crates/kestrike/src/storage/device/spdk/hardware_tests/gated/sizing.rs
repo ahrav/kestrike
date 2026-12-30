@@ -294,7 +294,6 @@ pub(crate) fn storage(
     volume.read_ahead = values.read_ahead;
     volume.metadata_commands = values.metadata_commands;
     super::super::cell::binding::joined(&mut volume, values.write_join)?;
-    volume.write_cut = values.read_buffer_bytes.unwrap_or(0);
     (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;

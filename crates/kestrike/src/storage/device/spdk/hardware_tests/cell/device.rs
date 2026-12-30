@@ -192,6 +192,7 @@ pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
     }
 }
 
+/// If `mappings()` returns an error, `asked` uses `CONFIG.queue_pairs`.
 pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
     let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
     let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));

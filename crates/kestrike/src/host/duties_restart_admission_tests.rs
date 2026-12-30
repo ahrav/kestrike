@@ -22,6 +22,7 @@ thread_local! {
     static NOW: Cell<u64> = const { Cell::new(0) };
     static CHECKS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
     static CAP_US: Cell<Option<u64>> = const { Cell::new(None) };
+    static GROWN: Cell<bool> = const { Cell::new(false) };
     static ASKS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -45,6 +46,13 @@ impl crate::host::duties::Composes for Next {
 fn hosted() -> Composition {
     Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
         .changed(|composition| composition.limits = Some(crate::storage::gate_fixture::limits()))
+}
+
+pub(super) fn awaited_until() -> (Box<dyn crate::host::duties::Composes>, Box<dyn Fn()>) {
+    let at = Rc::new(Cell::new(0));
+    let switch = Rc::clone(&at);
+    let all = vec![read_as(UNSYNCHRONIZED, true), hosted()];
+    (Box::new(Next { all, at }), Box::new(move || switch.set(1)))
 }
 
 fn refusing() -> Composition {
@@ -87,6 +95,10 @@ fn composed_with(
     let left = probed(
         move |turn: Turn<'_, '_>| {
             NOW.set(turn.now);
+            if GROWN.get() && turn.registry.borrow().admin.is_none() {
+                let admin = crate::storage::device::ScriptedAdmin::grown("scripted:grown-roll");
+                turn.registry.borrow_mut().admin = Some(admin);
+            }
             if let Some(refused) = turn.duties.start_refused() {
                 probe.refused.set(Some(refused));
                 let begun = crate::net::owner_drain_tests::drains_begun();
@@ -745,6 +757,16 @@ fn a_shared_record_s_restart_is_refused_before_any_drain_under_limits_the_next_f
         next: 7,
     });
     refused_before_any_drain(lower, refused);
+}
+
+#[test]
+fn a_restart_over_a_grown_volume_is_refused_before_any_drain() {
+    let refused = StartRefusal::Grown(crate::storage::Grown {
+        bound: 1 << 30,
+        now: 2 << 30,
+    });
+    assert_eq!(refused.stage(), "geometry");
+    with_cell(&GROWN, true, || refused_before_any_drain(hosted(), refused));
 }
 
 #[test]
@@ -1689,6 +1711,7 @@ fn a_roll_whose_admission_is_refused_at_each_view_drops_one_pass_and_no_more() {
         super::Meets::Between,
         Some(Box::new(next)),
         1,
+        None,
     );
     let asked = CHECKS.with(|checks| checks.borrow().len());
     assert!(

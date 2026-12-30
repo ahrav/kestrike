@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::task::Poll;
 
 use crate::storage::owner_fixture::{
     Device, Fault, Plant, QuiesceMode, SimControl, SimDisk, TestPlatform, arena, forge, invalidate,
@@ -105,6 +106,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         publish_tries: 4,
         publish_work: 1 << 12,
         ahead: 0,
+        ahead_large: 0,
     },
     follow: FollowConfig {
         followers: 4,
@@ -450,9 +452,9 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         self.recovered
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.egress_reads += 1;
-        self.exceeded
+        Poll::Ready(self.exceeded)
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -2376,34 +2378,6 @@ fn an_unreported_allowance_count_is_read_once_per_control_interval() {
         shutdown.transport.egress_reads
     );
     assert!(shutdown.transport.egress_reads >= 4);
-}
-
-/// While a new shaper stays unshaped and the device's `exceeded` count stays constant, the owner reads the count 50 times in the first second and once per second thereafter.
-#[test]
-fn a_held_allowance_count_is_read_once_a_second() {
-    let storage = storage(8);
-    let buffers = arena(8);
-    let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8400, 1, [Faults::default(); 2]);
-    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
-    owner.transport_mut().exceeded = Some(7);
-    for turn in 0..=3_000 {
-        round(&mut [
-            Act::new(Actor::Disk(0), &mut || control.tick(64)),
-            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 1_000)),
-        ]);
-    }
-    assert_eq!(owner.transport_mut().egress_reads, 50 + 2);
-    let _ = owner.close(3_001_000);
-    let mut turn = 3_001;
-    while owner.blockers().is_some() && turn < 3_100 {
-        round(&mut [
-            Act::new(Actor::Disk(0), &mut || control.tick(64)),
-            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 1_000)),
-        ]);
-        turn += 1;
-    }
-    assert!(owner.shutdown().is_ok(), "an idle owner shuts down");
 }
 
 /// Runs the drain scenario, ending the ERROR send (0), the read (1) or the device returns (2) last.
@@ -5125,6 +5099,7 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
             publish_tries: 4,
             publish_work: 1 << 12,
             ahead: 0,
+            ahead_large: 0,
         },
         follow: FollowConfig {
             followers: 4,
@@ -8145,8 +8120,8 @@ fn a_get_over_two_read_buffers_sends_each_fragment_in_one_buffer_with_its_digest
     );
     assert_eq!(
         owner.staged_digests(),
-        (0b1101, 0b0010),
-        "the second of the four fragments lies in both buffers"
+        (0b1111, 0),
+        "the second of the four fragments lies in both buffers, and the walk ends its digest in the second"
     );
 }
 

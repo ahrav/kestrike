@@ -307,6 +307,18 @@ fn each_wait_lasts_the_reset_timeout_the_device_states() {
     }
 }
 
+#[test]
+fn a_port_s_stop_that_meets_a_standing_reset_is_refused_with_nothing_written() {
+    let dir = Dir::new(QUIET, Some(false));
+    let command = Command::file_backed(&dir.0).unwrap();
+    let card = Card::default();
+    card.resetting.set(true);
+    let refused = reset_behind(&command, &card).expect_err("a reset stands");
+    let why = "DEV_STS 0x00000009 reads a reset in progress ahead of the write";
+    assert_eq!(refused.to_string(), why);
+    assert_eq!(card.acts(), []);
+}
+
 /// The kernel's own reset over a function file whose bus-master bit reads `command`, on a card that reads all ones `ones` times behind it.
 fn kernel_reset(command: u16, ones: usize) -> (io::Result<()>, bool) {
     let files = Dir::new(command, Some(true));

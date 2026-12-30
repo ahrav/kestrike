@@ -235,6 +235,8 @@ pub trait Store {
         (outcomes, Pace::Brisk)
     }
 
+    fn request_us(&self) -> Option<u64>;
+
     /// [`Store::call_times`] returns `Some` with the class's timing measurements when the class tracks call
     /// durations, and `None` otherwise.
     fn call_times(&self) -> Option<CallTimes> {

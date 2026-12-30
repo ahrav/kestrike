@@ -563,6 +563,10 @@ impl Store for Calls {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 fn fenced_over(pages: u16, dark: u16, unread: usize) -> (Result<Held, FenceRefused>, Sizes, Sizes) {
@@ -745,6 +749,10 @@ impl Store for Metered {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -1063,6 +1071,10 @@ impl Store for Purging {
     fn namespace(&self) -> Namespace {
         self.table.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.table.request_us()
+    }
 }
 
 #[test]
@@ -1185,6 +1197,10 @@ impl Store for Wide {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -1690,6 +1706,10 @@ impl Store for Zoned {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1870,6 +1890,10 @@ impl Store for Beside {
 
     fn namespace(&self) -> Namespace {
         self.table.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.table.request_us()
     }
 }
 

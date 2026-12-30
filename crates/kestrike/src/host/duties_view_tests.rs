@@ -134,6 +134,10 @@ impl Store for Logged {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 #[derive(Clone)]
@@ -1566,10 +1570,14 @@ fn an_instance_that_lists_again_behind_a_stalled_view_retires_the_owner_at_the_v
             matches!(row.exit, Exit::Retire(_)),
             "{stall:?} {mark:?}: {row:?}"
         );
+        let views = match stall {
+            Stall::StopBehindATurnsClockRead => 2,
+            Stall::TurnsRun | Stall::TurnsStop => 1,
+        };
         assert_eq!(
             (row.cause, row.stalled_views_listing, row.views_behind),
-            (Some(Cause::Attachment), Enumeration::Unlisted, 2),
-            "{stall:?} {mark:?}: the listing due with the first view runs behind it"
+            (Some(Cause::Attachment), Enumeration::Unlisted, views),
+            "{stall:?} {mark:?}: the first view submitted behind the listing's adoption carries it"
         );
     }
 }
@@ -1585,6 +1593,33 @@ fn a_later_tenure_s_bump_inside_the_stall_ends_the_incarnation_deposed() {
         let row = stalled_view(age_us, GoneMark::Never, stall, false, true);
         assert_eq!(row.exit, Exit::Deposed, "{stall:?} at {age_us}");
     }
+}
+
+struct Unwinds;
+
+impl ControlPlane for Unwinds {
+    fn attachments(&mut self, _: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        panic!("a planted listing panic")
+    }
+}
+
+#[test]
+fn a_panicking_listing_ends_the_tenure_with_a_rerun() {
+    staged(|mut stage| {
+        let (mut duties, _) = view_duties(&stage, None);
+        duties.plane = Some(Plane(Box::new(Unwinds)));
+        let (served, _) = stage.serve_until(
+            |_, turn, stop| {
+                if turn > 2_000 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| duties.turn(owner, now),
+        );
+        assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
+        assert_eq!(duties.open, Open::Stopped);
+        assert!(served.teardown.is_ok(), "the owner still tears down");
+    });
 }
 
 #[test]

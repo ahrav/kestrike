@@ -295,7 +295,7 @@ const POINT: &str = "--load random-read --size 4096 --depth 2 --queues 1";
 #[test]
 fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
     type Edit = fn(&mut Cell);
-    let cases: [(Edit, &str); 34] = [
+    let cases: [(Edit, &str); 33] = [
         (
             |cell| {
                 cell.fact(0, "device/serial", "OTHER\n");
@@ -424,10 +424,6 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
         (
             |cell| cell.fact(0, "queue/zoned", "host-managed\n"),
             "its queue/zoned reads \"host-managed\" and not \"none\"",
-        ),
-        (
-            |cell| std::mem::forget(File::open(cell.at("drive0")).expect("a fourth descriptor")),
-            "4 descriptors of the command name the drive, and it holds 3",
         ),
         (
             |cell| cell.fact(0, "inflight", "18446744073709551615 1\n"),
@@ -1007,6 +1003,19 @@ fn a_child_that_outlives_the_command_keeps_the_drive_held_to_its_own_end() {
 }
 
 #[test]
+fn a_drive_that_the_command_holds_by_a_further_descriptor_is_refused() {
+    let cell = Cell::new("measure-raw-further");
+    let fourth = File::open(cell.at("drive0")).expect("a fourth descriptor");
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let refusal = cell.run(Word::Point, &line).expect_err("four descriptors");
+    let named = "4 descriptors of the command name the drive, and it holds 3";
+    assert!(refusal.contains(named), "{refusal}");
+    assert!(cell.starts() == 0 && !cell.at("record").exists());
+    drop(fourth);
+    cell.run(Word::Point, &line).expect("three descriptors");
+}
+
+#[test]
 fn a_descriptor_whose_lookup_fails_refuses_the_drive_and_one_that_is_gone_does_not() {
     let cell = Cell::new("measure-raw-lookup");
     let open = || File::open(cell.at("drive0")).expect("the drive");
@@ -1016,12 +1025,20 @@ fn a_descriptor_whose_lookup_fails_refuses_the_drive_and_one_that_is_gone_does_n
         failed.expect_err("a failed lookup"),
         "\"drive0\": its descriptors do not read: unread"
     );
-    let gone = descriptors("drive0", (&pin, &lock), |_| {
-        Err(io::ErrorKind::NotFound.into())
-    });
+    let first_gone = |name: &Path| match name.ends_with("0") {
+        true => Err(io::ErrorKind::NotFound.into()),
+        false => fs::metadata(name),
+    };
     assert_eq!(
-        gone.expect_err("the pin and the lock alone"),
+        descriptors("drive0", (&pin, &lock), first_gone).expect_err("no claim"),
         "\"drive0\": 2 descriptors of the command name the drive, and it holds 3"
+    );
+    let claim = open();
+    let held = descriptors("drive0", (&pin, &lock), first_gone);
+    let numbers = [&pin, &lock, &claim].map(AsRawFd::as_raw_fd);
+    assert_eq!(
+        held.expect("the claim behind the entry that is gone"),
+        numbers
     );
 }
 
@@ -1031,16 +1048,15 @@ fn a_drive_that_another_program_locks_ends_the_wait_at_the_command_s_limit() {
     let other = File::open(cell.at("drive0")).expect("the drive");
     other.lock().expect("the other program's lock");
     let begun = Instant::now();
-    let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 11 {POINT}", cell.drive(0));
     let refusal = cell.run(Word::Point, &line).expect_err("a locked drive");
     assert!(
         refusal.contains("locked by another program: the command's limit"),
         "{refusal}"
     );
-    assert!(
-        begun.elapsed() < Duration::from_secs(40),
-        "the limit ends the wait"
-    );
+    let took = begun.elapsed();
+    let within = Duration::from_secs(11)..Duration::from_secs(40);
+    assert!(within.contains(&took), "the limit ends the wait: {took:?}");
     assert!(cell.starts() == 0 && !cell.at("record").exists());
 }
 
@@ -1093,11 +1109,15 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
 fn the_command_s_limit_ends_fio_and_leaves_no_process() {
     let cell = Cell::new("measure-raw-limit");
     cell.write("behavior", "exec sleep 600\n");
-    let line = format!("{} --cpus 0 --limit-s 5 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 11 {POINT}", cell.drive(0));
+    let begun = Instant::now();
     let refusal = cell
         .run(Word::Point, &line)
         .expect_err("a run past the limit");
-    assert_eq!(refusal, "the command reached its 5 s and killed fio");
+    let took = begun.elapsed();
+    let within = Duration::from_secs(11)..Duration::from_secs(40);
+    assert!(within.contains(&took), "{took:?}");
+    assert_eq!(refusal, "the command reached its 11 s and killed fio");
     let id = kept(&cell, "fio.pid");
     assert!(
         !Path::new("/proc").join(id.trim()).exists(),
@@ -1111,7 +1131,7 @@ fn number_that_outlasts_the_limit(path: &Path) -> Result<u64, String> {
     let late = root.parent().expect("the cell").join("late");
     if late.exists() {
         fs::remove_file(late).expect("the mark goes");
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(15));
     }
     number(path)
 }
@@ -1121,11 +1141,11 @@ fn a_point_that_finished_ahead_of_the_limit_stands_in_a_record_that_ends_1() {
     let mut cell = Cell::new("measure-raw-finished");
     cell.write("behavior", "touch \"$dir/late\"\n");
     cell.host.number = number_that_outlasts_the_limit;
-    let line = format!("{} --cpus 0 --limit-s 5 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 15 {POINT}", cell.drive(0));
     let refusal = cell
         .run(Word::Point, &line)
         .expect_err("the limit passed behind the point");
-    assert_eq!(refusal, "the command reached its 5 s");
+    assert_eq!(refusal, "the command reached its 15 s");
     assert_eq!(cell.starts(), 1);
     let record = cell.record();
     assert_eq!(*of(&record, "exit"), Value::Integer(1));
@@ -1797,15 +1817,15 @@ fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
     let mut cell = Cell::new("measure-raw-settled-end");
     cell.host.overwrites = Limits {
         runs_least: 5,
-        most: Duration::from_secs(10),
+        most: Duration::from_secs(30),
     };
-    cell.write("behavior", "[ \"$count\" = 8 ] && sleep 11\n");
+    cell.write("behavior", "[ \"$count\" = 8 ] && sleep 31\n");
     let line = format!(
         "{} --condition sustained --span 4194304 {COMMON} {POINT}",
         cell.drive(0)
     );
     cell.run(Word::Point, &line)
-        .expect("the point runs 11 s, past the 10 s of the overwrites");
+        .expect("the point runs 31 s, past the 30 s of the overwrites");
     let record = cell.record();
     let step = of(&record, "condition.steps.2");
     assert_eq!(*of(step, "step"), text("overwrite"));
@@ -2137,13 +2157,13 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
     fs::remove_file(cell.at("starts")).expect("the count goes");
     let stalls = "[ \"$count\" = 3 ] && sleep 6\n[ \"$count\" = 4 ] && exec sleep 60\n";
     cell.write("behavior", stalls);
-    cell.host.overwrites.most = Duration::from_secs(10);
+    cell.host.overwrites.most = Duration::from_secs(20);
     let refusal = cell
         .run(Word::Sweep, &line)
         .expect_err("a run past the phase");
     assert_eq!(
         refusal,
-        "a drive has not settled in the 10 s that its overwrites may take: fio ran past them and \
+        "a drive has not settled in the 20 s that its overwrites may take: fio ran past them and \
          was killed"
     );
     let record = cell.record();
@@ -2153,8 +2173,8 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
         other => panic!("{other:?}"),
     };
     assert!(
-        (10.0..16.0).contains(&took),
-        "the 10 s end 10 s behind the first run's start, not behind the second's: {took}"
+        (20.0..26.0).contains(&took),
+        "the 20 s end 20 s behind the first run's start, not behind the second's: {took}"
     );
     fs::remove_file(cell.at("record")).expect("the record goes");
     fs::remove_file(cell.at("starts")).expect("the count goes");

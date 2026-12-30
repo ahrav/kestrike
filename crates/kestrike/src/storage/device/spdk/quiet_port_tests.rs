@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -138,11 +139,14 @@ struct Seen {
     reset_at: Cell<Option<Duration>>,
     back_at: Cell<Option<Duration>>,
     reads: RefCell<Vec<Register>>,
+    killed_ahead_of: Cell<Option<usize>>,
 }
 
 impl Seen {
     fn note(&self, call: &'static str) {
-        self.log.borrow_mut().push(call);
+        let mut log = self.log.borrow_mut();
+        assert_ne!(self.killed_ahead_of.get(), Some(log.len()), "killed");
+        log.push(call);
     }
 }
 
@@ -279,9 +283,9 @@ impl Scripted {
     fn resetting(&self) -> bool {
         let now = self.seen.clock.get();
         match (self.seen.reset_at.get(), self.seen.back_at.get()) {
-            (None, _) => self.scene.status & RESET_IN_PROGRESS != 0,
+            (None, None) => self.scene.status & RESET_IN_PROGRESS != 0,
             (Some(reset), None) => self.scene.starts.is_some_and(|span| now >= reset + span),
-            (Some(_), Some(back)) => self.scene.ends.is_none_or(|span| now < back + span),
+            (_, Some(back)) => self.scene.ends.is_none_or(|span| now < back + span),
         }
     }
 
@@ -352,7 +356,10 @@ impl DeviceRegisters for Scripted {
         let now = Some(self.seen.clock.get());
         match value & DEV_RESET {
             0 => self.seen.back_at.set(now),
-            _ => self.seen.reset_at.set(now),
+            _ => {
+                self.seen.reset_at.set(now);
+                self.seen.back_at.set(None);
+            }
         }
         Ok(())
     }
@@ -772,11 +779,6 @@ fn registers_that_read_a_value_the_driver_refuses_are_refused_with_nothing_writt
             0x0000_0020,
             "DEV_STS 0x00000020 reads ready clear",
         ),
-        (
-            Register::DevSts,
-            RESETTING,
-            "DEV_STS 0x00000009 reads a reset in progress ahead of the write",
-        ),
     ];
     for (register, value, why) in cases {
         let scene = Scene {
@@ -807,6 +809,80 @@ fn registers_that_read_all_zeroes_are_refused_with_nothing_written() {
     let why = "CONTROLLER_VERSION 0x00000000 is below the driver's least";
     let left = refuses(scene, (Step::Registers, why), &[]);
     assert_eq!(left.log, ORDER[..10]);
+}
+
+/// The five places are behind the write of 1, ahead of each of the three reads that see the reset on, and ahead of
+/// the write of 0.
+#[test]
+fn a_start_behind_one_killed_between_the_reset_s_two_writes_ends_that_reset_and_makes_a_whole_one()
+{
+    for place in 0..5 {
+        let double = Double::over(Scene::killed());
+        let seen = &double.seen;
+        let killed = catch_unwind(AssertUnwindSafe(|| {
+            let ahead = |_| panic!("a killed start lifts no mark");
+            let pause = |interval| match place {
+                0 => panic!("killed"),
+                _ => double.paused(interval),
+            };
+            seen.killed_ahead_of.set((place > 0).then_some(12 + place));
+            admitted(&double, InstanceMark::of(MARK), pause, ahead)
+        }));
+        assert!(killed.is_err(), "premise: place {place}");
+        assert_eq!(double.writes(), [DEV_RESET], "premise: place {place}");
+        seen.killed_ahead_of.set(None);
+        double.paused(Duration::from_secs(1));
+
+        let (behind, mut lifted) = (double.log().len(), false);
+        let lift = |_| {
+            lifted = true;
+            Ok(())
+        };
+        let pause = |interval| double.paused(interval);
+        let next = admitted(&double, InstanceMark::of(MARK), pause, lift);
+        let next = next.map_err(|refusal| refusal.to_string());
+        assert_eq!((next, lifted), (Ok(()), true), "place {place}");
+        assert_eq!(double.writes(), [DEV_RESET, 0, DEV_RESET, 0], "{place}");
+        let ended = [
+            "registers: DEV_CTL written 0",
+            "registers: DEV_STS",
+            "registers: DEV_STS",
+            "registers: DEV_STS",
+        ];
+        let order = [&ORDER[..12], &ended, &ORDER[7..], &CLOSES[..2]].concat();
+        assert_eq!(double.log()[behind..], order, "place {place}");
+    }
+}
+
+#[test]
+fn a_device_that_ignores_the_end_of_an_earlier_reset_is_refused_with_no_reset_begun() {
+    let scene = Scene {
+        status: RESETTING,
+        ends: None,
+        ..Scene::killed()
+    };
+    let why = "the reset that stood on entry: reset in progress stayed set in DEV_STS for 2s";
+    let left = refuses(scene.clone(), (Step::Reset, why), &[0]);
+    assert_eq!(left.waited, Duration::from_millis(2_005));
+    assert_eq!(status_reads(&left), 204, "step 5's and the wait's 203");
+    let scene = Scene {
+        write_fails: Some(0),
+        ..scene
+    };
+    let why = "the reset that stood on entry: the write of DEV_CTL 0: broken pipe";
+    refuses(scene, (Step::Reset, why), &[]);
+}
+
+#[test]
+fn a_reset_that_reads_in_progress_again_behind_its_end_is_refused_with_no_second_end() {
+    let scene = Scene {
+        status: RESETTING,
+        planted: vec![(Register::DevSts, 4, Planted::Reads(RESETTING))],
+        ..Scene::killed()
+    };
+    let why = "DEV_STS 0x00000009 reads a reset in progress ahead of the write";
+    let left = refuses(scene, (Step::Registers, why), &[0]);
+    assert_eq!(status_reads(&left), 5, "1 + the end's 3 + 1");
 }
 
 #[test]

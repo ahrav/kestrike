@@ -528,7 +528,12 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
             (least..=most).contains(&folded),
             "the owner folded {folded} bytes with the thread's fold {threads_fold}"
         );
-        assert_eq!(owner.staged_digests(), (0b1101, 0b0010));
+        let joined = if threads_fold { 0b1101 } else { 0b1111 };
+        assert_eq!(
+            owner.staged_digests(),
+            (joined, 0b0010),
+            "each count gathers over both hits"
+        );
         charged.push(ring);
     }
     assert_eq!(

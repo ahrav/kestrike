@@ -146,6 +146,10 @@ impl<W: Wire, C: Clock> Client<W, C> {
         self.send_from(call, start, start + self.config.service.deadline)
     }
 
+    pub(crate) fn deadline(&self) -> Duration {
+        self.config.service.deadline
+    }
+
     /// The instant `Service::deadline` from now. `Config::new` bounds the
     /// deadline by `MAX_DEADLINE`, so the sum stays representable.
     pub(crate) fn deadline_from_now(&self) -> Instant {

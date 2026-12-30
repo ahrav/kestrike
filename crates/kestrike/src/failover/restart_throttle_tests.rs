@@ -1,6 +1,3 @@
-//! NoEpochReuse under a throttled store: a restart takes its session from the acknowledged commit of one bump. The
-//! store may receive that bump more than once, as the same write at the version of the step-1 read.
-
 use super::tests::{Card, FULL, restart, sample, shard_record, store, volume_record};
 use super::{Check, Refused};
 use crate::failover::records::{NamedCheckpoint, ShardRecord};

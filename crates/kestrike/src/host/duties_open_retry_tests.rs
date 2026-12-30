@@ -135,11 +135,8 @@ fn a_waiting_put_publishes_behind_three_opens_that_lost_their_try_and_ran_again_
         );
         assert!(
             asks.len() == 2 * LOST + 1
-                && asks
-                    .windows(2)
-                    .take(2 * LOST - 1)
-                    .all(|at| at[1] == at[0] + 1),
-            "the waiting PUT asks the journal for room in every turn the log stays closed: {asks:?}"
+                && asks.windows(2).take(2 * LOST - 1).all(|at| at[1] == at[0]),
+            "the waiting PUT asks the journal for no room while the log stays closed: {asks:?}"
         );
         let (published_at, ended) = outcome.get().expect("the PUT ends inside the run");
         assert_eq!(
@@ -189,6 +186,10 @@ impl Store for BusyBehindAWrite {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 

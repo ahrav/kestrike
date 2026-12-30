@@ -259,7 +259,7 @@
 //!   replacing while a current, undeparted attempt's key has its
 //!   fingerprint; the fill table keeps each attempt's fingerprint beside its
 //!   key for that check.
-//!   The commit tries the pool gate under the shard gate only when an in-flight pass needs the member's entry or a required suffix its identity, one nonblocking try whose failure refuses the commit. A found commit retires the
+//!   The commit tries the pool gate under the shard gate only when an in-flight pass needs the member's entry, one nonblocking try whose failure refuses the commit; the hold that chose the candidate copied the identity a required suffix records. A found commit retires the
 //!   object through the ordinary path. A hold that records a resident's
 //!   retirement also applies the mark; a parked retirement leaves one
 //!   pending mark, applied only while the slot still
@@ -1228,14 +1228,14 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
-    LatencyBin, LatencyHistogram, LimitsError, LineagePreempt, Reading, ReportError,
-    ReservationCommand, ReservationLimits, ReservationLimitsError, SelfPreempt, Slice,
-    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
-    StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
+    DeviceNotes, EbsCounters, EbsStatistics, EndedPreempt, EndedRefusal, Grown, HolderRefusal,
+    HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, LineagePreempt,
+    Reading, ReportError, ReservationCommand, ReservationLimits, ReservationLimitsError,
+    SelfPreempt, Slice, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure,
+    StatisticsHandle, StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use device::{KindFacts, WALK_SLOTS_MOST};
+pub(crate) use device::{Follows, KindFacts, WALK_SLOTS_MOST};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{Named, OpenReport, Unreported};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1369,6 +1369,8 @@ pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::label_tests::Reset as LabelIgnored;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::label_tests::Reset as RootPlant;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::look::first as first_look;
@@ -1459,6 +1461,8 @@ pub(crate) use window::PASS as WINDOW_PASS;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use writable::{FillReserveError, PlacingFill, ReceiveError, WritableFill};
 
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::UNREAD as IDENTITY_UNREAD;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::fault_plant;
 #[cfg(all(

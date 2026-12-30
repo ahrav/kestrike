@@ -1,10 +1,10 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use super::super::call::arguments;
-use super::{Admitted, swept};
+use super::{Admitted, durable, shaped, swept};
 use crate::measure::sha256;
 use crate::paths::tests::Scratch;
 use crate::tools::measure_host::share::Metric;
@@ -16,6 +16,7 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
     let sizes = sha256::hex(b"sizes");
     let whole = format!(
         "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \"write_cache\": \"write through\", \
+         \"processor_queues\": [[4, 0]], \
          \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \
          \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \"sequential-write\", \
          \"size\": \"workload\", \"bound\": \"drive\", \"held_rung\": 0, \"least_in_flight\": 8, \
@@ -29,8 +30,15 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
     let own = read(&whole).expect("a ceiling");
     assert_eq!((own.per_s, own.in_flight, own.shape), (5.0, 8, (8, 1)));
     assert_eq!(own.ahead_s, 50);
+    assert_eq!(own.queues, [(4, 0)]);
     for (from, to, reason) in [
         ("\"serial\": \"A\"", "\"serial\": \"B\"", "is not A"),
+        (
+            "\"processor_queues\": [[4, 0]], ",
+            "",
+            "lacks the member drives.0.processor_queues",
+        ),
+        ("[[4, 0]]", "[[4]]", "drives.0.processor_queues.0.1"),
         ("\"drive\"", "\"unsettled\"", "reads unsettled"),
         ("kernel", "spdk", "its road is spdk"),
         ("write through", "write back", "reports write back"),
@@ -70,6 +78,154 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
     }
 }
 
+const SHAPE: &str = "{\"read_ops\": 64, \"read_commands\": 4, \"read_ahead\": 0, \"buffer_bytes\": 131072, \
+                     \"table_depth\": 8, \"metadata_commands\": 1}";
+
+fn cell(file: &str) -> String {
+    let cell = "../kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(cell).join(file);
+    fs::read_to_string(path).expect("the cell's source")
+}
+
+#[test]
+fn a_shape_that_the_cell_s_input_check_refuses_by_its_text_is_refused_ahead_of_a_write() {
+    for (file, stated) in [
+        (
+            "inputs.rs",
+            "(a table_depth below 8, or above the 192 commands",
+        ),
+        ("device.rs", "    ReservationLimits::new(2, 2, 10, 10)"),
+        ("owner.rs", "pub(crate) const CHUNK_LEN: u32 = 8192;\n"),
+        (
+            "../../../../volume/read.rs",
+            "\npub const MAX_READ_AHEAD: u8 = 7;\n",
+        ),
+        (
+            "../../limits.rs",
+            "\npub(crate) const MAX_COMMAND: u32 = 256 << 10;\n",
+        ),
+    ] {
+        assert_eq!(cell(file).matches(stated).count(), 1, "{file}: {stated}");
+    }
+    let scratch = Scratch::new("measure-host-shape");
+    let path = scratch.0.join("shape");
+    let read = |text: &str| {
+        fs::write(&path, text).expect("the shape");
+        shaped(&path)
+    };
+    let more = |member: &str| SHAPE.replace('}', &format!(", {member}}}"));
+    for text in [
+        SHAPE.to_owned(),
+        SHAPE.replace("\"table_depth\": 8", "\"table_depth\": 192"),
+        more("\"write_join\": 0"),
+        more("\"write_join\": 131072"),
+        more("\"write_join\": 262144").replace("131072", "524288"),
+        more("\"best_fit\": false, \"hold_full\": true"),
+        SHAPE.replace("\"read_ahead\": 0", "\"read_ahead\": 7"),
+        SHAPE.replace("131072", "8192"),
+        SHAPE.replace("131072", "2097152"),
+    ] {
+        assert_eq!(read(&text), Ok(64), "{text}");
+    }
+    for (text, reason) in [
+        ("{\"read_ops\": 64}".to_owned(), "read_commands"),
+        ("[]".to_owned(), "no JSON object"),
+        (more("\"depth\": 8"), "depth"),
+        (more("\"best_fit\": 1"), "best_fit"),
+        (more("\"write_join\": 4294967296"), "write_join"),
+        (more("\"write_join\": 4097"), "a write_join of 4097"),
+        (more("\"write_join\": 135168"), "a write_join of 135168"),
+        (
+            more("\"write_join\": 266240").replace("131072", "524288"),
+            "a write_join of 266240",
+        ),
+        (
+            SHAPE.replace("\"table_depth\": 8", "\"table_depth\": 7"),
+            "a table_depth of 7",
+        ),
+        (
+            SHAPE.replace("\"table_depth\": 8", "\"table_depth\": 193"),
+            "a table_depth of 193",
+        ),
+        (
+            SHAPE.replace("\"metadata_commands\": 1", "\"metadata_commands\": 2"),
+            "4 read commands, 2 of metadata and 2 of the reservation",
+        ),
+        (
+            SHAPE.replace("\"read_ahead\": 0", "\"read_ahead\": 8"),
+            "a read_ahead of 8",
+        ),
+        (SHAPE.replace("131072", "4096"), "a buffer_bytes of 4096"),
+        (SHAPE.replace("131072", "12288"), "a buffer_bytes of 12288"),
+        (
+            SHAPE.replace("131072", "4194304"),
+            "a buffer_bytes of 4194304",
+        ),
+        (SHAPE.replace("64", "0"), "a count of 0"),
+        (
+            SHAPE.replace("\"read_commands\": 4", "\"read_commands\": 0"),
+            "a count of 0",
+        ),
+        (SHAPE.replace("131072", "0"), "a count of 0"),
+        (
+            SHAPE.replace("\"metadata_commands\": 1", "\"metadata_commands\": 0"),
+            "a count of 0",
+        ),
+        (
+            format!("{SHAPE}{}", " ".repeat(1 << 20)),
+            "longer than 1048576",
+        ),
+    ] {
+        let refused = read(&text).expect_err(reason);
+        assert!(refused.starts_with("--shape "), "{refused}");
+        assert!(refused.contains(reason), "{reason}: {refused}");
+    }
+    fs::write(&path, SHAPE).expect("the shape");
+    let link = scratch.0.join("link");
+    symlink(&path, &link).expect("the link");
+    let refused = shaped(&link).expect_err("a link");
+    assert!(refused.contains("symbolic link"), "{refused}");
+}
+
+#[test]
+fn a_directory_that_no_owner_keeps_its_state_in_is_refused_ahead_of_a_write() {
+    let local = include_str!("../../../../../kestrike/src/bind/local_fs.rs");
+    let (_, local) = local.split_once("LOCAL: [Magic; 7] = [").expect("its list");
+    let (local, _) = local.split_once(']').expect("the list's end");
+    let known = [
+        "TMPFS",
+        "EXT4_SUPER",
+        "XFS_SUPER",
+        "BTRFS_SUPER",
+        "F2FS_SUPER",
+    ];
+    let known = [&known[..], &["BCACHEFS_SUPER", "OVERLAYFS_SUPER"]].concat();
+    let known = known.iter().map(|name| format!("libc::{name}_MAGIC"));
+    let known: Vec<_> = known.collect();
+    let stated: Vec<_> = local.split(',').map(str::trim).collect();
+    assert_eq!(stated[..7], known);
+    let scratch = Scratch::secluded("measure-host-state");
+    let (kept, link) = (scratch.0.join("kept"), scratch.0.join("link"));
+    fs::create_dir(&kept).expect("a directory");
+    symlink(&kept, &link).expect("a link to it");
+    let (none, absent) = (scratch.0.join("none"), scratch.0.join("absent"));
+    fs::create_dir(&none).expect("a directory");
+    assert_eq!(durable(&kept, &[&none, &absent]), Ok(()));
+    let below = kept.join("below");
+    fs::create_dir(&below).expect("a directory");
+    for path in [&kept, &below] {
+        let refused = durable(path, &[&absent, &link]).expect_err("under a root");
+        assert!(refused.contains("a reboot discards"), "{refused}");
+    }
+    let refused = durable(Path::new("/proc"), &[]).expect_err("procfs");
+    assert!(refused.contains("file system of type 0x9fa0"), "{refused}");
+    let refused = durable(Path::new("/dev/shm"), &[]).expect_err("tmpfs");
+    assert!(
+        refused.contains("file system of type 0x1021994"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
     let scratch = Scratch::secluded("measure-host-admitted");
@@ -99,6 +255,7 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
                 "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \
                  \"split\": {{\"workload_sha256\": \"{}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
                  \"drives\": [{{\"serial\": \"{serial}\", \"write_cache\": \"write through\", \
+                 \"processor_queues\": [[4, 0], [5, 1], [6, 2], [7, 3]], \
                  \"span_bytes\": 274877906944, \"bytes\": 274877911040}}], \
                  \"climbs\": [{}, {}]}}",
                 sha256::hex(text.as_bytes()),
@@ -111,8 +268,8 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
         })
     });
     assert_eq!(ceilings.len(), 2);
-    fs::write(at("shape"), "{\"read_ops\": 64}").expect("a shape");
-    fs::write(at("none"), "{\"read_ops\": 0}").expect("a shape of no request");
+    fs::write(at("shape"), SHAPE).expect("a shape");
+    fs::write(at("none"), "{\"read_ops\": 64}").expect("a shape of one member");
     fs::write(at("image"), "the measure").expect("an image");
     fs::create_dir(at("open")).expect("a directory");
     fs::set_permissions(at("open"), fs::Permissions::from_mode(0o777)).expect("its mode");
@@ -135,12 +292,25 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
         (two.clone(), "a drive 1 processors and its ceiling 2 queues"),
         (line.replace("4-5", "4-4,4"), "no list of processors"),
         (
+            line.replace("4-5", "4,6"),
+            "--raw-cpus gives the drive A the processors [4, 6], which its sweep maps to 2 device \
+             queues, 0 of them odd, and the ceiling's rung stands on 2 device queues, 1 of them odd",
+        ),
+        (
+            two.replace("4-5", "5,4,7,9")
+                .replace(half, fill)
+                .replace("--burst-s 5", "--burst-s 90"),
+            "the phase that the row reads holds",
+        ),
+        (
             line.replace("--kind nvme", "--kind io2"),
             "attaches the kind io2",
         ),
         (
-            two.replace("4-5", "4-7").replace(half, fill),
-            "fill at saturation takes one drive",
+            two.replace("4-5", "4-7")
+                .replace(half, fill)
+                .replace("--burst-s 5", "--burst-s 90"),
+            "the phase that the row reads holds",
         ),
         (
             line.replace(&format!("{own}/run"), &format!("{own}/open/run")),
@@ -150,7 +320,11 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
             line.replace(&format!("{own}/run"), &format!("{own}/image")),
             "an entry stands at --dir",
         ),
-        (line.replace("/shape", "/none"), "the workload of this plan"),
+        (line.replace("/shape", "/none"), "--shape "),
+        (
+            line.replace(&format!("{own}/run"), "/run/measure-host-admitted"),
+            "a reboot discards",
+        ),
         (
             line.replace("--burst-s 5", "--burst-s 90")
                 .replace(half, fill),
