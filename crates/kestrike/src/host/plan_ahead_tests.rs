@@ -255,6 +255,10 @@ fn uploads_whose_room_comes_at_once_are_granted_32_a_turn_and_each_is_published(
     );
 }
 
+/// The plan of each kind states 0 for larger bodies: fragment `i` of an upload leaves `i` source ports past its BEGIN,
+/// so it can arrive ahead of that BEGIN, where the owner drops it. Toward the plan's own words no fragment of a larger
+/// body leaves ahead of READY. Toward the same owner with a count of 16, which the case states itself, the first 16
+/// fragments do, the owner's data buffers hold them for every PUT that it admits, and none is dropped or given back.
 #[test]
 fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_its_ready() {
     let config = Config {
@@ -268,13 +272,15 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
     });
     assert_eq!(
         words,
-        [(1, 16, 32), (1, 0, 16), (0, 0, 16)],
+        [(1, 0, 32), (1, 0, 16), (0, 0, 16)],
         "nvme, ebs and hdd"
     );
-    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
-    let (stated, port) = (plan.owner.put, plan.dataplane());
-    let ahead = stated.puts * stated.ahead_large;
-    assert_eq!((ahead, port.receive - port.reserve), (368, 992));
+    let mut plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let port = plan.dataplane();
+    assert_eq!(
+        (plan.owner.put.puts * 16, port.receive - port.reserve),
+        (368, 992)
+    );
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
@@ -282,12 +288,18 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
     WINDOW.set(Some(32));
     SLOTS.set(Some(4));
     SOURCES.set(Some(33));
-    for (len, first, sent, fragments) in [
-        (9_192, 8_072, 2, 2),
-        (131_072, 8_016, 16, 17),
-        (241_011, 7_960, 16, 30),
-        (253_888, 7_956, 16, 32),
-    ] {
+    let sixteen = [
+        (9_192, Some((8_072, 2)), 2),
+        (131_072, Some((8_016, 16)), 17),
+        (241_011, Some((7_960, 16)), 30),
+        (253_888, Some((7_956, 16)), 32),
+    ];
+    let planned = sixteen.map(|(len, _, fragments)| (len, None, fragments));
+    let rows = [(0, planned), (16, sixteen)];
+    for (count, (len, ahead, fragments)) in
+        (rows.into_iter()).flat_map(|(count, rows)| rows.map(|row| (count, row)))
+    {
+        plan.owner.put.ahead_large = count;
         let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
         let volume = Volume {
             store: created(shard, |shared| fresh_tests::store(shared, record.clone())),
@@ -318,16 +330,16 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
         assert_eq!(exit, Exit::Stopped);
         assert_eq!(
             (early, ended),
-            (Some((first, sent)), Some(UploadOutcome::Published)),
-            "{len} bytes: the cut and the fragments that leave ahead of READY"
+            (ahead, Some(UploadOutcome::Published)),
+            "{len} bytes toward {count}: the cut and the fragments that leave ahead of READY"
         );
         assert_eq!(
             granted, fragments,
-            "{len} bytes: the owner grants the whole body"
+            "{len} bytes toward {count}: the owner grants the whole body"
         );
         let report = PUTS.take().expect("the owner reports its PUTs");
         let lost = (report.ahead_dropped, report.ahead_returned);
-        assert_eq!(lost, (0, 0), "{len} bytes: {report:?}");
+        assert_eq!(lost, (0, 0), "{len} bytes toward {count}: {report:?}");
     }
     WINDOW.set(None);
     SLOTS.set(None);

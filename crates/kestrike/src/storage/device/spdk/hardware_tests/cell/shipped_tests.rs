@@ -384,6 +384,12 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.dropped_by,
         ];
         assert_eq!(phased.map(Vec::len), [asks.len(); 10], "{report:?}");
+        for (seconds, commands) in report.drive_seconds.iter().zip(&report.commands) {
+            let listed = seconds.as_array().expect("a list of seconds").iter();
+            let sizes = listed.flat_map(|second| (4..8).map(|at| second[at].as_u64()));
+            let written = sizes.sum::<Option<u64>>();
+            assert_eq!(written, commands["writes"]["count"].as_u64(), "{start}: {seconds}");
+        }
         for phase in &report.phase_work {
             let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
             let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));
@@ -885,7 +891,9 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
     std::fs::write(path, &sized).unwrap();
     assert_eq!(refusal(&whole, &[("PREPARES", "begin")]), None);
     for word in ["window", "whole"] {
-        assert_eq!(refusal(&whole, &[("PREPARES", word)]), None, "{word}");
+        let unheld = refusal(&whole, &[("PREPARES", word)]).expect("the plan states no window");
+        let why = "the plan of nvme takes no window ahead of its READY";
+        assert!(unheld.ends_with(why), "{word}: {unheld}");
     }
     let worded = refusal(&whole, &[("PREPARES", "soon")]);
     let rule = "KESTRIKE_CELL_PREPARES: soon: authority, begin, window or whole";

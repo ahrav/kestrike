@@ -1374,6 +1374,8 @@ where
     } = parts;
     let (gate, standby) = gates(&local)?;
     let (product, mapped) = (plan.product(), plan.mapped());
+    let payload = product.layout().units * crate::storage::IO_UNIT as u64;
+    super::seconds::payload_from(Some(payload));
     let volume = VolumeId::new(&mapped.volume).ok_or("the volume's ID names no record")?;
     let holder = Holder {
         volume,

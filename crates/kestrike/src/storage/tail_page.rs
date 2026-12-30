@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use super::allocation::AllocationId;
 use super::budget::{WorkBudget, WorkKind};
 use super::extent::{ExtentLocator, ExtentRefusal, HeldPhase, LOCATOR_START_LIMIT};
-use super::kept::{KEPT_MAX, KeptBytes};
+use super::kept::{KEPT_MAX, KeptBytes, kept_len};
 use super::layout::IO_UNIT;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
@@ -25,13 +25,14 @@ pub(crate) const MEMBER_UNITS: u32 = 15;
 
 pub(crate) const ROW_BYTES: KeptBytes = KeptBytes::of(KEPT_MAX);
 
+/// Returns the compact layout and the whole units of a record of these lengths that can stand as a member of a shared tail page.
 pub(crate) fn shares_tail(
     record: &ValidRecordConfig,
     (metadata_len, body_len): (u32, u32),
 ) -> Option<(RecordLayout, u32)> {
     let layout = record.compact_layout(metadata_len, body_len)?;
     let units = u32::try_from(layout.record_units()).ok()?;
-    super::kept::kept_len(layout.record_len(), units, ROW_BYTES)?;
+    kept_len(layout.record_len(), units, ROW_BYTES)?;
     let chunk_units = layout.chunk_len() / IO_UNIT as u32;
     let fits = units - 1 <= MEMBER_UNITS && chunk_units <= u32::from(u16::MAX);
     fits.then_some((layout, units - 1))

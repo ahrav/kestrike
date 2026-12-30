@@ -25,6 +25,7 @@
 //! [`Owner::start`](crate::net::Owner::start) refuses a receive-write pool that the first segments of its fills can occupy whole, because a later segment takes its buffer from that pool.
 //! Copying folds each chunk's crc32c, over its record-aligned window, with the volume's mechanism, and stores it in the first buffer's chunk table.
 //! For an input of at least `DERIVE_MIN` bytes that [`WritableFill::receive_verified`] takes with its verified crc32c, the fill copies each run of the input within one chunk that is at least as long as the input after it and derives that run's register from the crc32c; the chunk checksums it stores are the ones the fold stores.
+//! `receive_verified` folds the copied bytes when the fragment is shorter than `DERIVE_MIN` or arrives in several parts, and returns `Refuted` when they do not have the fragment's crc32c.
 //! When an extent's last payload byte arrives the fill encodes its header, carrying the key, the allocation's slot and incarnation, the volume's session, the object's cache version, the extent's index and payload offset and the whole lengths, with its context and header crc32c, into the first buffer and submits that buffer last: its chunk table needs every checksum.
 //! Each command carries only bytes from its record.
 //! [`WritableFill::lend`] takes one device reference per payload chunk. For each lent chunk, the fill stores the caller's crc32c as the checksum. The command reads the segment-buffer prefix, the lent chunks in order, then the segment-buffer suffix.
@@ -297,8 +298,16 @@ pub struct WritableFill<'s, 'a, P: Platform> {
 
 #[derive(Clone, Copy)]
 enum Given {
-    Verified(u32),
+    Verified(Part),
     Stated(u32),
+}
+
+/// `checksum` is the crc32c of a whole fragment. In that fragment, `taken` bytes precede the input and `behind` bytes follow it.
+#[derive(Debug, Clone, Copy)]
+pub struct Part {
+    pub checksum: u32,
+    pub taken: usize,
+    pub behind: usize,
 }
 
 /// The second segment's run holds this many unsent pieces. If listing fails, the optional pair carries the rejected piece and its checksum.
@@ -379,6 +388,8 @@ struct Staging<'a> {
     index: u64,
     /// The chunk whose checksum `running` folds.
     chunk: u32,
+    /// `rest` stores the register, folded from zero, that the current fragment's untaken bytes must have.
+    rest: u32,
     /// The payload byte where `chunk` ends; unchanged once every chunk is folded.
     chunk_end: u64,
     running: RunningCrc,
@@ -418,6 +429,7 @@ impl<'a> Staging<'a> {
             current: None,
             index: 0,
             chunk: 0,
+            rest: 0,
             chunk_end: layout.chunk(0).map_or(0, |range| range.end),
             running: crc.start(),
             lent: [Run::default(); 2],
@@ -1070,25 +1082,25 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.receive_piece(volume, input, None, budget)
     }
 
-    /// [`receive`](Self::receive) for an `input` whose crc32c the caller verified to be `checksum`: for an input of at least `DERIVE_MIN` bytes the chunk checksums the record stores follow from `checksum` where that takes less folding than the bytes do, and they are the checksums `receive` stores for the same bytes.
+    /// [`receive`](Self::receive) for an `input` that is one part of a fragment with a verified crc32c. The caller passes a fragment's bytes in order, and `part.taken` counts the bytes that earlier calls took.
     ///
-    /// `checksum` must be `input`'s crc32c. A build without debug assertions takes it unchecked: the fill derives the register of each part, a run of the input within one chunk, that is at least as long as the input after it, and under another value the chunk that holds the first such part stores a checksum its bytes do not have, so a read of the record refuses that chunk. A call that derives no part stores the checksums `receive` stores whatever `checksum` is: one with an input shorter than `DERIVE_MIN`, and one that stops before it reaches such a part.
+    /// The fill folds the copied bytes of a fragment that is shorter than `DERIVE_MIN` or arrives in several parts. The call that takes the fragment's last byte returns `Refuted` when those bytes do not have crc32c `part.checksum`.
     ///
     /// # Errors
     ///
-    /// As [`receive`](Self::receive).
+    /// The call can return the errors from [`receive`](Self::receive). It also returns `Refuted` when it finishes folding a fragment and the crc32c differs from `part.checksum`.
     ///
     /// # Panics
     ///
-    /// As [`receive`](Self::receive). In a build with debug assertions, also if the fill derives a part's register from a `checksum` that is not `input`'s crc32c.
+    /// As [`receive`](Self::receive). In a build with debug assertions, also if the fill derives a run's register from a checksum that is not `input`'s crc32c.
     pub fn receive_verified<D: Disk>(
         &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         input: &[u8],
-        checksum: u32,
+        part: Part,
         budget: &mut WorkBudget,
     ) -> Result<usize, ReceiveError> {
-        self.receive_piece(volume, input, Some(Given::Verified(checksum)), budget)
+        self.receive_piece(volume, input, Some(Given::Verified(part)), budget)
     }
 
     /// Each lending fragment contains the payload bytes of one record chunk. `lends` returns the first fragment's length.
@@ -1694,11 +1706,23 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         checksum: Option<Given>,
         budget: &mut WorkBudget,
     ) -> Result<usize, ReceiveError> {
-        // The register, folded from zero, of the input from `taken` on, which `fold_derived` keeps while the caller's checksum gives it. Deriving it first leaves the checks below no checksum to hold in a register.
-        let mut unfolded = checksum.filter(|_| input.len() >= DERIVE_MIN).map(|given| {
-            let (Given::Verified(checksum) | Given::Stated(checksum)) = given;
-            let crc = volume.crc();
-            crc.from_zero(checksum, &crc.zero_run(input.len() as u64))
+        let long = input.len() >= DERIVE_MIN;
+        let part = checksum.and_then(|given| match given {
+            Given::Verified(part) => Some(part),
+            Given::Stated(checksum) => long.then_some(Part {
+                checksum,
+                taken: 0,
+                behind: 0,
+            }),
+        });
+        let behind = part.map_or(0, |part| part.behind);
+        let derives = long && behind == 0 && part.is_some_and(|part| part.taken == 0);
+        let mut unfolded = part.map(|part| match part.taken {
+            0 => {
+                let crc = volume.crc();
+                crc.from_zero(part.checksum, &crc.zero_run((input.len() + behind) as u64))
+            }
+            _ => self.staging.as_ref().map_or(0, |staging| staging.rest),
         });
         let checked = matches!(checksum, Some(Given::Verified(_)));
         let owed = self.stated != self.checked;
@@ -1824,7 +1848,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     layout,
                     received,
                     (input, taken..taken + count),
-                    (register, checked),
+                    (register, behind, derives, checked),
                     (index, offset),
                     volume.crc(),
                 ),
@@ -1835,6 +1859,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 && input.len() < DERIVE_MIN
                 && staging.sum(layout, staging.chunk.saturating_sub(1)) != word
             {
+                self.refuted = true;
+                return Err(ReceiveError::Refuted);
+            }
+            if behind == 0 && taken == input.len() && unfolded.is_some_and(|rest| rest != 0) {
                 self.refuted = true;
                 return Err(ReceiveError::Refuted);
             }
@@ -1854,6 +1882,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 self.submit_refused = true;
                 break;
             }
+        }
+        if let (Some(rest), Some(staging)) = (unfolded, &mut self.staging) {
+            staging.rest = rest;
         }
         Ok(taken)
     }
@@ -2135,7 +2166,7 @@ fn fold(
 
 /// [`fold`] for the bytes `piece` of an `input` whose crc32c the caller verified. `register` holds the register, folded from zero, of `input` from the piece's start to the input's end, and leaves holding that register from the piece's end.
 ///
-/// The register of bytes folded from zero is linear in them: it is the register of a first part, carried past the bytes after that part, xor the register of those bytes. So a part that is at least as long as the input after it is copied without a fold, its register being the difference carried back, at the cost of a fold over the shorter rest; a shorter part is folded as it is copied, which yields the register of the rest. Either way the chunk's running checksum leaves a part as a fold of the part leaves it: past a part that was only copied, it resumes at the register that the chunk's earlier bytes and the part's derived register give.
+/// The register of bytes folded from zero is linear in them: it is the register of a first part, carried past the bytes after that part, xor the register of those bytes. When `derives` is set, a part that is at least as long as the input after it is copied without a fold, its register being the difference carried back, at the cost of a fold over the shorter rest. Every other part is folded as it is copied, which yields the register of the rest. Either way the chunk's running checksum leaves a part as a fold of the part leaves it: past a part that was only copied, it resumes at the register that the chunk's earlier bytes and the part's derived register give.
 // Out of line: the piece loop of an input that carries no checksum holds none of this code.
 #[inline(never)]
 fn fold_derived(
@@ -2143,7 +2174,7 @@ fn fold_derived(
     layout: &RecordLayout,
     received: u64,
     (input, piece): (&[u8], Range<usize>),
-    (register, checked): (&mut u32, bool),
+    (register, behind, derives, checked): (&mut u32, usize, bool, bool),
     place: (u64, usize),
     crc: Crc32c,
 ) {
@@ -2161,7 +2192,7 @@ fn fold_derived(
             let run = crc.zero_run(part.len() as u64);
             // The register the chunk's bytes before `part` left, which `finish` inverts.
             let before = !running.finish();
-            if part.len() >= after.len() {
+            if derives && part.len() >= after.len() {
                 let rest = crc.fold_from_zero(after);
                 let derived = carried_back(crc, *register ^ rest, after.len() as u64);
                 if checked {
@@ -2177,7 +2208,7 @@ fn fold_derived(
             } else {
                 running.update_and_copy(part, to);
                 let folded = !running.finish() ^ run.advance(before);
-                *register ^= carried(crc, folded, after.len() as u64);
+                *register ^= carried(crc, folded, (after.len() + behind) as u64);
             }
         },
     );

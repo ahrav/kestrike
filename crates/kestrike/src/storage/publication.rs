@@ -337,6 +337,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         budget: &mut WorkBudget,
         kept: &mut Kept,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
+        if self.spent {
+            return Err(FillPublishError::Incomplete);
+        }
         // The bind stores the slot's record, policy link, naming and deadline lines under the pool gate. The record's writes and their terminals ran since the claim hinted those lines, so they are requested again before the first check and arrive while the checks, the expiry's clock samples and the routing run. A refusal below leaves the hints without effect: only addresses are formed.
         if let Some((pool, _)) = self.storage().live() {
             let slot = self.id().slot().0;

@@ -6915,7 +6915,7 @@ fn a_roll_that_falls_due_between_the_units_of_a_spaced_pass_takes_the_standing_c
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum First {
     MeetsAPass,
-    RunsItsOwn,
+    StartsItsExit,
 }
 
 /// What [`a_restart_sent_again`] showed.
@@ -7005,9 +7005,9 @@ fn a_restart_sent_again(
                         capture.policy.changed_bytes(u64::MAX);
                         phase = 2;
                     }
-                    First::RunsItsOwn => {
+                    First::StartsItsExit => {
                         let record = read.expect("the tenure holds its record");
-                        duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 1_000));
+                        duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 300));
                         duties.view_at = 0;
                         phase = 3;
                     }
@@ -7028,6 +7028,7 @@ fn a_restart_sent_again(
                     duties.view_at = 0;
                     phase = 4;
                 }
+                3 if resumed && quiet => capture.policy.changed_bytes(u64::MAX),
                 _ => {}
             }
         },
@@ -7119,16 +7120,16 @@ fn a_restart_sent_again_past_the_reach_or_a_minute_later_waits_for_the_pass() {
 }
 
 #[test]
-fn a_restart_sent_again_behind_one_that_ran_its_own_pass_drops_that_pass_within_the_same_reach() {
+fn a_restart_sent_again_behind_one_that_ended_inside_its_exit_drops_a_pass_within_the_same_reach() {
     let margin = super::step_tests::wide().margin;
-    let ran = (First::RunsItsOwn, 0);
-    let again = a_restart_sent_again(past_half(), margin, Meets::Between, ran);
+    let started = (First::StartsItsExit, 0);
+    let again = a_restart_sent_again(past_half(), margin, Meets::Between, started);
     let (head, cut, half) = again.met.expect("the second request was delivered");
     assert!(head - cut > half, "premise: {again:?}");
     assert_eq!(
         (&again.exit, again.passes),
         (&Exit::Rerun(crate::host::Rerun::Planned), (1, 1)),
-        "the first restart started its machine and ended at its deadline inside its own pass: {again:?}"
+        "the first restart started its machine and ended at its deadline, and the second drops the pass behind it: {again:?}"
     );
     assert_eq!(again.record.cut, cut, "the standing checkpoint: {again:?}");
 }

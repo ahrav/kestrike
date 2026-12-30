@@ -1,8 +1,13 @@
 //! The writer of the driver's samples file, form 2: the header, the three phases `load`, `steady`
 //! and `saturation`, each an opening line, its rows and a closing line, with the read-back's two
 //! lines between `steady` and `saturation`, and one last line, the
-//! counts of a run that closed or the failure of a run that stopped. Every stamp is on the sample
-//! clock, which reads 0 as the driver starts.
+//! counts of a run that closed or the failure of a run that stopped.
+//!
+//! The file holds stamps of three clocks. Each stamp of a phase line and of a row is on the
+//! sample clock, which reads 0 as the driver starts. The header's `zero_unix_us` is Unix
+//! time, which the driver reads from the client's wall clock. The stamps of a page line are
+//! written as the client gave them, as stamps of the clock of the owner that read the page,
+//! and neither the driver nor this writer checks that they are.
 //!
 //! An opening and a closing line state what the client counted at that bound of the phase, read
 //! outside the phase's span: `counters`, the six counts of its port in the order of

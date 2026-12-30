@@ -713,7 +713,10 @@ fn report() -> Value {
         "start": "cold",
         "plan": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
         "ran": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
-        "drive_seconds": [[[null, null, null, 0]], [[4, 900, 70, 1_024], [5, 800, 60, 2_048]]],
+        "drive_seconds": [
+            [[null, null, null, 0, 0, 0, 0, 0, 0]],
+            [[4, 900, 70, 1_024, 1, 2, 3, 4, 5], [5, 800, 60, 2_048, null, null, null, null, null]],
+        ],
         "owner_refused": [refusals(0), refusals(0)],
         "passes": [{"begun": 1}, {"begun": 0}],
         "stood": [{"writes": 3}, {"writes": 0}],
@@ -753,8 +756,8 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         (&json!(0), &json!(0))
     );
     let seconds = json!({
-        "1-lay": [[null, null, null, 0]],
-        "2-hits": [[4, 900, 70, 1_024], [5, 800, 60, 2_048]],
+        "1-lay": [[null, null, null, 0, 0, 0, 0, 0, 0]],
+        "2-hits": [[4, 900, 70, 1_024, 1, 2, 3, 4, 5], [5, 800, 60, 2_048, null, null, null, null, null]],
     });
     assert_eq!(made["drive_seconds"], seconds);
     assert_eq!(made["phases"][1]["index"], 2);
@@ -796,7 +799,7 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         unread,
         Err("the owner's report could not read ran.gets".to_owned())
     );
-    let refused: [&dyn Fn(&mut Value); 14] = [
+    let refused: [&dyn Fn(&mut Value); 17] = [
         &|report| report["dropped_by"] = json!([{}]),
         &|report| report["dropped_by"] = json!([{}, 1]),
         &|report| report["record_waits"] = json!([0]),
@@ -805,7 +808,10 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         &|report| report["owner_refused"] = json!([{}, 3]),
         &|report| report["owner_refused"] = json!([{"serve_errors": null}, refusals(0)]),
         &|report| report["drive_seconds"] = json!([[]]),
-        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, null]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, null, 1, 2, 3, 4, 5]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, 1_024]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, 1_024, 1, 2, 3, 4, "5"]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, 1_024, 1, 2, 3, 4, 5, 6]]]),
         &|report| report["store_ms"] = Value::Null,
         &|report| report["owner_code"] = json!("of the cell"),
         &|report| report["card"] = Value::Null,

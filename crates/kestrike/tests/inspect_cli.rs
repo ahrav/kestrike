@@ -65,6 +65,15 @@ fn scratch(name: &str) -> PathBuf {
     )
 }
 
+fn state_dir(name: &str) -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+        .join(".tmp/kestrike-inspect-cli-tests");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    kestrike::bind::prepare_state_dir(&base, owner).unwrap();
+    scratch::own_dir(&fs::canonicalize(&base).unwrap(), name, 0o700)
+}
+
 /// A one-record image: the fixture padded to a whole unit.
 fn golden() -> Vec<u8> {
     let mut image = BODY.to_vec();
@@ -192,7 +201,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
     let probe = inspect(&["clock-probe".as_ref(), "version".as_ref()]);
     assert_eq!(status(&probe), Some(2));
     assert!(probe.stdout.is_empty());
-    let dir = scratch("version-record");
+    let dir = state_dir("version-record");
     let read = kestrike::failover::rollout::FormatSet::current().versions(Family::Mappings);
     let above = read.reads.1.checked_add(1).unwrap();
     let below = read.reads.0.checked_sub(1).unwrap();
@@ -225,7 +234,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
 fn bind_record_reads_a_record_of_format_5_as_the_same_record_of_format_4_and_refuses_one_with_no_mark()
  {
     use kestrike::bind::{DeviceKind, Mappings, Marks, NvmeBinding, WcManifest};
-    let dir = scratch("format-5-record");
+    let dir = state_dir("format-5-record");
     let path = dir.join("mappings");
     let record = Mappings {
         instance: "i-0123456789abcdef0".into(),
@@ -2685,12 +2694,7 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
 
 #[test]
 fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_its_form() {
-    let base = std::env::var_os("HOME")
-        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
-        .join(".tmp/kestrike-inspect-cli-tests");
-    let owner = fs::metadata("/proc/self").unwrap().uid();
-    kestrike::bind::prepare_state_dir(&base, owner).unwrap();
-    let dir = scratch::own_dir(&fs::canonicalize(&base).unwrap(), "bind-record", 0o700);
+    let dir = state_dir("bind-record");
     let volume = "vol-0123456789abcdef0";
     let run = |words: &[&OsStr]| inspect(&[&[OsStr::new("bind-record")], words].concat());
     let ran = run(&[
@@ -3722,7 +3726,7 @@ mod plan_word {
         assert_eq!(*ebs, format!("{asked} kind=ebs\n{figures}"));
         for (kind, text, blocks, megabytes) in [
             ("ebs", ebs, 65_539, 4_793_u64),
-            ("nvme", nvme, 65_539, 6_807),
+            ("nvme", nvme, 65_539, 4_825),
             ("hdd", hdd, 65_539, 4_839),
         ] {
             let lines: Vec<&str> = text.lines().collect();

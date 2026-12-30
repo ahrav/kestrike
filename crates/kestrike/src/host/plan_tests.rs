@@ -2001,7 +2001,7 @@ fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
             volume_iops,
             volume_bytes_per_sec,
             object_bytes: 1 << 10,
-            engine_bytes: 8 * ENGINE_BYTES,
+            engine_bytes: 16 * ENGINE_BYTES,
             ..configured()
         };
         let plan = planned_on(&config, kind).expect("the sizing plans");
@@ -11784,6 +11784,9 @@ mod first_pass;
 #[path = "plan_pace_tests.rs"]
 mod pace;
 
+#[path = "plan_four_sizes_tests.rs"]
+mod four_sizes;
+
 #[path = "plan_spread_tests.rs"]
 mod spread;
 
@@ -13376,8 +13379,10 @@ fn full_table_passes() {
     let step = writes
         .step
         .expect("premise: turns with no pass running step for the storage");
+    let faults_hold_sanitizer_shadow = cfg!(kestrike_asan);
     assert!(
-        writes.reserved < CHUNK + writes.stepped * step && writes.faults * 8 < pages as i64,
+        writes.reserved < CHUNK + writes.stepped * step
+            && (faults_hold_sanitizer_shadow || writes.faults * 8 < pages as i64),
         "three passes reserve less than one chunk of a copy beyond the {step} bytes of each turn that steps for a certified end, which a turn with no pass reserves as well, and first write fewer than one in eight of the {pages} pages their copy and side lists fill: {writes:?}"
     );
     let stage = (1 + KEYS.div_ceil(UNIT_ENTRIES)) as usize * IO_UNIT;

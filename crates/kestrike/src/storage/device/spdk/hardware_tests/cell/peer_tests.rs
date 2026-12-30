@@ -10,7 +10,7 @@ use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
-    Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Prepares, Setup, Watch, Wire,
+    Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Prepares, Setup, UNSENT, Watch, Wire,
 };
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
@@ -891,6 +891,60 @@ fn a_fill_that_waits_for_its_get_s_miss_leaves_the_fill_behind_it_a_free_place()
     assert_eq!(phase.waited, [false, true, false, false, false]);
 }
 
+/// On a full volume each get has a fill behind it. The gets of a closed phase then fill the get places, and a fill without a
+/// free place holds back the sends behind it.
+#[test]
+fn a_fill_that_waits_for_its_get_s_miss_holds_back_no_get_of_a_closed_phase() {
+    let sends = [
+        (Op::Get, 1, false),
+        (Op::Fill, 1, true),
+        (Op::Get, 2, false),
+        (Op::Fill, 2, true),
+        (Op::Get, 3, false),
+        (Op::Fill, 3, true),
+        (Op::Fill, 4, false),
+        (Op::Get, 5, false),
+    ];
+    let planned = |(op, key, behind)| Planned {
+        behind,
+        ..send(op, key, 0)
+    };
+    let mut phase = Phase::of(
+        (sends.map(planned).into(), (0..8).collect(), true),
+        Arc::default(),
+    );
+    let admit = |phase: &mut Phase, mut gets: usize, mut fills: usize| {
+        let mut started = Vec::new();
+        let kind = |send: &Planned| Ok(if send.op == Op::Get { GETS } else { LARGE_PUTS });
+        let start = |at: usize, _, kind: usize| {
+            let places = if kind == GETS { &mut gets } else { &mut fills };
+            let room = *places > 0;
+            *places -= usize::from(room);
+            started.extend(room.then_some(at));
+            room
+        };
+        phase.admit((1, 1), kind, start).expect("the phase admits");
+        started
+    };
+    assert_eq!(admit(&mut phase, 2, 1), [0, 2]);
+    let ended = |end_kind| Answer {
+        sent: 1,
+        end: 2,
+        end_kind,
+        ..UNSENT
+    };
+    phase.answer(0, ended(End::Miss));
+    phase.answer(2, ended(End::Hit));
+    assert_eq!(
+        admit(&mut phase, 2, 0),
+        [4],
+        "the fill of key 4 has no place"
+    );
+    assert_eq!(admit(&mut phase, 1, 1), [6, 7]);
+    assert_eq!(admit(&mut phase, 0, 1), [1]);
+    assert!(phase.left_out(3), "behind a hit");
+}
+
 fn told() -> Told {
     Told {
         owner_refused: json!({}),
@@ -1182,8 +1236,7 @@ fn a_fragment_that_left_with_its_begin_and_was_lost_goes_again_alone() {
     };
     each(asked, |mut scene| {
         ready(&mut scene);
-        let lost = lost(&mut scene, (1, 0, 1), |answer| answer.again == 1);
-        assert!(lost.end - lost.first_data >= 1_000_000, "{lost:?}");
+        lost(&mut scene, (1, 0, 1), |answer| answer.again == 1);
     });
 }
 

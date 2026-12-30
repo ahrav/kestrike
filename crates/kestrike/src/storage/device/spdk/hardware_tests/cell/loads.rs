@@ -1539,15 +1539,15 @@ impl Said {
     }
 }
 
-/// `listed` accepts a list whose entries each hold three values, a number or null, and a byte count.
 fn listed(seconds: &Value) -> bool {
     let read = |second: &Value| {
         let members = second.as_array().map(Vec::as_slice);
-        let Some([least, at_drive, gaps, bytes]) = members else {
+        let Some([least, at_drive, gaps, bytes, counts @ ..]) = members else {
             return false;
         };
         let stated = |value: &Value| value.is_null() || value.is_u64();
-        [least, at_drive, gaps].into_iter().all(stated) && bytes.is_u64()
+        let held = [least, at_drive, gaps].into_iter().all(stated) && bytes.is_u64();
+        held && counts.len() == 5 && counts.iter().all(stated)
     };
     seconds
         .as_array()

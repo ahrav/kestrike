@@ -84,6 +84,7 @@ fn waiting_under(
             (vec![], 1, 1, 0, 1),
             "the fill waits with its body written; the wrong form ends it ObjectPressure: {report:?}"
         );
+        assert_eq!(super::owner_entry_tests::uploads(&mut scene).1, Some(1));
         body(&mut scene, rest);
     });
 }

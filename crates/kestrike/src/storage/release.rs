@@ -58,7 +58,12 @@
 //! gate and fund the member's return work, and one held object never keeps
 //! a pass from the members after it. While admission is open, a retired
 //! slot that no right or anchor holds and whose position `reusable` refuses
-//! against `Walk::under` joins the waiting set on that visit. The retired
+//! against `Walk::under` joins the waiting set on that visit. A slot that an
+//! eviction retires while the anchor alone holds it joins the set in that
+//! hold: the visit that takes it from the order's head drops the anchor, if
+//! its era lies below the certified era, and judges the count that is left.
+//! Where the anchor or a right remains, the slot is outside the order and
+//! the set, and the walk visits it. The retired
 //! pass's walk probes the bitmap words that hold a retired slot outside the
 //! waiting set and visits those slots. Every retired slot whose position
 //! names a suffix block stands in the order, a list through the slots' own
@@ -311,7 +316,7 @@ pub struct ServiceReport {
     /// took the gate. A call that found neither had no obligation to return,
     /// costs its controls alone and leaves no work behind.
     pub pending: bool,
-    /// Parked residents this call's park pass retired while a volume was attached, which a later retired pass returns once no right remains, and retired slots with no right left that `reusable` refused against `Walk::under`, the waiting set's unvisited slots included. The count is zero once the open volume's metadata halts, so a zero count can leave retired slots in place.
+    /// Parked residents this call's park pass retired while a volume was attached, which a later retired pass returns once no right remains, and retired slots with no right left that `reusable` refused against `Walk::under`. The waiting set's unvisited slots are included, and one that an eviction marked can still hold its anchor. The count is zero once the open volume's metadata halts, so a zero count can leave retired slots in place.
     pub awaiting_journal: usize,
     pub tail_units_left: u64,
 }
@@ -1784,6 +1789,10 @@ impl PassCohort<'_, '_, '_, '_> {
             // `taken` counts the slots that the waiting set marked: the call's report subtracts it from that set.
             self.walk.taken += usize::from(self.walk.tables.waits(slot));
             self.walk.tables.unorder(slot);
+            // The slots of one block fall due together and lie cold, each in lines of its own.
+            if let Some(next) = self.walk.tables.ordered() {
+                self.walk.tables.hint_return(next);
+            }
             self.room -= SERVICE_PER_SLOT;
             let sighted = self.records[slot].ident.load(Ordering::Acquire);
             (self.tally.room, self.tally.probes) = (self.room, self.probes);
@@ -2772,6 +2781,33 @@ mod tests {
             (closed.serviced, partition(&storage)),
             (WAITING + 3 - 64, before),
             "{closed:?}"
+        );
+    }
+
+    /// Of five slots in the order the first four fall due together. The return of each asks for the record of the
+    /// slot behind it, the last for that of the slot that still waits.
+    #[test]
+    fn each_return_of_a_run_asks_for_the_record_of_the_slot_behind_it() {
+        use super::super::prefetch::HINT_LOG;
+        let storage = storage_with(8, 6);
+        let slots = waiting_for_blocks(&storage, 0, 5);
+        certify_to(&storage, 4);
+        HINT_LOG.with(|log| log.replace(Some(Vec::new())));
+        let given = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        let log = HINT_LOG.with(std::cell::RefCell::take).unwrap();
+        assert_eq!(
+            (given.serviced, given.awaiting_journal),
+            (4, 1),
+            "{given:?}"
+        );
+        let records = storage.live_pool().unwrap().records();
+        let asked = |slot: usize| {
+            let line = std::ptr::from_ref(&records[slot]).addr();
+            log.iter().filter(|(hint, _)| *hint == line).count()
+        };
+        assert_eq!(
+            slots.iter().map(|&slot| asked(slot)).collect::<Vec<_>>(),
+            [0, 1, 1, 1, 1]
         );
     }
 
