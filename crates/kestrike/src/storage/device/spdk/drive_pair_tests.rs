@@ -560,3 +560,77 @@ fn a_led_volume_splits_and_each_range_opens_by_one_report_on_its_own_queue_pair(
         assert_eq!(tenure.target().attempts, [5, 1][range], "range {range}");
     }
 }
+
+fn owner_of(drive: &mut Lender, range: usize) -> Owner {
+    let env = Box::leak(Box::new(Environment::detached()));
+    let arena = Box::leak(Box::new(registration_tests::new_arena()));
+    let registration = Box::leak(Box::new(registration_tests::ready(env, arena)));
+    let seat = drive.lend(range).unwrap();
+    let mut disk = Driver::seated(seat, registration, record_of(own(), VOLUME, INSTANCE));
+    let facts = disk.facts.clone();
+    disk.set_facts_as(DeviceKind::Ebs, facts);
+    let mut pages = vec![0u8; drive.limits.depth as usize * PAGE].into_boxed_slice();
+    let base = pages.as_mut_ptr().addr();
+    disk.registered = Some((base, usize::MAX - base));
+    disk.medium_withheld = false;
+    Owner {
+        disk,
+        pages,
+        registration,
+    }
+}
+
+#[test]
+fn a_follower_s_stop_drains_its_own_pair_and_sends_the_controller_and_the_reservation_nothing() {
+    follower_stop(false);
+}
+
+#[test]
+#[should_panic(expected = "a follower's stop sends no controller command")]
+fn negative_control_a_follower_stopped_by_the_controller_s_disable_is_read() {
+    follower_stop(true);
+}
+
+/// The owner of range 1 of a shared volume stops with a write out, and range 0 serves through it. The range is lent
+/// again behind the write's answer alone. `disable` stops it as the owner of a whole volume stops.
+fn follower_stop(disable: bool) {
+    let mut drive = shared(&format!("follower-stop-{disable}"));
+    let (mut leading, mut following) = (owner_of(&mut drive, 0), owner_of(&mut drive, 1));
+    stall();
+    assert_eq!(following.submit(true, 0, 0), Ok(()));
+    assert_eq!(leading.submit(true, 0, 0), Ok(()));
+    let (from, before) = (calls().len(), controller_calls());
+    let reserved = [Call::Register, Call::Acquire, Call::Report].map(count);
+    assert_eq!(following.disk.quiesce(), QuiesceStatus::Pending);
+    for turn in 0..4 {
+        assert_eq!(drive.turn(turn), Turn::Lending);
+        assert_eq!(following.disk.quiesce(), QuiesceStatus::Pending);
+        assert_eq!(drive.lend(1).err(), Some(LendRefusal::Taken));
+        assert!(following.disk.stop_proof().is_none(), "its write is out");
+    }
+    finish();
+    assert_eq!(leading.pick(4), [(0, 0)], "range 0 serves through the stop");
+    assert_eq!(leading.submit(false, 1, 1), Ok(()));
+    assert_eq!(following.disk.quiesce(), QuiesceStatus::Stopped);
+    assert!(following.disk.stop_proof().is_some());
+    if disable {
+        let _ = drive.disk.quiesce();
+    }
+    assert_eq!(
+        controller_calls(),
+        before,
+        "a follower's stop sends no controller command"
+    );
+    let reserves = [Call::Register, Call::Acquire, Call::Report].map(count);
+    assert_eq!(
+        reserves, reserved,
+        "a follower's stop sends no reservation command"
+    );
+    assert!(
+        pairs_of(Call::Poll, from).contains(&1),
+        "it polls its own pair"
+    );
+    assert_eq!(drive.turn(9), Turn::Lending);
+    assert!(drive.lend(1).is_ok(), "the range is lent again");
+    assert_eq!(leading.pick(4), [(1, 0)]);
+}
