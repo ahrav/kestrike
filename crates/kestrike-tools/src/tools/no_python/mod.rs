@@ -144,10 +144,11 @@ fn help() -> String {
          that BASE does not reach, and COMMIT's own tree alone, compared with no parent, where\n\
          BASE reaches it. A commit of the range also fails for each row of its port list beyond\n\
          those its first parent allows, where that parent holds a list: of one path and line the\n\
-         commit's list may hold as many rows as the parent's list holds, or as many as the\n\
-         parent's tree holds lines that start a Python interpreter where that is more, so a row\n\
-         enters only for a line the parent's tree already holds. To tell, the tool reads the\n\
-         parent's file at the path of each row that the parent's list lacks. Such a commit fails\n\
+         commit's list may hold as many rows as the parent's list holds, or as many as the file\n\
+         that the listing of the parent's tree gives at that path holds lines that start a\n\
+         Python interpreter where that is more, so a row enters only for a line that file\n\
+         already holds. To tell, the tool reads that file for each row that the parent's list\n\
+         lacks. Such a commit fails\n\
          as well for each shell file it adds against its first parent: a path that ends in .sh,\n\
          or a file whose first line opens with #! and a word that does not open with [, and\n\
          holds a piece that ends in sh, cut at ASCII white space, /, = and quote marks. A commit\n\

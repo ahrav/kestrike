@@ -2,16 +2,18 @@
 //!
 //! It checks each commit's tree against the rule and reports each port-list row beyond those
 //! the commit's first parent allows: of one path and line, as many rows as the parent's list
-//! holds, or as many as the parent's tree holds starting lines where that is more. When the
+//! holds, or as many as the file that the listing of the parent's tree gives at that path holds
+//! starting lines where that is more. When the
 //! first parent has a port list, a passing commit therefore preserves or reduces each row's
-//! count, or lists a line that the parent's tree already holds. `ranged` also reports each shell path the
+//! count, or lists a line that this file already holds. `ranged` also reports each shell path the
 //! commit adds relative to its first parent. A commit that has no parent gets the tree check
 //! alone. A first parent that the chain does not hold is read for the comparison alone: its
 //! port list, and of each path that is a shell file in the commit whether the parent holds a
 //! shell file there. Its tree gets no verdict: [`compared`] reads of it the port list and
 //! those shell paths alone, and no file of it that the comparison does not read binds the
 //! range. For a commit whose list holds a row that its first parent's list lacks, [`started`]
-//! reads of that parent the file at the row's path as well, by the rule, a Rust source where
+//! reads of that parent the file that the listing of its tree gives at the row's path as well,
+//! by the rule, a Rust source where
 //! the path names one, and no other file: a commit whose list gains no row asks nothing more
 //! of its parent.
 
