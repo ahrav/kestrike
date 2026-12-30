@@ -5824,10 +5824,12 @@ fn erased_drops_the_row_and_the_latch_of_its_volume_alone_and_keeps_the_order_of
     assert_eq!(shards(&mut agent, 0, &[first, second, row]), [1, 2, 3]);
     agent.erased(first.volume);
     agent.erased(row.volume);
-    assert!(
-        REPORT_US < STALE_US,
-        "the third volume's row would be fresh"
-    );
+    const {
+        assert!(
+            REPORT_US < STALE_US,
+            "the third volume's row would be fresh"
+        )
+    };
     assert_eq!(shards(&mut agent, 1, &[]), [2]);
     let late = held_final(&records[0], run(6));
     assert_eq!(shards(&mut agent, 2, &[late]), [2], "a late status");
