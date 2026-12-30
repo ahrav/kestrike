@@ -2054,7 +2054,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 107);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 108);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2729,7 +2729,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 15.into()
+            c["contracts"]["report"]["schema"] = 16.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -3046,10 +3046,10 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "read-failed-byte",
-            "label 15 outside the table of schema",
+            "label 16 outside the table of schema",
             &|c| {
                 let at = row_at(c, "read-failed-byte");
-                c["rows"][at]["guard"][0]["in"] = json!([15]);
+                c["rows"][at]["guard"][0]["in"] = json!([16]);
             },
         ),
         (
@@ -3544,10 +3544,10 @@ fn a_failed_row_fires_at_the_step_to_254_and_on_each_report_behind_it() {
     );
 }
 
-/// The byte rows stay silent on a report that states the wide counts, of schema 13 as of schema 14: one history,
-/// sealed at each. A guard that lists one of the two schemas alone fires both byte rows at the other.
+/// The byte rows stay silent on a report that states the wide counts, of schema 13 as of schemas 14 and 15: one
+/// history, sealed at each. A guard that leaves one of the three schemas out fires both byte rows at that one.
 #[test]
-fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row() {
+fn a_report_of_schema_13_14_or_15_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row() {
     use crate::failover::report::command_errors;
     let entry = |read: u32, write: u32| VolumeEntry {
         read_failed: Some(read),
@@ -3558,9 +3558,10 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
     };
     let catalog = catalog();
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
-    for schema in [13_u64, 14] {
+    for schema in [13_u16, 14, 15] {
         let failed = |read: u32, write: u32| match schema {
-            13 => controls::Step::Thirteenth {
+            13 | 14 => controls::Step::Wide {
+                schema,
                 host: 1,
                 state: Box::new(controls::host_state()),
                 entries: vec![entry(read, write)],

@@ -1505,6 +1505,7 @@ fn fields_and_fixtures() {
         ("entry_disputed", DISPUTED),
         ("entry_counts", OWNER_COUNTS),
         ("entry_volume", VOLUME_COUNTS),
+        ("entry_unanswered", UNANSWERED),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
         ("max_len", report_len(MAX_ENTRIES, SCHEMA).unwrap()),
@@ -7162,8 +7163,8 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 }
 
 const TABLES: (u16, &str) = (
-    14,
-    "7dba72f925eaefb744dc745a52c6ac104b4eaeffaccbd2a1f60c48df489d8c13",
+    15,
+    "50873c2ce7c8dc6226f3287f09bc697a4a8c8ec335f69f989f178e52327f0b57",
 );
 
 #[test]

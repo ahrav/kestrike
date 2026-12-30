@@ -859,6 +859,13 @@ pub(crate) fn holds_refused() -> Twin<[u32; 2]> {
     }
 }
 
+pub(crate) fn command_unanswered() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// The twins isolate the 10% `free_units` boundary at the 64-slot floor: `fault` reaches the threshold and `clean`
 /// falls one unit short.
 pub(crate) fn volume_slot_bound() -> Twin<Holdings> {
@@ -926,8 +933,10 @@ pub(crate) enum Step {
         state: Box<HostState>,
         entries: Vec<VolumeEntry>,
     },
-    /// `Thirteenth` seals schema 13 reports, which state the wide counts, by the sequence counter of `Former`.
-    Thirteenth {
+    /// `Wide` seals reports of `schema`, 13 or 14, which state the wide counts in the schema-13 entry, by the
+    /// sequence counter of `Former`.
+    Wide {
+        schema: u16,
         host: u64,
         state: Box<HostState>,
         entries: Vec<VolumeEntry>,
@@ -1042,7 +1051,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 107] = [
+    let rows: [(&'static str, Build); 108] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1687,6 +1696,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 e.holds_refused = Some(counts[(at as usize).min(1)])
             })
         }),
+        ("command_unanswered", |row, f| {
+            let counts = command_unanswered().pick(f);
+            entries(span(row), |at, e| {
+                e.unanswered = Some(counts[(at as usize).min(1)])
+            })
+        }),
         ("volume_slot_bound", |row, f| {
             entries(span(row), |_, e| e.holdings = volume_slot_bound().pick(f))
         }),
@@ -1794,10 +1809,11 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                 state,
                 entries,
             }
-            | Step::Thirteenth {
+            | Step::Wide {
                 host: number,
                 state,
                 entries,
+                ..
             } => {
                 let boot = *boots.get(number).unwrap_or(&(*number as u8));
                 let sequence = former.entry((*number, boot)).or_default();
@@ -1805,7 +1821,9 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                 let id = (host(*number), &KEY, [boot; 16]);
                 let slot = (*sequence, at_us);
                 let bytes = match step {
-                    Step::Thirteenth { .. } => sealed_as::<ENTRY_13>(13, id, state, entries, slot),
+                    Step::Wide { schema, .. } => {
+                        sealed_as::<ENTRY_13>(*schema, id, state, entries, slot)
+                    }
                     _ => sealed_as::<ENTRY_12>(12, id, state, entries, slot),
                 };
                 last.insert(*number, bytes.clone());

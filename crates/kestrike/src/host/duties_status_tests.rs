@@ -208,17 +208,38 @@ const SEEN_ROUNDS: u64 = 4 * VIEW_US / ROUND_US;
 /// Thirty seconds of the turn clock, written out.
 const THIRTY_S: u64 = 30_000_000;
 
+/// What one tenure of [`unanswered_tenure`] left.
+struct UnansweredTenure {
+    /// Each entry the duties published in a status, in order.
+    entries: Vec<VolumeEntry>,
+    /// How many of them stand ahead of the clock's step.
+    ahead: usize,
+    /// The operations of the commands the device dropped.
+    dropped: Vec<Operation>,
+    /// The store, the media and the registry the tenure ran over, which a restart takes.
+    volume: (Shared, Media),
+    registry: crate::storage::gate_fixture::Control,
+}
+
+impl UnansweredTenure {
+    fn counts(&self) -> Vec<Option<u32>> {
+        (self.entries.iter())
+            .map(|entry| entry.unanswered)
+            .collect()
+    }
+}
+
 /// One tenure whose duties capture, over the simulated device. Its client sends GET 1. Where `held`, the device
 /// drops the read command of that GET and the first write command it is handed, so it answers neither; every other
 /// command it answers in the round behind its submit. [`SEEN_ROUNDS`] behind the drops, or behind the GET's
-/// answer, the clock steps 30 s, and the tenure stops at the first entry behind the step. Returns the count of
-/// unanswered commands in each entry the duties published in a status, with the count of the entries ahead of the
-/// step, and the operations the device dropped.
-fn unanswered_at_each_status(held: bool) -> (Vec<Option<u32>>, usize, Vec<Operation>) {
+/// answer, the clock steps 30 s, and the tenure stops at the first entry behind the step. The stop's drain waits
+/// five rounds for the device and no longer, so a tenure whose device holds two commands ends with them held.
+fn unanswered_tenure(held: bool) -> UnansweredTenure {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.patience = 5 * ROUND_US;
         let link = leaked();
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
-        let counts = RefCell::new(Vec::new());
+        let entries = RefCell::new(Vec::new());
         let (mut sent, mut settled, mut ahead) = (None, None, None);
         let mut dropped = Vec::new();
         let (served, _) = stage.serve_until(
@@ -242,47 +263,91 @@ fn unanswered_at_each_status(held: bool) -> (Vec<Option<u32>>, usize, Vec<Operat
                     settled = Some(turn);
                 }
                 if settled.is_some_and(|at| turn == at + SEEN_ROUNDS) {
-                    ahead = Some(counts.borrow().len());
+                    ahead = Some(entries.borrow().len());
                     rounds.skip.set(rounds.skip.get() + THIRTY_S);
                 }
-                if ahead.is_some_and(|ahead| counts.borrow().len() > ahead) {
+                if ahead.is_some_and(|ahead| entries.borrow().len() > ahead) {
                     stop.store(true, Ordering::Release);
                 }
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
                 if let Some(entry) = link.status.take().and_then(|status| status.entry) {
-                    counts.borrow_mut().push(entry.unanswered);
+                    entries.borrow_mut().push(entry);
                 }
                 exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        (counts.into_inner(), ahead.unwrap(), dropped)
+        UnansweredTenure {
+            entries: entries.into_inner(),
+            ahead: ahead.unwrap(),
+            dropped,
+            volume: (stage.store.clone(), stage.media.clone()),
+            registry: stage.registry.clone(),
+        }
     })
 }
 
-/// A device that never answers a read and a write shows in the entry of the owner's status. Each entry ahead of
-/// the clock's step carries a known zero, since neither command is 30 s old, and the first entry 30 s behind the
-/// turn that first saw them carries 2, one for each. Duties that take no status turn over the table, duties that
-/// read commands of one operation alone, and an owner whose entry leaves the duties' count out fail here.
+/// A device that never answers a read and a write shows in the entry of the owner's status, and the row
+/// `command-unanswered` fires once on it. Each entry ahead of the clock's step carries a known zero, since neither
+/// command is 30 s old, and the first entry 30 s behind the turn that first saw them carries 2, one for each. The
+/// entries, sealed one a report in their order, fire the row once, on the rise. Duties that take no status turn
+/// over the table and duties that read commands of one operation alone fail the counts; an owner whose entry
+/// leaves the duties' count out fails them too, and its reports fire the row no time.
+///
+/// The tenure's restart counts from zero: its first entry names a later tenure and carries a known zero, and that
+/// report adds no firing behind the ended tenure's reports, nor alone behind the ended tenure's last. Duties that
+/// carried the ended tenure's count into the restart would fire the row on the restart's first report.
 #[test]
 fn a_read_and_a_write_the_device_never_answers_count_in_the_first_status_thirty_seconds_on() {
-    let (counts, ahead, dropped) = unanswered_at_each_status(true);
-    assert_eq!(dropped.len(), 2, "{dropped:?}");
-    assert!(dropped.contains(&Operation::Read) && dropped.contains(&Operation::Write));
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::host::serve::loop_tests::staged_over_on;
+    use crate::storage::warm_sim::storage;
+    let ran = unanswered_tenure(true);
+    let (counts, ahead) = (ran.counts(), ran.ahead);
+    assert_eq!(ran.dropped.len(), 2, "{:?}", ran.dropped);
+    assert!(ran.dropped.contains(&Operation::Read) && ran.dropped.contains(&Operation::Write));
     assert!(ahead >= 4, "entries ahead of the step: {ahead}");
     assert_eq!(counts[..ahead], vec![Some(0); ahead]);
     assert_eq!(counts[ahead..], [Some(2)]);
+    assert_eq!(fired_on_entries("command-unanswered", &ran.entries), 1);
+    assert_eq!(
+        fired_on_entries("command-unanswered", &ran.entries[..ahead]),
+        0
+    );
+
+    let restart = staged_over_on(
+        ran.volume,
+        ran.registry,
+        || storage(1),
+        |mut stage| {
+            let link = leaked();
+            let duties = capture_duties_under(&stage, policy_every(1_000_000));
+            let mut duties = duties.linked(linked(link));
+            got(&mut stage, &mut duties, link, &[], 0).1
+        },
+    );
+    let ended = ran.entries[ahead];
+    let next = restart.entry.expect("a serving entry");
+    assert_eq!(next.shard, ended.shard);
+    assert!(next.tenure > ended.tenure, "{next:?}");
+    assert_eq!(next.unanswered, Some(0));
+    let through: Vec<VolumeEntry> = (ran.entries.iter().copied()).chain([next]).collect();
+    assert_eq!(fired_on_entries("command-unanswered", &through), 1);
+    assert_eq!(fired_on_entries("command-unanswered", &[ended, next]), 0);
 }
 
-/// The twin: the device answers every command, the clock steps the same 30 s, and each entry carries a known zero.
+/// The twin: the device answers every command, the clock steps the same 30 s, each entry carries a known zero, and
+/// the row stays silent on the tenure's reports.
 #[test]
 fn a_device_that_answers_every_command_counts_none_unanswered_across_thirty_seconds() {
-    let (counts, ahead, dropped) = unanswered_at_each_status(false);
-    assert_eq!(dropped, []);
-    assert!(ahead >= 4, "{ahead}");
-    assert_eq!(counts, vec![Some(0); ahead + 1]);
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let ran = unanswered_tenure(false);
+    assert_eq!(ran.dropped, []);
+    assert!(ran.ahead >= 4, "{}", ran.ahead);
+    assert_eq!(ran.counts(), vec![Some(0); ran.ahead + 1]);
+    assert_eq!(fired_on_entries("command-unanswered", &ran.entries), 0);
 }
 
 /// Duties with no link take no status turn, so their part of the entry reads no count.

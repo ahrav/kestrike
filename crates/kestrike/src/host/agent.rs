@@ -331,7 +331,7 @@ struct Received {
     /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
     reported: Option<Reported>,
     held: bool,
-    sealed: [u64; 3],
+    sealed: [u64; 4],
 }
 
 /// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
@@ -1200,7 +1200,7 @@ impl Agent {
                         };
                         entries.iter().find(same).map(Self::kept_counts)
                     });
-                    for (sealed, carried) in kept.sealed.iter_mut().zip(carried.unwrap_or([0; 3])) {
+                    for (sealed, carried) in kept.sealed.iter_mut().zip(carried.unwrap_or([0; 4])) {
                         *sealed = (*sealed).max(carried);
                     }
                 }
@@ -1606,7 +1606,7 @@ impl Agent {
                 published_after: self.turned_at,
                 reported: own.or(last),
                 held,
-                sealed: continued.map_or([0; 3], |kept| kept.sealed),
+                sealed: continued.map_or([0; 4], |kept| kept.sealed),
             };
             let ended = standing.filter(|kept| continued.is_none() && Self::counts_unsealed(kept));
             if let Some(last) = ended.map(|kept| kept.status) {
@@ -1644,8 +1644,8 @@ impl Agent {
     }
 
     /// Returns the counts of `entry` that keep a tenure's last status for a sealed report: refused capture starts,
-    /// failed reads and failed writes, in that order.
-    fn kept_counts(entry: &VolumeEntry) -> [u64; 3] {
+    /// failed reads, failed writes and unanswered commands, in that order.
+    fn kept_counts(entry: &VolumeEntry) -> [u64; 4] {
         let refused = entry.captures.refused.unwrap_or(0);
         let errors = [
             (entry.read_failed, entry.read_errors),
@@ -1653,12 +1653,17 @@ impl Agent {
         ];
         let [reads, writes] =
             errors.map(|(wide, byte)| wide.map(u64::from).or(byte.map(u64::from)).unwrap_or(0));
-        [refused, reads, writes]
+        [
+            refused,
+            reads,
+            writes,
+            entry.unanswered.map_or(0, u64::from),
+        ]
     }
 
     fn counts_unsealed(kept: &Received) -> bool {
         let own = Self::own_entry(&kept.status).filter(|own| own.tenure.is_some());
-        let counts = own.as_ref().map_or([0; 3], Self::kept_counts);
+        let counts = own.as_ref().map_or([0; 4], Self::kept_counts);
         #[cfg(test)]
         let counts = tests::refused_alone(counts);
         (counts.iter().zip(kept.sealed)).any(|(count, sealed)| *count > sealed)
