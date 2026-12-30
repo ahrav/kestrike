@@ -1908,14 +1908,17 @@ one page together: step F1 reads every shard of the zone.
   is no part of the proof: behind the owner's ended entry the loop goes on without one, and a standby that restarted
   has lost it. No earlier forced detach of this pair is still on its way: `detach_settle_us` has passed since the last
   one was sent, whatever its reply.
-- **Action:** `TBD - BLOCKS EXECUTION` (no production command sends `DetachVolume`). The act is a forced detach of that
-  one attachment, `DetachVolume` with `Force`, by the volume's ID and the instance's ID. Send it within one tick of the
-  target proof's reads; behind a longer pause read the proof again. Write down the time it is sent. The request names
-  no attach entry, so one that acts late takes the attachment that the same instance made since. Keep the owner's host
-  `draining` or `retired` in the directory until `detach_settle_us` has passed since the last request, also behind an
-  unknown reply: in either state the loop writes no new entry for this host, which the shard record then names in no
-  role. The loop's own wait ahead of a returning host's entry counts from the gone entry and reads no request of a
-  person.
+- **Action:** `TBD - BLOCKS EXECUTION` (no production command sends `DetachVolume`). The act is a forced detach of
+  that one attachment, `DetachVolume` with `Force`, by the volume's ID and the instance's ID. Send it within one tick
+  of the target proof's reads; behind a longer pause read the proof again. Write its time and both ids into the
+  evidence ahead of the call: the row reads the same behind a request as ahead of it, so no later read shows that one
+  was sent. A reader who takes this step over and finds the approval with no such line, and no person who can say that
+  none was sent, treats one as sent: he sends none until `detach_settle_us` has passed from his own first read of the
+  row, and reads the whole proof again. The request names no attach entry, so one that acts late takes the attachment
+  that the same instance made since. Keep the owner's host `draining` or `retired` in the directory until
+  `detach_settle_us` has passed since the last request, also behind an unknown reply: in either state the loop writes
+  no new entry for this host, which the shard record then names in no role. The loop's own wait ahead of a returning
+  host's entry counts from the gone entry and reads no request of a person.
 - **Expected invariant:** the row then omits the instance and keeps every other attachment. The act writes no record:
   the loop reads its own two listings `detach_settle_us` apart, writes the mark, and the standby's retry takes the
   shard over. A forced detach stops no process: the owner's process may still run and hold the device open. On a held
