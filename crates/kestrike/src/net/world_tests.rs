@@ -3895,7 +3895,7 @@ fn a_generated_upload_publishes_and_a_later_get_reads_its_bytes() {
 /// events in different orders.
 #[test]
 fn equal_time_events_run_in_distinct_orders_across_roots() {
-    let at_start: Vec<Vec<Candidate>> = (1..=8)
+    let at_start: Vec<Vec<Candidate>> = (1..=64)
         .map(|root| {
             let ran = mixed(&upload_profile(root), UPLOAD_PLAN, published_then_read);
             let start = ran
