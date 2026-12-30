@@ -12432,7 +12432,7 @@ fn the_authorization_s_revocation_is_synced_ahead_of_the_cold_attach_and_the_fir
         let ahead = |mark: &Mark| matches!(mark, Mark::Step(_, seen) if *seen == Some(before));
         assert!(marks[..end].iter().all(ahead), "{marks:?}");
         assert_eq!(unlinks(&marks), 2, "{marks:?}");
-        // The head's tenure refuses each mutation ahead of a write. The start commit's accepts a fill's payload write behind the sync.
+        // Neither mutation reaches a write under the head's tenure: the fill is refused, and the invalidation ends `Acked`. The start commit's accepts a fill's payload write behind the sync.
         match include_str!("binding.rs") != include_str!("binding_start.rs") {
             true => assert_eq!(accepted(&rig), before, "{mutation:?} reaches no write"),
             false => assert_eq!(

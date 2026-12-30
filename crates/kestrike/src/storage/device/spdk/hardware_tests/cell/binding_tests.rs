@@ -5420,7 +5420,7 @@ const REPLACEMENTS: [(&str, &str, &str); 100] = [
             "    }\n",
             "}\n",
             "\n",
-            "/// The road of soft offlining as the two entries of `sys/vm` under `proc` show it, in the refusal's words: `None` where it reads closed. `vm` is held ahead of both lookups, and each entry is looked up through its descriptor. The entry of the handling is judged by [`handling`]: a regular file on the device of the held `vm` is the handling present, no entry at its name is the handling absent, and anything else is no reading.\n",
+            "/// The road of soft offlining as the two entries of `sys/vm` under `proc` show it, in the refusal's words: `None` where it reads closed. `vm` is held ahead of both lookups, and each entry is looked up through its descriptor. The switch is read as the kernel writes it, one digit and at most one line feed; a padded value gives no reading here, where the crate's reader trims white space, so the start form refuses where the head form reads `0`. The entry of the handling is judged by [`handling`]: a regular file on the device of the held `vm` is the handling present, no entry at its name is the handling absent, and anything else is no reading. The device number does not tell a file mounted over the entry from the kernel's own; both read as the handling present, which refuses, and only an absent name reads as no handling.\n",
             "fn offline_road(proc: &Path, alias: &Path) -> Option<String> {\n",
             "    let unread = \"vm.enable_soft_offline gives no reading, and a start needs it at 0\";\n",
             "    let own = libc::PROC_SUPER_MAGIC;\n",

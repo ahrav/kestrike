@@ -141,7 +141,7 @@ fn on(file: &File, own: libc::c_long) -> bool {
     found.f_type == own
 }
 
-/// `base` returns the directory `root`, held by a descriptor that is open for no data, with its mount id, where `root` is no mount root or stands on a file system of the type `own`. The caller keeps the descriptor until it has compared that id with another entry's: the open descriptor holds the root's mount in place, so the id names that mount for as long.
+/// `base` returns the directory `root`, held by a descriptor that is open for no data, with its mount id, where `root` is no mount root or stands on a file system of the type `own`. The caller keeps the descriptor until it has compared that id with another entry's: the open descriptor holds the root's mount in place, so the id names that mount for as long. A root that is no mount root is admitted whatever its file system: the hosts of the cases are rooted in a scratch directory. The start form's check of the roads hands `base` the root that its `Host` names for `proc`, `/proc` in a start, which is a mount root, so the type is checked there; a host whose `/proc` is a plain directory is one whose root built it, which no reader of the cell rules out.
 pub(crate) fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
     let flags = libc::O_PATH | libc::O_DIRECTORY;
     let root = (OpenOptions::new().read(true).custom_flags(flags).open(root)).ok()?;
@@ -153,7 +153,7 @@ fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Ve
     shown_or_absent(root, own, path, limit).ok().flatten()
 }
 
-/// `shown_or_absent` is one checked read of the entry at `path` under `root`, with its three answers kept apart. `Ok(Some)` holds the bytes of a regular file that stands on the mount of `root`, `limit` of them at most. `Ok(None)` is an absent entry: no entry stands at the path's last name in the directory the path leads to, so a caller that needs the kernel's own absence hands a path through a directory it holds by [`held_directory`]. Every other outcome is an error: a root that [`base`] does not admit, a link at the last name, an entry of another type, an entry on another mount than the root's, and a file past `limit` or one that does not read. The steps are [`opened`]'s and the comparison of the two mounts, with the root held across it.
+/// `shown_or_absent` is one checked read of the entry at `path` under `root`, with its three answers kept apart. `Ok(Some)` holds the bytes of a regular file that stands on the mount of `root`, `limit` of them at most. `Ok(None)` is a name that does not resolve: no entry stands at the path's last name, or a name further up the path is missing. A caller that needs the kernel's own absence looks the last name up through the descriptor of a directory it holds and hands the open entry to [`shown_on`]. Every other outcome is an error: a root that [`base`] does not admit, a link at the last name, an entry of another type, an entry on another mount than the root's, and a file past `limit` or one that does not read. The steps are [`opened`]'s and the comparison of the two mounts, with the root held across it.
 pub(crate) fn shown_or_absent(
     root: &Path,
     own: libc::c_long,

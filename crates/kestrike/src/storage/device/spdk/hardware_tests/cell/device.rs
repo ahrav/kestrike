@@ -332,7 +332,7 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// The closure holds the binding claim through `start`. With `early` set, which is the caller's allowance of a start with no IOMMU, it also requires [`hugepages_pooled`] to succeed. It then starts the environment only where [`posture_refused`] gives no words for the host under that allowance. The head form's words are the crate's DMA admission: `registration: Frames:` with the open roads where `early` is set and the reading holds such roads, and `registration: Mode:` with the posture in every other refusal. The start form's words are its own read of the two roads, which it makes where `early` is set alone. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
+/// The closure holds through `start` what `claimed` of the binding file answers: the head form's claim of the recorded function, and nothing in the start form, whose `claimed` takes no lock. With `early` set, which is the caller's allowance of a start with no IOMMU, it also requires [`hugepages_pooled`] to succeed. It then starts the environment only where [`posture_refused`] gives no words for the host under that allowance. The head form's words are the crate's DMA admission: `registration: Frames:` with the open roads where `early` is set and the reading holds such roads, and `registration: Mode:` with the posture in every other refusal. The start form's words are its own read of the two roads, which it makes where `early` is set alone. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,
