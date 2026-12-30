@@ -730,7 +730,7 @@ pub(super) fn take_slot(
     budget: &mut WorkBudget,
 ) -> Result<(usize, u32), ReserveError> {
     loop {
-        let cursor = tables.state.cursor_claim;
+        let cursor = tables.state.cursor_claim as usize;
         let free = tables.free_slots();
         let found = match window {
             Some((start, returned)) => placed_slot(returned, &free, start),
@@ -749,7 +749,7 @@ pub(super) fn take_slot(
         probe::note(Primitive::Load);
         tables.free_slots().take(slot);
         if window.is_none() {
-            tables.state.cursor_claim = (slot + 1) % live.descriptor().slot_count;
+            tables.state.cursor_claim = ((slot + 1) % live.descriptor().slot_count) as u32;
         }
         let record = &live.records()[slot];
         let free = record.ident.load(Ordering::Relaxed);
@@ -776,7 +776,7 @@ pub(super) fn take_slot(
 pub(super) fn restore_slot(tables: &mut Tables<'_>, window: Option<usize>, slot: usize) {
     tables.free_slots().give(slot);
     if window.is_none() {
-        tables.state.cursor_claim = slot;
+        tables.state.cursor_claim = slot as u32;
     }
 }
 

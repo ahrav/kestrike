@@ -728,7 +728,7 @@ impl<P: Platform> Storage<P> {
         let due = tables
             .ordered()
             .is_some_and(|slot| reusable(0, tables.journal().position(slot), under, closed));
-        let waiting = tables.state.waiting;
+        let waiting = tables.state.waiting as usize;
         // When `waiting == retired`, the waiting-set mask filters out every
         // retired slot, and with no slot due the pass has nothing to give back.
         if parked == 0 && waiting == retired && !due {
@@ -843,7 +843,7 @@ impl<P: Platform> Storage<P> {
     }
 
     fn publish_waits(&self, live: &Pool, tables: &mut Tables<'_>) {
-        let (units, slots) = (tables.domain.retired_units, tables.state.waiting);
+        let (units, slots) = (tables.domain.retired_units, tables.state.waiting as usize);
         let rest = self.rest();
         let half = (rest.units != 0 && units >= rest.units.div_ceil(2))
             || (rest.slots != 0 && slots >= rest.slots.div_ceil(2));
@@ -1401,7 +1401,7 @@ impl Walk<'_, '_> {
             // Behind the order's head the waiting set may mark every retired slot left, and the walk then has no
             // member to find.
             let state = &cohort.walk.tables.state;
-            if !cohort.walk.left && state.waiting == state.ledger.retired {
+            if !cohort.walk.left && state.waiting as usize == state.ledger.retired {
                 covered = count;
             }
         }
@@ -1669,11 +1669,12 @@ impl Levels for PassCohort<'_, '_, '_, '_> {
 
     #[inline(always)]
     fn first_marked(&mut self, groups: Range<usize>) -> Option<(usize, u64)> {
-        let tables = &*self.walk.tables;
+        let tables = &mut *self.walk.tables;
         match self.pass {
             Pass::Retired => Retired {
                 bits: tables.retired,
                 summary: tables.retired_summary,
+                root: &mut tables.state.retired_root,
             }
             .first_marked(groups),
             Pass::Parked => Parked::<_, Published>::new(tables.parked_slots, tables.parked_summary)
