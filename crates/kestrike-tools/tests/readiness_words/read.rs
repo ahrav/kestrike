@@ -89,7 +89,7 @@ pub(super) fn read_table(root: &Path, path: &Path, shown: &str) -> Result<Table,
     read_text(shown, &text)
 }
 
-/// The most bytes [`read_file`] takes of a file. Rows name the obligation catalog as their document,
+/// The largest file [`read_file`] takes, in bytes. Rows name the obligation catalog as their document,
 /// and the library's tests hold the committed catalog under the same figure: `padded` of
 /// `src/hit_gate/test_support.rs` panics where the catalog reaches `UNFIT_LIMIT`.
 const FILE_BYTES: u64 = 16 << 20;
