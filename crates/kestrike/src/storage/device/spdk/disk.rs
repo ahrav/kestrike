@@ -51,6 +51,7 @@ use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, list_spares, namespace_listed,
     recorded_geometry, recorded_identity, recorded_namespace, refusal_for,
 };
+use super::completion_ring::{Ring, ring_bytes};
 use super::connect::{Inspected, Within};
 use super::holder::{Holder, SeatPhase, Sole};
 use super::limits::{Limits, LimitsError, NamespaceFacts, Slice, completion_cap};
@@ -402,7 +403,11 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     ns: NonNull<sys::spdk_nvme_ns>,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
-    rung: Box<[u32]>,
+    /// `ring_memory` retains every completion ring from the attach, including rings for refused queue pairs. The
+    /// controller may write to any ring until controller shutdown, so the driver frees the rings after detach.
+    ring_memory: Vec<NonNull<sys::spdk_nvme_cpl>>,
+    /// The most entries one completion poll takes.
+    reaps: u32,
     turn: usize,
     lane: Option<(u32, u64)>,
     segments: u16,
@@ -424,7 +429,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     state: State,
     /// Each assignment of `State::Gone` to `state` is followed by a store of `true` to `loss` with `Ordering::Release`.
     loss: LossLatch,
-    /// A pick sets `drained` to `true` only if its healthy poll reaps fewer entries than the effective budget, the driver remains `Running`, and no certified terminals remain.
     drained: bool,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
@@ -516,6 +520,10 @@ impl<N: Native, H: Holder> Drop for SpdkDisk<'_, N, H> {
             drop(unsafe { Box::from_raw(request.as_ptr()) });
             #[cfg(test)]
             FREED.set(FREED.get() + 1);
+        }
+        for ring in self.ring_memory.drain(..) {
+            // SAFETY: `ring` is a live allocation of `N::completion_ring`, and the controller is detached.
+            unsafe { N::free_completion_ring(ring) };
         }
     }
 }
@@ -1717,6 +1725,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ) -> Result<Self, SpdkAttachError> {
         let lease = registration.device_attached();
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
+        let mut rings = Vec::new();
         // SAFETY: the caller's contract, and `request` stays allocated until the detach below or until `configure`
         // returns with its command completed.
         let configured = match unsafe {
@@ -1727,7 +1736,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 config,
                 reservation_limits,
                 sent(kind, expected.pci, own),
-                (request, deadline),
+                (request, deadline, &mut rings),
             )
         } {
             Ok(configured) => configured,
@@ -1755,6 +1764,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                         }
                         // SAFETY: the detach ended every admin command, so SPDK holds no pointer to the request.
                         drop(unsafe { Box::from_raw(request.as_ptr()) });
+                        for ring in rings.drain(..) {
+                            // SAFETY: `ring` is a live allocation of `N::completion_ring`, and the detach succeeded.
+                            unsafe { N::free_completion_ring(ring) };
+                        }
                         #[cfg(test)]
                         ROLLBACK_FREED.set(ROLLBACK_FREED.get() + 1);
                     }
@@ -1775,8 +1788,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             authority: None,
             ctrlr,
             ns: configured.ns,
-            rung: vec![0; configured.pairs.len()].into(),
             pairs: configured.pairs,
+            ring_memory: rings,
+            reaps: completion_cap(configured.limits.io_queue_size),
             turn: 0,
             lane: None,
             segments,
@@ -1914,7 +1928,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         config: SpdkConfig,
         reservation_limits: Option<ReservationLimits>,
         exhid: Option<Exhid>,
-        (request, deadline): (NonNull<AdminRequest<16>>, Option<&Watchdog>),
+        (request, deadline, rings): (
+            NonNull<AdminRequest<16>>,
+            Option<&Watchdog>,
+            &mut Vec<NonNull<sys::spdk_nvme_cpl>>,
+        ),
     ) -> Result<Configured, SpdkAttachError> {
         use SpdkAttachError::Identity;
         // SAFETY: the controller's identity data and namespace live as long as it stays attached, and no admin completion runs in this block, so nothing writes either structure during the copy.
@@ -2022,12 +2040,21 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         // A submit writes its queue entry; the next completion poll rings the
         // submission doorbell once for all entries written since the last ring.
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
+        let entries = limits.io_queue_size;
         let mut pairs = Vec::new();
         while (pairs.len() as u64) < u64::from(config.queue_pairs) {
             super::connect::admit_within(
                 deadline,
                 "the attach outlived its deadline ahead of its queue pair",
             );
+            // SAFETY: the controller is connected.
+            let ring = unsafe { N::completion_ring(ctrlr.as_ptr(), entries) };
+            let Some(ring) = NonNull::new(ring) else {
+                break;
+            };
+            rings.push(ring);
+            qopts.cq.vaddr = ring.as_ptr();
+            qopts.cq.buffer_size = ring_bytes(entries) as u64;
             // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
             let pair = unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) };
             let Some(pair) = NonNull::new(pair) else {
@@ -2047,7 +2074,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             pairs: taken,
             part,
         });
-        let slots = Slots::over(records, taken, limits.commands);
+        let placed = rings.iter().take(pairs.len());
+        let placed: Vec<Ring> = placed
+            .map(|ring| Ring::new(ring.as_ptr(), entries))
+            .collect();
+        let slots = Slots::over(records, &placed, limits.commands);
         super::connect::admit_within(
             deadline,
             "the attach outlived its deadline ahead of its timeout registration",
@@ -2163,7 +2194,8 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
         disk.facts.kind = DeviceKind::Hdd;
         let (part, records) = parted(DeviceKind::Hdd, boundary, &limits);
         if records != limits.depth {
-            let slots = Slots::over(records, pairs, limits.commands);
+            let rings = disk.staging().rings();
+            let slots = Slots::over(records, &rings, limits.commands);
             let contexts = [0, records - 1].map(|index| slots.context(index).addr());
             super::disk_tests::scripted_sector(contexts, limits.sector_size);
             if let Some(first) = disk.slots.replace(slots) {
@@ -2204,7 +2236,12 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             attached().insert(address.to_owned()),
             "{address} is already attached"
         );
-        let slots = Slots::over(limits.depth, pairs, limits.commands);
+        let rings = super::disk_tests::scripted_rings(pairs, limits.io_queue_size);
+        let placed = rings.iter();
+        let placed: Vec<Ring> = placed
+            .map(|ring| Ring::new(ring.as_ptr(), limits.io_queue_size))
+            .collect();
+        let slots = Slots::over(limits.depth, &placed, limits.commands);
         let contexts = [0, limits.depth - 1].map(|index| slots.context(index).addr());
         super::disk_tests::scripted_sector(contexts, limits.sector_size);
         let facts = AttachFacts {
@@ -2242,11 +2279,12 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             authority: None,
             ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
             ns: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_NS)).unwrap(),
-            rung: vec![0; pairs as usize].into(),
             pairs: (0..pairs as usize)
                 .map(|pair| std::ptr::without_provenance_mut(SCRIPTED_QPAIR + pair))
                 .map(|handle| NonNull::new(handle).unwrap())
                 .collect(),
+            ring_memory: rings,
+            reaps: completion_cap(limits.io_queue_size),
             turn: 0,
             lane: None,
             segments: super::disk_tests::SCRIPT
@@ -2777,6 +2815,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 
     /// `failed` records the first incarnation-ending `event`. A running driver, or one gone without a code, turns gone
     /// with `code`, so the driver refuses every later submit.
+    #[cold]
+    #[inline(never)]
     fn failed(&mut self, event: ControllerEvent, code: Option<i32>) {
         self.event.get_or_insert(event);
         match self.state {
@@ -2839,9 +2879,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     }
 
     fn leave(&mut self, phase: SeatPhase) -> bool {
+        let rings = self.staging().rings();
         let left = self.holder.turned(phase);
         if left {
-            self.slots = Some(Slots::over(1, self.pairs.len() as u32, 1));
+            self.slots = Some(Slots::over(1, &rings, 1));
         }
         left
     }
@@ -3328,20 +3369,24 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 
     #[inline(always)]
     fn poll_pair(&mut self, pair: usize, limit: u32) -> (i32, bool) {
-        self.staging().poll(Some(pair));
+        self.staging().poll(Some(pair as u32));
         // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
         let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
-        self.staging().poll(None);
         // SAFETY: reads the controller's failure flag, which only a successful poll consults.
         let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
-        self.latch_staged_event();
-        let healthy = certify::certifies(rc, failed) && self.staging().crossed == 0;
+        let staging = self.staging();
+        staging.poll(None);
+        staging.took(pair, rc);
+        let healthy = certify::certifies(rc, failed) && staging.crossed == 0;
         if healthy {
-            self.staging().certify();
-        } else {
+            staging.certify();
+        }
+        if let Some(event) = staging.event {
+            self.failed(event, None);
+        }
+        if !healthy {
             self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
         }
-        self.rung[pair] = self.staging().out(pair);
         (rc, healthy)
     }
 
@@ -3778,7 +3823,8 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         if sink.remaining() == 0 {
             return;
         }
-        if self.picks_to_removal_read == 0 {
+        let whole = self.picks_to_removal_read == 0;
+        if whole {
             self.read_removal_flag();
         } else {
             self.picks_to_removal_read -= 1;
@@ -3793,31 +3839,42 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         let pairs = self.pairs.len();
         let first = self.turn;
         self.turn = if first + 1 == pairs { 0 } else { first + 1 };
-        let (mut polled, mut dry) = (false, true);
-        for step in 0..pairs {
-            let pair = if first + step < pairs {
-                first + step
-            } else {
-                first + step - pairs
-            };
-            if self.staging().out(pair) == 0 {
+        let (mut polled, mut dry, mut passed) = (false, true, None);
+        let mut next = first;
+        for _ in 0..pairs {
+            let pair = next;
+            next = if pair + 1 == pairs { 0 } else { pair + 1 };
+            let queue = *self.staging().queue(pair);
+            if queue.out == 0 {
                 continue;
             }
             if sink.remaining() == 0 || self.state != State::Running {
                 dry = false;
                 break;
             }
-            let limit = u32::try_from(sink.remaining())
-                .unwrap_or(u32::MAX)
-                .min(self.limits.depth);
+            polled = true;
+            let ring = queue.ring;
+            if !whole
+                && queue.out <= queue.rung
+                // SAFETY: The driver keeps every completion ring allocated while it runs.
+                && !unsafe { N::posted(ring.next(), ring.phase()) }
+            {
+                passed = Some(pair);
+                continue;
+            }
+            let limit = sink.remaining().min(self.limits.depth as usize) as u32;
             let (rc, healthy) = self.poll_pair(pair, limit);
             if self.staging().certified() > 0 {
                 self.deliver(sink);
             }
-            // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
-            let budget = limit.min(completion_cap(self.limits.io_queue_size));
-            dry &= healthy && u32::try_from(rc).is_ok_and(|reaped| reaped < budget);
-            polled = true;
+            dry &= healthy && rc.cast_unsigned() < limit.min(self.reaps);
+        }
+        if let Some(pair) = passed
+            && self.state == State::Running
+            // SAFETY: A running driver's controller is attached.
+            && unsafe { N::is_failed(self.ctrlr.as_ptr()) }
+        {
+            self.poll_pair(pair, 1);
         }
         self.drained =
             polled && dry && self.state == State::Running && self.staging().certified() == 0;
@@ -3851,7 +3908,8 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         self.submit_held();
         let mut sent = 0;
         for pair in 0..self.pairs.len() {
-            let kept = self.staging().out(pair).saturating_sub(self.rung[pair]);
+            let queue = self.staging().queue(pair);
+            let kept = queue.out.saturating_sub(queue.rung);
             if kept > 0 && self.state == State::Running {
                 self.poll_pair(pair, self.limits.depth);
                 sent += kept;
@@ -3908,11 +3966,12 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if let Some(stall) = self.stall.take() {
             stall();
         }
-        // SAFETY: advances the disable state machine and reads the registers
-        // of the attached controller; the masks come from the native layout.
-        let report = unsafe { Self::disable_step(self.ctrlr) };
-        self.stop = Some(report);
-        if !report.proven || !frees {
+        if !self.disable_shown() {
+            // SAFETY: advances the disable state machine and reads the registers
+            // of the attached controller; the masks come from the native layout.
+            self.stop = Some(unsafe { Self::disable_step(self.ctrlr) });
+        }
+        if !self.disable_shown() || !frees {
             return QuiesceStatus::Pending;
         }
         // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.

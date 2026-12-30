@@ -808,6 +808,11 @@ impl HitFold for Sum {
 }
 
 impl HitTaker {
+    #[cfg(test)]
+    pub(crate) fn waits(&self) -> bool {
+        self.next != self.ring.told.0.load(Ordering::Acquire)
+    }
+
     pub fn take_one(&mut self) -> bool {
         self.take_one_with(&mut Sum(self.crc))
     }

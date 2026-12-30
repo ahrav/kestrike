@@ -7,7 +7,11 @@
 //!   transport, and composes no recovery, bring-up or serving loop of its own. The gates come to it from
 //!   its caller, which built them from the qualification of a verified assignment, and the endpoint's caps
 //!   from the plan over the storage the caller initialized (`Plan::owner`). The serving values are the
-//!   plan's (`Plan::serving`), over the configured listing and the configuration's periods.
+//!   plan's (`Plan::serving`), over the configured listing and the configuration's periods. The body builds
+//!   no clock provider of its own: the judgment of a planned restart's next start and the volume's
+//!   attachment each take one of the two providers that the start built from the configuration's key
+//!   `clock` (`clock`), the fixture's fixed reading under `fixture` and a reader of the bounded-clock
+//!   daemon's segment under `segment`.
 //! - VET-COMPARES-LAYOUT: For `Role::Restart` and `Role::Fresh`, `Plan::vet` runs before the sequence's first write.
 //!   `Plan::vet` requires `shard.reach == self.reach` and `volume.layout == self.layout`.
 //! - STANDBY-ENDS: this build runs no waiting role's wait. The incarnation function calls `park` for two
@@ -49,7 +53,8 @@
 //!   stand: where it did, a stopped end of the incarnation or of its park reads as the clock's fault, and a
 //!   stop that stood ahead of the failure stays a stop.
 //! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line,
-//!   the clock line and each line of the port's reset log to the one in front of standard error, which the
+//!   the clock line, the line of the connect's wait and each line of the port's reset log to the one in
+//!   front of standard error, which the
 //!   start lends the bring-up for its port. The reset log is what DPDK's log stream took while the driver's
 //!   re-initialization ran, captured in memory, whichever library wrote a line of it; each of its lines is
 //!   offered to the handoff, which can refuse one. No write of the composition's, on an incarnation that
@@ -112,7 +117,7 @@ use kestrike::host::fencer::{Admitted, Connect, Kept};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Single, Stopped,
 };
-use kestrike::host::lab::{LabHanded, LabPending, lab_clock};
+use kestrike::host::lab::{LabHanded, LabPending};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
 use kestrike::host::panic_note;
@@ -125,13 +130,15 @@ use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
 use kestrike::storage::device::{Exclusion, exclusion};
+use kestrike::storage::portable::Absent;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{
     BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk, Storage,
 };
 
+use super::clock::Clocks;
 use super::hold::Unproven;
-use super::lines::{said, tell};
+use super::lines::{Counted, Last, Under, offered, said, tell};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -153,9 +160,9 @@ const PARK_US: u64 = 1_000_000;
 
 /// What the start hands the body beside the dataplane: the gates, the plan and the configuration it was
 /// built from, the endpoint's caps the plan gave over the storage, the run and the label of the volume's
-/// last end, the inputs of the sequences, the store's client, the host-local records, the storage, and the
-/// process's stop flag and two handoffs, and the write end of its supervisor's status pipe where it was
-/// given one.
+/// last end, the inputs of the sequences, the store's client, the host-local records, the storage, the two
+/// clock providers the start built from the configuration's word, and the process's stop flag and two
+/// handoffs, and the write end of its supervisor's status pipe where it was given one.
 pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
@@ -173,6 +180,9 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) client: Client<S, L>,
     pub(crate) local: FreshRecords<'l>,
     pub(crate) storage: &'p Storage<LinuxPlatform>,
+    /// The two clock providers, of the kind the configuration's key `clock` names: one for the judgment of a
+    /// planned restart's next start and one for the volume's attachment.
+    pub(crate) clocks: Clocks,
     /// The CPUs the store lane runs on, the recovery helpers' set.
     pub(crate) cpus: CpuSet,
     pub(crate) stop: &'p AtomicBool,
@@ -511,6 +521,7 @@ where
         client,
         mut local,
         storage,
+        clocks,
         cpus,
         stop,
         out,
@@ -545,7 +556,7 @@ where
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
     let (hosted, reader) = Hosted::read_at_once(
-        lab_clock(),
+        clocks.restart,
         LinuxPlatform,
         Box::new(BootClock::default()),
         *dataplane.budget,
@@ -604,7 +615,7 @@ where
         recovery: &mut recovery,
         attachment: Attachment {
             storage,
-            clock: lab_clock(),
+            clock: clocks.attachment,
             depth: plan.depth(),
             grant: plan.grant(),
             tick: plan.tick(),
@@ -646,6 +657,9 @@ where
     let mut stopped = None::<StoppedFills>;
     let mut told = None::<NamedVersion>;
     let mut noted = DeviceNotes::default();
+    let mut shaped = false;
+    let mut counted = None::<Counted>;
+    let grant = plan.grant();
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -717,7 +731,18 @@ where
                         said(err, format_args!("{fills}"));
                     }
                 }
+                if !shaped {
+                    let under = Under {
+                        bounds: owner.run_bounds(),
+                        checks: owner.body_check_threads(),
+                        operations: grant.operations,
+                        bytes: grant.bytes,
+                    };
+                    shaped = offered(out, under);
+                }
                 tell(out, &mut told, duties.named_version(owner));
+                let age = owner.authority_report().freshness_age_us;
+                counted.get_or_insert_default().take(duties.views(), age);
                 let notes = owner.device_notes();
                 if notes != noted {
                     for line in notes.since(&noted) {
@@ -796,9 +821,22 @@ where
         stopped,
         client,
         unpublished,
+        counted: last,
         ..
     } = ending;
     last_frames(unpublished.as_deref());
+    if let Some(mut counted) = counted {
+        counted.last = last.map(|(volume, puts)| {
+            let absent = volume.clock.absent;
+            Last {
+                following_reads: volume.following_sent,
+                kept_reads: volume.reads_kept,
+                undated_fills: absent.total() - absent.of(Absent::LiveDeadlinePassed),
+                journal_waits: puts.journal_waits + puts.record_waits,
+            }
+        });
+        said(err, counted);
+    }
     // The tally of the client's whole life names an end that the serving turns' gain did not
     // show: a request of the role read, of the sequence or of the park.
     let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));

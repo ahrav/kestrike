@@ -67,6 +67,8 @@ pub trait Holding {
 
     fn unformatted(&mut self, _range: usize) {}
 
+    fn awaits(&mut self, _range: usize) {}
+
     fn undrained(&self) -> Option<usize> {
         None
     }
@@ -218,6 +220,7 @@ struct Owner<'s, E> {
     exited: bool,
     held: bool,
     done: bool,
+    awaits: bool,
 }
 
 struct StopsAll<'o>(&'o [Owned<'o>]);
@@ -280,6 +283,7 @@ pub fn run<H: Holding, E: Send>(
             exited: false,
             held: false,
             done: false,
+            awaits: false,
         });
     }
     #[expect(
@@ -363,12 +367,16 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
     fn attend(&mut self, at: usize, now: u64) {
         let first = self.owners[..at].iter().all(|below| below.passed);
         let waits = self.holder.waits(at);
-        let ended = self.owners[0].exited && !self.asked && !self.lost;
+        let (ends, exited) = (self.owners[0].ends, self.owners[0].exited);
+        let runs = !self.asked && !self.lost;
         let owner = &mut self.owners[at];
-        if waits && ended && owner.running.is_none() && !owner.exited && !owner.held && !owner.done
-        {
+        let idle = owner.running.is_none() && !owner.exited && !owner.held && !owner.done;
+        if waits && idle && runs && exited {
             owner.done = true;
             self.holder.unformatted(at);
+        } else if waits && idle && runs && ends > 0 && !owner.awaits {
+            owner.awaits = true;
+            self.holder.awaits(at);
         }
         let (owner, pulse) = (&mut self.owners[at], &self.pulses[at]);
         let count = pulse.statuses.load(Ordering::Acquire);

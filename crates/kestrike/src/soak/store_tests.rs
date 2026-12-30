@@ -12,7 +12,7 @@ use super::*;
 use crate::bind::configfs_pin_tests::in_a_copy_by;
 use crate::bind::fixture::{Live, run_body};
 use crate::bind::record_step::{RecordStep, SCRIPT, Scripted, scripted_run};
-use crate::failover::records::{Record, VolumeRecord, VolumeState};
+use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
 #[path = "store_aside_tests.rs"]
@@ -974,10 +974,14 @@ fn a_lab_owner_s_client_opens_over_a_single_reach_mapping_where_the_acceptance_s
         let refused = Err(format!(
             "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: SingleReachCheck::Unsupplied"
         ));
-        assert_eq!(owner_client(&mut lock, &nvme).map(drop), refused, "{kind}");
+        assert_eq!(
+            owner_client(&mut lock, &nvme, 0).map(drop),
+            refused,
+            "{kind}"
+        );
         let beside = assume_supplies(other);
         assert_eq!(
-            owner_client(&mut lock, &nvme).map(drop),
+            owner_client(&mut lock, &nvme, 0).map(drop),
             refused,
             "{kind} beside {other}"
         );
@@ -988,7 +992,7 @@ fn a_lab_owner_s_client_opens_over_a_single_reach_mapping_where_the_acceptance_s
         );
         let _assumed = assume_supplies(kind);
         open(&mut lock, &nvme).expect("the soak's first run creates the record");
-        let (_, mut client, (shard, ..)) = owner_client(&mut lock, &nvme).unwrap();
+        let (_, mut client, (shard, ..)) = owner_client(&mut lock, &nvme, 0).unwrap();
         let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
         assert_eq!(read.value().reach, reach, "{kind}");
         drop(client);
@@ -6651,41 +6655,55 @@ fn a_later_range_s_record_of_another_volume_host_or_reach_keeps_the_first_range_
 }
 
 #[test]
-fn a_range_whose_volume_has_served_without_a_shard_record_is_refused_and_gets_none() {
-    let state = state("ranges-served");
+fn a_range_whose_shard_record_was_lost_beside_its_mark_gets_none_from_a_later_start() {
+    let state = state("ranges-lost-record");
     let held = lock(&state);
     first_records(&held).unwrap();
-    let volume = Key::Volume(VolumeId::new(RANGES[1]).unwrap());
-    let store = RangesStore::open(&held, 2).unwrap();
-    let (mut client, _) = store.client(1).unwrap();
-    let read = client.read::<VolumeRecord>(volume).unwrap();
-    let served = VolumeRecord {
-        state: VolumeState::Active,
-        ..read.value().clone()
-    };
-    client.replace(&read, served).unwrap();
-    drop((client, store));
-    let stored_dir = state.join(STORE_DIR);
-    let kept = fs::read(stored_dir.join("watermark")).unwrap();
-    fs::remove_file(stored_dir.join("shard-2")).unwrap();
-    let marked = first_records(&held);
-    assert_eq!(fs::read(stored_dir.join("watermark")).unwrap(), kept);
-    for name in ["shard-1", "watermark"] {
-        fs::remove_file(stored_dir.join(name)).unwrap();
-    }
-    let unmarked = first_records(&held);
-    let left = names(&stored_dir);
+    fs::remove_file(state.join("soak-store/shard-2")).unwrap();
+    let first = stored(&state);
+    let refused = first_records(&held);
+    let behind = stored(&state);
+    let store = RangesStore::open(&held, 1).unwrap();
+    fs::remove_file(state.join("soak-store/shard-1")).unwrap();
+    let layout = crate::failover::sim::layout();
+    let open = store.first_records(&[(RANGES[0], layout)], INSTANCE);
+    let left = names(&state.join(STORE_DIR));
+    drop(store);
     drop(held);
     remove(&state);
     let line =
         format!("soak store: shard 2 is absent while the watermark holds its mark; {RESTORE}");
-    assert_eq!(marked, Err(line));
-    let line = format!(
-        "soak store: shard 2 is absent and {} has a record that no first start of its range left; {RESTORE}",
-        RANGES[1]
+    assert_eq!(refused, Err(line));
+    assert_eq!(behind, first, "the refused start writes nothing");
+    let open = open.expect_err("a record lost behind the open");
+    assert!(open.contains("Regression"), "{open}");
+    assert!(
+        !left.iter().any(|name| name.starts_with("shard-")),
+        "{left:?}"
     );
-    assert_eq!(unmarked, Err(line));
-    assert!(!left.contains(&"shard-2".to_owned()), "{left:?}");
+}
+
+#[test]
+fn each_client_of_a_paced_store_gives_a_request_no_less_than_the_stated_time() {
+    let state = state("ranges-paced");
+    let held = lock(&state);
+    first_records(&held).unwrap();
+    let read = |call_us: u64| {
+        let store = RangesStore::open(&held, 2).unwrap().paced(call_us);
+        [0, 1].map(|owner| {
+            let (mut client, (shard, ..)) = store.client(owner).unwrap();
+            let began = Instant::now();
+            client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+            began.elapsed()
+        })
+    };
+    let paced = read(150_000);
+    let bare = read(0);
+    drop(held);
+    remove(&state);
+    let least = Duration::from_millis(150);
+    assert!(paced.iter().all(|took| *took >= least), "{paced:?}");
+    assert!(bare.iter().all(|took| *took < least), "control: {bare:?}");
 }
 
 #[test]

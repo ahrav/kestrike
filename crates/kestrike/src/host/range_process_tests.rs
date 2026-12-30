@@ -253,3 +253,32 @@ fn a_held_end_on_a_host_of_exactly_two_budgets_asks_for_no_room_and_its_neighbou
         assert!(!full, "{:#?}", seen.said);
     });
 }
+
+#[test]
+fn behind_a_lost_port_an_owner_s_end_that_keeps_bytes_asks_for_no_room_on_a_full_host() {
+    let name = "behind_a_lost_port_an_owner_s_end_that_keeps_bytes_asks_for_no_room_on_a_full_host";
+    in_a_child(name, || {
+        let mut world = World::new(20);
+        (world.deaf, world.leaks) = (Some(1), Some(0));
+        world.holds_two_budgets_alone();
+        let held = stays(1, 2, true, Ground::Iommu);
+        let seen = run(&world, |now| {
+            if now.says(&held) {
+                now.stops(0);
+            } else if now.served(0) > 0 && now.served(1) > 0 {
+                now.stops(1);
+            }
+            false
+        });
+        assert_eq!(
+            (seen.over, &seen.held[..]),
+            (Over::Done, &[1][..]),
+            "{:#?}",
+            seen.said
+        );
+        let kept = |line: &String| line.starts_with("owner 0: ") && line.contains("its end kept ");
+        assert!(seen.said.iter().any(kept), "{:#?}", seen.said);
+        let full = seen.said.iter().any(|line| line.contains(NO_ROOM));
+        assert!(!full, "{:#?}", seen.said);
+    });
+}

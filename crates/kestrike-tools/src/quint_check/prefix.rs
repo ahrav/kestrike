@@ -28,6 +28,8 @@ const WITNESSES: &[&str] = &[
     "witnessEntriesRefused",
     "witnessShrunk",
     "witnessCaptured",
+    "witnessReused",
+    "witnessStrayed",
 ];
 
 macro_rules! slot_refusal {
@@ -198,6 +200,36 @@ const UNKNOWN_LANDS: &[&str] = &[
 ];
 /// The steps of `CE_E4` through its third published capture, with which the recipe of the two shrink mutants starts.
 const THREE_PUBLISHED: usize = 9;
+/// A tenure whose set takes a quarantined slot again publishes three captures, each with every unit command ended in
+/// a posted success: the third goes into slot 1, which the second capture's success quarantined.
+const REUSED_BEHIND_SUCCESS: &[&str] = &[
+    "drain",
+    "placed(1, false)",
+    "applyId(1)",
+    "succeedId(1)",
+    "placed(1, false)",
+    "applyId(2)",
+    "succeedId(2)",
+    "placed(1, false)",
+    "applyId(3)",
+    "succeedId(3)",
+    "recover",
+];
+/// The same tenure, whose first capture has a unit command that ended in another way than a posted success: the third
+/// capture leaves the quarantined slot 1 and goes into slot 2.
+const STRAYED_KEEPS_THE_QUARANTINE: &[&str] = &[
+    "drain",
+    "placed(1, true)",
+    "applyId(1)",
+    "succeedId(1)",
+    "placed(1, false)",
+    "applyId(2)",
+    "succeedId(2)",
+    "placed(1, false)",
+    "applyId(3)",
+    "succeedId(3)",
+    "recover",
+];
 /// Each committed replay trace's name with its recipe: the recipe of each registered run that the unchanged model
 /// takes. `cxA2field` and `confirmField` run two of them under the `FIELD` mutation.
 pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 8] = [
@@ -239,6 +271,7 @@ const FIELD: (&str, &str) = ("pure val FIELD = false", "pure val FIELD = true");
 const QUARANTINE: &str = "quar' = if (shrink) quar.union(possible.exclude(Set(p.slot)).filter(s => written.exists(w => w._1 == s))) else quar,";
 const COLD: &str = "recovered' = if (content.get(named) == namedId) \"warm\" else \"cold\",";
 const STALE: &str = "staleOf(1, 1)";
+const FLAG_CLEARED: &str = "reuses' = if (stages and strays) false else reuses,";
 const STALE_SAFETY: &str = "safety and NoStaleLoad";
 
 /// Three published captures, then the first one's stale attempt and a recovery.
@@ -311,6 +344,29 @@ fn shrink(reused: &[String]) -> Result<[Case; 2], Refusal> {
     ])
 }
 
+/// A unit command of the first capture ends badly and the flag stays up: the third capture takes the quarantined slot
+/// 1 again, and the first capture's attempt lands on it.
+fn stray_kept() -> Result<Case, Refusal> {
+    let published = STRAYED_KEEPS_THE_QUARANTINE.len() - 1;
+    let recipe = steps(
+        &[
+            &STRAYED_KEEPS_THE_QUARANTINE[..published],
+            &[STALE, "recover"],
+        ]
+        .concat(),
+    );
+    let kept = (FLAG_CLEARED, "reuses' = reuses,");
+    Case::try_from(CaseFields {
+        trace: Some((published + 2).into()),
+        ..violation(
+            "prefix-mutant-stray-leaves-the-flag",
+            "NamedSlotHoldsItsCapture",
+            recipe,
+            &[kept],
+        )
+    })
+}
+
 fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
     let mut cases = vec![forms::typecheck("prefix")?, forms::safety("prefix")?];
     for name in INVARIANTS {
@@ -366,7 +422,26 @@ fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
         STALE_SAFETY,
         "(recovered == \"warm\" and named == 0 and namedId == 3 and quar == Set(1))",
     )?);
+    cases.push(run(
+        "prefix-run-reusedBehindSuccess",
+        steps(REUSED_BEHIND_SUCCESS),
+        STALE_SAFETY,
+        concat!(
+            "(recovered == \"warm\" and named == 1 and namedId == 3 and content.get(1) == 3 ",
+            "and quar == Set(0, 1) and reuses and loose == Set())"
+        ),
+    )?);
+    cases.push(run(
+        "prefix-run-strayedKeepsTheQuarantine",
+        steps(STRAYED_KEEPS_THE_QUARANTINE),
+        STALE_SAFETY,
+        concat!(
+            "(recovered == \"warm\" and named == 2 and namedId == 3 and content.get(1) == 1 ",
+            "and quar == Set(0, 1) and not(reuses) and loose == Set((1, 1, 1)))"
+        ),
+    )?);
     cases.extend(shrink(reused)?);
+    cases.push(stray_kept()?);
     for &(name, property, mutations) in MUTANTS {
         cases.push(Case::try_from(CaseFields {
             invariant: Some(property.into()),

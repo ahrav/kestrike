@@ -66,9 +66,10 @@
 //!   with [`PROBER_CLASS`] as its observer class. Each sent request takes one answer per prober and is kept for one
 //!   window past the time a DEAD vote on it stops counting, which covers the judging window, so a late ALIVE veto
 //!   still reaches the detector, which judges the reply's cycle and round. The turn drops expired bindings before it
-//!   reads any reply. After an accepted sync moves a prober, its bindings pass only an ALIVE reply, so
-//!   a DEAD or UNKNOWN reading counts only in the partition where the probe was requested. [`Watch::probe`] takes
-//!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
+//!   reads any reply. After an accepted sync moves a prober or takes it out of the placement, its bindings pass only
+//!   an ALIVE reply, so a DEAD or UNKNOWN reading counts only in the partition where the probe was requested.
+//!   [`Watch::probe`] takes that ALIVE veto while the last sync places the prober outside the suspect's partition and
+//!   refuses it otherwise.
 //! - KEYS-WITH-PLACEMENT: an accepted sync sets the records, the placement, the peers' keys and the directory
 //!   version together.
 //! - REPORT-PER-PERIOD: the agent seals a `SCHEMA` report on its first turn and on the first turn after each `Writer` period elapses.
@@ -1296,6 +1297,7 @@ impl Agent {
             entries_refused: Some(refused),
             other_version_frames: Some(self.other_version_frames),
             other_version_statuses: Some(self.other_version_statuses),
+            unstarted_owners: None,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => {

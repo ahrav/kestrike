@@ -179,6 +179,7 @@ pub struct Tenure<C, R> {
     pub returned: Option<R>,
     pub proof: Option<DeviceStopped>,
     pub stuck: Vec<Stuck>,
+    pub cause: Option<String>,
 }
 
 pub(crate) const PATIENCE_US: u64 = PROOF_BOUND_US + DRAIN_BOUND_US;
@@ -240,6 +241,10 @@ pub trait Owner: Sync {
 
     fn refused(&self, owner: usize, step: Step, refusal: Self::Refusal);
 
+    fn cause(&self, _owner: usize) -> Option<String> {
+        None
+    }
+
     fn ended(&self, owner: usize, end: End);
 }
 
@@ -273,7 +278,11 @@ fn released<P: Platform>(arena: BufferArena<P>) -> u64 {
     match arena.release() {
         Ok(Released::Complete) => 0,
         Ok(Released::Retained(mapping)) => mapping.len as u64,
-        Err(blocked) => blocked.arena.backing().extent() as u64,
+        Err(blocked) => {
+            let extent = blocked.arena.backing().extent() as u64;
+            std::mem::forget(blocked.arena);
+            extent
+        }
     }
 }
 
@@ -281,7 +290,11 @@ fn dropped<T>(value: T, end: &mut End) {
     end.unwound |= contain(|| drop(value)).is_err();
 }
 
-pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Entry> {
+pub fn body<O: Owner>(
+    owner: &O,
+    start: Start<'_, O::Seat, Entry>,
+    lost: &dyn Fn() -> bool,
+) -> Ending<Entry> {
     let Start {
         owner: at,
         incarnation,
@@ -330,7 +343,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
                     dropped(lock, &mut ran.end);
                 }
             }
-            let again = !ran.end.unproven && !ran.done && !owner.settled(at);
+            let again = !ran.end.unproven && !ran.done && !owner.settled(at) && !lost();
             if again && !ran.end.kept.is_none() {
                 last = !owner.room(&mut place, ran.end.kept);
             }

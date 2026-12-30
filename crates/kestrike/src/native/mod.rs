@@ -188,6 +188,7 @@
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
+mod arrivals;
 mod bringup;
 #[cfg(test)]
 pub(crate) mod bringup_tests;

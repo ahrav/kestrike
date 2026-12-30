@@ -925,6 +925,11 @@ impl Shell<'_> {
                 (Waited::Signal(signal), (None, false), None)
             }
         };
+        let at_us = self.now_us();
+        for (shard, late) in self.volumes.late() {
+            let written = (self.record).counts(child.incarnation, at_us, late, shard);
+            self.noted(written, "counts");
+        }
         let written = self
             .record
             .ended(child.incarnation, now_us, waited, ended.0);

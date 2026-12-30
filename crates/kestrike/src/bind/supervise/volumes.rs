@@ -19,6 +19,7 @@ pub(super) struct Relayed {
     newest: Option<Incarnation>,
     phase: Option<Phase>,
     withdrawal: Option<Withdrawal>,
+    reports_late: Option<u32>,
 }
 
 impl Relayed {
@@ -30,6 +31,7 @@ impl Relayed {
             newest: None,
             phase: None,
             withdrawal: None,
+            reports_late: None,
         }
     }
 
@@ -42,6 +44,7 @@ impl Relayed {
             && withdrawal.is_some_and(|label| self.withdrawal != Some(label));
         let changed = self.phase != Some(status.phase) || relabelled;
         self.phase = Some(status.phase);
+        self.reports_late = status.entry.as_ref().and_then(|entry| entry.reports_late);
         if changed {
             self.withdrawal = withdrawal.filter(|_| status.phase == Phase::Withdrawn);
         }
@@ -142,7 +145,16 @@ impl Volumes {
     pub(super) fn started(&mut self) {
         for relayed in &mut self.each {
             (relayed.phase, relayed.withdrawal) = (None, None);
+            relayed.reports_late = None;
         }
+    }
+
+    pub(super) fn late(&self) -> Vec<(Option<Shard>, Option<u32>)> {
+        let late = |relayed: &Relayed| {
+            let shard = Shard::new(relayed.shard).filter(|_| self.several);
+            (shard, relayed.reports_late)
+        };
+        self.each.iter().map(late).collect()
     }
 
     pub(super) fn cells(&self) -> Vec<&StatusCell> {

@@ -8003,6 +8003,42 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
 }
 
 #[test]
+fn a_status_of_link_version_16_seals_its_volume_at_schema_14_without_the_members_of_schema_15() {
+    use crate::failover::report::ENTRY_13;
+    use crate::host::link::{Message, STATUS_LEN, decode, encode_status};
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let stated = reporting_status(2);
+    let mut sent = [0; STATUS_LEN];
+    encode_status(&stated, &mut sent).unwrap();
+    let behind = 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + ENTRY_13;
+    let waited = [1, 0, 0, 0, 0, 0, 1, 0xCC, 0xF0];
+    let counts: Vec<u8> = (1..=9).flat_map(|at| [0, 0, 1, at]).collect();
+    let grown = [&[0; 32][..], &[0, 0, 0, 0x28, 0, 0, 0, 0, 2]].concat();
+    let members = [&waited[..], &counts, &grown].concat();
+    let mut later = [&sent[..behind], &members, &sent[behind..]].concat();
+    later[..2].copy_from_slice(&16_u16.to_be_bytes());
+    let Ok(Message::Status(read)) = decode(&later) else {
+        panic!("a status of link version 16 reads");
+    };
+    let entry = read.entry.unwrap();
+    assert_eq!(entry.connect_us, Some(118_000));
+    let ends = (entry.put_refusals.journal, entry.store_silent);
+    assert_eq!(ends, (Some(0x0101), Some(0x0109)));
+    assert_eq!((entry.exceeded, entry.grown_bytes), (None, Some(40 << 32)));
+    let mut agent = synced(&records, &[reporting_status(1), *read]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    assert_eq!((out.seal_refused, out.entries_refused), (None, 0));
+    let sealed = out.report.as_ref().expect("a report");
+    let report = Reader::default().accept(sealed, reader_key).unwrap();
+    let carried = VolumeEntry {
+        phase: Some(stated.phase),
+        ..stated.entry.unwrap()
+    };
+    assert_eq!((report.schema, report.entries.len()), (14, 2));
+    assert_eq!(report.entries[1], carried);
+}
+
+#[test]
 fn a_waiting_standby_s_takeover_age_counts_from_the_clock_reading_it_was_sampled_at() {
     let records = [record(1, 11, Some(OWN))];
     let target = Target::of(&records[0]);

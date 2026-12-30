@@ -263,6 +263,7 @@ where
         stopped,
         client,
         unreceived,
+        counted,
     } = ending;
     let (stopped, port, proof, stuck) = match (stopped, left.take()) {
         (Stopped::Custody(stopped), Some(Left { port, proof, stuck })) => {
@@ -283,6 +284,7 @@ where
     };
     Ended {
         ending: Ending {
+            counted,
             unreceived,
             exit,
             role,

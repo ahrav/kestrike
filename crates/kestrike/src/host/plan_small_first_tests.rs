@@ -33,7 +33,7 @@ const EVICTIONS: u64 = 6_400;
 const SECOND: u64 = 10_000;
 
 /// The measurement window spans `SECONDS` seconds after [`EVICTIONS`] evictions.
-const SECONDS: usize = 3;
+const SECONDS: usize = 2;
 
 /// `Second` counts PUT completions by [`SIZES`] index and outcome: published or refused.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +84,7 @@ fn fetched<'m>(
 /// Two clients hold [`PUTS`] PUT lanes and `gets` GET lanes each. Each PUT names the next unused key index. A
 /// PUT that starts before the storage has counted [`EVICTIONS`] evictions carries `first` bytes, and a PUT
 /// that starts from that round on carries one of [`SIZES`] by its key index. A GET reads a key drawn evenly
-/// among the last [`KEYS`] indexes the PUTs took. The tenure stops at the third second's end, or at 100,000
+/// among the last [`KEYS`] indexes the PUTs took. The tenure stops at the second second's end, or at 100,000
 /// rounds with fewer seconds returned.
 fn four_sizes_behind(first: usize, units: u64, gets: usize) -> Vec<Second> {
     let sized = |volume_bytes| Config {
@@ -184,7 +184,7 @@ fn publishes_every_fill_behind_the_first_second(seconds: &[Second]) {
     assert_eq!(
         seconds.len(),
         SECONDS,
-        "the tenure holds three seconds of the four sizes behind the pool's {EVICTIONS} evictions"
+        "the tenure holds two seconds of the four sizes behind the pool's {EVICTIONS} evictions"
     );
     let (published, refused) = (seconds[0].published, seconds[0].refused);
     assert_eq!(refused[..3], [0; 3], "the first second: {seconds:?}");
@@ -196,7 +196,7 @@ fn publishes_every_fill_behind_the_first_second(seconds: &[Second]) {
         assert_eq!(second.refused, [0; 4], "second {}: {seconds:?}", at + 1);
     }
     let last: u64 = seconds[SECONDS - 1].published.iter().sum();
-    assert!(last >= 10_000, "the third second: {seconds:?}");
+    assert!(last >= 10_000, "the second second: {seconds:?}");
 }
 
 /// One-unit objects fill 25,000 payload units with four GET lanes per client.

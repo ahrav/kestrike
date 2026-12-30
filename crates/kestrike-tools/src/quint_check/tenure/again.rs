@@ -4,8 +4,6 @@ use super::cases::control;
 use super::*;
 use crate::quint_check::{Case, Refusal};
 
-/// The wrong form: between two asks the restart reads the record, takes an `E` one above its own read for its bump
-/// and goes on.
 pub const AGAIN_GOES_ON: Replacement = ("val goesOn = false", "val goesOn = rec.e == q.n + 1");
 
 const FIRST_ASK_REFUSED: &str = concat!(
@@ -21,7 +19,6 @@ const TWIN_COMMITTED: &str = concat!(
     "and decided == Map(1 -> true, 2 -> false, 3 -> true, 4 -> false) and procs.get(2).phase == \"refused\"",
 );
 
-/// The first bump commits with its reply lost, and restart 2 reads `E = 1` and sends its bump.
 const RESTART_SENDS: [&str; 7] = [
     r#"start("h1")"#,
     "decideOf(1)",
@@ -31,7 +28,6 @@ const RESTART_SENDS: [&str; 7] = [
     "restartReport1(2)",
     "restartBump(2)",
 ];
-/// Attempt 1 activates, attempts 2 and 3 of its host read `E = 1`, and the bump of attempt 3 commits.
 const TWIN_COMMITS: [&str; 7] = [
     r#"start("h1")"#,
     "decideOf(1)",

@@ -129,7 +129,7 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if let (ReservationCommand::PreemptLineage(_), Some(hold)) = (&command, &self.hold) {
+        if let (ReservationCommand::Register { .. }, Some(hold)) = (&command, &self.hold) {
             hold.park();
         }
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
