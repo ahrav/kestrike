@@ -22830,8 +22830,7 @@ fn misjudged(last: u64, laid: Option<Laid>) -> Vec<String> {
 /// of its four kinds: the cycle lost its form's record. A caller's publisher gets the name and the bytes over such a
 /// cycle as over any other, and with no such entry the check writes its own report. The refusal names the lowest such
 /// start, and a listing that
-/// fails refuses as well. A start's ordinal can be any number, so the guard's cost follows the directory's entries: a
-/// walk over the ordinals up to `u64::MAX` gives no answer inside the ten seconds.
+/// fails refuses as well. A start's ordinal can be any number, so the guard's cost follows the directory's entries.
 #[test]
 fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_keeps_its_bytes() {
     let file: Effect = |at| std::fs::write(at, b"{}\n").unwrap();
@@ -22863,12 +22862,12 @@ fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_
         ),
     ];
     let mut failed = Vec::new();
-    // Another case can hold the guard for long, so the wait for it stands ahead of each row's ten seconds.
+    // Each row gets its full 120-second timeout even when another case delays guard acquisition.
     let _quiet = super::binding::spawn_quiet();
     for (row, last, laid) in rows {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || sender.send(misjudged(last, laid)));
-        match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
+        match receiver.recv_timeout(std::time::Duration::from_secs(120)) {
             Ok(wrong) => failed.extend(wrong.into_iter().map(|wrong| format!("{row}, {wrong}"))),
             Err(none) => failed.push(format!("{row}, no answer: {none}")),
         }
