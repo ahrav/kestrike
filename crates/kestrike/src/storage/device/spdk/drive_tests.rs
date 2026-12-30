@@ -325,6 +325,18 @@ fn submit(
     taken.map_err(|refusal| refusal.reason)
 }
 
+fn picked(disk: &mut SpdkDisk<'_, Scripted, Lent>, room: usize) -> Vec<(u64, u16)> {
+    let mut out: Vec<Completion> = Vec::with_capacity(room);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, room));
+    let raw = |completion: &Completion| match completion.status {
+        crate::storage::DeviceStatus::Nvme(raw) => raw,
+        other => panic!("the driver reports NVMe status words: {other:?}"),
+    };
+    out.iter()
+        .map(|done| (done.token.raw(), raw(done)))
+        .collect()
+}
+
 impl Owner {
     fn submit(&mut self, write: bool, token: u64, unit: u64) -> Result<(), RefusalReason> {
         submit(&mut self.disk, &mut self.pages, write, token, unit)
@@ -354,16 +366,7 @@ impl Owner {
     }
 
     fn pick(&mut self, room: usize) -> Vec<(u64, u16)> {
-        let mut out: Vec<Completion> = Vec::with_capacity(room);
-        self.disk
-            .pick_completions(&mut CompletionSink::new(&mut out, room));
-        let raw = |completion: &Completion| match completion.status {
-            crate::storage::DeviceStatus::Nvme(raw) => raw,
-            other => panic!("the driver reports NVMe status words: {other:?}"),
-        };
-        out.iter()
-            .map(|done| (done.token.raw(), raw(done)))
-            .collect()
+        picked(&mut self.disk, room)
     }
 
     fn phase(&self) -> SeatPhase {
@@ -2545,6 +2548,8 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
 mod acts;
 #[path = "drive_body_tests.rs"]
 mod body;
+#[path = "drive_pair_tests.rs"]
+mod pair;
 
 /// Each 128-entry queue pair holds 96 commands. Each two-pair range has a depth limit of 96.
 const ENTRIES: u32 = 128;

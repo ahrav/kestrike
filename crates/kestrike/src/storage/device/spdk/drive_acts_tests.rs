@@ -167,6 +167,7 @@ fn seated(
         acceptance,
         device,
         entry,
+        reservation,
         head,
         _native: _,
     } = seat;
@@ -183,6 +184,7 @@ fn seated(
         acceptance,
         device,
         entry,
+        reservation,
         head,
         _native: std::marker::PhantomData,
     };

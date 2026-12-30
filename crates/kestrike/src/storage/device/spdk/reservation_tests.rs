@@ -73,7 +73,7 @@ fn key(n: u64) -> Key {
 
 /// A lineage preempt for `own` resolved from a Report in which `holder`, a recorded pair, holds the type-2
 /// reservation beside `own`'s non-holding registration.
-fn lineage_preempt(own: Pair, holder: Pair) -> crate::storage::LineagePreempt {
+pub(super) fn lineage_preempt(own: Pair, holder: Pair) -> crate::storage::LineagePreempt {
     let entries = [
         Registrant {
             cntlid: 1,
@@ -98,7 +98,7 @@ fn lineage_preempt(own: Pair, holder: Pair) -> crate::storage::LineagePreempt {
 
 /// An ended preempt for `own` of the key of entry 3, which a volume record numbered up to 5 ties to no live attach,
 /// resolved from a Report in which `own` holds alone beside a registrant under that key.
-fn ended_preempt(own: Pair) -> crate::storage::EndedPreempt {
+pub(super) fn ended_preempt(own: Pair) -> crate::storage::EndedPreempt {
     let ended = crate::failover::records::attachment_key(3).unwrap();
     let entries = [
         Registrant {
@@ -171,7 +171,7 @@ fn arena() -> BufferArena<TestPlatform> {
     arena_with_len(4096)
 }
 
-fn arena_with_len(buffer_len: u32) -> BufferArena<TestPlatform> {
+pub(super) fn arena_with_len(buffer_len: u32) -> BufferArena<TestPlatform> {
     let pools = [
         PoolKind::ReadResponse,
         PoolKind::ReceiveWrite,
@@ -2975,6 +2975,16 @@ fn serving_volume_with<'a>(
         Box::new(ServingTime(std::rc::Rc::clone(time))),
         session,
     );
+    serving_over(storage, arena, disk, authority)
+}
+
+/// `serving_over` attaches a volume to `disk` under `authority` and polls it to its open state.
+pub(super) fn serving_over<'a, D: crate::storage::Disk>(
+    storage: &'a crate::storage::Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    disk: D,
+    authority: crate::storage::ServingAuthority,
+) -> crate::storage::Volume<'a, 'a, TestPlatform, D> {
     let mut volume = crate::storage::Volume::attach(
         storage,
         arena,
@@ -2988,6 +2998,7 @@ fn serving_volume_with<'a>(
         },
         &mut EngineBudget::new(usize::MAX),
     )
+    .map_err(|(error, _)| error)
     .unwrap();
     crate::storage::volume_fixture::open_polled(&mut volume, 128);
     volume

@@ -251,6 +251,7 @@ pub(super) enum SavedRefusal {
     DeviceGone,
     NotVerified,
     Unsupported,
+    HolderOnly,
 }
 
 impl SavedRefusal {
@@ -273,6 +274,7 @@ impl SavedRefusal {
                 RefusalReason::DeviceGone => Self::DeviceGone,
                 RefusalReason::NotVerified => Self::NotVerified,
                 RefusalReason::Unsupported => Self::Unsupported,
+                RefusalReason::HolderOnly => Self::HolderOnly,
             },
         }
     }
@@ -296,6 +298,7 @@ impl SavedRefusal {
             Self::DeviceGone => device(RefusalReason::DeviceGone),
             Self::NotVerified => device(RefusalReason::NotVerified),
             Self::Unsupported => device(RefusalReason::Unsupported),
+            Self::HolderOnly => device(RefusalReason::HolderOnly),
         })
     }
 }

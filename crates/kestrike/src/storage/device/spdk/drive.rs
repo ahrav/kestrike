@@ -12,6 +12,11 @@
 //! - ONE-TENURE: each lend numbers its tenure in the range's phase word. A driver changes the phase only while
 //!   the phase word holds the driver's tenure. After storing [`SeatPhase::Quiet`] or [`SeatPhase::Drained`],
 //!   the driver uses its own cell.
+//! - ONE-REGISTRANT: a controller holds one registration, under one key. The holder registers, acquires and
+//!   preempts before the split, and each seat carries the holder's pair and reservation limits. A lent driver
+//!   submits Reports on its own queue pairs and refuses every other reservation command
+//!   [`RefusalReason::HolderOnly`](super::super::super::disk::RefusalReason::HolderOnly). A Report is evidence
+//!   for the owner that sent it alone.
 //! - HEAD-ONCE: [`Drive::over`] reads the drive's first two root slots through the holder's driver while no
 //!   range is lent, and the holder keeps that reading. The kept reading changes only when the first range's
 //!   driver reports the format of the roots it wrote or loaded there ([`SpdkDisk::head_formatted`]).
@@ -29,6 +34,7 @@ use super::super::super::disk::{CommandToken, CompletionSink, Disk, LossWord, Qu
 use super::super::super::geometry::DeviceRange;
 use super::super::super::identify::AttachFacts;
 use super::super::super::pool::Buffer;
+use super::super::super::reservation::ReservationLimits;
 use super::super::super::shape::AttachShape;
 use super::super::super::status::{Classification, ControllerEvent};
 use super::super::certify;
@@ -36,9 +42,10 @@ use super::super::holder::{Holder, SeatPhase};
 use super::super::limits::{Limits, LimitsError, Slice};
 use super::super::native::{Native, Spdk};
 use super::super::staging::{self, Slots};
-use super::{Data, SpdkAttachError, SpdkConfig, SpdkDisk, State, off_grain, within};
+use super::{Data, SpdkAttachError, SpdkConfig, SpdkDisk, State, off_grain, share_fits, within};
 use crate::bind::{BootMark, DeviceLock, Host, NvmeBinding, OwnerLock};
 use crate::failover::admission::AdmissionError;
+use crate::failover::evidence::Pair;
 use crate::failover::identity::Split;
 use crate::failover::record::LocalRecord;
 use crate::native::{ArenaRegistration, DeviceLease, DeviceStopped, RangeTenure};
@@ -284,8 +291,9 @@ unsafe extern "C" fn timed_out(
 /// Why a [`Drive`] lends nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LendRefusal {
-    /// The holder's driver is not running, holds a command, holds a pair or an authority, or serves a part of
-    /// the drive.
+    /// The holder's driver is not running, holds a command or serves a part of the drive, holds a pair or
+    /// reservation limits without the other, holds a pair with its medium gate closed, or holds an authority on a
+    /// device with no reservations.
     Driver,
     /// The mapped entry names another device than the one the holder's driver attached.
     Entry,
@@ -295,6 +303,7 @@ pub enum LendRefusal {
         ranges: u32,
     },
     Slice(LimitsError),
+    /// The configuration is invalid, or a range's table has no room beside the reservation commands.
     Config,
     Split,
     /// The range is lent, or the drive has no range of that index.
@@ -415,6 +424,8 @@ pub struct Seat<N: Native = Spdk> {
     acceptance: DeviceAcceptance,
     device: DeviceLock,
     entry: NvmeBinding,
+    /// The holder's registered pair and the limits its attach checked (ONE-REGISTRANT).
+    reservation: Option<(Pair, ReservationLimits)>,
     /// `head` holds the holder's reading of the drive's first two root slots.
     head: HeadSlots,
     _native: std::marker::PhantomData<N>,
@@ -490,7 +501,15 @@ impl<'l, N: Native> Drive<'l, N> {
     /// `entry.volume` and `entry.capacity`, splits the queue pairs evenly over them, gives each range a
     /// staging cell for `config.queue_depth` commands, and, where `config.timeout_io_us` is `Some`, registers
     /// the controller's timeout callback over the table from queue pair to cell. `disk` attached the whole
-    /// namespace of `entry` with no pair and no authority, and holds no command.
+    /// namespace of `entry` and holds no command.
+    ///
+    /// On a device with reservations `disk` holds its registered pair and passed its gate, so the holder's own
+    /// reservation sequence ended, and each range keeps the name `entry.volume`. On every other device `disk`
+    /// holds no pair and no authority.
+    ///
+    /// Each Report of a lent driver takes SPDK's bounce buffer from the DPDK heap on the owner's thread.
+    /// [`ArenaRegistration::register_in`] requires that other threads keep the heap's size fixed, and `over`
+    /// leaves that condition open for Reports.
     ///
     /// # Errors
     ///
@@ -505,7 +524,12 @@ impl<'l, N: Native> Drive<'l, N> {
         let split = |disk: &mut SpdkDisk<'l, N>| {
             let idle = disk.state == State::Running && disk.staging().accepted() == 0;
             let whole = disk.slice == Slice::whole(disk.limits.capacity);
-            if !idle || !whole || disk.own.is_some() || disk.authority.is_some() {
+            let reserved = match (disk.own, disk.reservation_limits) {
+                (Some(_), Some(_)) => !disk.medium_withheld,
+                (None, None) => disk.authority.is_none(),
+                _ => false,
+            };
+            if !idle || !whole || !reserved {
                 return Err(LendRefusal::Driver);
             }
             if !config.is_valid() {
@@ -521,7 +545,11 @@ impl<'l, N: Native> Drive<'l, N> {
             let range = |index| {
                 let split = Split::new(count, index)?;
                 let (base, length) = split.span(entry.capacity)?;
-                Some((split.name(&entry.volume)?, Slice { base, length }))
+                let name = match disk.own {
+                    Some(_) => entry.volume.clone(),
+                    None => split.name(&entry.volume)?,
+                };
+                Some((name, Slice { base, length }))
             };
             let ranges: Option<Vec<(String, Slice)>> = (0..count.max(1)).map(range).collect();
             let ranges = ranges.ok_or(LendRefusal::Split)?;
@@ -534,6 +562,10 @@ impl<'l, N: Native> Drive<'l, N> {
             for (_, slice) in &ranges {
                 let placed = slice.on(disk.limits.capacity, |base| off_grain(&disk.facts, base));
                 placed.map_err(LendRefusal::Slice)?;
+            }
+            let limits = disk.limits.over(config.queue_depth, per as u32);
+            if (disk.reservation_limits).is_some_and(|share| !share_fits(share, &limits)) {
+                return Err(LendRefusal::Config);
             }
             Ok((per, ranges))
         };
@@ -675,6 +707,7 @@ impl<'l, N: Native> Drive<'l, N> {
                 volume: held.name.clone(),
                 ..self.entry.clone()
             },
+            reservation: self.disk.own.zip(self.disk.reservation_limits),
             head,
             _native: std::marker::PhantomData,
         })
@@ -843,8 +876,9 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
     ///
     /// `Authority(AdmissionError::Instance)` for a host whose instance is unreadable, and
     /// `Authority(AdmissionError::Binding)` for a record of another instance or of another volume than the
-    /// seat's entry names, which is the drive's mapped entry under the range's name. The seat is dropped,
-    /// and the holder's next turn frees its range.
+    /// seat's entry names, which is the drive's mapped entry under the range's name.
+    /// `Authority(AdmissionError::Key)` for a record of another pair than the seat's (ONE-REGISTRANT). The seat
+    /// is dropped, and the holder's next turn frees its range.
     pub fn lent(
         seat: Seat<N>,
         (host, _lock): (&Host, &'l OwnerLock),
@@ -857,6 +891,9 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
         let binding = record.binding();
         if binding.instance != instance || binding.volume != seat.entry.volume {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        if (seat.reservation).is_some_and(|(own, _)| own != record.pair()) {
+            return Err(SpdkAttachError::Authority(AdmissionError::Key));
         }
         Ok(Self::seated(seat, registration, record))
     }
@@ -893,7 +930,7 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             pace: super::super::super::parts::Pace::at(None),
             attached: Instant::now(),
             slice: seat.slice,
-            reservation_limits: None,
+            reservation_limits: seat.reservation.map(|(_, limits)| limits),
             own: None,
             state: State::Running,
             loss: super::LossLatch::default(),
@@ -929,6 +966,8 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
 pub struct Leased<'l, N: Native = Spdk> {
     disk: SpdkDisk<'l, N, Lent>,
     entry: NvmeBinding,
+    /// The seat's pair (ONE-REGISTRANT).
+    own: Option<Pair>,
 }
 
 impl<'l, N: Native> Leased<'l, N> {
@@ -938,9 +977,11 @@ impl<'l, N: Native> Leased<'l, N> {
         registration: &mut ArenaRegistration<'_>,
     ) -> Self {
         let entry = seat.entry.clone();
+        let own = seat.reservation.map(|(own, _)| own);
         Self {
             disk: SpdkDisk::leased(seat, registration),
             entry,
+            own,
         }
     }
 
@@ -956,8 +997,12 @@ impl<'l, N: Native> Leased<'l, N> {
         self,
         authority: crate::bind::AttachAuthority,
     ) -> Result<SpdkDisk<'l, N, Lent>, Box<SpdkDisk<'l, N, Lent>>> {
-        let Self { mut disk, entry } = self;
-        if authority.mapped() != &entry {
+        let Self {
+            mut disk,
+            entry,
+            own,
+        } = self;
+        if authority.mapped() != &entry || own.is_some_and(|own| own != authority.pair()) {
             return Err(Box::new(disk));
         }
         disk.install_authority(authority.into_record());

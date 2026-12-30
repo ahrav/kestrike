@@ -79,6 +79,9 @@ pub enum RefusalReason {
     NotVerified,
     /// This driver supports data commands only.
     Unsupported,
+    /// The driver serves one range of a device whose holder registered its pair, and the command changes the
+    /// reservation.
+    HolderOnly,
 }
 
 /// A refused submission, with the driver's own code when it has one.

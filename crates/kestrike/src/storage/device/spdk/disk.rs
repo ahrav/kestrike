@@ -532,6 +532,11 @@ fn reserves(kind: DeviceKind, pci: (u16, u16)) -> bool {
     mechanism(kind, pci, Supply::Ownership) == Some(Mechanism::NvmeReservations)
 }
 
+/// Whether a table of `limits` holds the reservation commands beside one more, and a transfer holds a Report.
+fn share_fits(reservations: ReservationLimits, limits: &Limits) -> bool {
+    reservations.commands() < limits.depth && reservations.report_bytes() <= limits.transfer
+}
+
 fn sent(kind: DeviceKind, pci: (u16, u16), own: Option<Pair>) -> Option<Exhid> {
     own.filter(|_| reserves(kind, pci)).map(|own| own.exhid)
 }
@@ -1959,9 +1964,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let limits = facts
             .limits(config.queue_depth)
             .map_err(SpdkAttachError::Limits)?;
-        let share_fits = reservation_limits.is_some_and(|reservations| {
-            reservations.commands() < limits.depth && reservations.report_bytes() <= limits.transfer
-        });
+        let share_fits =
+            reservation_limits.is_some_and(|reservations| share_fits(reservations, &limits));
         if reserves && !share_fits {
             return Err(SpdkAttachError::ReservationLimits);
         }
@@ -3592,6 +3596,9 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         if self.holder.loss_seen().is_some() || self.state != State::Running {
             return Err(self.gone_refusal());
         }
+        if !H::DRIVER && self.reservation_limits.is_some() && !command.is_report() {
+            return Err(refusal(RefusalReason::HolderOnly, None));
+        }
         if self.authority.as_ref().is_some_and(|a| match command {
             ReservationCommand::Report { .. } => false,
             ReservationCommand::Register { new } => new != a.pair().key,
@@ -3631,6 +3638,9 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
             .staging()
             .accept(token.raw())
             .ok_or(refusal(RefusalReason::QueueFull, None))?;
+        if command.is_report() {
+            self.staging().keep_read(index, staging::REPORT_RANGE);
+        }
         let placed = self.staging().placed(index);
         let arg = self
             .slots
