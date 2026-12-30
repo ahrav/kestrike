@@ -134,7 +134,11 @@ or another active volume for the shard. The agent keeps the count in memory, so 
 anew. It also dates the silence of an owner that gives it no status from its own first sync, so an agent that
 starts again more often than each `RESTART_GRACE_US` (60 s) keeps the bit true beside an owner that is gone. No
 standby is nominated then, for as long as it goes on: a person gets the ticket `shard-silent` and the page
-`shard-unserved`. Read the journal of that host's agent beside the owner's, and end what stops the agent.
+`shard-unserved`. Read the journal of that host's agent beside the owner's, and end what stops the agent. An
+owner that reaches one `Serving` status in each start and ends again does the same with an agent that never
+restarts: each such status ends the count, no standby is nominated, and the shard serves for the part of each start
+that its reports show. End the owner's fault by its last line, or move the shard by
+[RB-handoff](RB-handoff.md) in a span in which it serves.
 
 **The takeover mark** keeps one role out of all three states (`took_over`, set in `Agent::sync` and read in
 `Agent::healthy`). The agent marks a role at the sync that first names this host owner of the shard with that

@@ -127,7 +127,9 @@
   the same. So ahead of a planned restart that changes the executable, forward or back, read `directory_read` of the
   last `status.json`. Where it reads `refused` with a `succession`, make
   [the repair of the refused edit](README.md#the-repair-of-a-refused-edit) with the unit running, and restart
-  behind a document that reads `admitted`. Each shard's count of owner changes, its marks and
+  behind a document that reads `admitted`. A run killed inside the publish of the first tick that refused a file
+  leaves the document of the tick before, which reads `admitted`, and printed no line of the refusal: the next run
+  admits the file, as behind a kill ahead of that tick. Each shard's count of owner changes, its marks and
   the latch of `moved-unserved` start again too
   ([RB-route-standby-capacity](RB-route-standby-capacity.md)): where step 1's Action allows a read of the last
   `status.json`, record its shard rows whose `moved` is an object ahead of a start. A volume's run of `error` observations starts
