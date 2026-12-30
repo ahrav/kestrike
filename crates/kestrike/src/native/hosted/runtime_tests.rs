@@ -72,7 +72,7 @@ use port_counts::{SIX, over_watched_mock_port};
 
 const KEY: [u8; 32] = [9; 32];
 
-/// A deadline no case reaches: one minute, in microseconds.
+/// A deadline no case reaches on the host's clock: one minute, in microseconds. [`expired_behind`] reads one as passed under a script of the timer, on its case's own thread.
 const FAR_US: u64 = 60_000_000;
 
 /// The time a case's wakes must arrive within.
