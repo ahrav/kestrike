@@ -14,8 +14,9 @@
 //! part of the sealed status in the state directory, which it reads without the directory's lock and authenticates
 //! under the status key, and `report` prints one host report file, authenticated under its writer's report key of
 //! the directory file ([`host_report`] renders it). One more starts no file that it names and writes nothing
-//! ([`running_file`]): `running-file` prints the SHA-256 of the file the unit's process executes and of each
-//! executable the deployment can start. The operator's guide is `docs/agents/reconciler.md`.
+//! ([`running_file`]): `running-file` prints the SHA-256 of the file that the unit's main process executes at the
+//! word's read and of each executable the deployment can start. The operator's guide is
+//! `docs/agents/reconciler.md`.
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an
 //! `OperatorRelease`, whose constructors exist only in `kestrike`'s own test builds and, for `StandbyGate`, in a

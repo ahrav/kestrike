@@ -87,8 +87,9 @@ fn the_manager_s_program_gets_an_empty_environment_and_no_standard_input() {
 }
 
 /// A program that does not start, one that ends with a status other than 0 and one whose reply is outside
-/// UTF-8 each give a cause that names the program, and no reply: an absent path, a script that exits 3 behind
-/// a line it printed, and a script that prints the byte 0xff.
+/// UTF-8 each give a cause that names the program, and no reply: an absent path, whose cause is the system's
+/// error behind the program's name, a script that exits 3 behind a line it printed, and a script that prints
+/// the byte 0xff.
 #[test]
 fn a_manager_that_does_not_start_that_fails_or_that_prints_no_utf_8_gives_its_cause_and_no_reply() {
     let scratch = Scratch::new("manager-causes");
@@ -103,20 +104,44 @@ fn a_manager_that_does_not_start_that_fails_or_that_prints_no_utf_8_gives_its_ca
         let program = program.to_str().unwrap();
         replied(program, spawned(&mut asking(program)))
     };
-    let cause = |program: &Path, cause: &str| Err(format!("{} {cause}", program.display()));
+    let cause = |program: &Path, cause: &str| Err(format!("{}{cause}", program.display()));
     assert_eq!(
         asked(&absent),
-        cause(
-            &absent,
-            "did not start: No such file or directory (os error 2)"
-        )
+        cause(&absent, ": No such file or directory (os error 2)")
     );
     assert_eq!(
         asked(&failing),
-        cause(&failing, "ended with exit status: 3")
+        cause(&failing, " ended with exit status: 3")
     );
     assert_eq!(
         asked(&garbled),
-        cause(&garbled, "printed a reply outside UTF-8")
+        cause(&garbled, " printed a reply outside UTF-8")
     );
+}
+
+/// STARTS-NOTHING-IT-NAMES: the service manager's program is the one program the module starts. No case runs
+/// `manager`, which would start that program on the host, so this one reads the module's text with its
+/// comment lines left out. The code names one `Command::new`, in `asking`. The body of `manager` is its one
+/// statement, which hands [`MANAGER`] to `asking` and to `replied` and takes nothing else. And `asking(`
+/// stands twice, at its definition and in that statement. A `manager` that named `systemctl` for a search of
+/// `PATH` would hold another body, and a second command that started a file the word names, the running file
+/// among them, would name a second `Command::new` or call `asking` once more.
+#[test]
+fn the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone() {
+    let source = include_str!("running_file.rs");
+    let code: Vec<&str> = (source.lines())
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let code = code.join("\n");
+    assert_eq!(code.matches("Command::new").count(), 1);
+    assert_eq!(code.matches("asking(").count(), 2);
+    let opening = "pub fn manager() -> Result<String, String> {\n";
+    let (_, rest) = code
+        .split_once(opening)
+        .expect("the module defines manager");
+    let (body, _) = rest.split_once("\n}\n").expect("manager's body ends");
+    // The statement is compared in two parts: a case of `state::tests` counts, by their text, the calls by
+    // which a test source of this crate starts a command, and this file starts none by that name.
+    let call = body.strip_prefix("    replied(MANAGER, asking(MANAGER).");
+    assert_eq!(call, Some("output())"), "{body}");
 }

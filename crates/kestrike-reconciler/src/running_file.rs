@@ -1,5 +1,6 @@
-//! The read-only word `running-file`: which file the unit's process executes, and the SHA-256 of each executable
-//! the deployment can start, the file at the unit's path and each kept file the command line names.
+//! The read-only word `running-file`: which file the unit's main process executes at the word's read, and the
+//! SHA-256 of each executable the deployment can start, the file at the unit's path and each kept file the
+//! command line names.
 //!
 //! [`lines`] makes the word's whole text and its status, [`word`] hands both to standard output, and
 //! [`manager`] asks the service manager, which is the one program the word starts.
@@ -13,13 +14,16 @@
 //! A digest is 64 lowercase hexadecimal digits, and a path is spelled by `kestrike::bind::escaped_path`. A
 //! digest that was not read reads `executable-sha256=unread cause=<cause>`, the cause on one line, with the
 //! path behind it where the word knows one. No line holds a time, so a second run prints equal lines while the
-//! same invocation runs and no file changes.
+//! same invocation runs, its main process executes the same file and no file changes.
 //!
-//! RUNNING-BOUND: the word asks the manager twice and reads `/proc/<pid>/exe`, the file the unit's process
-//! executes, between the two replies. It prints that digest, the invocation and the process ID only where the
-//! two replies are equal byte for byte and read an active unit, a process ID above 0 and an invocation of 32
-//! lowercase hexadecimal digits. Two equal replies bind the running file alone: the file at a path can be
-//! replaced between a reply and its read.
+//! RUNNING-BOUND: the word asks the manager twice and reads `/proc/<pid>/exe`, the file that the unit's main
+//! process executes at the read, between the two replies. It prints that digest, the invocation and the process
+//! ID only where the two replies are equal byte for byte and read an active unit, a process ID above 0 and an
+//! invocation of 32 lowercase hexadecimal digits. For a unit whose main process is the program itself, as the
+//! shipped unit's is, that file is the one the service was started from. Where the main process executed
+//! another file under the same invocation the line states that file, and where it is a wrapper that runs the
+//! program as its child the line states the wrapper's file, or its interpreter's. Two equal replies bind the
+//! running file alone: the file at a path can be replaced between a reply and its read.
 //!
 //! STARTS-NOTHING-IT-NAMES: the word opens each file it names for reading and starts none. A named path is
 //! pinned with its last name unfollowed (`file::named`) and read through the pin, so a link there and an entry
@@ -72,9 +76,12 @@ fn asking(program: &str) -> Command {
 }
 
 /// The reply `program` printed, from how its run `ended`, or the cause that kept a reply from being read, which
-/// names the program: a start that failed, a status other than 0 and a reply outside UTF-8.
+/// names the program: the system's error for a run that returned no output, a status other than 0 and a reply
+/// outside UTF-8. A run returns no output where the program did not start and, behind a start that held, where
+/// the read of its output or the wait for its end failed, as the wait does in a process that ignores `SIGCHLD`:
+/// the cause states the error and not which of them it was.
 fn replied(program: &str, ended: io::Result<Output>) -> Result<String, String> {
-    let output = ended.map_err(|error| format!("{program} did not start: {error}"))?;
+    let output = ended.map_err(|error| format!("{program}: {error}"))?;
     if !output.status.success() {
         return Err(format!("{program} ended with {}", output.status));
     }

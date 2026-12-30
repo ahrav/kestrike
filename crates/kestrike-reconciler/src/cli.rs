@@ -137,9 +137,9 @@ pub enum Command {
         config: PathBuf,
         file: PathBuf,
     },
-    /// Prints which file the unit's process executes and the SHA-256 of each executable the deployment can
-    /// start: the file at the unit's path and each file of `kept`, in the command line's order
-    /// (`running_file`). It starts no file that it names and writes nothing.
+    /// Prints which file the unit's main process executes at the word's read and the SHA-256 of each executable
+    /// the deployment can start: the file at the unit's path and each file of `kept`, in the command line's
+    /// order (`running_file`). It starts no file that it names and writes nothing.
     RunningFile {
         kept: Vec<PathBuf>,
     },

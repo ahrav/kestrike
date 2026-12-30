@@ -311,16 +311,23 @@ fn refusing() -> [(&'static str, fs::File, String); 3] {
 }
 
 /// Sets the standard output of `command` to a stream that takes no byte more, a socket whose buffer the helper
-/// filled, and returns the socket's other end. A program that writes to its standard output waits in that
-/// write, so it stays alive until [`released`] reads the stream. The caller drops `command` behind its spawn,
-/// since the command holds the stream's writing end.
+/// filled, and returns the socket's other end. The fill ends where a write would block and fails the case at
+/// any other error, so a stream that some other error ended is never taken for a full one. A program that
+/// writes to its standard output waits in that write, so it stays alive until [`released`] reads the stream.
+/// The caller drops `command` behind its spawn, since the command holds the stream's writing end.
 fn at_a_full_stream(command: &mut Command) -> std::os::unix::net::UnixStream {
-    use std::io::Write;
+    use std::io::{ErrorKind, Write};
     use std::os::fd::OwnedFd;
     let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
     writer.set_nonblocking(true).unwrap();
     for piece in [&[b'.'; 4096][..], b"."] {
-        while writer.write(piece).is_ok() {}
+        loop {
+            match writer.write(piece) {
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the fill of the stream: {error}"),
+            }
+        }
     }
     writer.set_nonblocking(false).unwrap();
     command.stdout(Stdio::from(OwnedFd::from(writer)));

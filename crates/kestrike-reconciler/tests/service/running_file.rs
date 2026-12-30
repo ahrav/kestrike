@@ -1,5 +1,5 @@
-//! The read-only word `running-file`, which names the file a running reconciler service was started from and
-//! each executable its deployment can start.
+//! The read-only word `running-file`, which names the file that the unit's main process executes at the word's
+//! read and each executable the deployment can start.
 //!
 //! The command lines the word refuses go through the built program. Every other case calls
 //! `running_file::lines` in its own process over two replies that the case scripts, so no case asks a service
@@ -148,11 +148,11 @@ fn a_refused_command_line_ends_2_with_the_usage_and_nothing_on_standard_output()
     }
 }
 
-/// RUNNING-BOUND: the `running` line states the file that the unit's process executes, and the unit's line the
-/// file that stands at the unit's path. A copy of the built program runs, and another file is renamed over its
-/// name: the first line holds the copy's digest and the second the other file's. A word that hashed the unit's
-/// path for the running file would print the other file's digest twice, and one that hashed its own image the
-/// digest of this test binary.
+/// RUNNING-BOUND: the `running` line states the file that the unit's main process executes at the read, and the
+/// unit's line the file that stands at the unit's path. A copy of the built program runs, and another file is
+/// renamed over its name: the first line holds the copy's digest and the second the other file's. A word that
+/// hashed the unit's path for the running file would print the other file's digest twice, and one that hashed
+/// its own image the digest of this test binary.
 #[test]
 fn the_running_line_states_the_file_the_process_executes_and_the_unit_s_line_the_file_at_its_path()
 {
@@ -172,10 +172,11 @@ fn the_running_line_states_the_file_the_process_executes_and_the_unit_s_line_the
 }
 
 /// RUNNING-BOUND: two replies that differ bind no running file. The second reply differs from the first in
-/// its `InvocationID` line alone, and in another run in its `MainPID` line alone: the `running` line reads
-/// `unread` with the cause and states neither the invocation nor the process ID, the unit's file is still
-/// read, and the status is 1. Both replies name a process that lives and that this user reads, so a word that
-/// asked once, or compared one of the two fields, would print a digest.
+/// its `InvocationID` line alone, in another run in its `MainPID` line alone, and in a third in its
+/// `ActiveState` line alone: the `running` line reads `unread` with the cause and states neither the invocation
+/// nor the process ID, the unit's file is still read, and the status is 1. Both replies name a process that
+/// lives and that this user reads, and the first reads an active unit, so a word that asked once, or compared
+/// one of the three fields or the invocation and the process ID alone, would print a digest.
 #[test]
 fn replies_that_differ_in_the_invocation_alone_or_in_the_process_id_alone_bind_no_running_file() {
     let scratch = Scratch::new("running-file-differs");
@@ -184,22 +185,59 @@ fn replies_that_differ_in_the_invocation_alone_or_in_the_process_id_alone_bind_n
     let first = reply("active", pid, INVOCATION, &unit);
     let restarted = first.replace(INVOCATION, "fedcba9876543210fedcba9876543210");
     let other = first.replace(&format!("MainPID={pid}\n"), &format!("MainPID={parent}\n"));
+    let stopping = first.replace("ActiveState=active\n", "ActiveState=deactivating\n");
     let expected =
         "running executable-sha256=unread cause=the service manager's two replies differ\n"
             .to_owned()
             + &can_start("unit", &installed, &unit);
-    for (second, differs) in [(restarted, "InvocationID"), (other, "MainPID")] {
+    let seconds = [
+        (restarted, "InvocationID"),
+        (other, "MainPID"),
+        (stopping, "ActiveState"),
+    ];
+    for (second, differs) in seconds {
         assert_ne!(second, first, "{differs}");
         let ended = lines(&[], [Ok(first.clone()), Ok(second)]);
         assert_eq!(ended, (expected.clone(), 1), "{differs}");
     }
 }
 
-/// RUNNING-BOUND: a unit that is not active runs no file, also where the reply names a process that lives.
-/// The reply of a unit that the manager does not hold reads `inactive` with `MainPID=0`, and a second pair of
-/// replies reads `deactivating` with the process ID of a child that runs the built program: each `running`
-/// line reads `unread` with the reply's `ActiveState` line as its cause, and every file the word can name is
-/// still read. A word for which any process that lives counted would print the child's digest.
+/// RUNNING-BOUND: the word reads the running file between its two asks. A copy of the built program runs as
+/// the unit's process. The first ask returns the reply that names it, and the second ask lets that process end
+/// and takes its status before it returns the equal reply: the `running` line holds the copy's digest, so the
+/// read stood ahead of the second ask. A word that asked twice ahead of its read would find no file behind the
+/// link of a process that is gone and print `unread`. The case counts its asks, which are two.
+#[test]
+fn a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line() {
+    let scratch = Scratch::new("running-file-between");
+    let unit = scratch.path().join("unit");
+    let started = copied(env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref(), &unit);
+    let (child, stream) = alive(&unit);
+    let pid = child.id();
+    let answer = reply("active", pid, INVOCATION, &unit);
+    let mut living = Some((child, stream));
+    let mut asks = 0;
+    let ask = || {
+        asks += 1;
+        if asks == 2 {
+            let (child, stream) = living.take().unwrap();
+            let (output, _) = released(child, stream);
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+        }
+        Ok(answer.clone())
+    };
+    let ended = running_file::lines(&[], ask);
+    assert_eq!(asks, 2, "the asks of the service manager");
+    let expected = running(pid, &started) + &can_start("unit", &started, &unit);
+    assert_eq!(ended, (expected, 0));
+}
+
+/// RUNNING-BOUND: for a unit that is not active the word establishes no running digest, also where the reply
+/// names a process that lives, and the cause names the unit's state. The reply of a unit that the manager does
+/// not hold reads `inactive` with `MainPID=0`, and a second pair of replies reads `deactivating` with the
+/// process ID of a child that runs the built program: each `running` line reads `unread` with the reply's
+/// `ActiveState` line as its cause, and every file the word can name is still read. A word for which any
+/// process that lives counted would print the child's digest.
 #[test]
 fn a_unit_that_is_not_active_binds_no_running_file_also_where_its_process_lives() {
     let scratch = Scratch::new("running-file-inactive");
@@ -234,6 +272,9 @@ fn a_process_that_ended_unreaped_reads_unread_and_every_file_is_still_read_at_st
     let mut child = Command::new("/bin/true").spawn().unwrap();
     let pid = child.id();
     let mut ended = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    // The wait is made once, with no retry of an interrupted call: no code of this target installs a signal
+    // handler in this process, since `signal::install` runs in the children that call `run::serve` alone.
+    //
     // SAFETY: `ended` is writable for one `siginfo_t`, and `pid` names a child of this process that no call
     // has waited for. `WNOWAIT` leaves the ended child unreaped.
     let waited = unsafe {
