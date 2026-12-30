@@ -66,8 +66,10 @@
 //! `Unknown`, or with no outcome inside the patience, may or may not have published, so the line names
 //! no generation that the key stands at. At the end of its passes it waits the owner's capture ceiling
 //! ([`CAPTURE_CEILING_NS`]) behind the last PUT and passes; the wait lets a capture pass fall due and
-//! proves no checkpoint. And at `SIGTERM` it stops itself: the case installs one handler, which sets a
-//! flag and does nothing else. The load reads the flag right ahead of each PUT, behind the object's
+//! proves no checkpoint. And at `SIGTERM` it stops itself: the case installs the serving module's
+//! handler, which stores the signal's number, the request flag and the process's stop words, each a
+//! store on an atomic, and does nothing else; a `fill` process reads the flag and the signal's name
+//! alone. The load reads the flag right ahead of each PUT, behind the object's
 //! bytes: behind a reading that shows the signal it starts no further PUT, so a signal that comes
 //! behind that reading meets one more PUT. The load lets the PUT in flight end
 //! inside the case's patience and ends the wait it keeps behind its last pass, which reads the flag
