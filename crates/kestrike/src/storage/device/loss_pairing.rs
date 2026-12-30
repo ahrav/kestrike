@@ -202,6 +202,8 @@ const ROWS: &[Row] = &[
     row!(NoLatch, "device/spdk/hardware_tests/cell/shape.rs", "Dry", "device/spdk/hardware_tests.rs"),
     row!(NoLatch, "device/spdk/hardware_tests/gated/hold_tests.rs", "Unwinding"),
     row!(NoLatch, "device/spdk/hardware_tests/gated/takeover/disk_tests.rs", "Handle"),
+    row!(Wrapper, "device/spdk/hardware_tests/gated/late_completion/count.rs", "Timed", "device/spdk/hardware_tests/gated/late_completion_tests.rs"),
+    row!(NoLatch, "device/spdk/hardware_tests/gated/late_completion_tests.rs", "Scripted"),
     row!(NoLatch, "device/table_charge_tests.rs", "Reserving"),
     row!(NoLatch, "device/refused_report_bytes_tests.rs", "Reporting"),
     row!(NoLatch, "device/reserved_completion_tests.rs", "Scripted"),

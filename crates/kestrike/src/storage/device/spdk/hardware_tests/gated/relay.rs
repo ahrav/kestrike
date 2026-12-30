@@ -14,7 +14,7 @@ use crate::storage::{
 };
 
 /// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, behind a pick that unwinds
-/// under an armed ring, and at each `geometry` and `drained` call.
+/// under an armed ring or beside an outstanding read that `replayed` takes, and at each `geometry` and `drained` call.
 pub(crate) struct Sampled<D> {
     disk: D,
     lost: Rc<Cell<bool>>,

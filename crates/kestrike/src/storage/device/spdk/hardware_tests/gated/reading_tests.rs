@@ -7751,7 +7751,7 @@ fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
         let (_, body) = source.split_once(command).unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();
         let steps = [
-            "Given::read(&instant::crash_words(var))",
+            "Given::launching(&instant::crash_words(var))",
             "let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));",
             cell_s,
         ];

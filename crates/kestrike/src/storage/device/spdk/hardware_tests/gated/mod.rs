@@ -32,6 +32,8 @@ mod instant_tests;
 pub(super) mod instants;
 mod instants_tests;
 pub(super) mod late;
+pub(super) mod late_completion;
+mod late_completion_tests;
 mod late_tests;
 mod ops;
 mod ops_tests;
