@@ -3702,7 +3702,7 @@ fn matches_manifest(header: &Header, manifest: &Manifest, key: &[u8; 32]) -> boo
         && header.key == *key
 }
 
-pub(super) fn header(kind: Kind, request: u64, key: [u8; 32]) -> Header {
+pub(crate) fn header(kind: Kind, request: u64, key: [u8; 32]) -> Header {
     Header {
         flags: 0,
         put_ahead: 0,
