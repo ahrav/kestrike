@@ -40,15 +40,16 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 /// `published` is the write of [`publish`] with the written file returned beside its result. The file is the
 /// one this call wrote, returned where the writer handed it back: beside success, beside an error of this
 /// call's own look behind the writer's return, and beside an error of the writer that follows its rename. It is
-/// `None` behind an error ahead of a completed rename. An error that [`replaced`] reads true for says that one
+/// `None` behind an error ahead of a completed rename and, in the head form, behind a failed unlock of the
+/// written file, which follows the rename. An error that [`replaced`] reads true for says that one
 /// look at `dir/name` behind the rename, the writer's or this call's own, read another device or inode than the
 /// returned file's; it says nothing of the entry at `dir/name` when the call returns.
 ///
 /// This call looks at `dir/name` wherever the writer handed the file back. Behind an error of the writer that
 /// follows its rename, a failed directory sync's among them, a mismatch is returned in that error's place, so
 /// the caller does not learn of the writer's error. An absent name and a look that fails are no mismatch: the
-/// writer's error is returned behind them. Where the writer's look itself failed, that error is the look's, or
-/// the directory sync's where that failed as well.
+/// writer's error is returned behind them, a mismatch that the writer saw included. Where the writer's look
+/// itself failed, that error is the look's, or the directory sync's where that failed as well.
 pub(crate) fn published(
     dir: &Path,
     name: &str,

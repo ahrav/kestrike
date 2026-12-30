@@ -1389,6 +1389,10 @@ fn a_seal_whose_first_record_was_renamed_over_leaves_the_other_writer_s_file_beh
         "one publication, and the end reads exit 1"
     );
     assert_failure_record(&refused);
+    assert_eq!(
+        refused.record["unsynced"], "Other",
+        "the first publication reads a replacement"
+    );
     let planted = planted
         .get()
         .expect("the other writer's file took the name");
@@ -1921,14 +1925,19 @@ fn sealed_behind_a_changed_name(
     let held = Scratch::new();
     let dir = held.path();
     let took = Planted::default();
-    let (seen, renamed, mut before) = (std::rc::Rc::clone(&took), dir.join(RECORD), Vec::new());
+    let (at, nth) = match planted {
+        true => (RecordStep::FileSync, 2),
+        false => (RecordStep::DirectorySync, 1),
+    };
+    let (seen, renamed, mut visits) = (std::rc::Rc::clone(&took), dir.join(RECORD), 0);
     let observe = Box::new(move |step| {
-        let earlier = before.iter().filter(|reached| **reached == step).count();
-        before.push(step);
-        match (planted, step, earlier) {
-            (true, RecordStep::FileSync, 1) => seen.set(Some(renamed_onto(&renamed, other))),
-            (false, RecordStep::DirectorySync, 0) => std::fs::remove_file(&renamed).unwrap(),
-            _ => {}
+        visits += usize::from(step == at);
+        if step != at || visits != nth {
+            return;
+        }
+        match planted {
+            true => seen.set(Some(renamed_onto(&renamed, other))),
+            false => std::fs::remove_file(&renamed).unwrap(),
         }
     });
     let mut script = vec![
@@ -2278,30 +2287,43 @@ fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_w
 /// `published_at_a_failed_sync` publishes `line` at the record's name of an empty directory through
 /// [`state::published`]. The publication's directory sync fails, and `change`, given the record's path, makes the
 /// observer that takes the name from the written file at that sync. Returns the publication's error, beside which
-/// the publication hands back the file it wrote.
+/// the publication hands back the file that stood at the name ahead of that change.
 fn published_at_a_failed_sync(
     line: &[u8],
     change: impl FnOnce(PathBuf) -> Box<dyn FnMut(super::binding::RecordStep)>,
 ) -> io::Error {
     let held = Scratch::new();
     let dir = held.path();
+    let named = dir.join(RECORD);
     let sync = super::binding::RecordStep::DirectorySync;
-    let unsynced = vec![(sync, super::binding::eio_on(dir))];
+    let unsynced = (sync, super::binding::eio_on(dir));
+    let wrote = Planted::default();
+    let (seen, mut change) = (std::rc::Rc::clone(&wrote), change(named.clone()));
+    let observe = Box::new(move |step| {
+        if step == sync && seen.get().is_none() {
+            seen.set(Some(identity_of(&named)));
+        }
+        change(step);
+    });
     let publish = || state::published(dir, RECORD, line);
-    let observe = change(dir.join(RECORD));
-    let ((written, published), _) = super::owner_tests::scripted(unsynced, observe, publish);
+    let ((written, published), reached) =
+        super::owner_tests::scripted(vec![unsynced], observe, publish);
+    assert!(
+        reached.contains(&(sync, Some(unsynced.1))),
+        "premise: the directory sync fails: {reached:?}"
+    );
     let written = written.expect("the written file is handed back beside the error");
     assert_eq!(
-        written.metadata().unwrap().nlink(),
-        0,
-        "the file handed back is the written one, which the name no longer links"
+        Some(held_identity(&written)),
+        wrote.get(),
+        "the file handed back is the one that this publication installed"
     );
     published.expect_err("the directory sync fails")
 }
 
 /// The seal of a first publication whose directory sync fails while a file of another writer takes the record's
-/// name, behind the record writer's look at it. `other` makes that file's bytes from the record's. The
-/// publication's own look reads a replacement, so the seal publishes no amended record: it syncs the state
+/// name, ahead of the publication's own look. `other` makes that file's bytes from the record's. The
+/// publication's look reads a replacement, so the seal publishes no amended record: it syncs the state
 /// directory once behind that publication, its retirement removes nothing, since the name holds no file of the
 /// seal, and the other writer's entry keeps its inode and its bytes. The end's `unsynced` word is the
 /// replacement's kind and not the failed sync's.
@@ -2314,8 +2336,17 @@ fn sealed_over_a_file_put_at_the_failed_sync(other: fn(&[u8]) -> Vec<u8>) {
     let dir = held.path();
     let named = dir.join(RECORD);
     let (observe, planted) = replaced_at_a_sync_by(named.clone(), other.clone());
-    let unsynced = vec![(RecordStep::DirectorySync, super::binding::eio_on(dir))];
-    let (refused, reached) = sealed_under(dir, end, unsynced, observe);
+    let unsynced = (RecordStep::DirectorySync, super::binding::eio_on(dir));
+    let inputs = inputs(dir);
+    let seal = || sealed(&inputs, end, true);
+    let (refused, reached) = super::owner_tests::scripted(vec![unsynced], observe, seal);
+    let synced = reached.iter().find(|(step, _)| *step == unsynced.0);
+    assert_eq!(
+        synced,
+        Some(&(unsynced.0, Some(unsynced.1))),
+        "premise: the publication's directory sync fails"
+    );
+    let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
     assert_eq!(
         (publications(&reached), refused.exit),
         (1, 1),
@@ -2362,9 +2393,10 @@ fn a_seal_writes_nothing_over_a_file_of_its_own_bytes_that_took_the_name_at_its_
 }
 
 /// An absent name is no replacement. Where the record's name is removed at the first publication's failed
-/// directory sync, behind the record writer's look, the publication returns the writer's error and not that of
-/// its own look, and the seal publishes its amended record, which writes over nobody's file at the vacant name:
-/// the record of exit 1 stands there, and the seal removes nothing.
+/// directory sync, ahead of the publication's own look, the publication returns the writer's error, with the
+/// typed cause that the head form gives it, and not that of its look. The seal publishes its amended record,
+/// which writes over nobody's file at the vacant name: the record of exit 1 stands there, and the seal removes
+/// nothing.
 #[test]
 fn a_seal_whose_record_was_removed_at_its_failed_directory_sync_leaves_its_amended_record() {
     use super::binding::RecordStep;
@@ -2377,6 +2409,12 @@ fn a_seal_whose_record_was_removed_at_its_failed_directory_sync_leaves_its_amend
         })
     };
     let end = passing_end(&Scratch::new());
+    let eio = io::Error::from_raw_os_error(libc::EIO).kind();
+    let mut expected = end.record.clone();
+    expected["exit"] = 1.into();
+    expected["measures"] = 0.into();
+    expected["verdict"] = serde_json::Value::Null;
+    expected["unsynced"] = format!("{eio:?}").into();
     let held = Scratch::new();
     let dir = held.path();
     let unsynced = vec![(RecordStep::DirectorySync, super::binding::eio_on(dir))];
@@ -2386,13 +2424,11 @@ fn a_seal_whose_record_was_removed_at_its_failed_directory_sync_leaves_its_amend
         (2, 1),
         "two publications, and the end reads exit 1: {reached:?}"
     );
-    assert_failure_record(&amended);
-    let eio = io::Error::from_raw_os_error(libc::EIO).kind();
-    assert_eq!(amended.record["unsynced"], format!("{eio:?}"));
+    assert_eq!(amended.record, expected);
     assert!(!reached.contains(&RecordStep::Unlink), "{reached:?}");
     assert_eq!(
         state::read(dir, RECORD).unwrap(),
-        Some(format!("{}\n", amended.record)),
+        Some(format!("{expected}\n")),
         "the amended record stands at the record's name"
     );
     let refused = published_at_a_failed_sync(b"a record\n", removed);
@@ -2400,6 +2436,11 @@ fn a_seal_whose_record_was_removed_at_its_failed_directory_sync_leaves_its_amend
         (refused.kind(), state::replaced(&refused)),
         (eio, false),
         "the failed sync's error, and no replacement: {refused}"
+    );
+    assert_eq!(
+        super::binding::installed_unsynced(&refused),
+        refused_creates() == 0,
+        "the head form's error keeps its typed cause: {refused}"
     );
 }
 
