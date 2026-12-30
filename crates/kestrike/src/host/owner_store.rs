@@ -2,7 +2,7 @@
 //! checked against the watermark log of the locked state directory. The store is the one two owner hosts
 //! read; the module names no store class and builds none, so a library case reaches it over the store's test
 //! double and a lab build of the owner binary over the table it opened. The module compiles for tests and
-//! under the lab cfg alone, and the door's three functions, under the lab cfg alone, are the one way a binary
+//! under the lab cfg alone, and the door's four functions, under the lab cfg alone, are the one way a binary
 //! reaches it. It constructs no gate and opens no device.
 //!
 //! Invariants:
@@ -380,6 +380,19 @@ pub fn lab_seed<S: Store>(
         keys,
     };
     seeded(lock, nvme, store, &seed)
+}
+
+/// The three refusals of MAPPING-BEFORE-STORE for `nvme` under `lock`, for a lab build's
+/// `reset --config FILE fresh`, which asks them under the lock ahead of its reset: a mapping that the seed
+/// refuses then loses no local record to a seed that cannot run. The call reads the locked directory's
+/// mappings record and nothing else: no log and no store.
+///
+/// # Errors
+///
+/// The three refusals, each as the text its caller prints to its operator.
+#[cfg(kestrike_lab)]
+pub fn lab_mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(), String> {
+    mapped(lock, nvme).map(drop)
 }
 
 /// [`recorded_layout`] for a lab build's `run`, ahead of its plan.

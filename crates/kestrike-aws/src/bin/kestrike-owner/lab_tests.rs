@@ -1180,12 +1180,36 @@ fn invoked_with(
     identity: Option<(&str, &str)>,
     metadata: &dyn Metadata,
 ) -> (Option<u8>, String, String) {
+    invoked_by(words, host, identity, metadata, &opened)
+}
+
+/// As [`invoked`], with `store` in the place of the cases' open of the table's double.
+fn invoked_over(
+    words: &[&str],
+    instance: &str,
+    store: &dyn Fn(&Config) -> Result<Dynamo<Tabled>, String>,
+) -> (Option<u8>, String, String) {
+    let identity = Some((instance, BOOT));
+    let (host, trees) = identity_host(identity);
+    let ended = invoked_by(words, &host, identity, &Reader(Some(ZONE)), store);
+    std::fs::remove_dir_all(trees).expect("the trees' removal");
+    ended
+}
+
+/// As [`invoked_with`], with `store` as the word's open of its store.
+fn invoked_by(
+    words: &[&str],
+    host: &Host,
+    identity: Option<(&str, &str)>,
+    metadata: &dyn Metadata,
+    store: &dyn Fn(&Config) -> Result<Dynamo<Tabled>, String>,
+) -> (Option<u8>, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
         host,
         identity: &|| identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned())),
         metadata,
-        store: &opened,
+        store,
         out: &mut out,
         err: &mut err,
     };
@@ -1835,7 +1859,10 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// `reset` open no table and create no record of it, and the reset leaves the watermark log's first
 /// record. Under a held lock the seed word fails with nothing
 /// changed and the table sent nothing, and over a table whose open is refused it fails ahead of the lock
-/// with the local record in its place. With both out of the way it removes the local record and the log
+/// with the local record in its place. Under the lock, ahead of its reset's first removal, it asks the
+/// seed's mapping refusals: over a mapping that is recorded anew while the table opens, and over one of a
+/// single reach, it fails with the refusal's line, and the local record, the log and both directories stand
+/// byte for byte. With both out of the way it removes the local record and the log
 /// the reset left, prints the
 /// entries removed and the seed's line ([`SEEDED`]: host 7 of the configuration's `host` line, where the file
 /// store named every owner host 1), and leaves the watermark log and three records: the shard's, which
@@ -1894,6 +1921,36 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
         "a refused open removes nothing"
     );
     table.set_away(false, false);
+    // A mapping the seed refuses: bound again while the table opens, here inside the injected open, and
+    // then of a single reach. A seed word that ran its reset ahead of the check would print the entries
+    // it removed and leave neither the local record nor the log.
+    let shared = mapping(DeviceKind::Ebs, 0x8061);
+    let moved = NvmeBinding {
+        bdf: "0000:00:1e.0".into(),
+        ..shared.clone()
+    };
+    let stood = std::cell::RefCell::new(None);
+    let rebound = |config: &Config| {
+        record(&config.state, Some(&moved));
+        *stood.borrow_mut() = Some(snapshot([&files, &state]));
+        opened(config)
+    };
+    let words = ["reset", "--config", config, "fresh"];
+    let another = "owner store: the mappings of the locked state directory record another binding";
+    assert_eq!(invoked_over(&words, INSTANCE, &rebound), failed(another));
+    let bound = "a mapping bound again while the table opened: nothing is removed";
+    assert_eq!(Some(snapshot([&files, &state])), stood.take(), "{bound}");
+    record(&state, Some(&mapping(DeviceKind::Nvme, 0xcd01)));
+    let before = snapshot([&files, &state]);
+    assert_eq!(fresh(), failed(&single("nvme", Reach::Instance)));
+    let reach = "a mapping of a single reach: nothing is removed";
+    assert_eq!(snapshot([&files, &state]), before, "{reach}");
+    assert_eq!(
+        table.calls(),
+        (0, 0),
+        "neither refusal sends the table a request"
+    );
+    record(&state, Some(&shared));
     let seeded = |removed: u8| {
         let line = format!("reset: {removed} entries removed; {SEEDED}\n");
         (Some(DONE), line, String::new())

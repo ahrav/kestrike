@@ -2,7 +2,7 @@
 //! module is declared under the lab cfg alone, so no default build compiles it, and each item it names stands
 //! under that cfg in the file that declares it.
 //!
-//! - [`lab_store`], [`lab_seed`] and [`lab_layout`]: the owner's store session over the store its caller built
+//! - [`lab_store`], [`lab_seed`], [`lab_layout`] and [`lab_mapped`]: the owner's store session over the store its caller built
 //!   and hands in, the one two owner hosts read. `lab_store` opens the session's client under the watermark
 //!   log of the locked state directory. It refuses a mapping of another reach than `Shared` or than the one
 //!   its locked directory records, takes the owner lock exclusively for the client's life and returns the
@@ -13,7 +13,9 @@
 //!   type; the store's own conditional writes are what two hosts share. `lab_seed` is the seed of a cycle's start, behind the reset: it
 //!   opens over the watermark log the reset recorded and creates the volume's record and the shard's, with
 //!   the host number it is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
-//!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock.
+//!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock. `lab_mapped` asks
+//!   the seed's three mapping refusals alone, under the lock and with no log and no store read, for the
+//!   seed word, which asks them ahead of its reset's first removal.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
@@ -63,7 +65,7 @@
 //!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
 //!   value by inference and reads its cause through `Display`.
 //!
-//! In the tree as it stands the door is the one path to the store session's three functions, the
+//! In the tree as it stands the door is the one path to the store session's four functions, the
 //! stop guard, the lab clock and the withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
 //! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
@@ -128,6 +130,7 @@
 
 pub use super::config::LabListing;
 pub use super::owner_store::lab_layout;
+pub use super::owner_store::lab_mapped;
 pub use super::owner_store::lab_seed;
 pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;

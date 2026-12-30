@@ -38,7 +38,9 @@
 //! - `reset --config FILE fresh`, the seed of a fresh volume's records: ahead of the owner lock it reads the
 //!   mapped volume, plans the configuration for it as a start does for a volume with no record, and opens
 //!   the configuration's table, so a configuration the plan refuses, mappings that do not read and a table
-//!   that does not open each end it with nothing removed. Under the lock it runs the reset above and, behind
+//!   that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
+//!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, and one the locked
+//!   directory records otherwise than the plan read it), each with nothing removed. It then runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
@@ -75,7 +77,7 @@ use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::is_az;
 use kestrike::failover::records::{Host as OwnerHost, Layout};
 use kestrike::host::config::Config;
-use kestrike::host::lab::{lab_provision, lab_seed};
+use kestrike::host::lab::{lab_mapped, lab_provision, lab_seed};
 use kestrike::host::plan::Plan;
 use kestrike::storage::CpuSet;
 use kestrike::storage::store::Store;
@@ -323,6 +325,15 @@ impl<S: Store + Send> Lab<'_, S> {
             Ok(locked) => locked,
             Err(status) => return status,
         };
+        // The seed's mapping refusals stand ahead of the reset's first removal, so a mapping that the seed
+        // refuses loses no local record to a seed that cannot run.
+        if let Some((nvme, ..)) = &seed
+            && let Err(refused) = lab_mapped(&lock, nvme)
+        {
+            drop(lock);
+            self.swept("reset", &swept, &config.state);
+            return self.ended(FAILED, format!("reset: {refused}"));
+        }
         let ended = provision.reset(&mut lock);
         let seeded = seed
             .filter(|_| ended.is_ok())
