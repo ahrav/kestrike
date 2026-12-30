@@ -75,6 +75,16 @@
 //!   incarnation returned unpublished are then written from the body's thread, so the run's last frame
 //!   rests on no ordering between the two threads. A run with no descriptor starts no relay, publishes to a
 //!   cell that nothing takes from, and its tenure publishes no status.
+//! - STATUS-KEPT: the incarnation's recovery status is what the state directory's owner lock reads of the
+//!   record of a cleared checkpoint (`OwnerLock::kept_status`), ahead of the composition: the status of no
+//!   attempt, with the refusal, the cause and the tenure of an earlier owner process's clear noted where
+//!   that record reads, and nothing else of a status is carried into the process. A record that stands and
+//!   does not read gives the status of no attempt and one line on standard error, and holds no start back.
+//!   The composition's writer keeps the record of this incarnation's own clear through the same lock
+//!   (`OwnerLock::keep_drop`): on this thread, inside the fallback of a bring-up that ended short of
+//!   `Live`, once for the checkpoint it clears, with a sync of the record's file and of the state directory
+//!   ahead of the clear. Where the write fails the body says one line and the fallback sends no clear. The
+//!   write stands on no serving path.
 
 use std::cell::Cell;
 use std::convert::Infallible;
@@ -87,7 +97,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{FreshRecords, Metadata, NvmeBinding};
+use kestrike::bind::{DropRecord, FreshRecords, Metadata, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
@@ -95,7 +105,7 @@ use kestrike::failover::identity::Key;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::record::LocalRecord;
 use kestrike::failover::records::{EXECUTION, Execution, Host, ShardRecord, VolumeRecord};
-use kestrike::failover::report::{Ended as Label, RecoveryStatus};
+use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::LocalSource;
 use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
@@ -410,7 +420,13 @@ where
     let link = Link::default();
     let unbound = |_: Host| None::<InstanceId>;
     let (mut listing, mut refusals) = (config.listing(volume), Refusals::default());
-    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    // The incarnation starts from what the state directory holds of an earlier owner process's clear
+    // (STATUS-KEPT): the status of no attempt, with the refusal, the cause and the tenure of the kept record
+    // noted where the record reads. A record that stands and does not read holds no start back.
+    let (mut recovery, unread) = stage.lock.kept_status();
+    if let Some(line) = unread {
+        said(err, line);
+    }
     // The fencer's clock is borrowed for as long as the arena, a lifetime the bring-up chooses for its
     // body. A process starts once, so the clock is allocated once and stays for the process's life.
     let fencing: &'static BootClock = Box::leak(Box::default());
@@ -468,6 +484,20 @@ where
     let mut witness_us = || turns.last();
     let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let mut attached = || false;
+    // The fallback keeps the record of its clear through the lock this thread holds, ahead of the clear
+    // (STATUS-KEPT), and a record that is not kept holds the clear back.
+    let mut keep_drop = |record: &DropRecord| {
+        let kept = stage.lock.keep_drop(record);
+        if let Err(error) = &kept {
+            said(
+                err,
+                format_args!(
+                    "the record of a cleared checkpoint is not kept, and the checkpoint is not cleared: {error}"
+                ),
+            );
+        }
+        kept
+    };
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
     let (hosted, reader) = Hosted::read_at_once(
@@ -525,7 +555,7 @@ where
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut recovery,
-        keep_drop: &mut |_| Ok(()),
+        keep_drop: &mut keep_drop,
         attachment: Attachment {
             storage,
             clock: lab_clock(),
