@@ -912,12 +912,14 @@ routes and rules, element for element,
 and hold each element a run before them printed, of a run that does
 not count as well. Two such runs may
 differ in the number of a route's `expires`, in the flags `linkdown`
-and `dead` of a route and of its next hops, and in the digits of a
-number with a sign, a fraction or an exponent, or one past 64 bits, as a
-bridge's timers are, and in nothing else. A link
+and `dead` of a route and of its next hops, in the digits of a
+number with a sign, a fraction or an exponent, or one past 64 bits,
+in a link's member `linkinfo`, the details of its driver, whose counts
+and timers move with traffic and with the clock, and in nothing else. A link
 whose state changes while the bind reads, as a carrier that arrives
 does, makes it read once more; two runs that agree and lack a link
-that a run before them listed, or such a route or rule, do not settle
+that a run before them listed, a name that such a run listed for a
+link, its `ifname` or one of its alternative names, or such a route or rule, do not settle
 the read, which refuses the bind with `ip` where no two later runs
 agree and hold it inside the six. A
 route of either family added behind the listings leaves with the device, and a

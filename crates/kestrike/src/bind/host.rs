@@ -248,8 +248,7 @@ pub trait Kernel {
     /// whatever place. A number with a sign, a fraction or an exponent,
     /// or past 64 bits, counts as one value wherever it stands in an
     /// element, since the closed form reads it as one: its presence
-    /// counts and its digits do not, as a bridge's timers in a link's
-    /// element, which move on every run, need. The count and the kind of
+    /// counts and its digits do not. The count and the kind of
     /// the arrays are read from the input's lines, one command a line, as
     /// the binder writes each input, and a line is read for no comment
     /// and no continuation: an output that holds another count of arrays
@@ -259,17 +258,28 @@ pub trait Kernel {
     /// behind a command on its line. Every other output is compared as its printed
     /// lines, one that leaves that form at any byte among them: no part
     /// of an output is passed over because it could not be read. A link's
-    /// element counts whole between the two runs that agree, so a link
+    /// element counts between the two runs that agree without its member
+    /// `linkinfo`, the details of the device's driver, which hold counts
+    /// and timers that move with no write to a table and no member the
+    /// binder reads: a count there costs no run, and a link
     /// whose state changes between two runs costs one more run. Against a
-    /// run before those two a link is held by its `ifindex`: the later
+    /// run before those two a link is held by its `ifindex` and by each of
+    /// its names, its `ifname` and each of its `altnames`: the later
     /// run holds the link's element where it holds an element with the
-    /// same `ifindex`, so two runs that agree and lack the `ifindex` of a
-    /// link that a run before them listed do not settle the read, as two
-    /// that lack such a route do not. The index alone is compared:
-    /// another device that took a freed index holds the earlier link's
-    /// element as well. An
+    /// same `ifindex` that carries each of those names, so two runs that
+    /// agree and lack the `ifindex` of a
+    /// link that a run before them listed, or a name that such a run
+    /// listed for it, do not settle the read, as two
+    /// that lack such a route do not. A rule keeps selecting a device by
+    /// the index that a name of the device once resolved to, so a name
+    /// that left its device still says whose a rule is, and the listing
+    /// handed out holds each name a run of the read listed. The index and
+    /// the names are compared and no more:
+    /// another device that took a freed index under those names holds the
+    /// earlier link's element as well. An
     /// element of a link
-    /// listing that holds no member `ifindex` that is a number is held
+    /// listing outside the link's row of the closed form, as one that
+    /// holds no member `ifindex` that is a number, is held
     /// whole.
     ///
     /// The kernel answers a listing of routes or of rules in several
@@ -291,7 +301,7 @@ pub trait Kernel {
     /// the table hides an entry from both of the two runs that agree, and
     /// the listing handed out lacks no line that any run of the read
     /// printed, and no element but an earlier state of a link whose
-    /// `ifindex` it still holds: two runs that agree and lack an entry
+    /// `ifindex` and names it still holds: two runs that agree and lack an entry
     /// that a run before them listed do not settle the read, whether the
     /// entry left the table or both of them lost it, and the read runs
     /// on. It fails where no two later runs agree and hold that entry
@@ -732,8 +742,9 @@ impl Fed for SettledListing<'_> {
     /// different forms do not agree. The later run holds a line where it
     /// holds the same compared line, an element where the same array
     /// holds the same compared element at whatever place, and a link's
-    /// element that names its `ifindex` where the same array holds an
-    /// element of that `ifindex` ([`Unit::held`]), and it holds each line
+    /// element in the link's row of the closed form where the same array
+    /// holds an element of that `ifindex` and one that carries each of
+    /// its names ([`Unit::held`]), and it holds each line
     /// or element of a run that does not count as it holds those of one
     /// that does. Every run counts where the feed took no
     /// reading of a census. Where it took one, a reading is taken behind
@@ -782,11 +793,8 @@ impl Fed for SettledListing<'_> {
                 continue;
             }
             if listed.as_ref() == Some(&relisted) {
-                let held: BTreeSet<Held<'_>> = relisted.iter().map(Unit::held).collect();
-                if printed
-                    .iter()
-                    .all(|unit: &Unit| held.contains(&unit.held()))
-                {
+                let held: BTreeSet<Held<'_>> = relisted.iter().flat_map(Unit::held).collect();
+                if (printed.iter().flat_map(Unit::held)).all(|held_by| held.contains(&held_by)) {
                     return Ok(output);
                 }
             }
@@ -827,29 +835,47 @@ pub(super) enum Held<'u> {
     Line(&'u str),
     /// A link of the array at this place, by its `ifindex`.
     Link(usize, u64),
+    /// A name of the link at this `ifindex` of the array at this place:
+    /// its `ifname` or one of its `altnames`.
+    Name(usize, u64, &'u str),
     /// An element of the array at this place, by its compared value.
     Element(usize, &'u Value),
 }
 
 impl Unit {
-    /// What a later run holds this unit by. A link's element that names
-    /// its `ifindex` is held by that number alone: a link's state moves
-    /// with no write to a table, and the index names the device for as
-    /// long as it stands. A link's element that names none is held whole,
+    /// What a later run holds this unit by: each of the answers, all of
+    /// which the later run has to hold. A link's element in the link's
+    /// row of the closed form ([`listing::links`]) is held by its
+    /// `ifindex` and by each of its names under that index, its `ifname`
+    /// and each of its `altnames`: a link's state moves
+    /// with no write to a table, the index names the device for as
+    /// long as it stands, and a rule keeps selecting a device by the
+    /// index that a name of it once resolved to, so a name an earlier run
+    /// listed for a link is asked of the later run's link at that index.
+    /// A link's element outside that row, as one that names no `ifindex`
+    /// as a number, is held whole,
     /// as every other element and every line is.
-    pub(super) fn held(&self) -> Held<'_> {
+    pub(super) fn held(&self) -> Vec<Held<'_>> {
         match self {
-            Self::Line(line) => Held::Line(line),
+            Self::Line(line) => vec![Held::Line(line)],
             Self::Element {
                 array,
                 link: Some(index),
-                ..
-            } => Held::Link(*array, *index),
+                element,
+            } => match listing::links(std::slice::from_ref(element)).as_deref() {
+                Ok([link]) => {
+                    let names = std::iter::once(link.name).chain(link.altnames.iter().copied());
+                    std::iter::once(Held::Link(*array, *index))
+                        .chain(names.map(|name| Held::Name(*array, *index, name)))
+                        .collect()
+                }
+                _ => vec![Held::Element(*array, element)],
+            },
             Self::Element {
                 array,
                 link: None,
                 element,
-            } => Held::Element(*array, element),
+            } => vec![Held::Element(*array, element)],
         }
     }
 }
@@ -869,7 +895,7 @@ fn elements(array: usize, command: &str, elements: Vec<Value>) -> impl Iterator<
         (Some("link"), Some("show")) => Unit::Element {
             array,
             link: ifindex(&element),
-            element,
+            element: undetailed(element),
         },
         _ => Unit::Element {
             array,
@@ -926,6 +952,22 @@ fn unflagged(flags: Value) -> Value {
     }
 }
 
+/// A link's element without its member `linkinfo`, the details of the
+/// device's driver that `ip` prints under `-details`: they hold counts
+/// that traffic moves with no write to a table, as the sequence number of
+/// an HSR device and the learned entries of a bridge, and no member the
+/// binder reads. An element that is no object stays as it is.
+fn undetailed(link: Value) -> Value {
+    match link {
+        Value::Object(members) => Value::Object(
+            (members.into_iter())
+                .filter(|(name, _)| name != "linkinfo")
+                .collect(),
+        ),
+        link => link,
+    }
+}
+
 /// The member `ifindex` of a link's element, where it is a number.
 fn ifindex(link: &Value) -> Option<u64> {
     let Value::Object(members) = link else {
@@ -957,18 +999,21 @@ fn ifindex(link: &Value) -> Option<u64> {
 /// member `expires` that is no number and a member `flags` that is no
 /// array of strings count as they stand, and so does every other member
 /// of a route and of a next hop, and every other string of a `flags`. An element of
-/// the array that answers a `link show` command counts whole, and
+/// the array that answers a `link show` command counts without its
+/// member `linkinfo` ([`undetailed`]), and
 /// carries its `ifindex` where that member is a number: two runs that
-/// agree hold the same element for each link, and the later of them
-/// holds a link of a run before them by that number ([`Unit::held`]), so
-/// a link whose state changed since stands and a link whose `ifindex` the
-/// two lack does not; another device at that index stands for the earlier
+/// agree hold the same element for each link, that member apart, and the
+/// later of them
+/// holds a link of a run before them by that number and by each of its
+/// names ([`Unit::held`]), so
+/// a link whose state changed since stands, and a link whose `ifindex` the
+/// two lack, or a name of which they lack, does not; another device at
+/// that index under those names stands for the earlier
 /// link as well. An element of every other array, as a rule's, counts whole. In
 /// every array a number with a sign, a fraction or an exponent, or past
 /// 64 bits, counts as one value wherever it stands, since the closed
 /// form reads it as one (`Value::OtherNumber`): its presence counts and
-/// its digits do not. A link listing under `-details` prints a bridge's
-/// timers as such numbers, which move on every run, and no judgment of
+/// its digits do not, and no judgment of
 /// the binder reads a number of that form.
 ///
 /// Every other output gives one unit for each of its lines: an output of

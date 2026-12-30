@@ -3218,8 +3218,9 @@ fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
         );
     }
     let read = |commands: &str, state: &str, expires: u32| {
-        let output =
-            format!("[{{\"expires\":{expires}}}]\n[{{\"ifindex\":5,\"operstate\":\"{state}\"}}]\n");
+        let output = format!(
+            "[{{\"expires\":{expires}}}]\n[{{\"ifindex\":5,\"ifname\":\"ens5\",\"operstate\":\"{state}\"}}]\n"
+        );
         let units = compared(&output, commands);
         assert!(
             units.len() == 2 && elements(&units),
@@ -3239,7 +3240,10 @@ fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
     );
     assert_eq!(
         (one[1].held(), other[1].held()),
-        (Held::Link(1, 5), Held::Link(1, 5)),
+        (
+            vec![Held::Link(1, 5), Held::Name(1, 5, "ens5")],
+            vec![Held::Link(1, 5), Held::Name(1, 5, "ens5")]
+        ),
         "the second array answers the link command"
     );
     let straight = "link show\nroute show table all\n";
@@ -3267,15 +3271,18 @@ fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
             "{kind} is held in its array's place"
         );
     }
-    let twice = compared(
-        "[{\"ifindex\":5}]\n[{\"ifindex\":5}]\n",
-        "link show\nlink show\n",
-    );
-    let held: Vec<Held<'_>> = twice.iter().map(Unit::held).collect();
+    let link = "{\"ifindex\":5,\"ifname\":\"ens5\"}";
+    let twice = compared(&format!("[{link}]\n[{link}]\n"), "link show\nlink show\n");
+    let held: Vec<Held<'_>> = twice.iter().flat_map(Unit::held).collect();
     assert_eq!(
         held,
-        [Held::Link(0, 5), Held::Link(1, 5)],
-        "two link arrays hold one ifindex, each in its array's place"
+        [
+            Held::Link(0, 5),
+            Held::Name(0, 5, "ens5"),
+            Held::Link(1, 5),
+            Held::Name(1, 5, "ens5")
+        ],
+        "two link arrays hold one ifindex and its name, each in its array's place"
     );
     let surplus = "[{\"ifindex\":5}]\n[]\n[]\n";
     let whole = compared(surplus, SHOWS6);
@@ -3294,10 +3301,14 @@ fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
 }
 
 /// What the later of two runs that agree holds a unit of an earlier run
-/// by. A link's element that names its `ifindex` as a number is held by
-/// that number alone, so the same link in another state is held and a
-/// link of another index is not. Every other element is held whole: a
-/// link's element with no `ifindex`, one whose `ifindex` is a string, and
+/// by. A link's element in the link's row of the closed form is held by
+/// its `ifindex` and by each of its names under that index, so the same
+/// link in another state is held, and so is one that gained a name; a
+/// link of another index is not, and neither is the link at that index
+/// under another name or without one of its alternative names. Every
+/// other element is held whole: a
+/// link's element with no `ifindex`, one whose `ifindex` is a string, one
+/// that names no `ifname` or whose `altnames` are no array, and
 /// a route's or a rule's element that holds a member `ifindex`. No element
 /// is passed over because it could not be named, and no array but the one
 /// that answers `link show` is held by an index.
@@ -3337,24 +3348,59 @@ fn a_link_is_held_by_its_ifindex_and_every_other_element_whole() {
         other[0].held(),
         "a link at another index holds no link of this one"
     );
-    let renamed = units(
-        "{\"ifindex\":5,\"ifname\":\"uplink\",\"operstate\":\"DOWN\",\"flags\":[\"NO-CARRIER\"]}",
+    let changed = units(
+        "{\"ifindex\":5,\"ifname\":\"ens5\",\"operstate\":\"DOWN\",\"flags\":[\"NO-CARRIER\"]}",
         down,
         down,
     );
     assert_ne!(
-        earlier[0], renamed[0],
+        earlier[0], changed[0],
         "premise: the two links' elements differ"
     );
     assert_eq!(
         earlier[0].held(),
-        renamed[0].held(),
-        "a link under another name and with another member is held by its ifindex alone"
+        changed[0].held(),
+        "a link with another member is held by its ifindex and its name"
+    );
+    // Whether the later link holds each answer the earlier one is held by.
+    let holds = |later: &Unit, earlier: &Unit| {
+        let held = later.held();
+        earlier.held().iter().all(|by| held.contains(by))
+    };
+    let named = |names: &str| {
+        let link = format!("{{\"ifindex\":5,\"ifname\":\"ens5\",\"altnames\":[{names}]}}");
+        units(&link, down, down)
+    };
+    let (one, two) = (named("\"uplink0\""), named("\"uplink0\",\"enp0s5\""));
+    assert!(
+        holds(&two[0], &one[0]) && holds(&one[0], &earlier[0]),
+        "a link that gained an alternative name holds the link without it"
+    );
+    assert!(
+        !holds(&one[0], &two[0]) && !holds(&earlier[0], &one[0]),
+        "a link that lost an alternative name holds no link that carried it"
+    );
+    let renamed = units(
+        "{\"ifindex\":5,\"ifname\":\"uplink\",\"operstate\":\"DOWN\"}",
+        down,
+        down,
+    );
+    assert!(
+        !holds(&renamed[0], &earlier[0]) && !holds(&earlier[0], &renamed[0]),
+        "a link under another name holds no link of the earlier name at its ifindex"
     );
     let unnamed = [
         (
             "{\"ifname\":\"ens5\",\"operstate\":\"DOWN\"}",
             "{\"ifname\":\"ens5\",\"operstate\":\"UP\"}",
+        ),
+        (
+            "{\"ifindex\":5,\"operstate\":\"DOWN\"}",
+            "{\"ifindex\":5,\"operstate\":\"UP\"}",
+        ),
+        (
+            "{\"ifindex\":5,\"ifname\":\"ens5\",\"altnames\":\"uplink0\",\"operstate\":\"DOWN\"}",
+            "{\"ifindex\":5,\"ifname\":\"ens5\",\"altnames\":\"uplink0\",\"operstate\":\"UP\"}",
         ),
         (
             "{\"ifindex\":\"5\",\"operstate\":\"DOWN\"}",
@@ -3371,7 +3417,7 @@ fn a_link_is_held_by_its_ifindex_and_every_other_element_whole() {
         assert_ne!(
             one[0].held(),
             other[0].held(),
-            "a link's element that names no ifindex as a number is held whole: {one:?} and {other:?}"
+            "a link's element outside the link's row is held whole: {one:?} and {other:?}"
         );
     }
 }
