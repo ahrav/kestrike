@@ -923,6 +923,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.received
     }
 
+    pub(crate) fn revoked(&self) -> bool {
+        fill::revoked(self.record.state.load(Ordering::Relaxed))
+    }
+
     /// Whether the volume serves this fill's lineage and its token admits fills at the owner's latest deadline sample: the precheck of a receive and of a publication, whose write submits and install are admitted again on their own readings.
     pub(super) fn authority_current<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
         volume

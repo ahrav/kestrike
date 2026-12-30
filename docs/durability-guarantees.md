@@ -1671,9 +1671,10 @@ object's absence is accounted to it.
   `crates/kestrike/src/net/put.rs` calls, the sentences of its documentation on what a placement asks and on
   its errors, and `history`, the arm of its body that gives `FillReserveError::HistoryUnready`;
   `crates/kestrike/src/net/put.rs`, `reserve_status`, the arm of its body that gives that cause the status
-  `Contended`). The refusal behind the fill's whole record is left for a fill whose publication is the first
-  to read the log, as a PUT whose PREPARE found the capture mutex held or was answered before the log was
-  required, and a PUT answers that
+  `Contended`). A fill whose publication is the first to read the log, as that of a PUT whose PREPARE found the
+  capture mutex held or was answered before the log was required, comes to it behind its whole record. Such a PUT
+  keeps its place with its payload written: it publishes where the log opens or the retry's hold ends inside its
+  wait, and otherwise ends 3 ms ahead of its deadline. A PUT answers the log's
   refusal by the log's state, as the journal's room names a shortage at a PREPARE: with the status `Contended` while
   the log is still required and has never opened and with `ObjectPressure` under one that closed behind its
   open, and a GET that joined the fill and that the fill's terminal decides reads the status of its PUT; a
