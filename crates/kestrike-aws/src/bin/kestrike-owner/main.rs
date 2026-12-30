@@ -70,8 +70,12 @@
 //! line holds no start tick it waits on. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
-//! kill; it ends at status 1 as `start` does, over a newest child that keeps its custody while its process
-//! runs, unless a child served behind the kill. `stop` asks the unit to stop and ends once it reads
+//! kill; it ends at status 1 over the record's newest child, whatever its volume, where that child has no
+//! end and keeps its custody while its process runs, in two cases: where no kill file names a child of
+//! the record, as `start` ends over such a child, and where the record shows the killed child's end by
+//! signal 9 and no child of the killed one's volume served behind it. In the second case
+//! that end is one look's reading, as the module states (WAITS-HAVE-NO-BOUND). `stop` asks the unit to
+//! stop and ends once it reads
 //! inactive. None of the four starts an owner.
 //! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
 //! gives, which acts on what its own words name, and no word checks that those name the configuration's

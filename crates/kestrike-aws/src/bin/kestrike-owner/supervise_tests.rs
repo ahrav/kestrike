@@ -2234,10 +2234,16 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
 /// WAITS-HAVE-NO-BOUND: over the same record with the successor's one status of the phase `Starting`, a
 /// successor that parked before it served, the word ends with status 1 at its first look, behind the line
 /// that names the successor and its custody, with no wait. The supervisor starts no child behind a parked
-/// one, so a word that waited there for a child of the note's volume to serve would wait until its
-/// caller's deadline and name no child. In the rows of this end the killed child's process has ended, as
+/// one while its process runs, so a word that waited there for a child of the note's volume to serve
+/// would name no child and, where no `Serving` status of the parked one reaches the record, wait until
+/// its caller's deadline. In the rows of this end the killed child's process has ended, as
 /// the record's `end` line states, and the parked child's runs: a word that asked the killed child's
 /// process in the parked one's place would read no parked child that runs and wait on.
+/// The end is one look's reading. With that child's first `Serving` line appended behind its custody
+/// line, as a status reaches the record that the child published before it parked, a second run of the
+/// word with the same note prints the child as the successor with its times, where a word that read no
+/// time of serving from a `Serving` status behind the child's custody line would find no successor and
+/// end with status 1 again.
 /// Where the parked successor's process runs no more either and the record does not show its end yet,
 /// the word waits on: the record then shows that end and a later child of the note's volume that serves,
 /// and the word prints that child's line behind two waits, where a word that asked no process and ended
@@ -2357,7 +2363,8 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
     );
     assert_eq!((restarted.ran.len(), restarted.waits), (0, 0));
     let starting = "status volume=vol-0a incarnation=8 at_us=1310 phase=Starting\n";
-    std::fs::write(&record, format!("{killed}{starting}{}", custody(8, 1400))).expect("the record");
+    let short = format!("{killed}{starting}{}", custody(8, 1400));
+    std::fs::write(&record, &short).expect("the record");
     // The record shows the end of the killed child, so its process, 41, runs no more.
     let ended = Stand {
         gone: &[41],
@@ -2373,6 +2380,18 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
         (Some(1), "", kept("supervised-restart", 8).as_str())
     );
     assert_eq!((unserved.ran.len(), unserved.waits), (0, 0));
+    let late = "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n";
+    std::fs::write(&record, format!("{short}{late}")).expect("the record");
+    let again = stood(&files, &record, &ended, &restart);
+    let printed = concat!(
+        "supervised-restart volume=vol-0a killed=7 successor=8 signal_sent_us=180..185 ",
+        "end_seen_us=200 started_us=1300 serving_us=1410 last_status_us=150 first_status_us=1310\n",
+    );
+    assert_eq!(
+        (again.status, again.out.as_str(), again.err.as_str()),
+        (Some(0), printed, "")
+    );
+    assert_eq!((again.ran.len(), again.waits), (0, 0));
     let unrun = Stand {
         gone: &[41, 43],
         appended: &[
