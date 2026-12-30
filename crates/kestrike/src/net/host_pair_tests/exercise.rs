@@ -26,7 +26,7 @@
 //!   cases read them.
 //! - `KESTRIKE_PRINCIPAL_KEYS` is the owner's principal key file as the owner's `init` wrote it, carried
 //!   to the client: an absolute path in a directory that only root or the caller can write, a regular
-//!   file of mode 0600 or narrower. It holds one line a client in peer order.
+//!   file of mode 0600 or narrower and of 64 KiB at the most. It holds one line a client in peer order.
 //! - `KESTRIKE_EXERCISE_KEYS` is the count of keys, from 1; `KESTRIKE_EXERCISE_FIRST_KEY` is the number
 //!   of the first, 0 where unset. A key's number is at most 255, [`KEY_MAX`]: a first key and a count
 //!   that pass it are refused ahead of the first PUT. The count is held to 255 as a key's number is, so
@@ -53,7 +53,7 @@
 //!   place. A fill of several passes that ran to the end of its count is checked at its last pass's
 //!   generation, given to `check` as its own; keys from another first key are read by no `check`.
 //! - `KESTRIKE_OPEN_LINE` is the carried copy of the serving owner's open file, `open` of its state
-//!   directory: the newest open line and its line feed.
+//!   directory: the newest open line and its line feed, a regular file of 4,097 bytes at the most.
 //!
 //! `fill` ends in one of three ways, each behind the close of its session and the stop of its port, with
 //! one closing line that says in words whether the port's DMA stop was proven; an end without that proof
@@ -71,11 +71,13 @@
 //!
 //! These are the ends of a load whose session opened. Where none opens, the case takes its transport
 //! back, stops its port and fails with the closing line of a fill that opened no session. The words of
-//! the load, the mappings file and the owner's address are read ahead of the bring-up: one that is
-//! refused fails the case as the module's other client cases fail theirs, with no port to stop. The key
-//! file and the client's index are read behind the bring-up, where the session is opened: one that is
-//! refused panics with no closing line, and the case ends behind the runner's own stop of the port's
-//! function, which holds the process where that stop is not shown.
+//! the load, the client's index, the key file, the mappings file and the owner's address, and for
+//! `check` the open file, are read ahead of the bring-up: one that is refused fails the case as the
+//! module's other client cases fail theirs, with no port to stop. The key file and the open file are
+//! read there as regular files of a bounded length, opened without a wait: a path that is a FIFO, a
+//! directory or a device is refused, so no case waits on such a path with its port up. Behind the
+//! bring-up a client case reads no file, and a body that unwinds ends the case behind the runner's own
+//! stop of the port's function, which holds the process where that stop is not shown.
 //!
 //! The handler stands in the case's own frame, from the case's first act until its runner has returned
 //! or unwound: across the bring-up, the body, the port's stop and the runner's release, and across the
@@ -770,15 +772,27 @@ fn printed(out: &mut impl std::io::Write, checked: &Checked) -> std::io::Result<
     out.flush()
 }
 
+/// The most bytes of a carried key file that a case reads.
+const KEYS_BYTES: u64 = 64 << 10;
+/// The most bytes of a carried open file that `check` reads: an open line of 4,096 bytes and its line
+/// feed.
+const OPEN_BYTES: u64 = 4_097;
+
 /// The principal and the key of the client at `index`, from the carried key file that
 /// `KESTRIKE_PRINCIPAL_KEYS` names. The case first reads the file's text for the principal of each line,
-/// and the owner's loader then takes the file, under its rules for a key file's place and mode, with
-/// those principals as its peers: the loader's rules stand behind the case's own read.
+/// as a regular file of [`KEYS_BYTES`] at the most, opened without a wait: a path that is a FIFO, a
+/// directory or a device, or a longer file, is refused. The owner's loader then takes the file, under
+/// its rules for a key file's place and mode, with
+/// those principals as its peers: the loader's rules stand behind the case's own read. A client case
+/// calls this ahead of its bring-up, so a refused key file ends the case with no port brought up.
 fn carried(index: usize) -> (u32, [u8; crate::net::KEY_LEN]) {
     let path = std::env::var_os("KESTRIKE_PRINCIPAL_KEYS")
         .expect("set KESTRIKE_PRINCIPAL_KEYS; see the module docs");
     let path = std::path::Path::new(&path);
-    let text = std::fs::read_to_string(path).expect("the carried key file reads");
+    let text = crate::bind::Host::bytes_of(path, KEYS_BYTES);
+    let text = text.and_then(|bytes| String::from_utf8(bytes).ok());
+    let text =
+        text.expect("the carried key file reads: a regular file of text, 64 KiB at the most");
     let principals: Vec<u32> = (text.lines())
         .map(|line| {
             line.split_once('=')
@@ -796,16 +810,24 @@ fn carried(index: usize) -> (u32, [u8; crate::net::KEY_LEN]) {
     })
 }
 
-/// A client of the lab owner with an active session, as the carried key file names it; or the transport
-/// back where no session opened.
+/// The open line of the carried open file at `path`, read as a regular file of [`OPEN_BYTES`] at the
+/// most, opened without a wait; `None` for a path that is no such file, a FIFO among them, for a longer
+/// file and for one that holds no line ([`OpenLine::of`]). `check` calls this ahead of its bring-up.
+fn open_line_at(path: &std::path::Path) -> Option<OpenLine> {
+    let bytes = crate::bind::Host::bytes_of(path, OPEN_BYTES)?;
+    OpenLine::of(&bytes)
+}
+
+/// A client of the lab owner with an active session, for the principal and the key `who` that the
+/// carried key file named; or the transport back where no session opened.
 fn carried_client<'m, D: Datagrams<'m>>(
+    (principal, key): (u32, [u8; crate::net::KEY_LEN]),
     view: &'m PacketPool<'m>,
     releases: &'m Releases,
     sources: Box<[SourceSlot<'m>]>,
     transport: D,
     pump: &mut impl Pump<'m, D>,
 ) -> Result<Client<'m, D>, Box<D>> {
-    let (principal, key) = carried(client_index());
     let config = ClientConfig {
         principal,
         ..client_config(0)
@@ -832,11 +854,12 @@ fn fill() {
     let (mut kept, mut closing) = (Vec::new(), None);
     let ran = under_the_handler(|| {
         let load = stated();
+        let who = carried(client_index());
         let (mappings, lock) = mappings();
         eprintln!("fill: {load:?}");
         let owner = [(peer(), OWNER_PORT)];
         served_alone(&mappings, lock, (CLIENT_PORT, &owner), |dataplane| {
-            let (port, ended) = fill_the_keys(dataplane, &load, &mut kept);
+            let (port, ended) = fill_the_keys(dataplane, &load, who, &mut kept);
             closing = Some(ended);
             port
         });
@@ -873,6 +896,7 @@ fn under_the_handler<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
 fn fill_the_keys<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     load: &Load,
+    who: (u32, [u8; crate::net::KEY_LEN]),
     kept: &mut Vec<String>,
 ) -> (EnaPort<'e>, (String, bool)) {
     let Dataplane {
@@ -890,7 +914,7 @@ fn fill_the_keys<'e>(
         let port = stopped.insert(burst.into_port());
         port.stop_once().map_err(|unproven| format!("{unproven:?}"))
     };
-    let closing = match carried_client(view, &releases, sources, burst, &mut pump) {
+    let closing = match carried_client(who, view, &releases, sources, burst, &mut pump) {
         Ok(mut client) => {
             let ended = loaded(
                 &mut client,
@@ -920,13 +944,19 @@ fn fill_the_keys<'e>(
 fn check() {
     let started = Instant::now();
     let load = read_load(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    let who = carried(client_index());
+    let file = std::env::var_os("KESTRIKE_OPEN_LINE")
+        .expect("set KESTRIKE_OPEN_LINE; see the module docs");
+    let line = open_line_at(std::path::Path::new(&file));
     let (mappings, lock) = mappings();
     eprintln!("check: {load:?}");
     let owner = [(peer(), OWNER_PORT)];
     let (mut kept, mut ended) = (Vec::new(), None);
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         served_alone(&mappings, lock, (CLIENT_PORT, &owner), |dataplane| {
-            let (port, found, stopped) = check_the_keys(dataplane, &load, started, &mut kept);
+            let carried = (who, line.as_ref());
+            let (port, found, stopped) =
+                check_the_keys(dataplane, &load, started, carried, &mut kept);
             ended = Some((found, stopped));
             port
         });
@@ -977,13 +1007,15 @@ fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
 }
 
 /// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
-/// first hit's time holds the bring-up that ran ahead of the body. It writes nothing to a standard
+/// first hit's time holds the bring-up that ran ahead of the body. `carried` is what the case read ahead
+/// of its bring-up: the client's principal and key, and the open line. It writes nothing to a standard
 /// stream: the close report goes to `kept`, and it hands back the port behind its stop with the result
 /// and with what that stop gave, which the case reads behind its runner.
 fn check_the_keys<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     load: &Load,
     started: Instant,
+    (who, line): ((u32, [u8; crate::net::KEY_LEN]), Option<&OpenLine>),
     kept: &mut Vec<String>,
 ) -> (EnaPort<'e>, Checked, Result<(), String>) {
     let Dataplane {
@@ -991,18 +1023,14 @@ fn check_the_keys<'e>(
         view,
         ..
     } = dataplane;
-    let file = std::env::var_os("KESTRIKE_OPEN_LINE")
-        .expect("set KESTRIKE_OPEN_LINE; see the module docs");
-    let line = std::fs::read(file).ok();
-    let line = line.as_deref().and_then(OpenLine::of);
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
     let mut pump = Wall {
         start: started,
         corpus: Corpus::new(),
     };
-    let (found, burst) = match accepted(line.as_ref()) {
+    let (found, burst) = match accepted(line) {
         Err(found) => (found, burst),
-        Ok(open) => match carried_client(view, &releases, Box::default(), burst, &mut pump) {
+        Ok(open) => match carried_client(who, view, &releases, Box::default(), burst, &mut pump) {
             Ok(mut client) => {
                 let found = checked(open, &mut client, &mut pump, load, WAIT_US, kept);
                 let (report, burst) = client.close(pump.now_us());
@@ -1096,6 +1124,40 @@ fn a_read_of_an_object_that_carries_metadata_is_not_complete() {
         assert!(matches!(read, Read::Other(_)), "{read:?}");
         drop(client.close(pump.now_us()));
     });
+}
+
+/// The carried open file is read as a regular file of a bounded length, opened without a wait. A file
+/// that holds an accepted line reads as that line, and a refused line that fills the bound to its last
+/// byte reads with its code. The same line one byte longer reads as no line, where a read with no bound
+/// would take it. A FIFO with no writer at the path reads as no line, at once: a plain open of it waits
+/// for a writer, which under `check` would be a wait with the case's port up.
+#[test]
+fn the_open_file_is_read_as_a_bounded_regular_file_without_a_wait() {
+    let name = format!("kestrike-exercise-open-{}", std::process::id());
+    let dir = crate::bind::fixture::temp_base().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("open");
+    std::fs::write(&file, line_of("opened warm", (5, 4))).unwrap();
+    let warm = OpenLine::Accepted(Opened::Warm, (5, 4));
+    assert_eq!(open_line_at(&file), Some(warm));
+    let mut refused = b"open volume=vol-0a incarnation=3 refused restart::Check::Held ".to_vec();
+    refused.resize(OPEN_BYTES as usize - 1, b'x');
+    refused.push(b'\n');
+    std::fs::write(&file, &refused).unwrap();
+    let held = OpenLine::Refused("restart::Check::Held".to_owned());
+    assert_eq!(open_line_at(&file), Some(held));
+    refused.insert(refused.len() - 1, b'x');
+    std::fs::write(&file, &refused).unwrap();
+    assert_eq!(open_line_at(&file), None, "one byte past the bound");
+    let fifo = dir.join("fifo");
+    crate::bind::fixture::make_fifo(&fifo);
+    let (told, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(open_line_at(&fifo));
+    });
+    let read = heard.recv_timeout(Duration::from_secs(5));
+    assert_eq!(read, Ok(None), "a FIFO with no writer");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// An accepted open line of the form the owner writes, for a session at `(g, a)`.
