@@ -1984,9 +1984,8 @@ struct Part<'s, 'm> {
     store: Option<StoreClient<Shared, MemLog>>,
     /// The invalidates client 0's driver accepted whose terminal is yet to
     /// be collected, oldest first. Each leaves the list when its terminal
-    /// is collected, acknowledged or not: one whose acknowledgment never
-    /// reaches the driver ends at its deadline or at its endpoint's next
-    /// session.
+    /// is collected, acknowledged or not; [`Part::take_acknowledgments`]
+    /// names the endings.
     invalidating: Vec<Invalidating>,
     /// Under the unremoved plant, the key and newest version of each
     /// invalidate client 0's driver ended acknowledged, in the order their
