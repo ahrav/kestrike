@@ -3564,14 +3564,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         paced / 1_000_000
     ));
     page.states(&format!(
-        "On a rotating disk a pressed pass goes at {} MiB a second and one that nothing presses or waits for at \
-         {}. On an EBS volume a pass goes on at twice its share once the journal has less than half of its region left to its capacity, and at {} MiB a \
+        "On a rotating disk a command carries up to {} units, 1 MiB, which an `st1` volume counts as one operation. \
+         A pressed pass there goes at {} MiB a second and one that nothing presses or waits for at {}: one write \
+         and one read-back a second. On an EBS volume a pass goes on at twice its share once the journal has less than half of its region left to its capacity, and at {} MiB a \
          second, four times its share, once it has less than a quarter left or at most the blocks a paced \
          pass lets in.",
+        (1 << 20) / IO_UNIT,
         crate::storage::AttachShape::pass_share(DeviceKind::Hdd).1 >> 20,
         crate::storage::AttachShape::pass_spread(DeviceKind::Hdd).unwrap() >> 20,
         crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1 >> 20
     ));
+    let rotating = crate::storage::AttachShape::expected(DeviceKind::Hdd, 8_192).buffer_bytes;
+    let run = crate::storage::AttachShape::maintenance_bytes(DeviceKind::Hdd, rotating);
+    assert_eq!(run, 1 << 20, "premise: a run on a rotating disk");
     let stated = 4_194_304_000;
     let (_, upper) = crate::storage::AttachShape::pass_share_stated(DeviceKind::Ebs, Some(stated));
     page.states(&format!(

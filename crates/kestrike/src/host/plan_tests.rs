@@ -4072,6 +4072,11 @@ fn single_reach_over<S: Store, L: WatermarkLog>(
         script: SCRIPT,
     };
     let (disk, control) = sim_attached(sim, Rc::clone(&volume.media), facts);
+    if kind == DeviceKind::Hdd {
+        // The driver of a rotating disk takes a command of four transfers.
+        control.set_long_write(4 * sim.max_transfer);
+        control.set_long_read(4 * sim.max_transfer);
+    }
     let (record, own) = (volume.shard(), fresh_own());
     control.state_single_reach(own, record.reach);
     let connect = Admitted(move |_| Ok((disk, own, compared())));
@@ -11596,6 +11601,9 @@ mod pace;
 
 #[path = "plan_spread_tests.rs"]
 mod spread;
+
+#[path = "plan_run_tests.rs"]
+mod runs;
 
 #[path = "plan_limit_tests.rs"]
 mod limit;

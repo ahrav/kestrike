@@ -153,6 +153,8 @@ thread_local! {
     pub(crate) static MAINTENANCE_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
     /// A nonzero `LONG_WRITE` is the long-write limit in bytes of each device `attach_granted` builds.
     pub(crate) static LONG_WRITE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// A nonzero `LONG_READ` is the long-read limit in bytes of each device `attach_granted` builds.
+    pub(crate) static LONG_READ: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(crate) static RECOVERY_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
 }
 
@@ -725,6 +727,9 @@ pub(crate) fn attach_granted<'s, 'a>(
     let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts(granted));
     if LONG_WRITE.get() > 0 {
         control.set_long_write(LONG_WRITE.get());
+    }
+    if LONG_READ.get() > 0 {
+        control.set_long_read(LONG_READ.get());
     }
     let volume = Volume::attach(
         storage,

@@ -22,7 +22,7 @@ use crate::storage::SuffixRefusal;
 
 const REGION: u64 = 65_539;
 /// The time of one command at which a pass over 480,000 objects at 64 MiB a second takes 8 s in place of 1.4.
-const LOADED_US: u64 = 21_700;
+const LOADED_US: u64 = 86_800;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Meets {

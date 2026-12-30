@@ -1823,6 +1823,13 @@ impl Plan {
             .map_or(0, |pool| pool.count)
     }
 
+    /// The length of one maintenance buffer, which holds a run of a capture pass or of the journal.
+    fn maintenance_bytes(&self) -> u32 {
+        (self.pools.iter())
+            .find(|pool| pool.kind == PoolKind::Maintenance)
+            .map_or(self.shaped.shape.buffer_bytes, |pool| pool.buffer_len)
+    }
+
     /// Builds the wire's addressing for the plan's port and its clients' addresses, as the bring-up's wire stage
     /// builds it behind the port's start. The link addresses come from the bound interface and are no part
     /// of what [`Wire::new`] judges, so they stand as zeros here, and the wire built is dropped.
@@ -2058,7 +2065,7 @@ impl Plan {
 
     pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
         let pass = PassShape {
-            run_units: self.shaped.shape.buffer_bytes / IO_UNIT as u32,
+            run_units: self.maintenance_bytes() / IO_UNIT as u32,
             walk_slots: self.walk_slots,
             defer_blocks: delta_blocks(&self.layout) / SLOTS,
             spread_unit_ns: self.spread_unit_ns,

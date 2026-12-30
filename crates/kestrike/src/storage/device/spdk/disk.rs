@@ -92,7 +92,7 @@ pub(super) const PICKS_PER_REMOVAL_READ: u32 = 64;
 /// `PICKS_BEFORE_REMOVAL_READ` counts the picks with room between successive removal reads.
 const PICKS_BEFORE_REMOVAL_READ: u32 = PICKS_PER_REMOVAL_READ - 1;
 
-/// A long write spans at most `LONG_PARTS` transfers.
+/// A long write or read spans at most `LONG_PARTS` transfers.
 pub(crate) const LONG_PARTS: u32 = 4;
 
 /// Controller addresses a driver in this process attached. SPDK hands a
@@ -3170,10 +3170,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             device.start(),
             device.end(),
         );
-        let long = match data {
-            Data::Read => limits.transfer,
-            Data::Write => self.long_bytes(),
-        };
+        let long = self.long_bytes();
         let Some(at) = placed.filter(|_| {
             memory.byte_len() == device.byte_len()
                 && device.byte_len() <= long
@@ -3809,6 +3806,10 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     }
 
     fn long_write(&self) -> u32 {
+        self.long_bytes()
+    }
+
+    fn long_read(&self) -> u32 {
         self.long_bytes()
     }
 

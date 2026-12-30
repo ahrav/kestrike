@@ -1247,7 +1247,8 @@ impl AttachShape {
 
     /// The bytes a second that a capture pass on `kind` takes while nothing waits for it, or `None` where it takes
     /// [`pass_share`](Self::pass_share). A rotating volume carries 500 commands a second to another place than the last,
-    /// and a load of fills at nine tenths of its rate leaves some 40: a pass at 64 MiB a second makes 366 in one burst.
+    /// and a load of fills at nine tenths of its rate leaves some 40: a pass over 480,000 objects at 64 MiB a second
+    /// makes 92 in one burst.
     pub(crate) const fn pass_spread(kind: DeviceKind) -> Option<u64> {
         match kind {
             DeviceKind::Hdd => Some(2 << 20),

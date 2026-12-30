@@ -4,7 +4,7 @@ use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
 use super::super::checkpoint::{
     Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, WINDOWS, publish,
 };
-use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
+use super::super::device::sim::{Captured, Event, Fault, QuiesceMode, media};
 use super::super::device::{BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress};
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
@@ -14,7 +14,10 @@ use super::super::recovery::{Capture, CaptureEntry, CaptureEpoch, GuardedLoad, S
 use super::super::store::Key;
 use super::super::store_tests::{OWNER, client, record, shard, stored};
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{DEPTH, Device, OneBlock, attach_shaped, step};
+use super::super::volume_fixture::{
+    BUFFER, DEPTH, Device, LONG_READ, LONG_WRITE, MEDIA, OneBlock, attach_shaped, attach_under,
+    step,
+};
 use super::AttachError;
 use super::bootstrap_tests::{arena_maintaining, submitted};
 use super::checkpoint::{UnitDone, UnitRefused};
@@ -23,7 +26,7 @@ use super::metadata::JOURNAL;
 use super::placement_tests::{finish, finish_for, tenure_volume, test_layout};
 use crate::failover::records::{FIRST_SLOT_UNIT, Host, ShardRecord, UNIT_ENTRIES};
 use crate::failover::retire::Target;
-use crate::storage::{EngineBudget, HostShare, IO_UNIT};
+use crate::storage::{EngineBudget, HostShare, IO_UNIT, ServingAuthority};
 
 const JOIN: u32 = 16384;
 const RUN: u32 = JOIN / UNIT_LEN as u32;
@@ -895,6 +898,33 @@ fn the_pass_run_is_the_least_of_the_buffer_the_transfer_and_the_share_and_the_ch
         2 * UNIT_LEN as u64,
         "the share charges the run's bytes"
     );
+}
+
+/// A pass writes a run and reads it back, so a driver that takes the one length for writes alone holds a run to a
+/// transfer.
+#[test]
+fn the_pass_run_is_longer_than_a_transfer_where_the_driver_takes_such_a_write_and_such_a_read() {
+    let run = |write, read| {
+        let storage = storage(JOIN);
+        let buffers = arena_maintaining(2, 4 * BUFFER);
+        LONG_WRITE.set(write);
+        LONG_READ.set(read);
+        let authority = ServingAuthority::fixture();
+        let attached = attach_under(&storage, &buffers, &media(MEDIA), authority);
+        LONG_WRITE.set(0);
+        LONG_READ.set(0);
+        let (volume, _) = attached.expect("the volume attaches");
+        volume.pass_run()
+    };
+    let transfer = BUFFER / UNIT_LEN as u32;
+    let runs = [
+        run(0, 0),
+        run(4 * BUFFER, 0),
+        run(0, 4 * BUFFER),
+        run(4 * BUFFER, 2 * BUFFER),
+        run(8 * BUFFER, 8 * BUFFER),
+    ];
+    assert_eq!(runs, [1, 1, 1, 2, 4].map(|transfers| transfers * transfer));
 }
 
 #[test]
