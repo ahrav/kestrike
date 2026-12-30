@@ -2553,6 +2553,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // The restored membership is recoverable from the named checkpoint and the suffixes over it, so every change
         // to it is recorded in the tenure's suffix or refused.
         capture.suffix.require();
+        pool.suffix_wake(&capture.suffix);
         let split = warm.split;
         let runs: Vec<Vec<&[Placed]>> = (0..split.lanes)
             .map(|lane| lane_runs(&warm.converted, &warm.merges[lane], split, lane))
