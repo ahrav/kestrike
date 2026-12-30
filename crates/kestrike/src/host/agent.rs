@@ -92,7 +92,9 @@
 //!   ends it.
 //!   The latch also clears on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
-//!   the agent, which keeps it in memory only. A `Starting` status with no entry is its incarnation's first, so one
+//!   the agent, which keeps it in memory only. It clears as well where the agent's caller states that the volume's
+//!   store was erased ([`Agent::erased`]), which drops the volume's row and each status kept of it for a later
+//!   report with the latch: the lab build's supervisor alone says so, where its record reads emptied. A `Starting` status with no entry is its incarnation's first, so one
 //!   that arrives behind a final held status of the same incarnation is that first status delivered again: the
 //!   agent drops it, whether a latch of the final status stands or a sync cleared it. The agent judges a final status against its last sync alone, and a
 //!   turn applies its sync ahead of its statuses (SYNC-BEFORE-STATUS), so the last sync of a status that arrives in
@@ -1364,8 +1366,10 @@ impl Agent {
     /// that is not the status's own, which a seal leaves out. It holds the entry against its status alone:
     /// it does not say whether the receipt takes the status, and it does not say whether the entry encodes
     /// under the status's phase and exit label, without which a seal leaves out an entry this function
-    /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three.
-    fn own_entry(status: &Status) -> Option<VolumeEntry> {
+    /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three. The supervisor's shell
+    /// asks this function alone, for the cause of a withdrawal that its record states: a cause is the
+    /// status's where its entry is.
+    pub(crate) fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = VolumeEntry {
             ended_exit: None,
             ..status.entry?
@@ -1533,6 +1537,26 @@ impl Agent {
             self.latched.swap_remove(at);
         }
         self.carried.retain(|&(of, _)| of != volume);
+    }
+
+    /// Drops what the agent holds of `volume` from the statuses it took: the volume's row, its latch with the
+    /// grace that runs on it (HELD-RESTART-LATCH), and each exit, final status and last status that the agent
+    /// kept of the volume for a later report. The caller says so where the store those statuses spoke of was
+    /// erased under an agent that runs on, as the lab build's supervisor does where its record reads emptied by
+    /// a `reset`: no later seal carries an entry of a status the agent took ahead of the call. The order of
+    /// incarnations (INCARNATION-ORDER), the baselines, the progress totals and the counts of refused frames
+    /// stay: they are the agent's boot's and its processes' and not the store's, so a late status of an
+    /// incarnation below the volume's newest is dropped behind the call as ahead of it. The one caller's agent is
+    /// given no sync. Under a sync the call leaves the roles and their unreported runs as they stand, and what
+    /// HOST-HEALTH then reads of a role whose row the call dropped is held by no case.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the supervisor's sealer alone calls it")
+    )]
+    pub(crate) fn erased(&mut self, volume: VolumeId) {
+        self.unlatch(volume);
+        (self.statuses).retain(|kept| kept.status.volume != volume);
+        (self.left).retain(|left| left.volume != volume);
     }
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
