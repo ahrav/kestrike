@@ -2382,13 +2382,15 @@ fn sigterm_action() -> libc::sighandler_t {
 }
 
 /// The frame of `fill` and of `check` holds the load's handler across its runner
-/// ([`under_the_handler`]). In a process
-/// that runs this case alone, a stand-in for the runner calls a body that unwinds, catches the unwind as
-/// the runner does, reads the action of `SIGTERM` where the runner makes its fallback stop, and lets the
-/// unwind go on. The action there is the handler's and not the one the process had; behind the frame
-/// that earlier action is back, and the frame gives the body's panic. A frame that let its guard go
-/// ahead of its runner, as a body that held the guard does when it unwinds, would show the earlier
-/// action inside the fallback stop, where a `SIGTERM` ends a process whose port is not shown stopped.
+/// ([`under_the_handler`]). In a process that runs this case alone, a stand-in for the runner calls a
+/// body that unwinds, catches the unwind as the runner does, raises a `SIGTERM` where the runner makes
+/// its fallback stop, and lets the unwind go on. The signal raised there is taken by the load's flag,
+/// which read unset ahead of it, and the process goes on; behind the frame the action that the process
+/// had is back, and the frame gives the body's panic. A frame that let its guard go ahead of its runner,
+/// as a body that held the guard does when it unwinds, would leave the earlier action inside the
+/// fallback stop, where a `SIGTERM` ends a process whose port is not shown stopped. The flag holds the
+/// frame to its own handler: an action that only differs from the one ahead, as that of a frame that
+/// ignored the signal for its span, sets no flag.
 #[test]
 fn the_handler_stands_through_a_fallback_stop_behind_a_body_that_unwound() {
     if exact_child::is_child(UNWIND_CASE) {
@@ -2398,12 +2400,16 @@ fn the_handler_stands_through_a_fallback_stop_behind_a_body_that_unwound() {
         let ran = under_the_handler(|| {
             let body: std::thread::Result<()> =
                 std::panic::catch_unwind(|| panic!("the body unwinds"));
-            inside = Some(sigterm_action());
+            let ahead = Serving::requested();
+            // SAFETY: `raise` sends the calling thread one signal and touches no memory of the process.
+            // Under the frame's handler the signal sets the load's flag and ends nothing.
+            let raised = unsafe { libc::raise(libc::SIGTERM) } == 0;
+            inside = Some(raised && !ahead && Serving::requested());
             if let Err(unwound) = body {
                 std::panic::resume_unwind(unwound);
             }
         });
-        let held = inside.is_some_and(|action| action != before);
+        let held = inside == Some(true);
         let back = sigterm_action() == before;
         exact_child::report(&format!("unwound={} held={held} back={back}", ran.is_err()));
         return;
