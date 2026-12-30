@@ -594,8 +594,11 @@ pub struct RetainedCensus {
 /// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest, a deferral of [`MAINTAIN_PASS_TURNS`] turns, and the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
 pub(crate) const MAINTAIN_REST_US: u64 = 1_000;
 
-/// An ended fill's publication or a PUT BEGIN can defer maintenance for at most this many consecutive turns.
+/// An ended fill's publication, a PUT BEGIN or a fragment of a longer body can defer maintenance for at most this many consecutive turns, and such a fragment the checking threads' verdicts for at most as many.
 pub(crate) const MAINTAIN_PASS_TURNS: u32 = 4;
+
+/// A claimed fragment defers maintenance and the checking threads' verdicts only when its body has more than `SHORT_FRAGMENTS` fragments.
+const SHORT_FRAGMENTS: u32 = 2;
 
 /// An ended fill's publication or a PUT BEGIN can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
 pub(crate) const MAINTAIN_PASS_US: u64 = 15;
@@ -906,6 +909,12 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     turn_ended: bool,
     /// Set when the turn's receive step takes a PUT BEGIN.
     turn_begun: bool,
+    /// `turn_fragment` records whether any look in the turn claimed a fragment from a body with more than [`SHORT_FRAGMENTS`] fragments.
+    turn_fragment: bool,
+    /// Consecutive turns that left the checking threads' verdicts.
+    verdicts_passed: u32,
+    /// The verdicts out that the write of a copied fragment waits for.
+    copied_out: u32,
     /// Consecutive turns that deferred the maintenance stage.
     maintain_passed: u32,
     /// The turn time of the last turn that reached the maintenance stage.
@@ -926,6 +935,10 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     maintain_pressed: bool,
     /// The storage's maintenance minimum, which is its configuration's and stands for the tenure.
     maintain_least: usize,
+    /// The units of the largest record. A fragment leaves the maintenance call for later only while the free units stand no further under their mark than that: by what the last call read, and what uploads took since.
+    largest_units: u64,
+    /// The units under the low mark at the last domain report, with the units of evictions in flight counted as free.
+    units_short: u64,
     /// Steps the last maintenance call was funded with, and the calls funded with more than the storage's minimum.
     #[cfg(test)]
     maintain_funded: (usize, u64),
@@ -2036,6 +2049,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let headers = batch.min(SEND_ROUND);
         let window = window_width(&config, storage);
         let maintain_least = storage.maintain_minimum();
+        let largest_units = storage.floor_terms().map_or(0, |terms| terms.record_units);
         let fragments = FragmentGeometry::fragments(storage.payload_cap() as u64) as u32;
         let turn = Self::charges(&config, &bundle.volume, peers)
             .map_or(usize::MAX, |charges| charges.request_table);
@@ -2167,6 +2181,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             service_waits: false,
             turn_ended: false,
             turn_begun: false,
+            turn_fragment: false,
+            verdicts_passed: 0,
+            copied_out: 0,
             maintain_passed: 0,
             maintained_us: 0,
             maintain_looked_us: 0,
@@ -2175,6 +2192,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             maintain_room: 0,
             maintain_pressed: true,
             maintain_least,
+            largest_units,
+            units_short: 0,
             #[cfg(test)]
             maintain_funded: (0, 0),
             #[cfg(test)]
@@ -2813,7 +2832,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.armed = true;
         self.observe_gap(now_us);
         self.turn_start = self.turn_sources();
-        (self.turn_ended, self.turn_begun) = (false, false);
+        (self.turn_ended, self.turn_begun, self.turn_fragment) = (false, false, false);
         self.answered = 0;
         // The volume counts the turn's payload commands against the PUT core's command allowance, so its flushes submit at most that many runs and the rest wait for the next turn.
         let commands = u32::try_from(self.config.put.commands).unwrap_or(u32::MAX);
@@ -2856,7 +2875,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.scratch.iter_mut().for_each(|slot| *slot = None);
             self.deferred = 0;
         }
-        self.take_verdicts(now_us);
+        if !self.verdicts_wait() {
+            self.take_verdicts(now_us);
+        }
         self.serve.tick(&mut self.requests, now_us);
         self.put.tick(&mut self.requests, &mut self.serve, now_us);
         self.cancel_ended();
@@ -3659,6 +3680,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.storage().await_runs(waiting, refused, now_us);
         self.volume.names_runs();
         let maintained = self.volume.storage().maintain(&mut work);
+        self.put.maintained();
         #[cfg(test)]
         {
             // The steps the call debited: the sum of the budget's per-kind counters, which equals its spend.
@@ -3684,6 +3706,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         report.more_work || report.domain.is_some_and(|domain| domain.short());
                     if let Some(domain) = report.domain {
                         self.maintain_room = self.room(&domain);
+                        let free = domain.free_units + domain.in_flight_units;
+                        self.units_short =
+                            (domain.low_units + domain.escrow_units).saturating_sub(free);
                     }
                     if let Some(need) = OwnerConfig::need(&report) {
                         self.maintain_pressed = need;
@@ -3743,12 +3768,30 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         waits
     }
 
+    /// Whether the turn took a fragment of a body whose other fragments may stand behind it, on an owner whose bodies a thread checks. An owner with no such thread checks each body in the turn that would take its verdict, and the device behind it answers later than its turns. Its free units stay within one fill of their mark.
+    fn leaves_for_fragments(&self) -> bool {
+        self.turn_fragment && self.checks.threads() > 0
+    }
+
+    /// Whether a turn that took a fragment leaves the checking threads' verdicts to a later one, at most [`MAINTAIN_PASS_TURNS`] in a row, so the fragments behind it meet a look sooner. The publication of an upload waits for its last write as well as for its last verdict, so a write of that many turns or more hides the wait. Each turn takes them while the write of a copied fragment waits for one.
+    fn verdicts_wait(&mut self) -> bool {
+        let waits = self.leaves_for_fragments()
+            && self.verdicts_passed < MAINTAIN_PASS_TURNS
+            && self.copied_out == 0;
+        self.verdicts_passed = if waits { self.verdicts_passed + 1 } else { 0 };
+        waits
+    }
+
     fn maintenance_waits(&mut self, now_us: u64) -> bool {
-        let waits = (self.turn_ended || self.turn_begun)
+        let ends = (self.turn_ended || self.turn_begun)
             && !self.maintain_owed
             && self.maintain_room > u64::from(self.put.live())
+            && now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US;
+        // A fragment passes a call that is owed as well: a full volume owes one in nearly every turn.
+        let behind = self.units_short.saturating_add(self.put.taken_units());
+        let fragment = self.leaves_for_fragments() && behind <= self.largest_units;
+        let waits = (ends || fragment)
             && self.maintain_passed < MAINTAIN_PASS_TURNS
-            && now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US
             && !self.put.waits_for_run();
         if waits {
             self.maintain_passed += 1;
@@ -4200,6 +4243,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if taken > 0 {
             #[cfg(test)]
             RUNS.set(RUNS.get() + 1);
+            self.turn_fragment = true;
             self.handed += taken;
             self.report.handled += taken as u64;
             self.offer_granted(run.table, now_us);
@@ -4543,6 +4587,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 &mut self.handing[keep],
                 now_us,
             );
+            self.turn_fragment |=
+                header.count > SHORT_FRAGMENTS && matches!(claim, Claim::Claimed(_));
             match claim {
                 Claim::Claimed(place) => {
                     self.offered[at] = Some(place.table());
@@ -4611,6 +4657,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if let Some(job) = job
                 && self.checks.push(hold, job).is_ok()
             {
+                self.copied_out += u32::from(place.copied());
                 continue;
             }
             let mut outcomes = [None; DATA_GROUP];
@@ -4640,6 +4687,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         // The verdicts of one upload come in runs, and the upload is looked at once behind each run.
         let mut run = None;
         while let Some(verdict) = self.checks.take() {
+            self.copied_out -= u32::from(verdict.place.copied());
             let table = verdict.place.table();
             if let Some(ended) = run.take_if(|open| *open != table) {
                 self.count_run(ended, now_us);
@@ -7450,6 +7498,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(super) fn body_verdicts(&self) -> u32 {
         self.checks.taken()
+    }
+
+    #[cfg(test)]
+    pub(super) fn checks_answered(&self) -> bool {
+        self.checks.answered()
     }
 
     /// The verdicts that the owner's turns took back from the checks of fills and of hits.

@@ -15,7 +15,7 @@ const JOINING: AttachShape = AttachShape {
     ..AttachShape::EBS
 };
 
-fn check_on(scene: &mut Scene<'_, '_>, threads: usize) {
+pub(super) fn check_on(scene: &mut Scene<'_, '_>, threads: usize) {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let cpus: Vec<usize> = permitted.cpus().take(threads).collect();
     let mut budget = EngineBudget::new(1 << 24);
