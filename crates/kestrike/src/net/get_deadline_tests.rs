@@ -843,7 +843,7 @@ struct Woken {
 }
 
 /// One round at the instant `now_us`: both clients poll, each link advances one turn, the disk ticks and the owner polls.
-fn instant(scene: &mut Scene<'_, '_>, now_us: u64) {
+pub(super) fn instant(scene: &mut Scene<'_, '_>, now_us: u64) {
     let turn = scene.turn;
     let [uploader, reader] = &mut scene.clients;
     let [up, down] = &scene.nets;

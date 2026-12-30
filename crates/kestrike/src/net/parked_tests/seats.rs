@@ -6,7 +6,9 @@
 use crate::net::adapters::{FRAGMENT, upload};
 use crate::net::fetch::Outcome;
 use crate::net::frame::Status;
+use crate::net::get_deadline_tests::instant;
 use crate::net::owner_tests::{PRINCIPALS, key, payload};
+use crate::net::pace::Shaper;
 use crate::net::put_tests::Scene;
 use crate::net::requests::RequestId;
 use crate::net::upload::UploadOutcome;
@@ -342,4 +344,105 @@ fn a_get_that_joined_no_fill_and_waits_for_a_read_seat_reads_the_object_its_key_
             "the GET that joined no fill reads the object the key holds when its seat comes"
         );
     });
+}
+
+/// The wait, in microseconds, of the GET that [`near_its_deadline`] parks: one millisecond, which the wire
+/// carries exactly.
+const WAIT_US: u64 = 1_000;
+
+/// A joined GET whose seat comes `left_us` ahead of its deadline, on an owner whose egress is shaped at
+/// [`Shaper::FLOOR`], 500 bytes a microsecond: the GET's outcome, which version its bytes are, and the owner's
+/// count of reads refused because their bytes could not leave by their deadline. Time stands still from the
+/// GET's admission, so its deadline is that instant and [`WAIT_US`], and then steps once, to the instant the
+/// standing read returns at.
+fn near_its_deadline(left_us: u64) -> (Option<Outcome>, &'static str, u64) {
+    let mut seen = None;
+    scene(&PRINCIPALS, |mut scene| {
+        for exceeded in [0, 1] {
+            scene.owner.transport_mut().exceeded = Some(exceeded);
+            drive(&mut scene, Shaper::CONTROL_US / 100 + 1);
+        }
+        scene.owner.transport_mut().exceeded = None;
+        assert_eq!(
+            scene.owner.serve_report().shaped_bytes_per_s,
+            Shaper::FLOOR,
+            "premise: the owner's egress is shaped at the floor"
+        );
+        scene.owner.bound_gets(Some(1));
+        let (standing, held) = standing_read(&mut scene);
+        let (put, joined) = open_upload(&mut scene);
+        let asked_us = scene.turn * 100;
+        let id = scene.clients[1]
+            .get(key(NAME), 0, 1 << 20, asked_us, WAIT_US)
+            .unwrap();
+        for _ in 0..400 {
+            if parked(&scene) == 1 {
+                break;
+            }
+            instant(&mut scene, asked_us);
+        }
+        assert_eq!(parked(&scene), 1, "premise: the GET parked behind the fill");
+        finish_upload(&mut scene, put, &joined);
+        for _ in 0..400 {
+            if parked(&scene) == 0 {
+                break;
+            }
+            instant(&mut scene, asked_us);
+        }
+        assert_eq!(
+            (
+                parked(&scene),
+                scene.owner.get_waits(),
+                scene.clients[1].outcome(id),
+                scene.owner.serve_report().refused_deadline,
+            ),
+            (0, [1, 0], None, 0),
+            "premise: the woken GET waits for the seat undecided, and no read was refused for its deadline"
+        );
+        for token in &held {
+            scene.control.release(*token);
+        }
+        let mut bytes = Vec::new();
+        for _ in 0..2_000 {
+            instant(&mut scene, asked_us + WAIT_US - left_us);
+            while let Some(fragment) = scene.clients[1].take(id) {
+                bytes.extend_from_slice(fragment.bytes());
+            }
+            while scene.clients[0].take(standing).is_some() {}
+            if scene.clients[1].outcome(id).is_some() {
+                break;
+            }
+        }
+        seen = Some((
+            scene.clients[1].outcome(id),
+            version(&bytes, &joined, &[]),
+            scene.owner.serve_report().refused_deadline,
+        ));
+    });
+    seen.unwrap()
+}
+
+/// The joined version's record takes three DATA frames of 17,598 wire bytes, which the floor carries in 36
+/// microseconds. A seat that comes 30 microseconds ahead of the GET's deadline starts no read: the GET's read
+/// passes the check of its version and its seat and is then refused by the shaped egress, as any read is, so
+/// the GET ends `RequestPressure` with no byte and the owner counts one deadline refusal. A seat that comes 500
+/// microseconds ahead reads the version. An owner whose versioned start left the egress admission out would
+/// start the first read and count no refusal.
+#[test]
+fn a_joined_get_whose_seat_comes_too_late_for_the_shaped_egress_ends_request_pressure_and_counts_a_deadline_refusal()
+ {
+    assert_eq!(
+        near_its_deadline(30),
+        (
+            Some(Outcome::Pressure(Status::RequestPressure)),
+            "no bytes",
+            1
+        ),
+        "30 us carry 15,000 bytes"
+    );
+    assert_eq!(
+        near_its_deadline(500),
+        (Some(Outcome::Complete), "the version it joined", 0),
+        "500 us carry 250,000 bytes"
+    );
 }
