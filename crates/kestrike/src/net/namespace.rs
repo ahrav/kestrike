@@ -30,8 +30,7 @@
 //!   no row when the operation keeps none; while a request holds the binding
 //!   the generation is recorded as refused, admission refuses it as busy, and
 //!   the binding's unbind or release raises the watermark to it, after which
-//!   admission refuses it as stale. Each wire identity is admitted at most
-//!   once per session.
+//!   admission refuses it as stale.
 //! - At the watermark, a live record or retained row of another operation yields
 //!   [`Route::WrongOperation`]; [`Namespace::route`] increments its counter, and
 //!   [`Namespace::lookup`] leaves it unchanged. Every other field stays
@@ -315,6 +314,20 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
             self.free(at);
             let slot = usize::from(id.slot());
             self.unbound[slot / 64] |= 1 << (slot % 64);
+        }
+    }
+
+    pub(super) fn give_up(&mut self, peer: PeerId, slot: u16, id: RequestId) {
+        let Some(at) = self.at(peer, slot) else {
+            return;
+        };
+        let mark = self.marks[at];
+        if !mark.binds(id) || mark.seen & BOUND_PUT != 0 {
+            return;
+        }
+        self.unbind(peer, slot, id);
+        if mark.seen & REFUSED == 0 {
+            self.marks[at].seen = (mark.seen & WATERMARK).saturating_sub(1);
         }
     }
 

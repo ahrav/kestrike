@@ -86,6 +86,11 @@ impl<C: Retaining> Core<C> {
             .supersede(&mut self.requests, session.peer, wire, now_us);
         self.serve
             .release_drained(&mut self.requests, now_us, |_| true);
+        let peer = session.peer;
+        if (self.serve).make_place(&mut self.requests, peer, wire, now_us) {
+            self.serve
+                .release_drained(&mut self.requests, now_us, |_| true);
+        }
         self.serve.get(&mut self.requests, session, header, now_us)
     }
 

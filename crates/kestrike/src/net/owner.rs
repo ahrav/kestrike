@@ -2618,6 +2618,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let (serve, put) = (self.serve.report(), self.put.report());
         serve.completed
             + serve.superseded_whole
+            + serve.given_up
             + serve.errors
             + put.published
             + put.failed_timed_out
@@ -4844,6 +4845,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             .supersede(&mut self.requests, session.peer, wire, now_us);
                         // Release ended requests whose reads the volume confirms have drained so their slots are available for GET admission.
                         if self.requests.census().draining > 0 {
+                            self.release(now_us);
+                        }
+                        if self
+                            .serve
+                            .make_place(&mut self.requests, session.peer, wire, now_us)
+                        {
                             self.release(now_us);
                         }
                         let outcome = self

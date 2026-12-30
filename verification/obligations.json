@@ -12442,12 +12442,13 @@
     {
       "id": "exact-identity-gates-every-owner-mutation",
       "property": "P-N-150",
-      "transition": "admission, routing, retained-row replay, unbinding at the sent terminal, the end of a bound GET by a later generation on its wire slot, release and session retirement in the identity model",
-      "invariant": "a live binding names exactly its peer and wire slot and its watermark while its session lasts, every live record is bound once or marked unbound after its terminal went out or after a later generation on its wire slot ended it, never both, each wire identity admits at most once per session, a release frees only the record it names, bound or marked, leaves a successor's binding alone and frees only under the table generation it names, a replay answers only from a current row of the frame's epoch and operation, and the client's Published names a RESULT of its exact peer, wire identity and epoch",
+      "transition": "admission, routing, retained-row replay, unbinding at the sent terminal, the end of a bound GET by a later generation on its wire slot, the give-up of an ended GET's record, release and session retirement in the identity model",
+      "invariant": "a live binding names exactly its peer and wire slot and its watermark while its session lasts, every live record is bound once or marked unbound after its terminal went out or after a later generation on its wire slot ended it, never both, no PUT's and no INVALIDATE's identity admits twice in a session and no GET changes an owner's state beyond its own record: each PUT's wire identity admits at most once per session, and a GET's again only behind the give-up of its own ended record of one fragment, a release frees only the record it names, bound or marked, leaves a successor's binding alone and frees only under the table generation it names, a replay answers only from a current row of the frame's epoch and operation, and the client's Published names a RESULT of its exact peer, wire identity and epoch",
       "job": "tlc",
       "module": "pr",
       "tests": [
         "identity",
+        "identity-given-up",
         "identity-two-peers",
         "identity-two-slots",
         "identity-share-of-one",
@@ -12470,7 +12471,8 @@
         "IdNoUnbound",
         "IdNoUnboundPut",
         "IdNoReuseBesideUnbound",
-        "IdNoSuperseded"
+        "IdNoSuperseded",
+        "IdNoSecondAdmission"
       ],
       "controls": [
         {
@@ -12502,6 +12504,14 @@
           "violation": "OneBindingPerHandle"
         },
         {
+          "test": "give-up-of-a-put",
+          "violation": "OneAdmission"
+        },
+        {
+          "test": "give-up-ahead-of-the-end",
+          "violation": "OneBindingPerHandle"
+        },
+        {
           "test": "supersede-keeps-binding",
           "violation": "OneBindingPerHandle"
         },
@@ -12526,7 +12536,7 @@
           "violation": "PublishedNeedsResult"
         }
       ],
-      "reference": "tla/Identity.tla at the bounds tla/Identity.cfg and each case's settings state; witnesses are inverted invariants in tla/IdentityMC.tla, and each control removes one identity check: the wire generation, the busy binding, the share, the table generation, the released handle, the successor's binding at an unbound release, the unbound mark, the freed binding of a GET that a later generation ends, the row's expiry and operation, and the reply's peer, generation and epoch. Refuse and Replace change only the refusal counters and the peer's epoch, watermarks and rows by their definitions, which the IdNoRefusal and IdNoReplacementDrain witnesses reach; those postconditions rest on the definitions, outside the credited invariant"
+      "reference": "tla/Identity.tla at the bounds tla/Identity.cfg and each case's settings state; witnesses are inverted invariants in tla/IdentityMC.tla, and each control removes one identity check: the wire generation, the busy binding, the share, the table generation, the released handle, the successor's binding at an unbound release, the unbound mark, the freed binding of a GET that a later generation ends, the operation and the end of a given-up record, the row's expiry and operation, and the reply's peer, generation and epoch. Refuse and Replace change only the refusal counters and the peer's epoch, watermarks and rows by their definitions, which the IdNoRefusal and IdNoReplacementDrain witnesses reach; those postconditions rest on the definitions, outside the credited invariant. The model holds no INVALIDATE and no fragment count. An INVALIDATE takes no wire slot of the namespace, whose operations are GET and PUT, so no give-up reaches one; that the given-up hit has one fragment, and that its repeat makes a lookup, a read and an admission of its own, rest on ServeCore::give_up_oldest and the cases of crates/kestrike/src/net/common_gets_tests.rs"
     },
     {
       "id": "exact-token-terminal-returns-buffer-once",

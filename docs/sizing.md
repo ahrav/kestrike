@@ -897,7 +897,10 @@ a client no place.
 own: half of an even share of the owner's gets, rounded up. No other client
 takes them, also while their client is quiet. Every other get is common: a
 client that holds its own gets takes a common one while one is free, and the
-place is free again once the get that held it has ended. At 64,000 operations
+place is free again once the get that held it has ended. A finished hit keeps
+its place until its client's receipt or that client's next get, and a hit of
+one fragment, 8 KiB at the most, gives it to the next get that would else be
+refused. A finished hit of two fragments or more keeps it. At 64,000 operations
 each of five clients holds 13 gets of its own and 63 are common, so one client
 reaches 76. Of two busy clients the one that asks first takes the common gets,
 and the slower one keeps its own 13 at the least. Clients that each stay at an
@@ -1765,9 +1768,9 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 95,128,184 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 95,128,512 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,721,560;
+stages and the capture's side list, where one on `ebs` charges 58,721,664;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

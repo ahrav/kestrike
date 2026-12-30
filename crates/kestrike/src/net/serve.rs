@@ -551,6 +551,12 @@ impl<C> Serve<C> {
                 .is_some_and(|manifest| self.base < self.next.min(manifest.count()))
     }
 
+    fn rests(&self) -> bool {
+        self.manifest.is_some_and(|manifest| manifest.count() == 1)
+            && (self.base, self.next) == (0, 1)
+            && !self.ended
+    }
+
     fn awaits_empty(&self) -> bool {
         self.read_complete && self.manifest.is_some_and(|manifest| manifest.count() == 0)
     }
@@ -581,6 +587,43 @@ impl<C> Serve<C> {
     }
 }
 
+#[cfg_attr(test, derive(Clone, Debug))]
+struct Rested(Box<[[u32; 2]]>);
+
+impl Rested {
+    fn charge(slots: u32) -> usize {
+        (slots as usize + 1) * size_of::<[u32; 2]>()
+    }
+
+    fn new(slots: u32) -> Self {
+        Self((0..=slots).map(|slot| [slot; 2]).collect())
+    }
+
+    #[inline]
+    fn push(&mut self, slot: u16) {
+        let end = self.0.len() - 1;
+        let [newest, _] = self.0[end];
+        self.0[usize::from(slot)] = [newest, end as u32];
+        self.0[newest as usize][1] = u32::from(slot);
+        self.0[end][0] = u32::from(slot);
+    }
+
+    #[inline]
+    fn unlink(&mut self, slot: u16) {
+        let [older, newer] = self.0[usize::from(slot)];
+        self.0[older as usize][1] = newer;
+        self.0[newer as usize][0] = older;
+        self.0[usize::from(slot)] = [u32::from(slot); 2];
+    }
+
+    /// `Rested::by_age` yields slots oldest first.
+    fn by_age(&self) -> impl Iterator<Item = u32> {
+        let end = self.0.len() as u32 - 1;
+        let newer = move |slot: u32| Some(self.0[slot as usize][1]).filter(|slot| *slot != end);
+        std::iter::successors(newer(end), move |slot| newer(*slot))
+    }
+}
+
 /// Counters over the core's life.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServeReport {
@@ -593,6 +636,7 @@ pub struct ServeReport {
     pub superseded: u64,
     /// Counts superseded GETs that sent all fragments of a nonempty manifest.
     pub superseded_whole: u64,
+    pub given_up: u64,
     /// ERROR frames of admitted requests the send call reported consumed. Reply-ring ERRORs count in
     /// [`errors_by_status`](Self::errors_by_status) alone.
     pub errors: u64,
@@ -756,6 +800,7 @@ pub struct ServeCore {
     waiting_set: Box<[u64]>,
     /// The occupied cells of `waiting`.
     waiters: u32,
+    rested: Rested,
     /// One bit per table slot, set while the slot holds a record that a release admitted from the wait and that [`take_woken`](Self::take_woken) has not handed to the caller.
     woken: Box<[u64]>,
     /// `unsent` counts DATA wire bytes awaiting first transmission across unended requests. Each request contributes its admitted bound until its manifest binds, then the wire bytes from fragment `next` onward.
@@ -814,6 +859,7 @@ impl ServeCore {
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
             .checked_add(6 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
+            .checked_add(Rested::charge(request_slots))?
             .checked_add(
                 (config.slots as usize)
                     .checked_mul(usize::from(peers))?
@@ -945,6 +991,7 @@ impl ServeCore {
             waiting: vec![None; config.slots as usize * usize::from(peers)].into_boxed_slice(),
             waiting_set: vec![0; Self::waiting_words(config.slots, peers)].into_boxed_slice(),
             waiters: 0,
+            rested: Rested::new(request_slots),
             woken: vec![0; words].into_boxed_slice(),
             unsent: 0,
             unsent_short: (0, 0),
@@ -1289,6 +1336,49 @@ impl ServeCore {
     fn has_place(&self, peer: PeerId) -> bool {
         (self.peer_gets.get(usize::from(peer.0)))
             .is_some_and(|held| *held < self.get_places || self.common_held < self.common_gets)
+    }
+
+    #[inline]
+    pub(super) fn make_place<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        peer: PeerId,
+        wire: RequestId,
+        now_us: u64,
+    ) -> bool {
+        let placed = self.gets < self.read_backed && self.has_place(peer);
+        !placed && self.give_up_oldest(requests, peer, wire, now_us)
+    }
+
+    #[inline(never)]
+    fn give_up_oldest<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        peer: PeerId,
+        wire: RequestId,
+        now_us: u64,
+    ) -> bool {
+        let fresh = requests.vacancy(peer, wire);
+        if !matches!(fresh, Ok(_) | Err(Refusal::Pressure(_))) {
+            return false;
+        }
+        let placed = self.has_place(peer);
+        let gives = |serve: &Serve<C>| {
+            let common = self.peer_gets[usize::from(serve.peer.0)] > self.get_places;
+            let mut chunks = serve.chunks.iter().flatten();
+            (placed || common || serve.peer == peer) && !chunks.any(|held| held.chunk.device_held())
+        };
+        let oldest = (self.rested.by_age())
+            .filter_map(|slot| requests.table().live_id(slot))
+            .find(|id| requests.serve(*id).is_some_and(gives));
+        let Some((id, serve)) = oldest.and_then(|id| Some((id, requests.serve(id)?))) else {
+            return false;
+        };
+        let (peer, wire) = (serve.peer, RequestId::from_wire(serve.request));
+        self.report.given_up += 1;
+        self.end_silently(requests, id, Terminal::Error(Status::Cancelled), now_us);
+        requests.give_up(peer, wire.slot(), id);
+        true
     }
 
     fn cell(&self, peer: PeerId, slot: u16) -> Option<usize> {
@@ -2329,6 +2419,7 @@ impl ServeCore {
         let slot = usize::from(id.slot());
         // An ended request's due time is `u64::MAX`, so timer scans pass over it.
         self.due[slot] = u64::MAX;
+        self.rested.unlink(id.slot());
         self.ended[slot / 64] |= 1 << (slot % 64);
         self.set_holding(usize::from(id.slot()), holding);
     }
@@ -2850,6 +2941,9 @@ impl ServeCore {
                         && prior_next == serve.base
                     {
                         self.open_wait(id, serve, now_us);
+                        if serve.rests() {
+                            self.rested.push(id.slot());
+                        }
                     }
                 }
             }
@@ -3196,6 +3290,7 @@ impl Clone for ServeCore {
             waiting,
             waiting_set,
             waiters,
+            rested,
             woken,
             unsent,
             crc,
@@ -3252,6 +3347,7 @@ impl Clone for ServeCore {
             waiting: waiting.clone(),
             waiting_set: waiting_set.clone(),
             waiters: *waiters,
+            rested: rested.clone(),
             woken: woken.clone(),
             unsent: *unsent,
             unsent_short: *unsent_short,
@@ -3308,6 +3404,7 @@ impl std::fmt::Debug for ServeCore {
             waiting,
             waiting_set,
             waiters,
+            rested,
             woken,
             unsent,
             crc,
@@ -3362,6 +3459,7 @@ impl std::fmt::Debug for ServeCore {
             .field("waiting", waiting)
             .field("waiting_set", waiting_set)
             .field("waiters", waiters)
+            .field("rested", rested)
             .field("woken", woken)
             .field("unsent", unsent)
             .field("unsent_short", unsent_short)
@@ -3543,6 +3641,19 @@ impl ServeCore {
                 "peer {peer}'s ring holds an entry outside its queued count"
             );
         }
+        let mut rested: Vec<u32> = self.rested.by_age().collect();
+        rested.sort_unstable();
+        let resting = |slot: &u32| {
+            let id = requests.table().live_id(*slot);
+            id.and_then(|id| requests.serve(id))
+                .is_some_and(Serve::rests)
+        };
+        let slots = 0..requests.table().slots();
+        assert_eq!(
+            rested,
+            slots.filter(resting).collect::<Vec<_>>(),
+            "the finished GETs of one fragment match the list by age"
+        );
         assert_eq!(
             self.gets, gets,
             "the GET count matches the table's live GET records"
