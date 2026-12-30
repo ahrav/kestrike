@@ -328,7 +328,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OKeep",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn claim_frame<'a, C, P: Platform>(", "digest": "e9027d88d7174fe184f2c9bf3dffe7451005d31d2f3361296e3ad2cf259fda7c"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn claim_frame<'a, C, P: Platform>(", "digest": "1f57825caf1f3a24f9b6dee84966b5adfa0d53483b03cb205eb4277f9011be60"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn holds(&self, epoch: u64, header: &Header) -> bool", "digest": "44da82836da8fd9e4826853a76b3b8ff9636f3217136d5273bb5e4f031e9edbb"}
       ],
       "note": "`claim_frame` keeps the packet of a fragment that comes while its PUT waits for its place (`Claiming`, `Placing` or `Priming`) and its hold is open, and counts it in `held` with no credit: the model's `kept`. `holds` admits fragment 0 of an upload of one fragment, the model's `Early` at 1, and of a longer one each fragment below the count its PREPARE was granted, the model's `Early` at that count. A fragment that comes ahead of its PREPARE, or while its PUT waits for a place of its class, is dropped and the client sends it again, which the model leaves to choice by taking no step."

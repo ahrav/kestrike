@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    AskedTwice, Captured, DeviceKind, Plan, Round, SLOTS, SOURCES, Upload, Volume, WINDOW,
+    AskedTwice, CHECKED, Captured, DeviceKind, Plan, Round, SLOTS, SOURCES, Upload, Volume, WINDOW,
     configured, cpus, created, first_generation, fresh_tests, mapped, media, nvme_facts, put,
     shared_table, single, single_reach_tenure_on, turning_key, volume_record,
 };
@@ -175,17 +175,22 @@ fn a_fill_that_comes_in_the_turn_in_which_a_held_page_leaves_goes_with_that_page
         let sent = load.commands.iter().map(|command| (command.0, command.2));
         sent.collect::<Vec<_>>()
     };
-    let four = commands(None);
-    assert_eq!(four[..3], [(203, 1), (211, 1), (219, 1)]);
-    let [(left, 1)] = four[3..] else {
-        panic!("the fourth fill's page waits for one of the three commands: {four:?}");
-    };
-    assert!(left > 227, "{four:?}");
-    for early in 0..4 {
-        let sent = commands(Some(left - 3 - early));
-        assert_eq!(sent, [(203, 1), (211, 1), (219, 1), (left, 2)], "{early}");
+    for checked in [false, true] {
+        CHECKED.set(checked);
+        let four = commands(None);
+        assert_eq!(four[..3], [(203, 1), (211, 1), (219, 1)], "{checked}");
+        let [(left, 1)] = four[3..] else {
+            panic!("the fourth fill's page waits for one of the three commands: {four:?}");
+        };
+        assert!(left > 227, "{four:?}");
+        for early in 0..4 {
+            let sent = commands(Some(left - 3 - early));
+            let joined = [(203, 1), (211, 1), (219, 1), (left, 2)];
+            assert_eq!(sent, joined, "a checking thread stands: {checked}, {early}");
+        }
+        assert_eq!(commands(Some(left - 2)).len(), 5, "{checked}");
     }
-    assert_eq!(commands(Some(left - 2)).len(), 5);
+    CHECKED.set(false);
 }
 
 #[test]
