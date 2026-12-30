@@ -48,7 +48,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   concluding that no owner serves the shard.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: record it.
-- **Retry or reconcile:** read the next document.
+- **Retry or reconcile:** read the next document. `standby-silent`, `no-standby-past-target` and
+  `enrolling-past-stuck-bound` each count a zone: while one shard keeps the count above 0, a further shard that
+  loses its standby raises no ticket on that row or on another, and it serves on, so `shard-unserved` says nothing
+  either. While the firing stands, read the shard rows again once an hour, take each new row through the table,
+  and close the entry only on a document whose count reads 0.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the rows.
 
