@@ -174,8 +174,9 @@
 //! with the bind command, prints that word's report of a bind at status 0 as
 //! `observe: bind status=0 line=...` and its readiness line, `owner supervised and serving`, serves its
 //! time, runs `stop`, and releases the binding with the bind program's `--release --state-dir`; once the
-//! mappings file is gone it prints `observe: release status 0 ...`. A refused bind and a release that
-//! left its record print no such line. The second case runs no default build; half its time behind its
+//! tool has ended at status 0 with its verdict `released` and the mappings file is gone it prints
+//! `observe: release status 0 ...`. A refused bind, a release that left its record and a release whose
+//! verdict is another, as where the tool found nothing to release, print no such line. The second case runs no default build; half its time behind its
 //! readiness line it runs `kill`
 //! and `supervised-restart` and prints the kill's note and the restart's line as `observe:` lines, both
 //! behind its reading that each names the volume and the incarnation of the readiness line: witnesses
@@ -2119,6 +2120,14 @@ fn one_child(serving: &str, note: &str, restart: &str) -> bool {
         && holds(restart, &format!("killed={incarnation}"))
 }
 
+/// Whether `out`, the standard output of the bind tool's release, holds the tool's verdict `released` as
+/// a line of its own. The tool ends at status 0 with another verdict as well: for a function that left
+/// the host, whose record it removes, for a record of an earlier boot, which it clears, and where the
+/// directory holds no record. None of those is a release of the devices that `start` bound.
+fn released(out: &str) -> bool {
+    out.lines().any(|line| line == "released")
+}
+
 /// What one of the two owner-side cases does beside the start, the serve time, the stop and the release.
 #[derive(Clone, Copy)]
 enum Beside {
@@ -2200,8 +2209,9 @@ fn supervised(beside: Beside) {
     assert_eq!(status, Some(0), "stop: {out}");
     let (status, out) = ran(bind[0], &["--release", "--state-dir", &state]);
     assert_eq!(status, Some(0), "the release: {out}");
+    assert!(released(&out), "the release's verdict: {out}");
     assert!(absent(), "the release left the mappings file");
-    eprintln!("observe: release status 0 and no mappings file");
+    eprintln!("observe: release status 0 with the verdict released and no mappings file");
 }
 
 /// The owner side of the profile `owner-supervised` (the module's text states the inputs and the lines).
@@ -2270,5 +2280,24 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
         ("start volume=vol-0a", note, restart),
     ] {
         assert!(!one_child(serving, note, restart), "{note}{restart}");
+    }
+}
+
+/// The release's witness is the bind tool's verdict `released` on a line of its own. The tool's other
+/// verdicts at status 0, a function that left the host, a record of an earlier boot, a directory with no
+/// record, an empty output and a line that only holds the word give no witness: a case that took status
+/// 0 alone would print the release's line for each of them.
+#[test]
+fn the_release_s_witness_is_the_bind_tool_s_verdict_released() {
+    assert!(released("released\n"));
+    assert!(released("kestrike-bind: owner lock: kept\nreleased\n"));
+    for out in [
+        "nothing to release: the state directory /var/lib/kestrike/owner holds no mappings record\n",
+        "skipped the controller 0000:00:1f.0, whose PCI function has left the host, and removed the record\n",
+        "cleared the record of the earlier boot 7\n",
+        "released by its owner\n",
+        "",
+    ] {
+        assert!(!released(out), "{out:?}");
     }
 }
