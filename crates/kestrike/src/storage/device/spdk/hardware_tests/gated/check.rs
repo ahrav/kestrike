@@ -54,7 +54,7 @@ use super::super::cell::rules::{Arm, Composition, Event, Opening};
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
-use super::hold::Armed;
+use super::hold::{Armed, PIECE};
 use super::instant::{self, Instant};
 use super::reading::{self, Start, UNREAD};
 use super::status;
@@ -209,9 +209,12 @@ pub(crate) fn check_by(
 ///   open of the gated owner;
 /// - the writes record replays for start 2 ([`reading::record`]) under `instant`, under no point and with no
 ///   line past the exercise's bytes, as the record of start 1, whose start record stands with the digest
-///   the header states and whose tenure record stands ([`written`]);
+///   the header states and whose tenure record stands ([`written`]); its arming line states a payload that
+///   begins inside the exercise's bytes, and it states no completed write, whole or failed, ahead of the
+///   held one that covers a byte of that payload, which no start held ahead of its open issues;
 /// - the trip record stands as a reader takes it, for the hold that the record's last line states
-///   ([`reading::tripped`]);
+///   ([`reading::tripped`]), and the held write is a whole number of units: a shorter one is a part of the
+///   unit its state names, which the proof does not credit as that unit;
 /// - no entry stands at the name of start 1's open, ready, endings or check record, nor at the name of
 ///   start 2's endings record, where only a lookup that answers that no entry stands counts;
 /// - the gated start's record of start 1 stands whole in the form its owner writes ahead of the open, by one
@@ -255,6 +258,10 @@ pub(crate) fn held_ahead(
         && !replay.pointed
         && writer == 1
         && written(Armed::Later(instant, writer), base).is_ok();
+    // No start held ahead of its open completed a write of the payload. Under an arming line whose payload
+    // begins at or past the exercise's bytes no write of the exercise would be one, so that line proves nothing.
+    let unfed = !replay.fed && (replay.regions).is_some_and(|(_, payload)| payload < base.bytes);
+    let whole = |len: u32| len > 0 && (len as usize).is_multiple_of(PIECE);
     let absent = |kind: &str, ordinal: u64| {
         let entry = std::fs::symlink_metadata(dir.join(record_name(kind, ordinal)));
         matches!(entry, Err(error) if error.kind() == io::ErrorKind::NotFound)
@@ -262,7 +269,8 @@ pub(crate) fn held_ahead(
     // A status of start 1 may stand beside the cut, published ahead of the open. The proof reads it once.
     let unserved = status::unserved(dir, base, writer);
     let proven = recorded
-        && matches!(reading::tripped(dir, &replay), Ok(Some(_)))
+        && unfed
+        && matches!(reading::tripped(dir, &replay), Ok(Some(trip)) if whole(trip.len))
         && ["open", "ready", "endings", "check"]
             .into_iter()
             .all(|kind| absent(kind, writer))

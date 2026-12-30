@@ -18,7 +18,7 @@ use super::super::super::cell::pattern::{Act, Pattern as Acts};
 use super::super::super::cell::rules::{OPENED_FRESH, OPENED_WARM, Opening};
 use super::super::check::{check_under, held_ahead};
 use super::super::commands_tests::{KEYS, SPAN};
-use super::super::hold::PENDING;
+use super::super::hold::{PENDING, PUBLICATION};
 use super::super::owner::RESTART_PLAYED;
 use super::super::owner_tests::SEED;
 use super::super::replace_tests::{Cell, opening_of};
@@ -322,6 +322,19 @@ type Wrong<'w> = (&'static str, &'w str, Option<Vec<u8>>, Option<&'w [u8]>);
 /// The row of the proof's table whose writes record the proof still takes.
 const INSIDE: &str = "a read's line that ends at the exercise's last byte";
 
+/// The rows of the writes record's own statements: a write of the payload that the record states as completed
+/// ahead of the held line, whole or failed, and the two edges of the arming line's payload; a record that
+/// replays as pointed; and a held root slot's write of a part of its unit. `DELTA` and `BELOW` are the two
+/// that the proof still takes.
+const FED: &str = "a completed payload write ahead of the held line";
+const FED_FAILED: &str = "a failed payload write ahead of the held line";
+const DELTA: &str =
+    "a completed write that ends at the payload's first byte ahead of the held line";
+const EDGE: &str = "an arming line whose payload begins at the exercise's bytes";
+const BELOW: &str = "an arming line whose payload begins one unit below the exercise's bytes";
+const POINTED: &str = "a record armed behind a publication, which replays as pointed";
+const SHORT: &str = "a held root slot's write of 512 bytes at byte 0, with its trip record";
+
 const STATES: [Instant; 2] = [Instant::RootSlotWrite, Instant::ActivationWrite];
 const REFUSED: (i32, Option<(bool, String)>) = (2, None);
 
@@ -567,6 +580,121 @@ fn each_part_of_the_proof_that_fails_keeps_the_refusal() {
                 }
                 read.push(("restored", cut.checked().read()));
             }
+            // The record's lines behind its header, each the one text of its value: the arming line first and
+            // the held line last.
+            let text = std::str::from_utf8(behind).unwrap();
+            let lines: Vec<Value> = (text.lines())
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let record_of = |lines: &[Value]| {
+                let behind: String = lines.iter().map(|line| format!("{line}\n")).collect();
+                [of.line().as_bytes(), behind.as_bytes()].concat()
+            };
+            assert_eq!(record_of(&lines), writes, "{name}: the record's lines");
+            let (ahead, last) = lines.split_at(lines.len() - 1);
+            let edge = |name: &str| lines[0]["armed"][name].as_u64().expect("a region's edge");
+            let (delta, payload, unit) = (edge("delta"), edge("payload"), PIECE as u64);
+            let bytes = cut.base.bytes;
+            assert!(
+                delta + unit <= payload && payload < bytes,
+                "{name}: {delta} {payload}"
+            );
+            let attach = (ahead.iter()).find_map(|line| line.get("facts").and(line.get("attach")));
+            let attach = attach.cloned().expect("an attach's line with its facts");
+            let wrote = |line: &&Value| line.get("write").is_some();
+            let next = ahead.iter().filter(wrote).count() as u64;
+            // A write's line states `qualified` as its attach's facts derive it, and the replay takes no
+            // other: of the two lines, the one the replay takes behind `ahead` is the wrapper's.
+            let written = |ahead: &[Value], number: u64, start: u64| {
+                let digest = sha256_of(&[0x3c; PIECE]);
+                let stated = |qualified: bool| {
+                    json!({
+                        "write": number, "attach": attach, "start": start, "len": PIECE,
+                        "sha256": [digest], "qualified": qualified,
+                    })
+                };
+                let taken = |line: &Value| {
+                    let lines = [ahead, std::slice::from_ref(line)].concat();
+                    reading::replay(&record_of(&lines)).is_ok()
+                };
+                let mut lines = [false, true].map(stated).into_iter();
+                lines.find(taken).expect("a write's line")
+            };
+            // One write of a unit at `start` ahead of the held line, with a completion's line or with none.
+            let fed = |start: u64, ok: Option<bool>| {
+                let write = written(ahead, next, start);
+                let ended = ok.map(|ok| completed(next, ok));
+                let lines =
+                    (ahead.iter().cloned().chain([write]).chain(ended)).chain(last.to_vec());
+                record_of(&lines.collect::<Vec<_>>())
+            };
+            let edged = |payload: u64| {
+                let mut lines = lines.clone();
+                lines[0]["armed"]["payload"] = json!(payload);
+                record_of(&lines)
+            };
+            // A record armed behind a publication, which states one ahead of its held write: a payload
+            // write with no terminal and a completed block of the delta region behind it.
+            let pointed = {
+                let fill = written(ahead, next, payload);
+                let mut lines: Vec<Value> = ahead.iter().cloned().chain([fill]).collect();
+                let block = written(&lines, next + 1, payload - unit);
+                lines.extend([block, completed(next + 1, true)]);
+                lines.extend(last.to_vec());
+                lines[0]["armed"]["behind"] = json!(PUBLICATION);
+                record_of(&lines)
+            };
+            let records = [
+                (FED, fed(payload, Some(true))),
+                (FED_FAILED, fed(payload, Some(false))),
+                (DELTA, fed(payload - unit, Some(true))),
+                (EDGE, edged(bytes)),
+                (BELOW, edged(bytes - unit)),
+                (POINTED, pointed),
+            ];
+            for (what, planted) in records {
+                put(WRITES, &planted);
+                // Each record replays for start 2 beside the standing trip record, so what refuses it is the
+                // proof's own rule.
+                let replayed = reading::record(dir, &super::start(2), bytes);
+                let replayed = replayed.unwrap_or_else(|why| panic!("{name}: {what}: {why}"));
+                let tripped = reading::tripped(dir, &replayed);
+                assert!(
+                    matches!(tripped, Ok(Some(_))),
+                    "{name}: {what}: {tripped:?}"
+                );
+                let stated = (replayed.pointed, replayed.fed);
+                let expected = (what == POINTED, [FED, FED_FAILED].contains(&what));
+                assert_eq!(stated, expected, "{name}: {what}");
+                read.push((what, cut.checked().read()));
+                put(WRITES, &writes);
+                read.push(("restored", cut.checked().read()));
+            }
+            if instant == Instant::RootSlotWrite {
+                // A kept hold of 512 bytes at byte 0 with its trip record: a root slot's shape, which the
+                // replay and the trip record's reader take, and a part of the slot's unit alone.
+                let mut short = lines.clone();
+                let held = short.last_mut().expect("the held line");
+                held["held"]["start"] = json!(0);
+                held["held"]["len"] = json!(512);
+                let part = Trip {
+                    start: 0,
+                    len: 512,
+                    old: vec![sha256_of(&[0; 512])],
+                    new: vec![sha256_of(&[0x3c; 512])],
+                    ..stood.clone()
+                };
+                put(WRITES, &record_of(&short));
+                put(TRIP, part.line().as_bytes());
+                let replayed = reading::record(dir, &super::start(2), bytes);
+                let replayed = replayed.unwrap_or_else(|why| panic!("{name}: {SHORT}: {why}"));
+                let tripped = reading::tripped(dir, &replayed);
+                assert_eq!(tripped.as_ref(), Ok(&Some(part)), "{name}: {SHORT}");
+                read.push((SHORT, cut.checked().read()));
+                put(WRITES, &writes);
+                put(TRIP, &trip);
+                read.push(("restored", cut.checked().read()));
+            }
             // The writes record cut back ahead of its held line, beside no trip record: a record that states no
             // hold, which the trip record's reader takes as one.
             put(WRITES, &writes[..held]);
@@ -587,7 +715,7 @@ fn each_part_of_the_proof_that_fails_keeps_the_refusal() {
             let expected = match what {
                 "ahead of the rows" | "restored" => passed(),
                 // The proof takes the record, and the reading's report states another record's digest.
-                INSIDE => failed("check:reading"),
+                INSIDE | DELTA | BELOW => failed("check:reading"),
                 _ => REFUSED,
             };
             assert_eq!(read, expected, "{name}: row {at}: {what}");

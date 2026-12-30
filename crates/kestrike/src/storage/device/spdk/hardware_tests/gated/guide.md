@@ -1340,8 +1340,11 @@ it where each of these holds, read through the directory the cell's check holds.
 event and the event arm, and its instant is one of the two states. The last start is start 2, with a warm or
 cold open of the gated owner. `cell-writes` replays for start 2, under that instant, under no point and with
 no line past the exercise's bytes, as the record of start 1, whose start record stands with the digest the
-header states and whose tenure record stands. `cell-trip` stands as a reader takes it, for the hold that the
-record's last line states. No entry stands at the name of start 1's open, ready, endings or check record,
+header states and whose tenure record stands. Its arming line states a payload that begins inside the
+exercise's bytes, and it states no completed write, whole or failed, ahead of the held one that covers a byte
+of that payload: a start held ahead of its open issues none. A payload write with no terminal line is not
+counted. `cell-trip` stands as a reader takes it, for the hold that the
+record's last line states, and the held write is a whole number of 4,096-byte units. No entry stands at the name of start 1's open, ready, endings or check record,
 nor at the name of start 2's endings record, where only a lookup that answers that no entry stands counts.
 The gated start's record of start 1 stands whole, in the form its owner writes ahead of the open, and is
 read once: form 2 with a null `queue`, no `restart-attach` among what was played, no named checkpoint beside
