@@ -2794,7 +2794,7 @@ While the remedy is open, the operator does not:
   `entries.readiness` reads null; where `entries.serving` reads a state
   other than `withdrawn` or `closed`, on a shard of shared reach `entries.ended` reads `retire` once the
   incarnation's end is published and the shard row reads `RetirementRequested`, and on a shard of single reach
-  `entries.ended` reads `fault` once the incarnation's end is published, `entries.flip` reads false and the
+  no entry reads `entries.ended` `fault` for that end, which the ended process's exit text shows, `entries.flip` reads false and the
   label gives the shard row no `RetirementRequested`; the version, where it can be read, is `0x8003` for a volume an earlier build
   formatted. A damaged root, or an intact root of another version beside a valid root of this one:
   `entries.metadata` `unsupported`, `entries.readiness` `withheld` and `entries.flip`
@@ -2935,8 +2935,7 @@ While the remedy is open, the operator does not:
   unit where it can be read, and escalate to `{escalation_owner}` with the label, both readings and, for a
   `stale-write` entry, `entries.load_cause` and the `entries.retention` account as read or unread. Where the last
   serving build or its format set cannot be read, an `unsupported` or `unloadable` entry has an unknown cause:
-  record that and escalate with the same readings. An `entries.ended` `fault` beside any `entries.metadata` label
-  other than the single-reach `foreign-format` fault above, or
+  record that and escalate with the same readings. An `entries.ended` `fault` beside any `entries.metadata` label, or
   whose exit text names no `RootArea` or `Layout` with a unit above 16384 bytes: another setup fault, which this
   procedure does not cover; escalate to `{escalation_owner}` with the text, and do not return to step 3, whose
   `fault` row matches the entry again. Where the exit text cannot be read, an `entries.ended` `fault` with no
