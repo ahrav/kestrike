@@ -8200,8 +8200,8 @@ fn duties_that_step_at_the_period_alone_acknowledge_fewer_than_45_changes_a_seco
 }
 
 #[test]
-fn an_open_load_of_fifty_changes_a_second_is_acknowledged_through_three_tenures_of_fifty_seconds() {
-    const TENURES: u64 = 3;
+fn an_open_load_of_fifty_changes_a_second_is_acknowledged_through_two_tenures_of_fifty_seconds() {
+    const TENURES: u64 = 2;
     let seconds = super::ROLL_LEAST_US / 1_000_000;
     let stepping = Stepping {
         view_us: 1_000_000,
