@@ -3229,7 +3229,8 @@ every earlier attempt.
 A capture places into a quarantined slot while `reuses` stands. `drain` sets
 the flag ahead of the tenure's first write: the host builds every tenure's
 set to take a quarantined slot again (`PossiblyNamed::drained`), and a set
-built without it, as the replay's is, publishes at most `SLOTS` captures. A
+built without it, as eight of the replay's traces build theirs, publishes at
+most `SLOTS` captures. A
 unit command of a capture that ends in another way than a posted success
 clears the flag (`placed` with `strays`, which `capture` draws while the flag
 stands), and the attempt of that command joins `loose`. A stale unit attempt
@@ -3325,10 +3326,11 @@ checked by the Rust tests of `storage::checkpoint`, outside the model.
 
 ### Replay against the checkpoint
 
-`crates/kestrike/src/storage/prefix_replay_fixtures` holds eight directed
-traces, 56 steps and 64 states in all: `slotsExhausted` (3 steps),
+`crates/kestrike/src/storage/prefix_replay_fixtures` holds ten directed
+traces, 78 steps and 88 states in all: `slotsExhausted` (3 steps),
 `entriesAboveCap` (2), `cxA2` (7), `cxA2f` (8), `confirmExact` (10), `ceWarm`
-(4), `ceE4` (11) and `unknownLands` (11). `cxA2field` and `confirmField` run the recipes of `cxA2f`
+(4), `ceE4` (11), `unknownLands` (11), `reusedBehindSuccess` (11) and
+`strayedKeepsTheQuarantine` (11). `cxA2field` and `confirmField` run the recipes of `cxA2f`
 and `confirmExact` under the field-scoped condition, so neither is a trace of
 the unchanged model. Each trace carries its recipe, its step count and the
 model's SHA-256. `prefix_fixtures` writes them.
@@ -3363,7 +3365,7 @@ their count; and `ev`, which tells a staged capture from each refusal. At
 `recover` the slot reader's load must be warm with no damage, withhold nothing,
 read as installable by the reader's own report, and hold the rows the named
 capture staged. The replay installs no load. The set's slots and its
-quarantine are compared at the 44 states outside a `publish` or `confirm`
+quarantine are compared at the 56 states outside a `publish` or `confirm`
 call. A mismatch names the state and the variable.
 
 The successes, the count of stages and each stage's capture number are the
@@ -3379,10 +3381,16 @@ setup's, and the model's cap of two entries is the layout's cap of 82 rows.
 The write of a call not yet made is compared as the slot, the capture and the
 version the driver is about to hand it. The stored record's chain is empty at
 every state, so the reader replays no suffix block. The model's `nextId`,
-`prior`, `priorSubmits`, `turn`, `pending`, `reuses` and `loose` are compared
-nowhere. The replay's set is built without `drained`, and no trace takes
-`drain`, so `reuses` is down in every recorded state: the eight traces state
-a tenure that uses each slot once, and `loose` holds each unit they write.
+`prior`, `priorSubmits`, `turn`, `pending` and `loose` are compared nowhere.
+`reuses` is compared with `PossiblyNamed::reuses` at every state. Eight traces
+take no `drain`: the replay builds their set without `drained`, `reuses` is
+down in each of their states, they state a tenure that uses each slot once,
+and `loose` holds each unit they write. `reusedBehindSuccess` and
+`strayedKeepsTheQuarantine` open with `drain`, at which the driver builds the
+set again by `drained`. In the first the constructor places the third stage
+into slot 1, which the second capture's success quarantined. In the second
+the driver calls `PossiblyNamed::stray` behind the first stage, as the owner
+does behind a unit command's bad end, and the third stage goes into slot 2.
 
 The difference that is ruled reads: "The model's `pending` holds the own
 writes whose reply the host awaits and drops a write at `unresolved`;
@@ -3395,7 +3403,7 @@ invariant of the model reads `pending`." That
 comparison is made at each state outside a `publish` or `confirm` call: a call
 borrows the set until it returns, and the driver makes it whole at the
 `apply`, so the set has not taken the write at the submission and has settled
-at the `apply`. At 20 of the 64 states the submission or its `apply` is inside
+at the `apply`. At 32 of the 88 states the submission or its `apply` is inside
 such a call. At state 2 of `cxA2`
 the model counts no pending write and the set one, and at state 10 of
 `confirmExact` the model two and the set one, which one case holds. For the
@@ -3410,11 +3418,11 @@ the set. The next Publish reuses the initial slot and quarantines the slot the
 late write named. The replay ends at the slot reader's report. It assumes the
 store double's exact-version semantics and intact unit writes.
 
-No trace takes `stale` or `drain`, submits a write at a version the record has
-passed, has a success that leaves the set unshrunk, recovers cold or meets a
-damaged slot.
+No trace takes `stale`, submits a write at a version the record has passed,
+has a success that leaves the set unshrunk, recovers cold or meets a damaged
+slot.
 A set that settles on a success while a later own write is unresolved therefore
-passes all eight; the unit test
+passes all ten; the unit test
 `a_success_settles_the_set_only_after_every_earlier_write` holds that rule.
 
 A driver that makes no Confirm fails `cxA2` at state 5 on `ver` and
@@ -3438,7 +3446,7 @@ entry included, is refused ahead of the replay.
 The `prefix-replay` case makes the traces again with
 `prefix_fixtures`, requires each to equal its committed fixture byte for byte
 and replays them, so a changed model fails it. The replay is a simulation
-result. It shows agreement on these eight schedules.
+result. It shows agreement on these ten schedules.
 
 ## Coverage model
 

@@ -204,13 +204,13 @@ const THREE_PUBLISHED: usize = 9;
 /// a posted success: the third goes into slot 1, which the second capture's success quarantined.
 const REUSED_BEHIND_SUCCESS: &[&str] = &[
     "drain",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(1)",
     "succeedId(1)",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(2)",
     "succeedId(2)",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(3)",
     "succeedId(3)",
     "recover",
@@ -219,20 +219,20 @@ const REUSED_BEHIND_SUCCESS: &[&str] = &[
 /// capture leaves the quarantined slot 1 and goes into slot 2.
 const STRAYED_KEEPS_THE_QUARANTINE: &[&str] = &[
     "drain",
-    "placed(1, true)",
+    "placed(1,true)",
     "applyId(1)",
     "succeedId(1)",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(2)",
     "succeedId(2)",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(3)",
     "succeedId(3)",
     "recover",
 ];
 /// Each committed replay trace's name with its recipe: the recipe of each registered run that the unchanged model
 /// takes. `cxA2field` and `confirmField` run two of them under the `FIELD` mutation.
-pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 8] = [
+pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 10] = [
     ("slotsExhausted", SLOTS_EXHAUSTED),
     ("entriesAboveCap", ENTRIES_ABOVE_CAP),
     ("cxA2", CXA2),
@@ -241,6 +241,8 @@ pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 8] = [
     ("ceWarm", CE_WARM),
     ("ceE4", CE_E4),
     ("unknownLands", UNKNOWN_LANDS),
+    ("reusedBehindSuccess", REUSED_BEHIND_SUCCESS),
+    ("strayedKeepsTheQuarantine", STRAYED_KEEPS_THE_QUARANTINE),
 ];
 const RUNS: &[(&str, &[&str], &str)] = &[
     (
