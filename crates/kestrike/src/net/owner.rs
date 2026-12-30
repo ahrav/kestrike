@@ -6893,6 +6893,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.unit_share_holds(units)
     }
 
+    pub(crate) fn joins_runs(&self) -> bool {
+        self.volume.joins_runs()
+    }
+
+    pub(crate) fn unit_write_fills(&self) -> bool {
+        self.volume.unit_write_fills()
+    }
+
     pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
         self.volume.price_units(price, paired);
     }

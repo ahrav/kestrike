@@ -1322,6 +1322,14 @@ impl AttachShape {
         }
     }
 
+    /// Whether a capture pass on a device of `kind` sends a run's read-back beside the write of the run behind it.
+    pub(crate) const fn joins_runs(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Hdd => true,
+            DeviceKind::Nvme | DeviceKind::Ebs => false,
+        }
+    }
+
     pub(crate) const fn splits(kind: DeviceKind) -> bool {
         Self::owners_most(kind) > 1
     }
