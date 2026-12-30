@@ -2819,7 +2819,9 @@ impl Fencing {
         for &(key, interval) in entries {
             let on = page_of(&key, coverage.pages);
             assert_eq!(on, page, "one write covers one page");
-            coverage.add(key, interval);
+            // The page just checked is the entry's, so the coverage takes it and asks for no page again.
+            let hash = coverage.hash(&key);
+            coverage.add_on(on, key, interval, hash);
         }
         if !self.complete() {
             return Ok(None);
