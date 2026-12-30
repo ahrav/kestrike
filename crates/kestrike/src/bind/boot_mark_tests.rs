@@ -2035,9 +2035,11 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 ///   Where the name links nothing, it ends behind a directory sync with `ok`. Where another
 ///   writer's mark of the running boot stands there, it refuses as `Displaced` in the process's name, by
 ///   its printed words, that mark stands at the process's name by its inode and its bytes, and the boot's
-///   next admission is refused by it in that name. Where the look that follows finds that mark on another
+///   next admission is refused by it in that name. Where the look that follows fails, by a raw errno with
+///   no entry at the name or by finding that mark on another
 ///   mount, by the comparison's scripted answer at that look alone, the removal refuses with the look's
-///   words in the process's name, behind no rename, no unlink and no directory sync, and the mark stands at
+///   words, told in the process's name, behind no rename, no unlink and no directory sync, and the mark
+///   stands at
 ///   the process's name by its inode and its bytes; the row holds that the answer was spent. Where the name
 ///   links nothing and the directory's sync fails, the sync's error is the refusal. Each row holds that the
 ///   action behind the pin ran. Where the first look there reads a link count of 0 by the look's scripted
@@ -2068,7 +2070,8 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// them fails it too: its line names the mark's name, and the entry that stays stands at the process's. A
 /// removal that reads a failed look there as a name that links nothing answers `ok` over the other
 /// writer's mark, and one that drops the error of the sync behind a name that links nothing answers `ok`
-/// with the sync failed: each fails its row. A removal that ends `ok` where a look behind a lost link
+/// with the sync failed: each fails its row. A removal that tells a failed look behind a lost link under the
+/// mark's name fails both rows of such a look by its words. A removal that ends `ok` where a look behind a lost link
 /// finds its own file once more fails each of those three rows: it makes one look too few where the name
 /// then links nothing, and it answers `ok` over another writer's mark and over its own file. One that takes a
 /// name that links nothing at its first look there for removed answers `ok` where the return's refusal is
@@ -2086,8 +2089,14 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
     use super::held_directory::{LINKS, MOUNTED, PINNED};
     /// A row of a removal whose file lost its link: whether another writer's mark takes the process's name
     /// behind the pin, whether the comparison answers two mount IDs at the look that follows, the run's
-    /// script and the answer.
-    type Lost<'a> = (bool, bool, &'a [(RecordStep, Scripted)], &'a str);
+    /// script, the answer and the steps behind that look.
+    type Lost<'a> = (
+        bool,
+        bool,
+        &'a [(RecordStep, Scripted)],
+        &'a str,
+        &'a [RecordStep],
+    );
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
     let elsewhere = |name: &str| {
         format!(
@@ -2188,23 +2197,35 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
 
         // Behind the pin of the look at the process's name the removal's file is unlinked there, and the
         // removal looks at that name once more. The rows: the name links nothing; the other writer's mark
-        // stands there; that mark is found on another mount; and the name links nothing and the directory's
-        // sync fails.
+        // stands there; the look fails by an errno, with no entry at the name; that mark is found on
+        // another mount; and the name links nothing and the directory's sync fails. A name that links
+        // nothing is synced behind the look, and no step follows a refusal there.
         let displaced = format!(
             "{set_aside}: its name links another file than the one this process laid or read, which stays \
              as it stands"
         );
-        let apart = elsewhere(&set_aside);
+        let denied = std::io::Error::from_raw_os_error(libc::EACCES);
+        let unlooked = format!("{set_aside}: look: {denied}");
+        let refusing = [
+            pass,
+            pass,
+            (RecordStep::Probe, Scripted::Errno(libc::EACCES)),
+        ];
+        let apart = format!(
+            "{set_aside}: look: the file {set_aside} stands on another mount (mount ID 7) than its \
+             directory (mount ID 3)"
+        );
         let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
         let unsynced = format!("StorageFull: {MARK}: directory sync: {full}");
         let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
-        let lost: [Lost; 4] = [
-            (false, false, &[], "ok"),
-            (true, false, &[], &displaced),
-            (true, true, &[], &apart),
-            (false, false, &failing, &unsynced),
+        let lost: [Lost; 5] = [
+            (false, false, &[], "ok", &REMOVAL[4..]),
+            (true, false, &[], &displaced, &[]),
+            (false, false, &refusing, &unlooked, &[]),
+            (true, true, &[], &apart, &[]),
+            (false, false, &failing, &unsynced, &REMOVAL[4..]),
         ];
-        for (replaced, mounted, script, said_as) in lost {
+        for (replaced, mounted, script, said_as, behind) in lost {
             let state = State::new();
             let (_, _, run) = removal(&state, lift);
             let other = replaced.then(|| Another::new(&state));
@@ -2238,12 +2259,7 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
                 (said_as, (false, false)),
                 "{row}"
             );
-            // A name that links nothing is synced behind the look, and no step follows a refusal there.
             let looked = [RecordStep::Probe, RecordStep::Rename, RecordStep::Probe];
-            let behind = match replaced {
-                false => &REMOVAL[4..],
-                true => &[][..],
-            };
             assert_eq!(
                 steps(&reached),
                 [&looked[..], &looked[2..], behind].concat(),
