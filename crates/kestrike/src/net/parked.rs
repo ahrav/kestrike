@@ -3,9 +3,10 @@
 //! they wait for, or one that departed with its own publication, which the
 //! visit that the join owes them tries to acquire for a read. A read that
 //! the acquisition binds reads that publication. A GET that finds no read
-//! seat there gives the publication's right back, waits for a seat and then
-//! looks its key up again, so it can read a later version, join another
-//! fill or end `Missing`; and the acquisition itself can end the GET, as
+//! seat there gives the publication's right back and then waits for a seat
+//! or ends with its refusal's status; what its read finds when a seat comes
+//! is decided where the owner starts a waiting read, `Owner::seat_waiting`
+//! in `net/owner.rs`. The acquisition itself can end the GET too, as
 //! `Missing` where it finds no publication to read.
 //!
 //! Invariants owned by this module:
@@ -314,8 +315,8 @@
 //!   with no CANCEL, ahead of the poll's retries. Under a count of
 //!   `attempts` above zero, an owner whose answers the reader accepts
 //!   ahead of each spent count keeps the ladder open; at a count of zero
-//!   the GET ends at its first due retry, one `retry_us` behind its first
-//!   GET's hand-over, whatever the owner answered. The reader's own
+//!   the first retry that falls due ends the GET, whatever PARKED frames
+//!   the reader accepted. The reader's own
 //!   `OwnerUnavailable` therefore means that the count was spent: that many
 //!   retries in a row fell due with no accepted answer between them. An
 //!   owner's answers lost on the way or refused at the reader's session

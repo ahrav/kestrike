@@ -381,9 +381,13 @@ fn spent(resends: &[u64], drew: u64, fetch: &FetchConfig) -> Option<(Outcome, De
     })
 }
 
-/// The silence that spends a count under `fetch`: `attempts` resends and
-/// the wait behind the last, each of the capped length, behind one capped
-/// wait at the most to the first of them.
+/// A bound for the loop that runs a GET to the end of its silence under
+/// `fetch`: `attempts + 2` capped waits. The silence that spends a count,
+/// for a GET whose retry wait has reached the capped length, lasts
+/// `attempts + 1` of them at the most: one at the most to the first of the
+/// `attempts` resends, one from each resend to the next, and the wait
+/// behind the last. The bound holds one capped wait more, so the loop runs
+/// past that end, whose time the two cases that use it assert exactly.
 fn silence_us(fetch: &FetchConfig) -> u64 {
     capped_us(fetch) * (u64::from(fetch.attempts) + 2)
 }
@@ -537,10 +541,10 @@ fn sent_at(scene: &mut Scene<'_, '_>, turns: u64) -> Vec<(u64, Header)> {
 }
 
 /// Up to `turns` turns, each behind the frames that `inject` hands the
-/// scene, to the first turn behind which `parked` requests stand parked.
-/// Returns the answers that the owner queued or shared for the frames of
-/// that turn, the frames it sent in that turn, and the frames it sent in
-/// the turns ahead of it; none where no turn of the bound ends so.
+/// scene, to the first turn behind which `parked_to` requests stand
+/// parked. Returns the answers that the owner queued or shared for the
+/// frames of that turn, the frames it sent in that turn, and the frames it
+/// sent in the turns ahead of it; none where no turn of the bound ends so.
 fn until_parked(
     scene: &mut Scene<'_, '_>,
     turns: u64,
