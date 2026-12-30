@@ -537,7 +537,7 @@ impl Started for Relisted<'_> {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         let read = match (args.as_slice(), self.stdout) {
             (["-V"], _) => Read::Version,
-            (["-json", "-details", "link", "show"], _) => Read::Links,
+            (["-json", "link", "show"], _) => Read::Links,
             (["-json", "-details", "-N", "-batch", "-"], _) => Read::Addresses,
             (args, _) if args.contains(&"-6") => Read::Capture6,
             _ if input.starts_with("neigh ") => Read::Neighbors,

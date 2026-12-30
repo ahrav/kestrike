@@ -6,7 +6,7 @@
 //! record means to it. The replacing form ([`Mappings::write`], [`Mappings::write_bytes`],
 //! [`Mappings::write_kept`], [`Mappings::write_bytes_in`]) renames the staging file over whatever the record's
 //! name links: the form of a caller that owns the record and writes its next state. The create-only form
-//! (`Mappings::create_bytes`, `Mappings::create_bytes_in`, in the module `record_create` beside this one)
+//! (`Mappings::create_bytes_in`, in the module `record_create` beside this one)
 //! renames it only where the name links nothing
 //! and refuses with the cause `Taken` where an entry stands there, which is left as it stood: the form of a
 //! caller that writes a record only when it is absent and must replace no file, whoever put it there. The
@@ -54,7 +54,7 @@ use super::eni::{
 };
 use super::held_directory::{HeldDirectory, reopened_regular};
 use super::host::{InstanceMark, STATUS_BYTES, serial_of, volume_id_of};
-use super::identity::{format_pci, parse_pci};
+use super::identity::{IDENTITIES, format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
 use super::wc::{WcManifest, WcModule, sha256};
@@ -606,6 +606,25 @@ pub struct NvmeBinding {
     pub serial: String,
     /// The PCI vendor and device.
     pub pci: (u16, u16),
+}
+
+impl NvmeBinding {
+    pub fn of_kind(word: &str) -> Option<Self> {
+        let kind = DeviceKind::parse(word)?;
+        let row = IDENTITIES.iter().find(|row| row.kind == kind)?;
+        Some(Self {
+            volume: String::new(),
+            bdf: String::new(),
+            nsid: 0,
+            sector_size: 0,
+            capacity: 0,
+            original_driver: String::new(),
+            original_override: None,
+            kind,
+            serial: String::new(),
+            pci: row.identity.pci,
+        })
+    }
 }
 
 /// The dataplane ENI bound to `vfio-pci`, as identified while it was on

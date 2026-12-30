@@ -266,7 +266,7 @@ pub(crate) fn fill_step<'w, D: Disk>(
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes_until<'w, D: Disk>(
+pub(crate) fn fill_bytes_until<'w, D: Disk>(
     owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
@@ -403,30 +403,28 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
 }
 
 #[test]
-fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_granted_once_its_open_ends() {
+fn a_warm_tenure_answers_each_wire_purge_of_a_resident_key_and_grants_its_wire_put_once_its_open_ends()
+ {
     use super::capture::nanos;
     use crate::host::serve::loop_tests::OWNER_END;
     use crate::net::{Invalidated, SessionState, UploadOutcome};
     use crate::storage::owner_fixture::set_clock;
     const HELD: u64 = 200;
-    const PURGED: u8 = 1;
+    const RESIDENTS: usize = 4;
     let interval = (3_u64, 5_u64);
     staged_over(warm_volume_certified(0), |mut stage| {
         let (mut duties, _) = inline_duties(&stage);
         let storage = stage.storage;
         let (running, opened) = (Cell::new(false), Cell::new(false));
-        let held_puts = Cell::new(None);
-        // The client's side, in rounds since its session read active: its GET, its INVALIDATEs and its PUTs.
+        let held_open = Cell::new(None);
         let mut active_at = None;
         let mut get: Option<(RequestId, Vec<u8>)> = None;
-        let mut hit: Option<(u64, Fetched)> = None;
-        // Each INVALIDATE the transport took, as its round, its request field and the ordinal the link gave its datagram.
-        let mut purges: Vec<(u64, u64, u64)> = Vec::new();
-        // The epoch of the session that sent the last of them.
-        let mut sent_under = 0;
+        let mut gets: Vec<(u64, Fetched)> = Vec::new();
+        // `purges` records each INVALIDATE the transport accepts as (round, object, request field, link-assigned datagram ordinal).
+        let mut purges: Vec<(u64, u8, u64, u64)> = Vec::new();
         // Whether the link had delivered each INVALIDATE to the owner when the held rounds ended.
         let mut delivered: Option<Vec<bool>> = None;
-        let mut answers: Vec<Invalidated> = Vec::new();
+        let mut answers: Vec<(u64, Invalidated)> = Vec::new();
         let mut puts: Vec<(RequestId, bool)> = Vec::new();
         let mut outcomes: [Option<(u64, UploadOutcome)>; 2] = [None; 2];
         let (served, _) = stage.serve_until(
@@ -436,31 +434,31 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_granted_on
                     return;
                 }
                 let since = turn - *active_at.get_or_insert(turn);
-                if get.is_none() && hit.is_none() {
-                    get = Some((rounds.get(PURGED), Vec::new()));
+                let asks = match gets.len() {
+                    0 => true,
+                    1 => answers.len() == RESIDENTS && outcomes[1].is_some(),
+                    _ => false,
+                };
+                if asks && get.is_none() {
+                    get = Some((rounds.get(1), Vec::new()));
                 }
                 let fetched = (get.as_mut()).and_then(|(id, bytes)| rounds.fetched(*id, bytes));
                 if let Some(outcome) = fetched {
-                    (hit, get) = (Some((since, outcome)), None);
+                    gets.push((since, outcome));
+                    get = None;
                 }
                 let mut client = rounds.client.borrow_mut();
-                // One INVALIDATE at the READY and one half the hold later; one behind the open and the second PUT's end.
-                let due = match purges.len() {
-                    0 => true,
-                    1 => since >= HELD / 2,
-                    2 => opened.get() && outcomes[1].is_some(),
-                    _ => false,
-                };
-                let ordinal = rounds.carried();
-                if due
-                    && let Ok(sent) =
-                        client.invalidate_under(object_key(PURGED), interval.0, interval.1)
-                {
-                    purges.push((since, sent.request, ordinal));
-                    sent_under = sent.epoch;
+                while purges.len() < RESIDENTS || purges.len() == RESIDENTS && since >= HELD / 2 {
+                    let n = (purges.len() % RESIDENTS) as u8 + 1;
+                    let ordinal = rounds.carried();
+                    let sent = client.invalidate(object_key(n), interval.0, interval.1);
+                    let Ok(request) = sent else {
+                        break;
+                    };
+                    purges.push((since, n, request, ordinal));
                 }
                 while let Some(invalidated) = client.take_invalidated() {
-                    answers.push(invalidated);
+                    answers.push((since, invalidated));
                 }
                 // One PUT with the open held, and one behind the open and the first one's end.
                 let next = match puts.len() {
@@ -485,13 +483,12 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_granted_on
                     }
                 }
                 if since >= HELD {
-                    let reached = |purge: &(u64, u64, u64)| rounds.delivered(OWNER_END, purge.2);
+                    let reached =
+                        |purge: &(u64, u8, u64, u64)| rounds.delivered(OWNER_END, purge.3);
                     delivered.get_or_insert_with(|| purges.iter().map(reached).collect());
                     running.set(true);
                 }
-                let acknowledged = (purges.get(2))
-                    .is_some_and(|third| answers.iter().any(|answer| answer.request == third.1));
-                if acknowledged {
+                if gets.len() == 2 {
                     stop.store(true, Ordering::Release);
                 } else {
                     assert!(
@@ -506,14 +503,18 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_granted_on
                 if running.get() {
                     duties.lane.inline_mut().release();
                 } else {
-                    let log = storage.with_suffix(|log| (log.required(), log.is_open()));
-                    held_puts.set(Some(owner.put_report()));
-                    let waiting = (duties.open, duties.lane.inline_mut().held());
+                    let waiting = owner.unremoved_invalidations();
+                    held_open.set(Some((owner.put_report(), waiting)));
+                    let lane = (duties.open, duties.lane.inline_mut().held());
                     assert_eq!(
-                        (waiting, log, owner.held_invalidations()),
-                        ((Open::Viewing, 1), Ok((true, false)), 0),
-                        "the lane holds the View's completion, the log is required and closed, and the owner holds no INVALIDATE"
+                        (lane, owner.held_invalidations()),
+                        ((Open::Viewing, 1), 0),
+                        "the lane holds the View's completion, and the owner holds no INVALIDATE toward a page write"
                     );
+                    if waiting == RESIDENTS {
+                        let log = storage.with_suffix(|log| (log.required(), log.is_open()));
+                        assert_eq!(log, Ok((true, false)), "the log is required and closed");
+                    }
                 }
                 if !opened.get() && duties.open == Open::Opened && log_open(storage) {
                     opened.set(true);
@@ -524,37 +525,38 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_granted_on
         assert_eq!(served.exit, Exit::Stopped);
         assert!(served.teardown.is_ok(), "the stopped tenure tears down");
         assert!(
-            matches!(hit, Some((since, Fetched::Complete)) if since < HELD),
-            "the restored object is a hit while the open is held: {hit:?}"
+            matches!(gets[0], (since, Fetched::Complete) if since < HELD),
+            "the restored object is a hit while the open is held: {gets:?}"
         );
-        assert_eq!(purges.len(), 3, "the transport took three INVALIDATEs");
-        assert_eq!(
-            purges[0].0, 0,
-            "the first INVALIDATE leaves in the round the session reads active"
+        assert_eq!(gets[1].1, Fetched::Missing, "no GET reads a purged object");
+        assert!(
+            purges[..RESIDENTS].iter().all(|purge| purge.0 == 0),
+            "an INVALIDATE of each resident leaves in the round the session reads active: {purges:?}"
         );
         assert!(
-            (HELD / 2..HELD).contains(&purges[1].0),
-            "the second INVALIDATE leaves inside the held rounds: {purges:?}"
+            (HELD / 2..HELD).contains(&purges[RESIDENTS].0),
+            "the first one's resend leaves inside the held rounds: {purges:?}"
         );
         assert_eq!(
             delivered,
-            Some(vec![true, true]),
-            "the link delivered both INVALIDATEs of the held rounds to the owner ahead of the lane's first landing"
+            Some(vec![true; RESIDENTS + 1]),
+            "the link delivered each INVALIDATE to the owner ahead of the lane's first landing"
         );
-        let third = Invalidated {
-            request: purges[2].1,
-            key: object_key(PURGED),
-            low: interval.0,
-            high: interval.1,
-            epoch: sent_under,
-        };
+        let mut answered: Vec<_> = (answers.iter())
+            .map(|(since, answer)| (answer.request, answer.key, *since >= HELD))
+            .collect();
+        answered.sort_unstable();
+        let mut last: Vec<_> = (purges[1..].iter())
+            .map(|&(_, n, request, _)| (request, object_key(n), true))
+            .collect();
+        last.sort_unstable();
         assert_eq!(
-            answers,
-            [third],
-            "only the INVALIDATE behind the open drew an INVALIDATED, of its key and interval, of {purges:?}"
+            answered, last,
+            "the last INVALIDATE of each resident draws its INVALIDATED, behind the open: {purges:?}"
         );
         let [waited, published] = outcomes;
-        let held = held_puts.take().expect("a turn of the held open");
+        let (held, waiting) = held_open.take().expect("a turn of the held open");
+        assert_eq!(waiting, RESIDENTS, "each pair waits for its removal");
         assert_eq!(
             (held.journal_waits, held.published, held.failed_publish),
             (1, 0, 0),
@@ -1780,6 +1782,10 @@ impl Store for Gated {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

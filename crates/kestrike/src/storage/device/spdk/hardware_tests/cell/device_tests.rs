@@ -12,7 +12,7 @@ use super::commands::within;
 use super::commands_tests::{euid, listed};
 use super::device::{
     Bound, QUEUE_SHORT, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn,
-    granted, held_dir, held_dir_with, initialized, limits, queued, refused_draw, started,
+    granted, held_dir, held_dir_with, initialized, limits, pooled, queued, refused_draw, started,
     taken_authorities, unmarked,
 };
 use super::measure::{
@@ -6195,39 +6195,52 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
         ("ebs", Some(sample.clone()), 1),
         ("hdd", sample.of_one_host(), 1),
     ];
-    let mut rows = vec![("no entry", None, 1)];
+    // The first row with no entry runs at a table of 8, under the config's floor of 10, and is handed that floor. Every other row runs at 12, above it, the second row with no entry among them: a depth of 12 there is the table's own, which a bind step asked the config as it stands would not be handed.
+    let mut rows = vec![
+        ("no entry", None, 1, (8, 10)),
+        ("no entry above the floor", None, 1, (12, 12)),
+    ];
     for (kind, record, pairs) in of_kind {
-        rows.extend(record.map(|record| (kind, Some(record), pairs)));
+        rows.extend(record.map(|record| (kind, Some(record), pairs, (12, 12))));
     }
-    if include_str!("binding.rs") != include_str!("binding_start.rs") {
-        assert_eq!(rows.len(), 4, "the head form writes a record of each kind");
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    if head_form {
+        assert_eq!(rows.len(), 5, "the head form writes a record of each kind");
     }
-    for (kind, record, pairs) in rows {
+    for (kind, record, pairs, (table, depth)) in rows {
         let (plan, scratch) = (plan(), BuildScratch::new());
         if let Some(record) = &record {
-            record.write(scratch.path());
+            record.write(&scratch.anchored());
         }
-        let lock = OwnerLock::acquire(scratch.path()).unwrap();
+        let lock = OwnerLock::acquire(&scratch.anchored().join(".")).unwrap();
         let arena = plan.shape.arena(TestPlatform::heap(4096));
         let env = crate::native::Environment::detached();
         let own = crate::storage::gate_fixture::own();
         let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
-        let handed = Cell::new(None);
+        rig.depth = table;
+        let (handed, stated) = (Cell::new(None), Cell::new(None::<u32>));
         let refused = rig.start_by(
             (own, super::device::Medium::Gate),
             |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
             |_, _, _, config, _, _| {
-                handed.set(Some((config.queue_pairs, config.queue_depth)));
+                handed.set(Some(config.queue_depth));
+                super::binding::head_form! {
+                    stated.set(Some(config.queue_pairs));
+                }
                 Err(crate::storage::SpdkAttachError::Config)
             },
         );
         let refused = refused.err().map(|refused| refused.code);
         assert_eq!(refused.as_deref(), Some("Config"), "{kind}");
-        let depth = u32::from(rig.depth).max(10);
         assert_eq!(
             handed.get(),
-            Some((pairs, depth)),
-            "{kind}: the pairs and the depth the bind step is asked"
+            Some(depth),
+            "{kind}: the depth the bind step is asked"
+        );
+        assert_eq!(
+            stated.get(),
+            head_form.then_some(pairs),
+            "{kind}: the pairs the bind step is asked"
         );
         drop(rig);
         let released = arena.release().map_err(|blocked| blocked.registrations);
@@ -6237,38 +6250,563 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
 
 #[test]
 fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_asks() {
-    use crate::storage::QueueGrant;
     use serde_json::json;
-    let grant = |pairs| QueueGrant {
-        entries: 128,
-        commands: 96,
-        pairs,
-        part: 131_072,
+    let unstated_short = Cell::new(false);
+    super::binding::head_form! {
+        use crate::storage::QueueGrant;
+        let grant = |pairs| QueueGrant {
+            entries: 128,
+            commands: 96,
+            pairs,
+            part: 131_072,
+        };
+        let rows = [
+            (2, 2, false),
+            (2, 1, true),
+            (2, 3, false),
+            (1, 1, false),
+            (1, 2, false),
+        ];
+        for (requested, pairs, short) in rows {
+            let stated = json!({
+                "table_depth": 8,
+                "queue": {"pairs_requested": requested, "pairs": pairs, "entries": 128, "commands": 96},
+            });
+            let read = queued(json!({"table_depth": 8}), Some((requested, grant(pairs))));
+            assert_eq!(read, (stated, short), "{pairs} pairs of {requested}");
+        }
+        unstated_short.set(true);
+    }
+    let unstated = (
+        json!({"table_depth": 8, "queue": null}),
+        unstated_short.get(),
+    );
+    assert_eq!(queued(json!({"table_depth": 8}), None), unstated);
+    super::binding::head_form! {
+        let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
+        assert_eq!(granted(Some(&facts)), None, "facts that state no grant");
+        facts.identify.grant(grant(1));
+        let of_ebs = Some((1, grant(1)));
+        assert_eq!(granted(Some(&facts)), of_ebs, "the fixture's kind is ebs");
+    }
+    assert!(granted(None).is_none());
+    assert_eq!(QUEUE_SHORT, "queue-pairs");
+}
+
+/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The roads are left unread where the posture rules out a physical address, under a guest IOMMU or with VFIO's mode off, which an absent parameter is. Nine rows the two forms answer apart, and such a row states that the crate's rule does not admit its posture: the head form refuses it in words that open `registration: Mode:` and calls the start zero times. Under a posture that did not read, the start form reads the roads, since the start commit's registration reads the posture again and holds no such rule; under a guest IOMMU or with VFIO's mode off it leaves the roads unread and calls the start once. Both forms refuse a link at a file's name and at the name of `vm`. A row whose setup cannot remove an entry fails ahead of its start.
+#[test]
+fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page() {
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::fs::symlink;
+    const AREA: &str = "CmaTotal";
+    const SWITCH: &str = "vm.enable_soft_offline";
+    /// What stands at a file's name: nothing, a regular file of a text, or a link to a regular file of that text.
+    #[derive(Clone, Copy)]
+    enum Stood<'t> {
+        Absent,
+        Text(&'t str),
+        Link(&'t str),
+    }
+    /// The IOMMU class: absent, a directory of one unit, or a regular file, which neither form lists.
+    #[derive(Clone, Copy)]
+    enum Class {
+        Absent,
+        Unit,
+        Unread,
+    }
+    /// One state of the host: the files of the two roads, the two inputs of the posture, the roads the refusal names, and whether the crate's rule admits the posture under the allowance, which is no guest IOMMU with VFIO's mode on, or a guest IOMMU with that mode off.
+    #[derive(Clone, Copy)]
+    struct Row<'r> {
+        stood: &'r str,
+        meminfo: Stood<'r>,
+        switch: Stood<'r>,
+        recovery: Stood<'r>,
+        class: Class,
+        mode: Stood<'r>,
+        roads: &'r [&'r str],
+        admitted: bool,
+    }
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let scratch = Scratch::new();
+    let mappings = Record::sample();
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.anchored().join("now"), instance, boot);
+    host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    // The head form's `pooled` claims the recorded function ahead of its checks, so the host shows that function with the record's PCI pair.
+    super::binding::head_form! {
+        let function = host.0.pci(held.bdf());
+        std::fs::create_dir_all(&function).unwrap();
+        std::fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
+        std::fs::write(function.join("device"), "0x8061\n").unwrap();
+    }
+    let aside = scratch.anchored().join("aside");
+    std::fs::create_dir(&aside).unwrap();
+    let module = host.sys().join("module");
+    let parameters = module.join("vfio/parameters");
+    std::fs::create_dir_all(&parameters).unwrap();
+    let mode = parameters.join("enable_unsafe_noiommu_mode");
+    let (meminfo, vm) = (host.proc().join("meminfo"), host.proc().join("sys/vm"));
+    let (switch, recovery) = (
+        vm.join("enable_soft_offline"),
+        vm.join("memory_failure_recovery"),
+    );
+    let iommu = host.sys().join("class/iommu");
+    let text =
+        |areas: &str| format!("MemTotal:       259244576 kB\n{areas}Hugepagesize:       2048 kB\n");
+    let unlisted = text("");
+    let none = text("CmaTotal:              0 kB\nCmaFree:               0 kB\n");
+    let area = text("CmaTotal:          65536 kB\nCmaFree:               0 kB\n");
+    // 18014398509481984 is 2^54: that many kibibytes are 2^64 bytes, one past a `u64`.
+    let vast = "MemTotal:       259244576 kB\nHugepagesize: 18014398509481984 kB\n";
+    let open = Row {
+        stood: "both roads open",
+        meminfo: Stood::Text(&area),
+        switch: Stood::Text("1\n"),
+        recovery: Stood::Text("1\n"),
+        class: Class::Absent,
+        mode: Stood::Text("Y\n"),
+        roads: &[AREA, SWITCH],
+        admitted: true,
+    };
+    let closed = Row {
+        stood: "both roads closed",
+        meminfo: Stood::Text(&none),
+        switch: Stood::Text("0\n"),
+        roads: &[],
+        ..open
     };
     let rows = [
-        (2, 2, false),
-        (2, 1, true),
-        (2, 3, false),
-        (1, 1, false),
-        (1, 2, false),
+        closed,
+        Row {
+            stood: "no line of the areas and neither switch file",
+            meminfo: Stood::Text(&unlisted),
+            switch: Stood::Absent,
+            recovery: Stood::Absent,
+            ..closed
+        },
+        Row {
+            stood: "a contiguous area",
+            meminfo: Stood::Text(&area),
+            roads: &[AREA],
+            ..closed
+        },
+        Row {
+            stood: "soft offlining on",
+            switch: Stood::Text("1\n"),
+            roads: &[SWITCH],
+            ..closed
+        },
+        open,
+        Row {
+            stood: "meminfo absent",
+            meminfo: Stood::Absent,
+            roads: &[AREA],
+            ..closed
+        },
+        Row {
+            stood: "a switch that reads neither 0 nor 1",
+            switch: Stood::Text("2\n"),
+            roads: &[SWITCH],
+            ..closed
+        },
+        Row {
+            stood: "no switch beside the handling of memory failures",
+            switch: Stood::Absent,
+            roads: &[SWITCH],
+            ..closed
+        },
+        // A guest IOMMU beside VFIO's mode on: the rule admits a guest IOMMU with that mode off alone.
+        Row {
+            stood: "both roads open under a guest IOMMU",
+            class: Class::Unit,
+            roads: &[],
+            admitted: false,
+            ..open
+        },
+        // No guest IOMMU and VFIO's mode off: the rule admits no guest IOMMU with that mode on alone.
+        Row {
+            stood: "both roads open with VFIO's mode off",
+            mode: Stood::Text("N\n"),
+            roads: &[],
+            admitted: false,
+            ..open
+        },
+        // An absent parameter is the mode off, so the posture is the row's above.
+        Row {
+            stood: "both roads open with no parameter of VFIO's mode",
+            mode: Stood::Absent,
+            roads: &[],
+            admitted: false,
+            ..open
+        },
+        // The mode gives no reading, and the rule admits no posture whose mode did not read.
+        Row {
+            stood: "VFIO's parameter gives no byte, both roads open",
+            mode: Stood::Text(""),
+            admitted: false,
+            ..open
+        },
+        Row {
+            stood: "VFIO's parameter gives no byte, both roads closed",
+            mode: Stood::Text(""),
+            admitted: false,
+            ..closed
+        },
+        // The class gives no reading, and the rule admits nothing under a class that did not read.
+        Row {
+            stood: "the IOMMU class does not read, both roads open",
+            class: Class::Unread,
+            admitted: false,
+            ..open
+        },
+        Row {
+            stood: "the IOMMU class does not read, both roads closed",
+            class: Class::Unread,
+            admitted: false,
+            ..closed
+        },
+        // Neither input reads, so the two rows above each rule the posture out.
+        Row {
+            stood: "neither input of the posture reads, both roads open",
+            class: Class::Unread,
+            mode: Stood::Text(""),
+            admitted: false,
+            ..open
+        },
+        Row {
+            stood: "neither input of the posture reads, both roads closed",
+            class: Class::Unread,
+            mode: Stood::Text(""),
+            admitted: false,
+            ..closed
+        },
+        Row {
+            stood: "a page size whose bytes pass a u64 and no line of the areas",
+            meminfo: Stood::Text(vast),
+            roads: &[AREA],
+            ..closed
+        },
+        Row {
+            stood: "meminfo a link to a regular file that reads closed",
+            meminfo: Stood::Link(&none),
+            roads: &[AREA],
+            ..closed
+        },
+        Row {
+            stood: "the switch a link to a regular file that reads 0",
+            switch: Stood::Link("0\n"),
+            roads: &[SWITCH],
+            ..closed
+        },
     ];
-    for (requested, pairs, short) in rows {
-        let stated = json!({
-            "table_depth": 8,
-            "queue": {"pairs_requested": requested, "pairs": pairs, "entries": 128, "commands": 96},
-        });
-        let read = queued(json!({"table_depth": 8}), Some((requested, grant(pairs))));
-        assert_eq!(read, (stated, short), "{pairs} pairs of {requested}");
+    let calls = Cell::new(0u32);
+    // One start under the allowance: the refusal's words, where it is refused, and the calls of the environment's start.
+    let begun = || {
+        let before = calls.get();
+        let start = |nvme: &Recorded| {
+            calls.set(calls.get() + 1);
+            Ok(nvme.clone())
+        };
+        let began = pooled(&host, true, start)(&held);
+        (
+            began.err().map(|refused| refused.code),
+            calls.get() - before,
+        )
+    };
+    // A removal answers for success and for an absent entry alone, and the entry is then looked up once more.
+    let removed = |path: &Path, removal: std::io::Result<()>| match removal {
+        Err(error) if error.kind() != NotFound => Err(error),
+        _ => match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == NotFound => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(std::io::Error::other("the entry stands behind its removal")),
+        },
+    };
+    let set = |path: &Path, stood: Stood<'_>| -> std::io::Result<()> {
+        removed(path, std::fs::remove_file(path))?;
+        match stood {
+            Stood::Absent => Ok(()),
+            Stood::Text(text) => std::fs::write(path, text),
+            Stood::Link(text) => {
+                let target = aside.join(path.file_name().expect("a file's name"));
+                std::fs::write(&target, text)?;
+                symlink(&target, path)
+            }
+        }
+    };
+    let classed = |class: Class| -> std::io::Result<()> {
+        let unit = iommu.join("dmar0");
+        match std::fs::symlink_metadata(&iommu) {
+            Ok(entry) if entry.is_dir() => {
+                removed(&unit, std::fs::remove_dir(&unit))?;
+                removed(&iommu, std::fs::remove_dir(&iommu))?;
+            }
+            _ => removed(&iommu, std::fs::remove_file(&iommu))?,
+        }
+        match class {
+            Class::Absent => Ok(()),
+            Class::Unit => std::fs::create_dir_all(&unit),
+            Class::Unread => std::fs::write(&iommu, ""),
+        }
+    };
+    // A row's setup and, behind it alone, its start.
+    let ran = |files: &[(&Path, Stood<'_>)], class: Class| {
+        for &(path, stood) in files {
+            set(path, stood)?;
+        }
+        classed(class)?;
+        std::io::Result::Ok(begun())
+    };
+    // The head form refuses a posture that the crate's rule does not admit, ahead of the roads, in words that open `registration: Mode:`.
+    let unadmitted = |(words, starts): (Option<String>, u32), stood: &str| {
+        let words = words.unwrap_or_default();
+        assert_eq!(starts, 0, "{stood}: {words}");
+        assert!(words.starts_with("registration: Mode:"), "{stood}: {words}");
+    };
+    for row in rows {
+        let stood = row.stood;
+        let files = [
+            (&*meminfo, row.meminfo),
+            (&*switch, row.switch),
+            (&*recovery, row.recovery),
+            (&*mode, row.mode),
+        ];
+        let began = ran(&files, row.class);
+        let (words, starts) = began.unwrap_or_else(|error| panic!("{stood}: its setup: {error}"));
+        if head_form && !row.admitted {
+            unadmitted((words, starts), stood);
+            continue;
+        }
+        let roads = row.roads;
+        if roads.is_empty() {
+            assert_eq!((words, starts), (None, 1), "{stood}");
+            continue;
+        }
+        let words = words.unwrap_or_default();
+        assert_eq!(starts, 0, "{stood}: {words}");
+        assert!(
+            words.starts_with("registration: Frames:"),
+            "{stood}: {words}"
+        );
+        for road in [AREA, SWITCH] {
+            assert_eq!(
+                words.contains(road),
+                roads.contains(&road),
+                "{stood}: {words}"
+            );
+        }
     }
-    let unstated = (json!({"table_depth": 8, "queue": null}), true);
-    assert_eq!(queued(json!({"table_depth": 8}), None), unstated);
-    let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
-    assert_eq!(granted(Some(&facts)), None, "facts that state no grant");
-    facts.identify.grant(grant(1));
-    let of_ebs = Some((1, grant(1)));
-    assert_eq!(granted(Some(&facts)), of_ebs, "the fixture's kind is ebs");
-    assert_eq!(granted(None), None);
-    assert_eq!(QUEUE_SHORT, "queue-pairs");
+    // A setup that is handed a directory as the file to remove reports the removal's error, and no start is made behind it.
+    let before = calls.get();
+    let refused = ran(&[(&*vm, Stood::Absent)], closed.class).map_err(|error| error.kind());
+    assert!(
+        matches!(refused, Err(kind) if kind != NotFound),
+        "a directory handed as a file to remove: {refused:?}"
+    );
+    assert_eq!(calls.get(), before, "a setup that failed starts nothing");
+    // With no `vfio` under `module` the kernel holds no such module and its mode is off: the start form starts over open roads, and the head form refuses the posture.
+    let open_roads = [
+        (&*meminfo, open.meminfo),
+        (&*switch, open.switch),
+        (&*recovery, open.recovery),
+    ];
+    set(&mode, Stood::Absent).unwrap();
+    std::fs::remove_dir(&parameters).unwrap();
+    std::fs::remove_dir(module.join("vfio")).unwrap();
+    let began = ran(&open_roads, Class::Absent).unwrap();
+    match head_form {
+        true => unadmitted(began, "both roads open with no module of VFIO"),
+        false => assert_eq!(began, (None, 1), "both roads open with no module of VFIO"),
+    }
+    // A covered parameter: `module` is a link to the kernel's own directory of modules, so what the name leads to is not this host's. The start form takes no reading from it and so reads the roads. The head form's answer there is the parameter of the kernel that the case runs on, and the row does not run it.
+    std::fs::remove_dir(&module).unwrap();
+    symlink("/sys/module", &module).unwrap();
+    if !head_form {
+        let (words, starts) = ran(&open_roads, Class::Absent).unwrap();
+        let words = words.unwrap_or_default();
+        assert_eq!(starts, 0, "a covered parameter of VFIO's mode: {words}");
+        assert!(
+            words.contains(AREA) && words.contains(SWITCH),
+            "a covered parameter of VFIO's mode: {words}"
+        );
+    }
+    std::fs::remove_file(&module).unwrap();
+    std::fs::create_dir_all(&parameters).unwrap();
+    // The two rows of `vm` ask the check itself: through `pooled` the count of the pool refuses first, since it reads its own setting under `vm`. The host stands as the closed row left it, so a road named is the switch's alone. Neither switch file stands under `/sys/kernel`, a directory of another mount. Both forms refuse a link at the name of `vm`. Where no `vm` stands the forms answer apart: the start form holds `vm` itself and takes its absence for no reading, and the head form's standing rule ends both lookups at no entry and reads the road closed.
+    let closed_files = [
+        (&*meminfo, closed.meminfo),
+        (&*switch, closed.switch),
+        (&*recovery, closed.recovery),
+        (&*mode, closed.mode),
+    ];
+    let began = ran(&closed_files, closed.class);
+    assert_eq!(began.unwrap(), (None, 1), "both roads closed, once more");
+    let kernel = Path::new("/sys/kernel");
+    let neither = ["enable_soft_offline", "memory_failure_recovery"]
+        .iter()
+        .all(|name| !kernel.join(name).exists());
+    assert!(
+        kernel.is_dir() && neither,
+        "premise: {kernel:?} holds neither switch file"
+    );
+    let kept = host.proc().join("sys/vm-kept");
+    std::fs::rename(&vm, &kept).unwrap();
+    let unread = "vm.enable_soft_offline gives no reading";
+    for (stood, linked) in [
+        ("no `vm` at all", false),
+        ("`vm` a link to a directory of another mount", true),
+    ] {
+        if linked {
+            symlink(kernel, &vm).unwrap();
+        }
+        let words = super::binding::posture_refused(&host, true);
+        if head_form && !linked {
+            assert_eq!(words, None, "{stood}");
+            continue;
+        }
+        let words = words.unwrap_or_default();
+        assert!(
+            words.starts_with("registration: Frames:"),
+            "{stood}: {words}"
+        );
+        assert!(
+            words.contains(unread) && !words.contains(AREA),
+            "{stood}: {words}"
+        );
+    }
+    std::fs::remove_file(&vm).unwrap();
+    std::fs::rename(&kept, &vm).unwrap();
+}
+
+const FRAMES_CHILD: std::time::Duration = std::time::Duration::from_secs(60);
+const FRAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A start under the no-IOMMU allowance waits on no FIFO at a file of its roads, in both forms of the binding file. Each row puts a FIFO with no writer at one file's name and starts on a thread of its own. The refusal arrives inside the bound, with no call of the environment's start, and names the road of that file. Behind the bound the case opens the FIFO for writing with no wait, which succeeds only where a reader waits in an open and then lets that reader end; the open answers that no reader waits. A form that opens the name for reading and asks its type behind that open waits there. The row of VFIO's parameter runs in the start form alone: the head form reads that parameter through the crate's standing reader, outside the cell. The case runs alone in a child.
+#[test]
+fn a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::device_tests::",
+        "a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads",
+    );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    crate::exact_child::run(id, FRAMES_CHILD, || {
+        const AREA: &str = "CmaTotal";
+        const SWITCH: &str = "vm.enable_soft_offline";
+        let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+        let scratch = Scratch::new();
+        let mappings = Record::sample();
+        let (instance, boot) = mappings.pair();
+        let host = made_host(&scratch.anchored().join("now"), instance, boot);
+        host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+        let host = std::sync::Arc::new(host);
+        let (held, _) = mappings.standing(Check::Current).unwrap();
+        // The head form's `pooled` claims the recorded function ahead of its checks, so the host shows that function with the record's PCI pair.
+        super::binding::head_form! {
+            let function = host.0.pci(held.bdf());
+            std::fs::create_dir_all(&function).unwrap();
+            std::fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
+            std::fs::write(function.join("device"), "0x8061\n").unwrap();
+        }
+        let parameters = host.sys().join("module/vfio/parameters");
+        std::fs::create_dir_all(&parameters).unwrap();
+        let mode = parameters.join("enable_unsafe_noiommu_mode");
+        let (meminfo, vm) = (host.proc().join("meminfo"), host.proc().join("sys/vm"));
+        let (switch, recovery) = (
+            vm.join("enable_soft_offline"),
+            vm.join("memory_failure_recovery"),
+        );
+        let none = "MemTotal:       259244576 kB\nCmaTotal:              0 kB\nHugepagesize:       2048 kB\n";
+        let area = "MemTotal:       259244576 kB\nCmaTotal:          65536 kB\nHugepagesize:       2048 kB\n";
+        let files = [&meminfo, &switch, &recovery, &mode];
+        // The file a FIFO stands at, the texts of the four files in the order of `files` with none at the FIFO's, the roads the refusal names, and whether the head form runs the row.
+        type Row<'r> = (&'r str, &'r Path, [Option<&'r str>; 4], &'r [&'r str], bool);
+        let rows: [Row<'_>; 4] = [
+            (
+                "a FIFO at meminfo",
+                &meminfo,
+                [None, Some("0\n"), Some("1\n"), Some("Y\n")],
+                &[AREA],
+                true,
+            ),
+            (
+                "a FIFO at the switch",
+                &switch,
+                [Some(none), None, Some("1\n"), Some("Y\n")],
+                &[SWITCH],
+                true,
+            ),
+            (
+                "a FIFO at the handling of memory failures, with no switch",
+                &recovery,
+                [Some(none), None, None, Some("Y\n")],
+                &[SWITCH],
+                true,
+            ),
+            (
+                "a FIFO at VFIO's parameter, both roads open",
+                &mode,
+                [Some(area), Some("1\n"), Some("1\n"), None],
+                &[AREA, SWITCH],
+                false,
+            ),
+        ];
+        for (stood, fifo, texts, roads, head_runs) in rows {
+            if head_form && !head_runs {
+                continue;
+            }
+            for (path, text) in files.into_iter().zip(texts) {
+                let removed = std::fs::remove_file(path).map_err(|error| error.kind());
+                let gone = matches!(removed, Ok(()) | Err(std::io::ErrorKind::NotFound));
+                assert!(gone, "{stood}: {removed:?}");
+                if let Some(text) = text {
+                    std::fs::write(path, text).unwrap();
+                }
+            }
+            super::inputs_tests::fifo(fifo);
+            let (told, heard) = std::sync::mpsc::channel();
+            let starting = {
+                let (host, held) = (host.clone(), held.clone());
+                std::thread::spawn(move || {
+                    let calls = Cell::new(0u32);
+                    let start = |nvme: &Recorded| {
+                        calls.set(calls.get() + 1);
+                        Ok(nvme.clone())
+                    };
+                    let began = pooled(&host, true, start)(&held);
+                    told.send((began.err().map(|refused| refused.code), calls.get()))
+                })
+            };
+            let read = heard.recv_timeout(FRAMES_WAIT);
+            let writing = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo);
+            let waited = writing.map(drop).map_err(|error| error.raw_os_error());
+            let told = starting.join().expect("the start's thread");
+            assert!(told.is_ok(), "{stood}: the start's answer was sent");
+            assert_eq!(
+                waited,
+                Err(Some(libc::ENXIO)),
+                "{stood}: no reader waits on the FIFO"
+            );
+            let (words, starts) = read.expect("the start's answer inside the bound");
+            let words = words.unwrap_or_default();
+            assert_eq!(starts, 0, "{stood}: {words}");
+            assert!(
+                words.starts_with("registration: Frames:"),
+                "{stood}: {words}"
+            );
+            for road in [AREA, SWITCH] {
+                assert_eq!(
+                    words.contains(road),
+                    roads.contains(&road),
+                    "{stood}: {words}"
+                );
+            }
+            std::fs::remove_file(fifo).unwrap();
+        }
+    });
 }
 
 #[test]
@@ -6698,7 +7236,8 @@ fn finish_ends_the_environment_ahead_of_the_arena_s_release_and_names_each_end_t
 fn the_cell_opens_each_source_module_and_each_item_a_sibling_owner_reads() {
     let modules = include_str!("mod.rs");
     let mut sources = 0;
-    for line in modules.lines().filter(|line| line.contains("mod ")) {
+    let lines = modules.lines().map(str::trim_start);
+    for line in lines.filter(|line| line.contains("mod ")) {
         let name = line.rsplit(' ').next().unwrap().trim_end_matches(';');
         if name == "measure_tests" {
             assert_eq!(line, "pub(super) mod measure_tests;", "{line}");

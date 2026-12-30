@@ -39,7 +39,7 @@
 
 use std::cell::Cell;
 
-use crate::storage::device::{Pool, PoolAnchor};
+use crate::storage::device::{Pool, PoolAnchor, Postings};
 use crate::storage::{
     Buffer, BufferArena, HoldError, IO_UNIT, NicHold, PacketLayout, Platform, PoolKind, RxPosted,
     SourceRange,
@@ -267,6 +267,15 @@ impl<'a> PacketPool<'a> {
         lease
     }
 
+    #[inline(always)]
+    pub(crate) fn landing(&self) -> Landing<'_> {
+        Landing {
+            view: self,
+            postings: self.pool.postings(),
+            offset: self.layout.data_offset,
+        }
+    }
+
     /// Whether `posted` is a posting of this view's pool.
     pub fn holds(&self, posted: &RxPosted<'a>) -> bool {
         posted.is_of(self.pool)
@@ -304,10 +313,11 @@ impl<'a> PacketPool<'a> {
         lease: &mut PacketLease<'_>,
         range: std::ops::Range<usize>,
     ) -> Result<NicHold<'a>, HoldError> {
+        self.zero_back(lease, &range);
         self.ranged(lease, range).hold()
     }
 
-    /// `hold_edged` zeroes the padding as [`hold`](Self::hold) does, then takes a device reference to `lease`'s `range` with write access to the `front` bytes before the range and to the padding after it.
+    /// `hold_edged` takes a device reference to `lease`'s `range` and preserves the padding when acquiring the hold. The hold grants write access to the `front` bytes before the range and the padding after it.
     ///
     /// # Safety
     ///
@@ -320,6 +330,7 @@ impl<'a> PacketPool<'a> {
     /// # Panics
     ///
     /// `hold_edged` panics as [`hold`](Self::hold) does.
+    #[inline]
     pub unsafe fn hold_edged(
         &self,
         lease: &mut PacketLease<'_>,
@@ -331,11 +342,12 @@ impl<'a> PacketPool<'a> {
         unsafe { source.hold_edged(front) }
     }
 
-    /// `hold_inner` has the same panic conditions as [`hold`](Self::hold). Before acquiring the device reference, `hold_inner` zeroes any padding from the range's exclusive buffer end offset to the next `IO_UNIT` boundary.
+    /// `hold_inner` has the same panic conditions as [`hold`](Self::hold) and preserves the bytes behind the range.
     ///
     /// # Errors
     ///
     /// As [`hold`](Self::hold).
+    #[inline]
     pub fn hold_inner(
         &self,
         lease: &mut PacketLease<'_>,
@@ -344,24 +356,32 @@ impl<'a> PacketPool<'a> {
         self.ranged(lease, range).hold_inner()
     }
 
-    fn ranged<'s>(
-        &self,
-        lease: &'s mut PacketLease<'_>,
-        range: std::ops::Range<usize>,
-    ) -> SourceRange<'s, 'a> {
+    #[inline]
+    fn span(&self, lease: &PacketLease<'_>, range: &std::ops::Range<usize>) -> (usize, usize) {
         assert!(
             lease.belongs_to(self) && range.start <= range.end && range.end <= lease.len,
             "a held range lies inside the bytes this view's lease holds"
         );
         let first = self.layout.data_offset + lease.start;
-        let (start, end) = (first + range.start, first + range.end);
+        (first + range.start, first + range.end)
+    }
+
+    #[inline]
+    fn zero_back(&self, lease: &mut PacketLease<'_>, range: &std::ops::Range<usize>) {
+        let (_, end) = self.span(lease, range);
         let unit = end.next_multiple_of(IO_UNIT);
         if end < unit && lease.padded != end {
-            if lease.buffer.bytes()[end..unit] != ZEROS[..unit - end] {
-                lease.buffer.bytes_mut()[end..unit].fill(0);
-            }
-            lease.padded = end;
+            lease.pad(end..unit);
         }
+    }
+
+    #[inline]
+    fn ranged<'s>(
+        &self,
+        lease: &'s PacketLease<'_>,
+        range: std::ops::Range<usize>,
+    ) -> SourceRange<'s, 'a> {
+        let (start, end) = self.span(lease, &range);
         let source = self.pool.source(&lease.buffer, start..end);
         source.expect("the lease's buffer is this view's")
     }
@@ -405,6 +425,14 @@ impl<'a> PacketPool<'a> {
 }
 
 impl PacketLease<'_> {
+    #[inline(never)]
+    fn pad(&mut self, back: std::ops::Range<usize>) {
+        if self.buffer.bytes()[back.clone()] != ZEROS[..back.len()] {
+            self.buffer.bytes_mut()[back.clone()].fill(0);
+        }
+        self.padded = back.start;
+    }
+
     #[inline]
     pub fn buffer_mut(&mut self) -> &mut [u8] {
         let layout = self.pool.layout;
@@ -479,6 +507,11 @@ impl PacketLease<'_> {
         Ok(())
     }
 
+    #[inline]
+    pub(super) fn has_data_room(&self) -> bool {
+        self.used == PacketUse::Data || self.pool.data.get() < self.pool.data_cap()
+    }
+
     /// Whether this lease came from `pool`.
     #[inline]
     pub fn belongs_to(&self, pool: &PacketPool<'_>) -> bool {
@@ -494,6 +527,50 @@ impl PacketLease<'_> {
     /// The leased buffer's index in its pool and its incarnation.
     pub(crate) fn identity(&self) -> (u32, u64) {
         self.buffer.identity()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Landing<'p> {
+    view: &'p PacketPool<'p>,
+    postings: Postings<'p>,
+    offset: usize,
+}
+
+impl<'p> Landing<'p> {
+    /// # Safety
+    ///
+    /// The device finished writing buffer `index`, and `len` is at most the layout's data room.
+    #[inline(always)]
+    pub(crate) unsafe fn bytes(self, index: u32, len: usize) -> Option<&'p [u8]> {
+        let first = self.postings.at(index)?;
+        // SAFETY: the posting reserves the buffer for indexed access, the device has finished writing, and at least `len` bytes fit in the data room starting at `self.offset`.
+        Some(unsafe { std::slice::from_raw_parts(first.add(self.offset).as_ptr(), len) })
+    }
+
+    /// # Safety
+    ///
+    /// [`bytes`](Self::bytes) returned the bytes of buffer `index`, and its posting still stands.
+    #[inline(always)]
+    pub(crate) unsafe fn lease(self, index: u32, kept: std::ops::Range<usize>) -> PacketLease<'p> {
+        PacketLease {
+            // SAFETY: the posting of `index` stands, and the device finished writing the buffer.
+            buffer: unsafe { self.postings.complete(index) },
+            pool: self.view,
+            len: kept.len(),
+            used: PacketUse::Control,
+            start: kept.start,
+            padded: 0,
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The device finished writing buffer `index` and returned it.
+    #[cold]
+    pub(crate) unsafe fn refuse(self, index: u32) {
+        // SAFETY: the device finished writing the buffer and returned it.
+        unsafe { self.view.pool.unpost_run([Some(index)]) };
     }
 }
 

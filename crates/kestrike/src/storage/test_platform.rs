@@ -51,6 +51,7 @@ pub(crate) enum Op {
     MapHuge(HugepageSize),
     AdviseHuge,
     AdviseNormal,
+    AdviseDontFork,
     Bind,
     Protect,
     Populate,
@@ -141,6 +142,24 @@ struct LiveRange {
     len: usize,
     reservation: usize,
     reserved: usize,
+}
+
+impl LogInner {
+    /// The ranges that a call mapped and none unmapped.
+    fn standing(&self) -> Vec<(NonNull<u8>, usize)> {
+        let mut standing: Vec<(NonNull<u8>, usize)> = Vec::new();
+        for call in &self.calls {
+            let Some(base) = NonNull::new(call.base as *mut u8) else {
+                continue;
+            };
+            match call.op {
+                Op::Map | Op::MapHuge(_) => standing.push((base, call.len)),
+                Op::Unmap => standing.retain(|&range| range != (base, call.len)),
+                _ => {}
+            }
+        }
+        standing
+    }
 }
 
 const LOG_CAPACITY: usize = 256;
@@ -263,6 +282,8 @@ pub(crate) struct TestPlatform {
     clock: Mutex<Clock>,
     counted: Arc<std::sync::atomic::AtomicUsize>,
     before_unmap: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// The drop unmaps what the kernel backing still maps.
+    returning: AtomicBool,
 }
 
 impl TestPlatform {
@@ -272,12 +293,6 @@ impl TestPlatform {
 
     pub(crate) fn heap(page_size: usize) -> Self {
         let placed = false;
-        Self::new(Backing::Heap { page_size, placed })
-    }
-
-    /// A heap whose mappings lie on the nodes their holder binds them to. `page_size` is the host's.
-    pub(crate) fn placed_heap(page_size: usize) -> Self {
-        let placed = true;
         Self::new(Backing::Heap { page_size, placed })
     }
 
@@ -292,7 +307,15 @@ impl TestPlatform {
             clock: Mutex::new(Clock::default()),
             counted: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             before_unmap: Mutex::new(None),
+            returning: AtomicBool::new(false),
         }
+    }
+
+    /// From now on the drop of this platform unmaps the ranges that its kernel backing still maps, as it does for a
+    /// heap. A storage and an arena unmap nothing by themselves, so an input check that builds one for a figure asks
+    /// for this. No device may hold a range of it.
+    pub(crate) fn returning(&self) {
+        self.returning.store(true, Ordering::Relaxed);
     }
 
     /// A shared count of the samples `now_ticks` handed out, readable apart from the platform.
@@ -496,6 +519,18 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.advise_normal_pages(base, len) },
+            Backing::Heap { .. } => Ok(()),
+        }
+    }
+
+    unsafe fn advise_dont_fork(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        self.record(Op::AdviseDontFork, None, base.as_ptr() as usize, len)?;
+        match self.backing {
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Linux(linux) => unsafe { linux.advise_dont_fork(base, len) },
+            // The heap backing gives the kernel no advice, so its range stays
+            // in a forked copy: this `Ok` places the call and its range in the
+            // log and shows no exclusion.
             Backing::Heap { .. } => Ok(()),
         }
     }
@@ -776,7 +811,7 @@ impl super::Storage<TestPlatform> {
         let replayed = patch(
             atomic,
             reader,
-            (layout, &limits),
+            (layout, &limits, None),
             record.cut,
             ancestry,
             read,
@@ -797,7 +832,9 @@ pub(crate) fn journal_holes(
     layout: &crate::failover::records::Layout,
     from: u64,
 ) -> (Vec<u64>, Vec<u64>) {
-    use super::recovery::{delta_replay::replay, delta_replay_tests::limits, delta_tests::SESSION};
+    use super::recovery::{
+        delta_replay_oracle::replay, delta_replay_tests::limits, delta_tests::SESSION,
+    };
     let j = super::recovery::delta::blocks(layout);
     let first = layout.units - j;
     let ancestry = record.ancestry.as_slice();
@@ -914,6 +951,14 @@ impl TestPlatform {
 
 impl Drop for TestPlatform {
     fn drop(&mut self) {
+        if let (Backing::Linux(linux), true) = (&self.backing, *self.returning.get_mut()) {
+            for (base, len) in self.log.0.lock().unwrap().standing() {
+                // SAFETY: the kernel backing mapped the range, no call unmapped it, and its owner is gone with this
+                // platform. The integer round trip is test bookkeeping for a pointer the backing itself produced.
+                let unmapped = unsafe { linux.unmap(base, len) };
+                assert!(unmapped.is_ok(), "a standing range unmaps");
+            }
+        }
         for live in self.log.0.lock().unwrap().live.drain(..) {
             // SAFETY: the heap backing mapped this reservation and nothing
             // released it: an armed failure refused it or its owner was

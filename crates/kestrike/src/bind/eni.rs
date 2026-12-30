@@ -78,7 +78,8 @@
 //! index leads, and a line behind that one that no index leads refuses
 //! with `"text"`. An alternative name of the device that holds a line feed
 //! refuses with `"text"` as well, since a rule that selects by it prints
-//! over two lines and an index can lead the second. The listing by device prints no route's device and the
+//! over two lines and an index can lead the second, and so does one that
+//! holds no word, since a rule that selects by it holds no word of it. The listing by device prints no route's device and the
 //! complete listing prints the device of each route that has one, so the
 //! first route that names its device ends the listing by device. `ip` looks the word `all` of `table all` up among the
 //! host's table names before it reads it as every table, and on a host
@@ -964,7 +965,9 @@ fn cut(output: &str) -> (bool, Vec<&str>, usize) {
 /// selects by as it stands in the rule's line, whose words
 /// [`names_device`] compares one by one, and the kernel takes an
 /// alternative name that holds whitespace: a rule that selects by such a
-/// name holds each of its words. A name is cut at ASCII whitespace, as
+/// name holds each of its words. A name that holds no word refuses the
+/// capture where its address listing is read (`addressed`), so each name
+/// here gives a word. A name is cut at ASCII whitespace, as
 /// `names_device` cuts the rule's line and as `ip` ends a word: cut at
 /// any other whitespace, a name with a space outside ASCII would give
 /// words that no word of the rule's line equals, and a rule that selects
@@ -1045,7 +1048,7 @@ pub enum EniError {
     /// local table's `multicast ff00::/8` (`"routes"`), a line behind the first IPv4
     /// rule that no index leads, as the words behind a newline of
     /// the device name a rule selects by print, or an alternative name of
-    /// the device that holds a line feed
+    /// the device that holds a line feed or no word
     /// (`"text"`), IPv4 route listings in which no
     /// route without an `encap` block lists a `table`, as `ip` prints the
     /// one table a host names `all`, an IPv6 route without its member
@@ -3015,11 +3018,15 @@ fn kernel_entry6(route: &listing::Route<'_>, link_local: Option<Ipv6Addr>) -> Op
 /// `Unverifiable` with the word of an address outside its row; `"ip"` for
 /// a listing outside the closed form, of another device or with no
 /// `addr_info` array; and `"text"` for an alternative name that holds a
-/// line feed. `ip` prints the name a rule selects by as it stands in the
-/// rule's line, so a rule that selects by such a name prints over two
+/// line feed or no word. `ip` prints the name a rule selects by as it
+/// stands in the
+/// rule's line, so a rule that selects by a name with a line feed prints
+/// over two
 /// lines, and where an index leads the second, as behind the name of a line
 /// feed and `7:`, both read as rules' lines and no word of either is a
-/// word of the name: the rules would name no name of the device.
+/// word of the name: the rules would name no name of the device. A name of
+/// ASCII whitespace alone, or of no byte, gives [`rule_names`] no word, so
+/// a rule that selects by it would name no name of the device either.
 fn addressed(output: &str, netdev: &str) -> Result<listing::Addressed, EniError> {
     let read = || {
         let [devices] = listing::arrays(output)?;
@@ -3029,7 +3036,9 @@ fn addressed(output: &str, netdev: &str) -> Result<listing::Addressed, EniError>
         listing::Refusal::Address(word) => EniError::Unverifiable(word),
         _ => EniError::Unverifiable("ip"),
     })?;
-    if device.altnames.iter().any(|name| name.contains('\n')) {
+    let unheld =
+        |name: &String| name.contains('\n') || name.split_ascii_whitespace().next().is_none();
+    if device.altnames.iter().any(unheld) {
         return Err(EniError::Unverifiable("text"));
     }
     Ok(device)

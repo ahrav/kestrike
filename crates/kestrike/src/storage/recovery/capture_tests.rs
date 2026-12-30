@@ -65,6 +65,7 @@ pub(crate) fn limits() -> LoadLimits {
         n_max: 8,
         record_chunk_len: 8192,
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     }
 }
 pub(crate) fn drain(s: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
@@ -177,6 +178,21 @@ pub(crate) fn pass_removed<R>(
             .unwrap();
     }
     assert_eq!(s.capture_side_len(counter), Ok(usize::from(removed)));
+    during(&s, counter)
+}
+pub(crate) fn pass_sharing<R>(
+    shared: bool,
+    during: impl FnOnce(&Storage<TestPlatform>, u32) -> R,
+) -> R {
+    use super::super::publish_tests::{PAGE, storage_config, storage_from};
+    let mut config = storage_config(8);
+    config.volume.shared_tails = shared;
+    let index = index_config(&[8], (1, 1), 2);
+    let s = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    for n in 0..3 {
+        completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap();
+    }
+    let counter = s.start_capture(8, true, 8).unwrap();
     during(&s, counter)
 }
 /// When a snapshot member is removed before the cursor reaches it, the checkpoint preserves its pre-removal ownership and disjoint member extents across unit reuse and reload.
@@ -718,10 +734,10 @@ fn side_list_overflow_abandons() {
     c.start((3, CaptureEpoch::default()), 4, 3, 4, true, side(1))
         .unwrap();
     assert!(c.visit(0, Some((1, entry(0, 1, 0)))).unwrap().is_some());
-    c.removed(2, entry(1, 1, 1));
+    c.removed(2, entry(1, 1, 1), None);
     assert_eq!(c.side_len(), Ok(1));
     assert_eq!(c.submission_allowed(), Ok(()));
-    c.removed(3, entry(2, 1, 2));
+    c.removed(3, entry(2, 1, 2), None);
     assert_eq!(c.visit(1, None), Err(CaptureError::Abandoned));
     assert_eq!(c.take_saved(), Err(CaptureError::Abandoned));
     assert_eq!(c.submission_allowed(), Err(CaptureError::Abandoned));
@@ -739,9 +755,9 @@ fn the_side_list_mark_is_set_at_the_overflow_alone() {
     let mut c = Capture::default();
     assert_eq!(c.side_overflowed(), Err(CaptureError::Idle));
     start(&mut c, side(1));
-    c.removed(2, entry(1, 1, 1));
+    c.removed(2, entry(1, 1, 1), None);
     assert_eq!((c.side_len(), c.side_overflowed()), (Ok(1), Ok(false)));
-    c.removed(3, entry(2, 1, 2));
+    c.removed(3, entry(2, 1, 2), None);
     assert_eq!(
         (c.side_len(), c.side_overflowed()),
         (Err(CaptureError::Abandoned), Ok(true)),
@@ -755,9 +771,9 @@ fn the_side_list_mark_is_set_at_the_overflow_alone() {
         words: 1,
     };
     start(&mut c, words);
-    c.removed(2, entry(1, 1, 1));
+    c.removed(2, entry(1, 1, 1), None);
     assert_eq!((c.side_len(), c.side_overflowed()), (Ok(1), Ok(false)));
-    c.removed(3, entry(2, 1, 2));
+    c.removed(3, entry(2, 1, 2), None);
     assert_eq!(
         (c.side_len(), c.side_overflowed()),
         (Err(CaptureError::Abandoned), Ok(true)),
@@ -771,8 +787,8 @@ fn the_side_list_mark_is_set_at_the_overflow_alone() {
         (Err(CaptureError::Abandoned), Ok(false)),
         "a pass abandoned for another cause"
     );
-    c.removed(2, entry(1, 1, 1));
-    c.removed(3, entry(2, 1, 2));
+    c.removed(2, entry(1, 1, 1), None);
+    c.removed(3, entry(2, 1, 2), None);
     assert_eq!(c.side_overflowed(), Ok(false));
     c.finish();
     assert!(c.side_kept().is_empty());
@@ -1158,6 +1174,48 @@ fn a_graded_pass_pressed_half_writes_at_twice_the_fast_interval_and_pressed_at_t
     );
 }
 #[test]
+fn a_spread_pass_keeps_the_long_interval_until_a_hurry_or_a_press_and_the_next_pass_spreads_again()
+{
+    let config = CaptureConfig {
+        paced_unit_ns: 122_071,
+        fast_unit_ns: 122_071,
+        q_cap: 65536,
+        ..config()
+    };
+    let made = || CapturePolicy::new(config, 0, &mut engine()).unwrap();
+    let due = |p: &mut CapturePolicy, at: u64| {
+        assert!(!p.unit_due(at - 1, 65536) && p.unit_due(at, 65536), "{at}");
+    };
+    let mut p = made().spreading(3_906_250);
+    assert_eq!(p.paced_unit_ns(), 3_906_250);
+    p.hurry(0);
+    p.started(1_000).unwrap();
+    p.submitted_run(1_000, 64).unwrap();
+    let spread = 1_000 + 64 * 3_906_250;
+    due(&mut p, spread);
+    p.submitted_run(spread, 64).unwrap();
+    p.hurry(spread + 7);
+    assert!(p.unit_due(spread + 7, 65536) && p.unit_price().is_none());
+    p.submitted_run(spread + 7, 64).unwrap();
+    let paced = spread + 7 + 64 * 122_071;
+    p.hurry(paced - 1);
+    due(&mut p, paced);
+    p.finished();
+    p.started(paced).unwrap();
+    p.submitted_run(paced, 1).unwrap();
+    due(&mut p, paced + 3_906_250);
+    p.press(paced + 1);
+    assert!(p.unit_due(paced + 1, 65536) && p.pressed());
+    p.submitted_run(paced + 1, 1).unwrap();
+    due(&mut p, paced + 1 + 122_071);
+
+    let mut p = made();
+    p.started(0).unwrap();
+    p.submitted_run(0, 64).unwrap();
+    p.hurry(1);
+    due(&mut p, 64 * 122_071);
+}
+#[test]
 fn q_cap_rule_survives_paced_burst() {
     let cfg = config();
     let mut policy = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();
@@ -1228,8 +1286,8 @@ fn q_cap_rule_survives_paced_burst() {
         for _ in 0..3 {
             if let Some(victim) = (cursor..present.len()).find(|&slot| present[slot]) {
                 present[victim] = false;
-                selected.removed(victim as u64 + 1, entry(victim, 1, victim as u64));
-                fixed.removed(victim as u64 + 1, entry(victim, 1, victim as u64));
+                selected.removed(victim as u64 + 1, entry(victim, 1, victim as u64), None);
+                fixed.removed(victim as u64 + 1, entry(victim, 1, victim as u64), None);
             }
         }
         assert!(selected.submission_allowed().is_ok());
@@ -1464,7 +1522,7 @@ pub(crate) fn recorded(seed: u64) -> CaptureTrace {
                 s.pool().gate_state(slot).0,
                 SlotState::Resident | SlotState::Retired | SlotState::Filling
             ) {
-                owners.push(s.pool().capture_entry(&mut tables, slot).unwrap().extents);
+                owners.push(s.pool().capture_entry(&mut tables, slot).unwrap().0.extents);
             }
         }
         access.release();
@@ -1494,6 +1552,7 @@ pub(crate) fn recorded(seed: u64) -> CaptureTrace {
             .record
             .chunk_len,
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     };
     let loaded = guarded_load(decoded, limit, &engine());
     let load_events = loaded.events().collect();
@@ -1655,7 +1714,7 @@ fn sparse_slot_walk_sizes_reserve_and_storage_refuses_short_bound() {
         for _ in 0..3 {
             if let Some(victim) = (cursor..8192).find(|&slot| present[slot]) {
                 present[victim] = false;
-                capture.removed(victim as u64 + 1, entry(victim, 1, victim as u64));
+                capture.removed(victim as u64 + 1, entry(victim, 1, victim as u64), None);
             }
         }
         let now = tick * 1_000_000;
@@ -2412,7 +2471,7 @@ fn production_fill_publishes_under_a_poisoned_capture_mutex() {
 fn a_poisoned_capture_mutex_ends_the_hold_of_the_pass_it_abandons() {
     use super::super::publication_tests::{DEADLINE, filled, ready_with};
     use super::super::volume_fixture::{Device, arena_with};
-    use crate::storage::FillPublishError;
+    use crate::storage::{FillPublishError, SuffixShort};
     let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
     for walk in [false, true] {
         let s = ready_with(4, 16, 8);
@@ -2445,7 +2504,7 @@ fn a_poisoned_capture_mutex_ends_the_hold_of_the_pass_it_abandons() {
                 Ok(()),
                 Err(CaptureError::Released),
                 Ok(2),
-                Err(FillPublishError::History)
+                Err(FillPublishError::History(SuffixShort::Unopened))
             ),
             "premise: a fill released the first pass and the second pass refuses a fill while it holds the suffix"
         );

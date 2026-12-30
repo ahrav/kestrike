@@ -7,7 +7,7 @@ use super::attempt_tests::{invalidate, service};
 use super::device::sim::{Event, SimControl};
 use super::device::{CommandToken, IO_UNIT, Operation};
 use super::hit_tests::{drain, last_read, published};
-use super::kept::{KEPT_MAX, KeptTail, PLACE_WORDS, kept_len};
+use super::kept::{KeptBytes, KeptTail, kept_len};
 use super::lease::ExtentLease;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
@@ -24,11 +24,21 @@ use super::{AllocationId, ConfigError, EngineBudget, HitTaker, ReadEvent, ReadSt
 
 const UNIT: usize = IO_UNIT;
 const HEADER: usize = 116;
+const LOCAL: KeptBytes = KeptBytes::of(128);
+const PLACE_WORDS: usize = LOCAL.words();
 
 fn storage_keeping(places: usize) -> Storage<TestPlatform> {
     let mut config = wide_config(8, 128);
     config.volume.kept_tails = places;
     wide_from(2, &config)
+}
+
+fn ebs_keeping() -> (Storage<TestPlatform>, super::BufferArena<TestPlatform>) {
+    let mut config = wide_config(8, 128);
+    config.volume.kept_tails = 8;
+    config.volume.kept_bytes = super::AttachShape::facts(crate::bind::DeviceKind::Ebs).kept_bytes;
+    config.body_cap = 4 * BUFFER as usize;
+    (wide_from(2, &config), arena_sized(4, 4 * BUFFER, 4))
 }
 
 fn read_lens(control: &SimControl, from: usize) -> Vec<usize> {
@@ -89,44 +99,44 @@ fn hit_apart<'s>(
 
 #[test]
 fn the_kept_length_follows_the_record_s_last_unit() {
-    assert_eq!(kept_len(4_212, 2), Some(116));
-    assert_eq!(kept_len(8_308, 3), Some(116));
-    assert_eq!(kept_len(16_504, 5), Some(120));
-    assert_eq!(kept_len(4_097, 2), Some(1));
-    assert_eq!(kept_len(4_224, 2), Some(128));
-    assert_eq!(kept_len(4_225, 2), None);
-    assert_eq!(kept_len(8_192, 2), None);
+    assert_eq!(kept_len(4_212, 2, LOCAL), Some(116));
+    assert_eq!(kept_len(8_308, 3, LOCAL), Some(116));
+    assert_eq!(kept_len(16_504, 5, LOCAL), Some(120));
+    assert_eq!(kept_len(4_097, 2, LOCAL), Some(1));
+    assert_eq!(kept_len(4_224, 2, LOCAL), Some(128));
+    assert_eq!(kept_len(4_225, 2, LOCAL), None);
+    assert_eq!(kept_len(8_192, 2, LOCAL), None);
     assert_eq!(
-        kept_len(120, 1),
+        kept_len(120, 1, LOCAL),
         None,
         "a record of one unit has no unit ahead"
     );
     assert_eq!(
-        kept_len(4_096, 2),
+        kept_len(4_096, 2, LOCAL),
         None,
         "the last unit holds no record byte"
     );
-    assert_eq!(kept_len(0, 0), None);
-    assert_eq!((KEPT_MAX, PLACE_WORDS), (128, 17));
+    assert_eq!(kept_len(0, 0, LOCAL), None);
+    assert_eq!((LOCAL.most(), PLACE_WORDS), (128, 17));
 }
 
 #[test]
 fn a_fill_s_pieces_gather_the_record_s_last_bytes_whatever_their_cuts() {
     let record: Vec<u8> = (0..4_212u32).map(|at| (at % 251) as u8).collect();
     for cut in [1, 7, 116, 117, 3_980, 3_981, 4_095, 4_096] {
-        let mut tail = KeptTail::of(4_212, 2);
+        let mut tail = KeptTail::of(4_212, 2, LOCAL);
         let (head, rest) = record[HEADER..].split_at(cut - 1);
         tail.take(HEADER as u64, head);
         tail.take((HEADER + head.len()) as u64, rest);
         assert_eq!(tail.bytes(), Some(&record[4_096..]), "cut at {cut}");
     }
-    assert_eq!(KeptTail::of(4_225, 2).bytes(), None);
+    assert_eq!(KeptTail::of(4_225, 2, LOCAL).bytes(), None);
 }
 
 #[test]
 fn a_tail_with_a_byte_of_its_range_left_out_answers_no_bytes() {
     let record: Vec<u8> = (0..4_212u32).map(|at| (at % 251) as u8).collect();
-    let mut tail = KeptTail::of(4_212, 2);
+    let mut tail = KeptTail::of(4_212, 2, LOCAL);
     assert_eq!(tail.bytes(), None, "no byte taken");
     tail.take(HEADER as u64, &record[HEADER..4_096]);
     assert_eq!(tail.bytes(), None, "the bytes ahead of the range");
@@ -134,11 +144,11 @@ fn a_tail_with_a_byte_of_its_range_left_out_answers_no_bytes() {
     assert_eq!(tail.bytes(), None, "the range without its last byte");
     tail.take(4_211, &record[4_211..]);
     assert_eq!(tail.bytes(), Some(&record[4_096..]));
-    let mut holed = KeptTail::of(4_212, 2);
+    let mut holed = KeptTail::of(4_212, 2, LOCAL);
     holed.take(4_096, &record[4_096..4_100]);
     holed.take(4_101, &record[4_101..]);
     assert_eq!(holed.bytes(), None, "the range without its fifth byte");
-    let mut twice = KeptTail::of(4_212, 2);
+    let mut twice = KeptTail::of(4_212, 2, LOCAL);
     twice.take(4_096, &record[4_096..4_154]);
     twice.take(4_096, &record[4_096..4_154]);
     assert_eq!(twice.bytes(), None, "the range's first half, taken twice");
@@ -257,6 +267,60 @@ fn a_hit_of_16_384_bytes_reads_four_units_of_its_five() {
     assert_eq!(delivered.status, ReadStatus::Complete);
     assert_eq!(delivered.bytes, payload);
     assert_eq!(lens, [4 * UNIT]);
+}
+
+#[test]
+fn a_hit_on_ebs_of_a_body_of_whole_units_with_48_bytes_of_metadata_reads_the_units_its_body_fills()
+{
+    let (storage, buffers) = ebs_keeping();
+    let mut dev = Device::granting(&storage, &buffers, (4 * BUFFER, u32::from(DEPTH)));
+    for (name, units, last) in [
+        (1, 1, 164),
+        (2, 2, 168),
+        (3, 3, 168),
+        (4, 4, 172),
+        (5, 7, 176),
+    ] {
+        let payload = bytes(48 + units * UNIT, u64::from(name));
+        let lease = published(&storage, &mut dev, &key(name), 48, &payload);
+        service(&storage);
+        let kept = storage.live_pool().unwrap().kept().len(lease.id());
+        assert_eq!(
+            kept,
+            Some(last),
+            "{units}: the header, the metadata and no more"
+        );
+        let (delivered, lens) = hit(&mut dev, &lease);
+        assert_eq!(delivered.status, ReadStatus::Complete, "{units}");
+        assert_eq!(delivered.bytes, payload, "{units}");
+        assert_eq!(lens, [units * UNIT], "{units}");
+    }
+}
+
+#[test]
+fn a_hit_whose_record_ends_past_the_first_sector_of_its_last_unit_never_looks_at_its_place() {
+    let (storage, buffers) = ebs_keeping();
+    let mut dev = Device::granting(&storage, &buffers, (4 * BUFFER, u32::from(DEPTH)));
+    for (name, metadata, body) in [(1, 48, 1_000), (2, 0, 8_076), (3, 48, 15_743)] {
+        let payload = bytes(metadata + body, u64::from(name));
+        let lease = published(&storage, &mut dev, &key(name), metadata, &payload);
+        service(&storage);
+        let kept = storage.live_pool().unwrap().kept();
+        assert!(
+            kept.store(lease.id(), &[0xA5; 100]),
+            "{body}: the fill left its place empty"
+        );
+        let (delivered, lens) = hit(&mut dev, &lease);
+        assert_eq!(delivered.status, ReadStatus::Complete, "{body}");
+        assert_eq!(delivered.bytes, payload, "{body}");
+        assert_eq!(lens.len(), 1, "{body}");
+        let report = dev.volume.report();
+        assert_eq!(
+            (report.reads_kept, report.kept_refused),
+            (0, 0),
+            "{body}: a look would take the planted bytes"
+        );
+    }
 }
 
 #[test]
@@ -555,13 +619,13 @@ fn a_hit_in_flight_copies_its_own_bytes_behind_an_invalidation_and_a_replacement
 }
 
 #[test]
-fn every_hint_of_a_read_lies_outside_its_place_and_its_first_submit_copies_the_kept_bytes() {
-    for (len, kept) in [
-        (4_096usize, 1),
-        (8_192, 1),
-        (4_109, 0),
-        (1_000, 0),
-        (4_493, 0),
+fn a_read_asks_for_its_place_s_lines_where_its_record_ends_in_the_first_sector_of_its_last_unit() {
+    for (len, looks, kept) in [
+        (4_096usize, true, 1),
+        (8_192, true, 1),
+        (4_109, true, 0),
+        (1_000, false, 0),
+        (4_493, false, 0),
     ] {
         let storage = storage_keeping(8);
         let buffers = arena();
@@ -569,7 +633,7 @@ fn every_hint_of_a_read_lies_outside_its_place_and_its_first_submit_copies_the_k
         let lease = published(&storage, &mut dev, &key(1), 0, &bytes(len, len as u64));
         let place = place_lines(&storage, lease.id().slot_index());
         assert_eq!(place.len(), 3, "premise: the slot has a place");
-        let bytes = place[0].0..place[0].0 + 136;
+        let span = place[0].0..place[0].0 + 136;
         let (op, hinted) = logged(|| dev.volume.read(lease.duplicate(), u64::MAX));
         assert!(op.is_ok(), "{len}: the read begins");
         assert_eq!(
@@ -579,14 +643,91 @@ fn every_hint_of_a_read_lies_outside_its_place_and_its_first_submit_copies_the_k
              bytes or fewer, and of no other"
         );
         let asked: Vec<_> = (hinted.iter().copied())
-            .filter(|(line, _)| bytes.contains(line))
+            .filter(|(line, _)| span.contains(line))
             .collect();
+        let expected = if looks { place } else { Vec::new() };
         assert_eq!(
-            asked,
-            Vec::new(),
-            "{len}: every hint a read logs lies outside its place: the first submit's look loads the tag and copies \
-             the bytes in one pass, three lines at the most; the wrong form requests the \
-             place's lines where the read takes its record's locator, or from the lookahead for every slot"
+            asked, expected,
+            "{len}: a read requests the three lines of its place once, for loading, where its first submit looks \
+             at the place: a record of two units or more that ends within a sector of its last unit's start; the \
+             wrong forms request none, one line of the three, or the lines of every slot"
         );
     }
+}
+
+#[test]
+fn a_read_on_ebs_asks_for_each_line_that_its_longer_place_lies_on() {
+    let (storage, buffers) = ebs_keeping();
+    let mut dev = Device::granting(&storage, &buffers, (4 * BUFFER, u32::from(DEPTH)));
+    let mut most = 0;
+    for name in 1..=4 {
+        let payload = bytes(48 + 2 * UNIT, u64::from(name));
+        let lease = published(&storage, &mut dev, &key(name), 48, &payload);
+        service(&storage);
+        let table = storage.live_pool().unwrap().kept().0.as_ptr().addr();
+        let place = table + 184 * lease.id().slot_index();
+        let (op, hinted) = logged(|| dev.volume.read(lease.duplicate(), u64::MAX));
+        let delivered = drive(&mut dev.volume, &dev.control, op.expect("the read begins"));
+        assert_eq!(delivered.bytes, payload, "{name}");
+        let asked = (hinted.iter()).filter(|(at, _)| (place..place + 184).contains(at));
+        let mut asked: Vec<usize> = asked.map(|(at, _)| at / 64).collect();
+        asked.dedup();
+        let lies: Vec<usize> = (place / 64..=(place + 183) / 64).collect();
+        assert_eq!(
+            asked, lies,
+            "{name}: three hints leave out a line of a place on four"
+        );
+        most = most.max(lies.len());
+    }
+    assert_eq!(most, 4, "premise: one of the places lies on four lines");
+}
+
+#[test]
+fn a_place_taken_between_a_read_s_admission_and_its_submit_is_refused_at_the_copy() {
+    let mut config = wide_config(8, 128);
+    config.volume.kept_tails = 8;
+    config.volume.read_commands = 1;
+    let storage = wide_from(2, &config);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let (ahead, own) = (bytes(4_096, 3), bytes(4_096, 4));
+    let first = published(&storage, &mut dev, &key(1), 0, &ahead);
+    let second = published(&storage, &mut dev, &key(2), 0, &own);
+    let id = second.id();
+    let kept = storage.live_pool().unwrap().kept();
+    assert_eq!(kept.len(id), Some(116), "premise: the place is the read's");
+    let from = dev.control.events().len();
+    let holds_the_share = dev.volume.read(first, u64::MAX).unwrap();
+    let token = last_read(&dev.control);
+    dev.control.hold(token);
+    let waits = dev.volume.read(second, u64::MAX).unwrap();
+    let report = dev.volume.report();
+    assert_eq!(
+        (report.reads_submitted, report.reads_waited),
+        (1, 1),
+        "premise: the second read is admitted and its submit is still to come"
+    );
+    let other = AllocationId::new(id.slot(), id.incarnation() + 1);
+    kept.clear(id.slot_index());
+    assert!(kept.store(other, &[0xA5; 116]));
+    dev.control.release(token);
+    let delivered = drive(&mut dev.volume, &dev.control, holds_the_share);
+    assert_eq!(delivered.status, ReadStatus::Complete);
+    assert_eq!(delivered.bytes, ahead);
+    let delivered = drive(&mut dev.volume, &dev.control, waits);
+    assert_eq!(delivered.status, ReadStatus::Complete);
+    assert_eq!(delivered.bytes, own);
+    assert_eq!(
+        read_lens(&dev.control, from),
+        [UNIT, UNIT + 512],
+        "the second read's one command brings its last unit from the device; a tag trusted from the admission \
+         copies the other object's bytes, fails its check and reads twice"
+    );
+    let report = dev.volume.report();
+    assert_eq!((report.reads_kept, report.kept_refused), (1, 0));
+    assert_eq!(
+        kept.len(other),
+        Some(116),
+        "the other object's place stands"
+    );
 }

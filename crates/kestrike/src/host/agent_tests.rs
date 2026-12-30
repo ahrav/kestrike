@@ -66,6 +66,41 @@ thread_local! {
     static UNMARKED: Cell<bool> = const { Cell::new(false) };
     static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
     static REFUSED_ALONE: Cell<bool> = const { Cell::new(false) };
+    static SHORT_GAP: Cell<bool> = const { Cell::new(false) };
+    static BOUND_FROM_GAP: Cell<bool> = const { Cell::new(false) };
+    static UNSTARTED: Cell<bool> = const { Cell::new(false) };
+    static REARMED: Cell<bool> = const { Cell::new(false) };
+    static SPENT_KEPT: Cell<bool> = const { Cell::new(false) };
+    static UNHELD: Cell<bool> = const { Cell::new(false) };
+    static RUN_ENDS_WITH_ITS_HOLD: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn run_ends_with_its_hold() -> bool {
+    RUN_ENDS_WITH_ITS_HOLD.with(Cell::get)
+}
+
+pub(super) fn unheld() -> bool {
+    UNHELD.with(Cell::get)
+}
+
+pub(super) fn short_gap() -> bool {
+    SHORT_GAP.with(Cell::get)
+}
+
+pub(super) fn bound_from_gap() -> bool {
+    BOUND_FROM_GAP.with(Cell::get)
+}
+
+pub(super) fn unstarted() -> bool {
+    UNSTARTED.with(Cell::get)
+}
+
+pub(super) fn rearmed(ends: bool) -> bool {
+    ends && REARMED.with(Cell::get)
+}
+
+pub(super) fn spent_kept() -> bool {
+    SPENT_KEPT.with(Cell::get)
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -171,6 +206,13 @@ pub(crate) fn armed() -> bool {
         &UNMARKED,
         &FIRST_KEYS,
         &REFUSED_ALONE,
+        &SHORT_GAP,
+        &BOUND_FROM_GAP,
+        &UNSTARTED,
+        &REARMED,
+        &SPENT_KEPT,
+        &UNHELD,
+        &RUN_ENDS_WITH_ITS_HOLD,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -202,6 +244,13 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unmarked" => &UNMARKED,
         "first-keys" => &FIRST_KEYS,
         "refused-alone" => &REFUSED_ALONE,
+        "short-gap" => &SHORT_GAP,
+        "bound-from-gap" => &BOUND_FROM_GAP,
+        "unstarted" => &UNSTARTED,
+        "rearmed" => &REARMED,
+        "spent-kept" => &SPENT_KEPT,
+        "unheld" => &UNHELD,
+        "run-ends-with-its-hold" => &RUN_ENDS_WITH_ITS_HOLD,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -5797,6 +5846,74 @@ fn a_final_held_status_is_judged_against_the_sync_of_its_own_turn() {
     assert_eq!(agent.latched.len(), 1, "the kept sync supports the status");
 }
 
+/// [`Agent::erased`] drops what the agent holds of the volume it is told and nothing of another. An agent with no
+/// sync takes the final status of a held restart of shard 1's volume and of shard 2's, which it latches, and a
+/// serving status of shard 3's volume with its entry, a fresh row: its first report carries the three entries.
+/// Told that the stores of the first and the third volume were erased, it seals shard 2's entry alone, in the next
+/// report, where the third volume's row would still be fresh, and in each later one. A final held status of an
+/// incarnation below the first volume's newest, taken behind the word, sets no latch, as ahead of it, and the
+/// final held status of a later incarnation latches. An agent that dropped every volume's statuses would seal no
+/// entry of shard 2; one that cleared the latch and kept the row would seal shard 3's entry; and one that forgot
+/// its order of incarnations would latch the late status.
+#[test]
+fn erased_drops_the_row_and_the_latch_of_its_volume_alone_and_keeps_the_order_of_incarnations() {
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let (first, second) = (
+        held_final(&records[0], run(7)),
+        held_final(&records[1], run(7)),
+    );
+    let row = reporting_status(3);
+    let mut agent = agent();
+    let shards = |agent: &mut Agent, nth: u64, statuses: &[Status]| {
+        let entries = sealed_entries(agent, nth * REPORT_US, statuses, None);
+        let mut shards: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
+        shards.sort_unstable();
+        shards
+    };
+    assert_eq!(shards(&mut agent, 0, &[first, second, row]), [1, 2, 3]);
+    agent.erased(first.volume);
+    agent.erased(row.volume);
+    const {
+        assert!(
+            REPORT_US < STALE_US,
+            "the third volume's row would be fresh"
+        )
+    };
+    assert_eq!(shards(&mut agent, 1, &[]), [2]);
+    let late = held_final(&records[0], run(6));
+    assert_eq!(shards(&mut agent, 2, &[late]), [2], "a late status");
+    let later = held_final(&records[0], run(8));
+    assert_eq!(shards(&mut agent, 3, &[later]), [1, 2]);
+    assert_eq!(shards(&mut agent, 4, &[]), [1, 2]);
+}
+
+/// [`Agent::erased`] drops the exit of an ended incarnation that the agent keeps of its volume for a later
+/// report, and leaves another volume's. An agent with no sync takes the last status of a process of shard
+/// 1's volume and of one of shard 2's, each of a tenure that withdrew to restart and states its exit: the
+/// agent keeps each exit for the entries of the volume's next incarnation, and no report has carried
+/// either as an ended exit. Told that the store of the first volume was erased, the agent takes a
+/// successor's status of each volume, and the report it then seals carries the kept exit in shard 2's
+/// entry and none in shard 1's. An agent whose word dropped the row and the latch and left the kept exits
+/// would carry shard 1's as well.
+#[test]
+fn erased_drops_the_exit_kept_of_its_volume_for_a_later_report_and_leaves_another_volume_s() {
+    use crate::failover::report::{ExitStatus, Restart};
+    let withdrew = ExitStatus::Restarting(Restart::TransferUnknown);
+    let ((first, _), (second, kept)) = (leaving(1, withdrew), leaving(2, withdrew));
+    let mut agent = agent();
+    let sealed = sealed_entries(&mut agent, 0, &[first, second], None);
+    let ended: Vec<_> = sealed.iter().map(|entry| entry.ended_exit).collect();
+    assert_eq!(ended, [None, None], "no report has carried a kept exit");
+    agent.erased(first.volume);
+    let later = [successor(1, 1), successor(2, 1)];
+    let entries = sealed_entries(&mut agent, REPORT_US, &later, None);
+    let mut exits: Vec<_> = (entries.iter())
+        .map(|entry| (entry.shard.get(), entry.ended_exit))
+        .collect();
+    exits.sort_unstable_by_key(|&(shard, _)| shard);
+    assert_eq!(exits, [(1, None), (2, Some(kept))]);
+}
+
 /// A final held status is judged against the last sync alone. After a sync whose record moved two attempts past the
 /// restart's read and then a lagging sync of a record older than the read, the restart's final held status latches,
 /// since a record older than the read supports a latch. The latch stands on a turn with no sync and clears on the
@@ -7950,6 +8067,42 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
         };
         assert_eq!(report.entries[1], carried, "{count}");
     }
+}
+
+#[test]
+fn a_status_of_link_version_16_seals_its_volume_at_schema_14_without_the_members_of_schema_15() {
+    use crate::failover::report::ENTRY_13;
+    use crate::host::link::{Message, STATUS_LEN, decode, encode_status};
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let stated = reporting_status(2);
+    let mut sent = [0; STATUS_LEN];
+    encode_status(&stated, &mut sent).unwrap();
+    let behind = 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + ENTRY_13;
+    let waited = [1, 0, 0, 0, 0, 0, 1, 0xCC, 0xF0];
+    let counts: Vec<u8> = (1..=9).flat_map(|at| [0, 0, 1, at]).collect();
+    let grown = [&[0; 32][..], &[0, 0, 0, 0x28, 0, 0, 0, 0, 2]].concat();
+    let members = [&waited[..], &counts, &grown].concat();
+    let mut later = [&sent[..behind], &members, &sent[behind..]].concat();
+    later[..2].copy_from_slice(&16_u16.to_be_bytes());
+    let Ok(Message::Status(read)) = decode(&later) else {
+        panic!("a status of link version 16 reads");
+    };
+    let entry = read.entry.unwrap();
+    assert_eq!(entry.connect_us, Some(118_000));
+    let ends = (entry.put_refusals.journal, entry.store_silent);
+    assert_eq!(ends, (Some(0x0101), Some(0x0109)));
+    assert_eq!((entry.exceeded, entry.grown_bytes), (None, Some(40 << 32)));
+    let mut agent = synced(&records, &[reporting_status(1), *read]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    assert_eq!((out.seal_refused, out.entries_refused), (None, 0));
+    let sealed = out.report.as_ref().expect("a report");
+    let report = Reader::default().accept(sealed, reader_key).unwrap();
+    let carried = VolumeEntry {
+        phase: Some(stated.phase),
+        ..stated.entry.unwrap()
+    };
+    assert_eq!((report.schema, report.entries.len()), (14, 2));
+    assert_eq!(report.entries[1], carried);
 }
 
 #[test]

@@ -87,8 +87,8 @@ pub use acceptance::{
 #[cfg(test)]
 pub(crate) use bound::complain_within;
 pub use bound::{
-    BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
-    soak_status, startup_notice,
+    BoundConfig, CLOCK_BRACKET_NS, CLOCK_READ_ATTEMPTS, SMOKE_BOUND, complain, names_mappings,
+    owner_clock_reading, soak_bound, soak_status, startup_notice,
 };
 pub(crate) use bound::{core_below, cpu_below, current_cpu};
 pub use failure::{FillCause, ReceiptError};

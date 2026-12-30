@@ -462,7 +462,7 @@ pub(super) fn written_by_a_child(
 ///
 /// As [`written_by_a_child`] does.
 #[cfg(test)]
-pub(super) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
+pub(crate) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
     written_by_a_child(path, text, |writer| {
         beside();
         output_quiet(writer)
@@ -1197,7 +1197,7 @@ impl Fixture {
 /// The fixture host whose tree lies under `root`, as [`Fixture::new`] lays
 /// it out.
 #[cfg(test)]
-pub(super) fn host_at(root: &Path) -> Host {
+pub(crate) fn host_at(root: &Path) -> Host {
     Host {
         root: root.to_owned(),
         sys: root.join("sys"),
@@ -2138,6 +2138,112 @@ impl FakeKernel {
         Err(io::Error::other(said))
     }
 
+    /// One process of `program` with `args` that is fed `input`, with
+    /// `bound` bytes as the most it prints. `-batch -` runs each input
+    /// line as its own command line, after the other options, and stops at
+    /// the first that fails. A batch that is
+    /// fed no line prints what a case scripted in `outputs` for the
+    /// program and its options alone, with no command behind them, and
+    /// nothing where no case did: a real tool fed no command prints
+    /// nothing. A program that takes one command a process
+    /// ([`one_command_a_process`]) and is fed lines runs each line as its
+    /// own command line behind its arguments as well, as a settled
+    /// listing run of the system kernel starts it once for each line: the
+    /// fake answers such a read as the one read of a batch, with one
+    /// entry in `processes`. Fed nothing, such a program runs the one
+    /// command its arguments hold. `-force -batch -`, which runs every line, is a neighbor
+    /// read's run of keyed proxy lookups
+    /// ([`looked_up`](FakeKernel::looked_up)), which is answered ahead of
+    /// the bound. Every other process that prints more
+    /// than `bound` bytes fails as `FileTooLarge`, behind its
+    /// commands, as the tool runner stops a tool that prints past the
+    /// bound of its run.
+    fn run_bounded(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        bound: usize,
+    ) -> io::Result<String> {
+        if args.contains(&"-force") {
+            return self.looked_up(input);
+        }
+        let (options, commands): (&[&str], Vec<&str>) =
+            match (one_command_a_process(args), input.is_empty()) {
+                (false, _) => (&args[..args.len() - 2], input.lines().collect()),
+                (true, false) => (args, input.lines().collect()),
+                (true, true) => (args, vec![""]),
+            };
+        let mut stdout = String::new();
+        self.processes.borrow_mut().push(self.runs.borrow().len());
+        if commands.is_empty() {
+            let unfed = std::iter::once(program)
+                .chain(options.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some(Some(text)) = self.outputs.borrow().get(&unfed) {
+                stdout.push_str(text);
+            }
+        }
+        for command in commands {
+            let line = std::iter::once(program)
+                .chain(options.iter().copied())
+                .chain(command.split_whitespace())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let stopped = replay_control::network_phase(&replay_control::mode(), &line);
+            if let Some(phase) = stopped {
+                replay_control::before(phase, &line);
+            }
+            self.runs.borrow_mut().push(line.clone());
+            if let Some(journal) = self.journal.borrow_mut().as_mut() {
+                journal.append(&format!("run {line}"));
+            }
+            self.clock.set(self.clock.get() + self.run_cost.get());
+            let due = self
+                .during_run
+                .borrow()
+                .as_ref()
+                .is_some_and(|(during, _)| *during == line);
+            if due && let Some((_, action)) = self.during_run.take() {
+                action();
+            }
+            if let Some(answer) = self.neighbors(&line) {
+                stdout.push_str(&answer?);
+                continue;
+            }
+            let next = self
+                .queued
+                .borrow_mut()
+                .get_mut(&line)
+                .and_then(VecDeque::pop_front);
+            let answer = next.or_else(|| self.outputs.borrow().get(&line).cloned());
+            match answer.as_ref() {
+                Some(Some(text)) => stdout.push_str(text),
+                Some(None) => return Err(io::Error::other("refused")),
+                // A link listing no case scripted shows the fixture's devices, in each of the two
+                // listings a restore reads.
+                None if line == fake_links::LINKS => {
+                    stdout.push_str(&fake_links::json(&self.links()));
+                }
+                // The three listings of a capture's IPv6 program that no case scripted show the
+                // fixture's own links, IPv6 routes and IPv6 rules.
+                None => stdout.push_str(&self.listed6(&line).unwrap_or_default()),
+            }
+            if let Some(phase) = stopped {
+                self.restore_network(&line);
+                replay_control::after(phase, &line, true);
+            }
+        }
+        if stdout.len() > bound {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "the process printed past the standard-output bound of its run",
+            ));
+        }
+        Ok(stdout)
+    }
+
     /// Has each of the next `runs` runs of keyed lookups, of `hops` hops
     /// each, show every hop absent, whatever entries the host holds: a proxy
     /// entry that a read lists is then one that left ahead of its lookup, and
@@ -2436,8 +2542,11 @@ impl Kernel for FakeKernel {
         }
     }
 
-    /// The fake bounds no output: it notes the bound the run was asked
-    /// with and runs the program as [`run`](Kernel::run) does.
+    /// The fake notes the bound the run was asked with and runs the
+    /// program as [`run`](Kernel::run) does, with `stdout` in the place of
+    /// `run`'s bound on a process's output: the process fails as
+    /// `FileTooLarge` where it prints more than `stdout` bytes
+    /// ([`run_bounded`](FakeKernel::run_bounded)).
     fn run_within(
         &self,
         program: &str,
@@ -2447,7 +2556,7 @@ impl Kernel for FakeKernel {
     ) -> io::Result<String> {
         let process = self.processes.borrow().len();
         self.wide.borrow_mut().push((process, stdout));
-        self.run(program, args, input)
+        self.run_bounded(program, args, input, stdout)
     }
 
     /// The fake starts no process: it notes the run's input with the inode
@@ -2465,92 +2574,11 @@ impl Kernel for FakeKernel {
         self.run(program, args, input)
     }
 
-    /// `-batch -` runs each input line as its own command line, after the
-    /// other options, and stops at the first that fails. A batch that is
-    /// fed no line prints what a case scripted in `outputs` for the
-    /// program and its options alone, with no command behind them, and
-    /// nothing where no case did: a real tool fed no command prints
-    /// nothing. A program that takes one command a process
-    /// ([`one_command_a_process`]) and is fed lines runs each line as its
-    /// own command line behind its arguments as well, as a settled
-    /// listing run of the system kernel starts it once for each line: the
-    /// fake answers such a read as the one read of a batch, with one
-    /// entry in `processes`. Fed nothing, such a program runs the one
-    /// command its arguments hold. `-force -batch -`, which runs every line, is a neighbor
-    /// read's run of keyed proxy lookups
-    /// ([`looked_up`](FakeKernel::looked_up)).
+    /// The fake's run of one process ([`run_bounded`](FakeKernel::run_bounded))
+    /// under the bound the tool runner captures of a tool's standard
+    /// output (`LIMITS` in `tool.rs`).
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        if args.contains(&"-force") {
-            return self.looked_up(input);
-        }
-        let (options, commands): (&[&str], Vec<&str>) =
-            match (one_command_a_process(args), input.is_empty()) {
-                (false, _) => (&args[..args.len() - 2], input.lines().collect()),
-                (true, false) => (args, input.lines().collect()),
-                (true, true) => (args, vec![""]),
-            };
-        let mut stdout = String::new();
-        self.processes.borrow_mut().push(self.runs.borrow().len());
-        if commands.is_empty() {
-            let unfed = std::iter::once(program)
-                .chain(options.iter().copied())
-                .collect::<Vec<_>>()
-                .join(" ");
-            if let Some(Some(text)) = self.outputs.borrow().get(&unfed) {
-                stdout.push_str(text);
-            }
-        }
-        for command in commands {
-            let line = std::iter::once(program)
-                .chain(options.iter().copied())
-                .chain(command.split_whitespace())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let stopped = replay_control::network_phase(&replay_control::mode(), &line);
-            if let Some(phase) = stopped {
-                replay_control::before(phase, &line);
-            }
-            self.runs.borrow_mut().push(line.clone());
-            if let Some(journal) = self.journal.borrow_mut().as_mut() {
-                journal.append(&format!("run {line}"));
-            }
-            self.clock.set(self.clock.get() + self.run_cost.get());
-            let due = self
-                .during_run
-                .borrow()
-                .as_ref()
-                .is_some_and(|(during, _)| *during == line);
-            if due && let Some((_, action)) = self.during_run.take() {
-                action();
-            }
-            if let Some(answer) = self.neighbors(&line) {
-                stdout.push_str(&answer?);
-                continue;
-            }
-            let next = self
-                .queued
-                .borrow_mut()
-                .get_mut(&line)
-                .and_then(VecDeque::pop_front);
-            let answer = next.or_else(|| self.outputs.borrow().get(&line).cloned());
-            match answer.as_ref() {
-                Some(Some(text)) => stdout.push_str(text),
-                Some(None) => return Err(io::Error::other("refused")),
-                // A link listing no case scripted shows the fixture's devices, in each of the two
-                // listings a restore reads.
-                None if line == fake_links::LINKS => {
-                    stdout.push_str(&fake_links::json(&self.links()));
-                }
-                // The three listings of a capture's IPv6 program that no case scripted show the
-                // fixture's own links, IPv6 routes and IPv6 rules.
-                None => stdout.push_str(&self.listed6(&line).unwrap_or_default()),
-            }
-            if let Some(phase) = stopped {
-                self.restore_network(&line);
-                replay_control::after(phase, &line, true);
-            }
-        }
-        Ok(stdout)
+        self.run_bounded(program, args, input, super::tool::LIMITS.stdout)
     }
 
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {

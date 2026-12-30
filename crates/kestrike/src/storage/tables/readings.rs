@@ -1,0 +1,96 @@
+//! The order by reading of a warm load's members.
+//!
+//! Each row that a load installs, a checkpoint's and a suffix's alike, holds the portable pair of its publication, and
+//! the pair gives the clock reading that the publication took. [`ByReading`] turns the readings into ranks: a sample of
+//! them, at most [`SAMPLED`], parts the members into parts of about one size. A lane gives each member the insertion
+//! step of its part and keeps one list a part, and the fold strings the lists together from the oldest part, at the
+//! tail, to the newest ([`Tables::fold_lanes`](super::Tables::fold_lanes)).
+//!
+//! The members of one part share a step and follow each other in the order of their installs.
+//!
+//! Invariants owned by this module:
+//!
+//! - WITHIN-THE-LOAD: each step given is one that the load reserved, so a capture, which starts behind the load, cuts
+//!   the same members whatever their order.
+//! - UNWRITTEN: the order stands in the tables alone. The rows keep their pairs, so a further load of the same rows
+//!   samples the same readings.
+
+use super::super::policy::POLICY_NONE;
+
+/// The most readings in the sample.
+const SAMPLED: usize = 1023;
+
+/// The parts of the largest sample.
+pub(crate) const PARTS: usize = SAMPLED + 1;
+
+#[derive(Debug)]
+pub(crate) struct ByReading {
+    /// The sampled readings, ascending: part `k` holds the readings above the `k - 1`th up to the `k`th.
+    bounds: [u64; SAMPLED],
+    sampled: usize,
+    /// The insertion clock ahead of the load's first install, and the members that the load installs.
+    before: u64,
+    members: u64,
+    /// The newest member that a fold linked in each part, or [`POLICY_NONE`].
+    newest: [u32; PARTS],
+}
+
+impl ByReading {
+    pub(crate) const fn none() -> Self {
+        Self {
+            bounds: [0; SAMPLED],
+            sampled: 0,
+            before: 0,
+            members: 0,
+            newest: [POLICY_NONE; PARTS],
+        }
+    }
+
+    /// Samples `readings`, one for each of the `members` that a load is about to install with the insertion clock at
+    /// `before`.
+    pub(crate) fn sample(
+        &mut self,
+        readings: impl Iterator<Item = u64>,
+        members: usize,
+        before: u64,
+    ) {
+        *self = Self::none();
+        (self.before, self.members) = (before, members as u64);
+        let apart = members.div_ceil(SAMPLED).max(1);
+        for (bound, reading) in self.bounds.iter_mut().zip(readings.step_by(apart)) {
+            *bound = reading;
+            self.sampled += 1;
+        }
+        self.bounds[..self.sampled].sort_unstable();
+    }
+
+    pub(super) fn parts(&self) -> usize {
+        self.sampled + 1
+    }
+
+    /// The part of `reading`, the oldest at zero.
+    #[inline(always)]
+    pub(super) fn part(&self, reading: u64) -> usize {
+        self.bounds[..self.sampled].partition_point(|&bound| bound < reading)
+    }
+
+    /// The insertion step of the members of `part`, in `before + 1..=before + members`.
+    #[inline(always)]
+    pub(super) fn step(&self, part: usize) -> u64 {
+        let end = (part as u64 + 1) * self.members;
+        self.before + end.div_ceil(self.parts() as u64)
+    }
+
+    /// The member that a list of `part` goes ahead of, where `newest` becomes the newest of the part: the newest of the
+    /// part so far, or else of the nearest older part that holds a member. [`POLICY_NONE`] where none does.
+    pub(super) fn behind(&mut self, part: usize, newest: u32) -> u32 {
+        let older = self.newest[..=part].iter().rev();
+        let older = older.copied().find(|&member| member != POLICY_NONE);
+        self.newest[part] = newest;
+        older.unwrap_or(POLICY_NONE)
+    }
+}
+
+#[cfg(test)]
+#[path = "readings_tests.rs"]
+mod tests;

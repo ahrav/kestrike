@@ -130,6 +130,94 @@ fn an_alternative_name_with_a_line_feed_refuses_the_capture_with_text() {
     }
 }
 
+/// A word of an alternative name can be a word of one of the kernel's own
+/// rules: `main` of the name `up main` stands in `32766: from all lookup
+/// main`, where no word tells a table's name from a device's. Beside the
+/// kernel's three rules alone the capture refuses with `rules` while that
+/// name stands, and its class of rules lists the kernel's rule. The
+/// control: the name `up link`, no word of which those rules hold, leaves
+/// the capture its state. A capture that held a name against the word
+/// behind `iif` or `oif` alone, or passed over the kernel's own rules,
+/// would give its state beside `up main`.
+#[test]
+fn an_alternative_name_with_a_word_of_a_kernel_s_own_rule_refuses_the_capture_with_rules() {
+    let rules = "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n\
+                 32767:\tfrom all lookup default\n";
+    assert_eq!(
+        captured_beside(&fake_links::ens6().altname("up link"), rules),
+        Ok(()),
+        "the control: a name with no word of a rule"
+    );
+    let link = fake_links::ens6().altname("up main");
+    assert_eq!(
+        captured_beside(&link, rules),
+        Err(EniError::Unverifiable("rules"))
+    );
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
+    let listed = Some(rules.to_owned());
+    kernel.outputs.borrow_mut().insert(RULES.into(), listed);
+    let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+    assert_eq!(state.map(drop), Err(EniError::Unverifiable("rules")));
+    assert_eq!(
+        kept.classes().rules.listed,
+        ["32766: from all lookup main"],
+        "the rules the capture read as naming the ENI"
+    );
+}
+
+/// An alternative name that holds no word gives the capture no word to
+/// hold a rule's line against: `ip` prints the name as it stands, so a
+/// rule that selects by a name of two spaces reads `iif    lookup 7`, with
+/// no word between `iif` and `lookup`, and would name no name of the ENI.
+/// The capture refuses with `text` where an alternative name of the
+/// address listing holds no word, a name of two spaces, of one tab and of
+/// no byte alike, and its three classes read as not whole. The control:
+/// beside a link with no such name the same rule listing names no name of
+/// the ENI, the capture gives its state and each class reads whole. A
+/// capture that took such a
+/// name would give its state beside the rule that selects by it.
+#[test]
+fn an_alternative_name_with_no_word_refuses_the_capture_with_text() {
+    let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif    lookup 7\n\
+                 32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+    assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+    for name in ["  ", "\t", ""] {
+        assert_eq!(
+            captured_beside(&fake_links::ens6().altname(name), rules),
+            Err(EniError::Unverifiable("text")),
+            "{name:?}"
+        );
+    }
+    // The capture's answer and the classes its listings give, for the ENI's link `link`.
+    let read = |link: &Link| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fake_links::script_addresses(&kernel, link, &[fake_links::ens6_address()]);
+        let listed = Some(rules.to_owned());
+        kernel.outputs.borrow_mut().insert(RULES.into(), listed);
+        let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+        (state.map(drop), kept.classes())
+    };
+    let (state, classes) = read(&fake_links::ens6());
+    assert_eq!(state, Ok(()));
+    for class in [&classes.defaults, &classes.tables, &classes.rules] {
+        assert!(
+            class.whole,
+            "the control: beside a link with no such name each class reads whole: {classes:?}"
+        );
+    }
+    let (state, classes) = read(&fake_links::ens6().altname("  "));
+    assert_eq!(state, Err(EniError::Unverifiable("text")));
+    for class in [&classes.defaults, &classes.tables, &classes.rules] {
+        assert!(
+            !class.whole,
+            "beside a name with no word no class reads whole: {classes:?}"
+        );
+    }
+}
+
 /// An alias whose second line spells a rule that names the ENI is one
 /// string of a member the capture does not read: the capture gives its
 /// state, and its classes list no rule.

@@ -58,9 +58,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
+use kestrike::failover::loss::Health;
 use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, VolumeId};
 use kestrike::failover::report::Members;
-use kestrike::failover::report::status::{CLASSES, SCHEMA, StatusKey, StatusReader, StoreAlarm};
+use kestrike::failover::report::status::{
+    CLASSES, SCHEMA, StatusKey, StatusReader, StoreAlarm, health_at,
+};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{
     Instance, ListedVolumeState, VolumeCondition, VolumeMemory, VolumeStatus,
@@ -368,6 +371,10 @@ impl Exchange for FakeTable {
 
     fn namespace(&self) -> Namespace {
         NAMESPACE
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -1295,7 +1302,9 @@ mod init {
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
         --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... \
         [--uncompared]\n       \
-        kestrike-reconciler format-set\n";
+        kestrike-reconciler format-set\n       \
+        kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+        kestrike-reconciler report --config <file> <report file>\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1434,7 +1443,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names the seven operational commands, each on a line of its own.
+    /// usage names the nine operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1460,6 +1469,7 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
+            "family=Report reads=9-15".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
             format!(
@@ -1693,7 +1703,9 @@ mod format_set {
              kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
              --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
              [--lost <host>]... [--uncompared]\n       \
-             kestrike-reconciler format-set\n"
+             kestrike-reconciler format-set\n       \
+             kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+             kestrike-reconciler report --config <file> <report file>\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -2157,7 +2169,9 @@ mod check {
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
                      <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
                      [--lost <host>]... [--uncompared]\n       \
-                     kestrike-reconciler format-set\n";
+                     kestrike-reconciler format-set\n       \
+                     kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+                     kestrike-reconciler report --config <file> <report file>\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -5029,6 +5043,107 @@ mod runs {
         }
     }
 
+    #[test]
+    fn a_run_refuses_the_file_that_the_run_before_it_refused_by_succession_until_its_bytes_change()
+    {
+        let scratch = Scratch::new("refused-before");
+        let file = scratch.path().join("directory.json");
+        let refused_line = |document: &Value| {
+            document["directory_read"]["outcome"] == json!("refused")
+                && document["directory_version"] == Value::Null
+        };
+        let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
+        let mut child = spawn(&scratch, "directory");
+        let held = next(0)["directory_held"].clone();
+        assert_eq!(held["version"], json!(1));
+        scratch.directory(|directory| directory["zone_hold"] = json!(true));
+        let read =
+            json!({ "outcome": "refused", "succession": "Version", "sha256": sha256sum(&file) });
+        let refused = (1..).map(next).find(|document| refused_line(document));
+        assert_eq!(refused.unwrap()["directory_read"], read);
+        let printed = |text: &str| {
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            log.matches(text).count()
+        };
+        let first = "admitted version";
+        let last_path = scratch.path().join("state").join("status.json");
+        let counts = |document: &Value| {
+            let part = &document["part"];
+            json!([
+                part["volumes"]["lost"],
+                part["stale_serving"],
+                part["stale_oldest_us"]
+            ])
+        };
+        for run in 0..2 {
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+            if run == 0 {
+                let mut last: Value =
+                    serde_json::from_slice(&fs::read(&last_path).unwrap()).unwrap();
+                assert_eq!(counts(&last), json!([0, 0, null]));
+                last["part"]["volumes"]["lost"] = json!(2);
+                last["part"]["stale_serving"] = json!(1);
+                last["part"]["stale_oldest_us"] = json!(7_000_000);
+                fs::write(&last_path, last.to_string()).unwrap();
+            } else {
+                let bytes = fs::read(last_path.with_file_name("status.sealed")).unwrap();
+                let key = StatusKey::derive(&[0x99; 32]);
+                let sealed = StatusReader::default()
+                    .accept(&bytes, |host| (host.get() == 900).then_some(key))
+                    .unwrap();
+                let part = &sealed.zones[0];
+                let lost = part.volumes[health_at(Some(Health::Lost))];
+                assert_eq!(
+                    (lost, part.stale_serving, part.stale_oldest_us),
+                    (2, 1, Some(7_000_000))
+                );
+            }
+            for entry in fs::read_dir(scratch.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_str().unwrap();
+                if name.starts_with("tick-") {
+                    fs::remove_file(&path).unwrap();
+                }
+            }
+            child = start(&scratch, "directory");
+            for at in 0..2 {
+                let document = next(at);
+                assert_eq!(document["directory_read"], read, "{run}: {document}");
+                assert_eq!(document["directory_held"], held, "{run}: {document}");
+                assert_eq!(
+                    document["directory_version"],
+                    Value::Null,
+                    "{run}: {document}"
+                );
+                assert_eq!(
+                    counts(&document),
+                    json!([2, 1, 7_000_000]),
+                    "{run}: {document}"
+                );
+            }
+            assert_eq!(printed(first), 0, "{run}");
+            let line = format!(
+                "kestrike-reconciler: tick 1: directory file {}: refused by succession (Version) in the run before \
+                 this one, which held version 1, so the tick read no store record; ",
+                file.display()
+            );
+            assert_eq!(printed(&line), 1, "{run}");
+        }
+        scratch.directory(|directory| directory["version"] = json!(2));
+        let admitted = (2..)
+            .map(next)
+            .find(|document| !refused_line(document))
+            .unwrap();
+        assert_eq!(admitted["directory_version"], json!(2), "{admitted}");
+        let digest = json!({ "version": 2, "sha256": sha256sum(&file) });
+        assert_eq!(admitted["directory_held"], digest, "{admitted}");
+        assert_eq!(counts(&admitted), json!([0, 0, null]), "{admitted}");
+        assert_eq!(printed(first), 1);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+    }
+
     /// The zone part of each sealed status the child published, in tick order, each accepted by one reader: the
     /// copies of every tick but the last, then the state directory's own file.
     pub(super) fn sealed_parts(
@@ -5769,6 +5884,10 @@ mod long_ticks {
         fn namespace(&self) -> Namespace {
             NAMESPACE
         }
+
+        fn request_us(&self) -> Option<u64> {
+            None
+        }
     }
 
     struct Erring {
@@ -6471,10 +6590,6 @@ mod unread_shards {
         "zones.flags.store",
     ];
 
-    /// `History` configures one child run. Each `shown` entry specifies a shard, first tick, optional inclusive last
-    /// tick, and `Shown` value. The first matching entry applies. `unlisted` specifies the inclusive tick ranges when
-    /// volume listing fails. `unread` specifies a shard and the inclusive tick range when reads of that shard's
-    /// record fail.
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
     pub(super) struct History {
         pub(super) ticks: usize,
@@ -6484,16 +6599,11 @@ mod unread_shards {
         pub(super) bound: Option<u64>,
     }
 
-    /// `Shown` selects the row that the volume listing returns for a shard's volume.
     #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
     pub(super) enum Shown {
-        /// The row reads state `error` and status `impaired`.
         Error,
-        /// The row reads state `error` and status `insufficient-data`.
         ErrorUnvalued,
-        /// The row reads state `in-use` and status `insufficient-data`.
         Unvalued,
-        /// The listing returns no row for the volume.
         Omitted,
     }
 
@@ -6530,6 +6640,10 @@ mod unread_shards {
 
         fn namespace(&self) -> Namespace {
             NAMESPACE
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            None
         }
     }
 
@@ -6808,7 +6922,7 @@ mod unread_shards {
             let log = ran(&scratch, name, &history);
             let line = format!(
                 "kestrike-reconciler: tick 1: no live attach entry in store table \"kestrike-store\" names an instance \
-                 of directory file {}, so the loop holds every step\n",
+                 of this zone in directory file {}, so the loop holds every step\n",
                 scratch.path().join("directory.json").display()
             );
             assert_eq!(log.matches(&line).count(), named, "{name}: {log}");
@@ -6996,3 +7110,6 @@ mod unjudged_volumes {
 
 #[path = "service/listed_disks.rs"]
 mod listed_disks;
+
+#[path = "service/viewers.rs"]
+mod viewers;

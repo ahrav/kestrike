@@ -16,7 +16,8 @@ use super::delta::{
     BlockHole, COMMAND_BLOCKS, Cause, Identity, Record, UNIT_LEN, command, decode, identity_of,
     room, verifies,
 };
-use super::delta_replay::{PLANT, Plant, SuffixLoad, replay};
+use super::delta_replay::{PLANT, Plant};
+use super::delta_replay_oracle::{SuffixLoad, replay};
 use super::delta_tests::{SESSION, block, earlier_parts, remove, shard, wide};
 use super::durable::{
     LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, UNSTAGED, position, reusable,
@@ -112,6 +113,56 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
     assert_eq!(log.seal_cut(), 0);
     assert_eq!(take(&mut log), None);
     assert!(!log.needs_extension(1));
+}
+
+#[test]
+fn the_pending_records_are_those_with_a_part_in_a_block_that_awaits_its_write() {
+    let limits = SuffixLimits {
+        queue_blocks: 8,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 16), (0, 16), 0);
+    assert_eq!(log.pending_records(), 0, "an idle log");
+    for slot in 0..3 {
+        log.append(0, &insert(slot, 10 * slot as u64)).unwrap();
+    }
+    assert_eq!(log.pending_records(), 3, "three records in the open block");
+    log.seal_cut();
+    let (lsn, _) = take(&mut log).unwrap();
+    log.failed(lsn);
+    assert_eq!(
+        log.pending_records(),
+        3,
+        "a block whose write failed keeps its records"
+    );
+    let (lsn, _) = take(&mut log).unwrap();
+    log.written(lsn);
+    assert_eq!(log.pending_records(), 0, "the block's write completed");
+    log.append(0, &widest()).unwrap();
+    log.append(0, &insert(4, 40)).unwrap();
+    assert_eq!(
+        log.queued().0,
+        5,
+        "premise: the wide record spans five blocks, four sealed and the open one"
+    );
+    for written in 1..=4 {
+        let (lsn, _) = take(&mut log).unwrap();
+        log.written(lsn);
+        assert_eq!(
+            log.pending_records(),
+            2,
+            "{written} of the wide record's five blocks are durable: the wrong forms count the blocks, or \
+             only the records that begin in a pending block"
+        );
+    }
+    log.seal_cut();
+    let (lsn, _) = take(&mut log).unwrap();
+    log.written(lsn);
+    assert_eq!(
+        log.pending_records(),
+        0,
+        "the fifth block's write completed"
+    );
 }
 
 #[test]
@@ -1196,6 +1247,7 @@ pub(crate) fn effects(record: &Record) -> (Option<Identity>, Option<&CaptureEntr
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, .. } => (Some(*identity), None),
         Record::Replace { old, new, .. } => (Some(*old), Some(new)),
+        Record::Move(_) => (None, None),
     }
 }
 
@@ -1334,7 +1386,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
         let (live, _, patch, _) = super::delta_replay::patch(
             crate::storage::device::BlockWrite::Atomic,
             reader,
-            (&layout(blocks), &super::delta_replay_tests::limits()),
+            (&layout(blocks), &super::delta_replay_tests::limits(), None),
             cut,
             &chain,
             |lsn, unit| region.read(lsn, unit),
@@ -4073,6 +4125,47 @@ fn a_publication_waits_for_room_that_a_write_a_certification_an_extension_or_a_r
     assert!(!log.awaits_room(), "the wrong form waits at a closed log");
     assert_ne!(log.room_stamp(), stamp, "the close moves the stamp");
     assert_eq!(log.append(1, &widest()), Err(SuffixRefusal::Closed));
+}
+
+#[test]
+fn a_publication_waits_for_a_required_log_to_open_and_for_neither_an_unrequired_nor_a_closed_one() {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+        rest_ns: 50_000_000,
+    };
+    let reads = |log: &mut SuffixLog| (log.awaits_room(), log.room_stamp() & 0b111);
+    const SHORT: u16 = 0b001;
+    const CLOSED: u16 = 0b010;
+    const SPENT: u16 = 0b100;
+    let mut log = SuffixLog::default();
+    assert_eq!(
+        reads(&mut log),
+        (false, CLOSED),
+        "an unrequired log records nothing, so a publication passes it at once"
+    );
+    log.hold(true);
+    let held = log.room_stamp();
+    assert_eq!(
+        reads(&mut log),
+        (true, SHORT | CLOSED),
+        "the wrong form reads a log that has not opened as one that closed for good"
+    );
+    log.hold(false);
+    assert_eq!(reads(&mut log), (false, CLOSED), "the pass ended its hold");
+    assert_ne!(log.room_stamp(), held, "the hold's end moves the stamp");
+    let mut log = opened((limits, 1_027), (0, 1_024), 0);
+    assert_eq!(reads(&mut log), (false, 0), "the log opened with room");
+    assert_ne!(log.room_stamp(), held, "the open moves the stamp");
+    log.close();
+    assert!(log.required(), "premise: a closed log stays required");
+    assert_eq!(
+        reads(&mut log),
+        (false, SPENT | CLOSED),
+        "the wrong form waits at a log that closed behind its open"
+    );
 }
 
 #[test]

@@ -320,7 +320,8 @@ pub(crate) enum Value {
     /// An unsigned whole number that fits 64 bits.
     Number(u64),
     /// A number of another form: with a sign, a fraction or an exponent,
-    /// or past 64 bits. No member the binder reads takes one.
+    /// or past 64 bits. The two lifetimes of an address take one, and no
+    /// other member the binder reads does.
     OtherNumber,
     String(String),
     Array(Vec<Value>),
@@ -660,8 +661,9 @@ impl<'v> Link<'v> {
     }
 }
 
-/// The devices of `listing`, the array `ip -json -details link show`
-/// printed.
+/// The devices of `listing`, the array of a link listing: what
+/// `ip -json link show` printed at a restore, and what the `link show` of
+/// a capture's IPv6 program printed.
 ///
 /// # Errors
 ///

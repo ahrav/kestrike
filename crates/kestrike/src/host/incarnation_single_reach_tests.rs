@@ -36,11 +36,11 @@ use crate::failover::single_reach::tests::{
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::host::cause::Cause;
 use crate::host::duties::Periods;
-use crate::host::duties::tests::fill_step;
+use crate::host::duties::tests::fill_bytes_until;
 use crate::host::fencer::{Admitted, Connect, Connected, Release};
 use crate::host::lane::Lane;
 use crate::host::link::tests::run;
-use crate::host::link::{Link, Status};
+use crate::host::link::{Link, Run, Status};
 use crate::host::recover::{Role, Sources, survey};
 use crate::host::recover_reach_tests::{admission_of, admitted, compared, lent, mapped_at};
 use crate::host::recover_tests::{Watch, WatchedClock, inputs, role_pair};
@@ -56,7 +56,7 @@ use crate::storage::device::DeviceStatus;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Stage, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, bounds_with, limits};
-use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+use crate::storage::page_coverage::{FenceRefused, FencingRefusal, Interval};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::shard;
@@ -64,8 +64,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, MEDIA, committed_label, config_for, facts};
 use crate::storage::warm_sim::{SuffixRecord, invalidation_of, object_key, storage};
 use crate::storage::{
-    BufferArena, CaptureConfig, CaptureEntry, Disk, EngineBudget, MetadataOutcome, OpenReason,
-    Operation, ServingClock, SpdkAttachError,
+    BufferArena, CacheVersion, CaptureConfig, CaptureEntry, Disk, EngineBudget, MetadataOutcome,
+    OpenReason, Operation, ServingClock, SpdkAttachError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,7 @@ fn mapped(reach: Reach) -> NvmeBinding {
 pub(crate) struct Ran {
     pub(crate) exit: Exit,
     left: Option<Exit>,
+    counted: Option<(crate::storage::VolumeReport, crate::net::PutReport)>,
     pub(crate) open: Opening,
     connects: u32,
     admits: u32,
@@ -143,9 +144,13 @@ const LONG_PARK: usize = 12;
 pub(crate) enum Step {
     Gets(u8),
     Fills(u8),
+    Publishes(u8, u8),
     Invalidates(u8),
+    Covers(u8),
     Names,
+    Captures,
     Drops,
+    Cuts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +180,8 @@ impl Drive {
     }
 
     fn capture(self) -> Option<(CaptureConfig, EngineBudget, super::PassShape)> {
-        let names = self.steps().contains(&Step::Names);
+        let mut steps = self.steps().into_iter();
+        let names = steps.any(|step| matches!(step, Step::Names | Step::Captures));
         names.then(|| {
             let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
             let config = CaptureConfig {
@@ -326,6 +332,14 @@ pub(crate) trait Rig<D> {
     fn fail(&self) {
         unimplemented!("a rig under Drive::Fails fails the commands its device holds ready")
     }
+
+    fn hold(&self) {
+        unimplemented!("a rig under Step::Cuts holds the completions of its device")
+    }
+
+    fn cut(&self) -> bool {
+        unimplemented!("a rig under Step::Cuts cuts the power of its device")
+    }
 }
 
 impl Rig<SimDisk> for SimControl {
@@ -387,6 +401,22 @@ impl Getting {
 pub(crate) fn started<'x, D, C, R>(
     store: &Shared,
     local: &mut R,
+    device: (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
+    drive: Drive,
+    rig: &impl Rig<D>,
+) -> Ran
+where
+    D: Disk,
+    C: Connect<D>,
+    R: HoldSource + HoldRecords,
+{
+    started_as(run(2), store, local, device, drive, rig)
+}
+
+pub(crate) fn started_as<'x, D, C, R>(
+    run: Run,
+    store: &Shared,
+    local: &mut R,
     (connect, single, arena): (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
     drive: Drive,
     rig: &impl Rig<D>,
@@ -434,7 +464,7 @@ where
     let composition = Composition {
         announce: Announce {
             link,
-            run: run(2),
+            run,
             ended: None,
             unsettled: false,
             tries: std::num::NonZeroU32::MIN,
@@ -442,7 +472,7 @@ where
         },
         inputs: &fixed,
         instance: &unbound,
-        execution: execution_bytes(),
+        execution: run.1.execution(),
         client,
         local,
         state: std::path::Path::new("/srv/state"),
@@ -495,7 +525,8 @@ where
     let (mut getting, mut filling, mut at) = (Getting::default(), None, 0);
     let mut dropped = false;
     let ends = Cell::new(None);
-    let hook = as_hook::<D, _>(|owner, _, now| {
+    let covering = Cell::new(false);
+    let hook = as_hook::<D, _>(|owner, duties, now| {
         let since = first.get().unwrap_or(now);
         first.set(Some(since));
         if late && now < since + 2 * WINDOW_US {
@@ -525,11 +556,43 @@ where
                 ends.set(Some((rig.writes(), shard_now(store))));
                 std::panic::resume_unwind(Box::new("the owner is dropped"))
             }
-            Some(Step::Fills(_) | Step::Invalidates(_)) if !idle => false,
-            Some(Step::Fills(n)) => match fill_step(owner, &volume, &mut filling, n) {
-                Some(filled) => filled.map(|()| true).expect("a FILL publishes"),
-                None => false,
-            },
+            Some(Step::Cuts) => {
+                if rig.cut() {
+                    ends.set(Some((rig.writes(), shard_now(store))));
+                    std::panic::resume_unwind(Box::new("the power is cut"))
+                }
+                false
+            }
+            Some(Step::Fills(_) | Step::Publishes(..) | Step::Invalidates(_) | Step::Covers(_))
+                if !idle && !covering.get() =>
+            {
+                false
+            }
+            Some(step @ (Step::Fills(n) | Step::Publishes(n, _))) => {
+                let bytes = match step {
+                    Step::Publishes(_, fill) => content(n, fill),
+                    _ => content(n, n),
+                };
+                match fill_bytes_until(owner, &volume, &mut filling, (n, &bytes), u64::MAX) {
+                    Some(filled) => filled.map(|()| true).expect("a FILL publishes"),
+                    None => false,
+                }
+            }
+            Some(Step::Covers(n)) => {
+                let interval = Interval::new(CacheVersion(0), CacheVersion(0)).unwrap();
+                if covering.replace(true) {
+                    let entry = (object_key(n), interval);
+                    let acknowledged = duties.acknowledged().contains(&entry);
+                    covering.set(!acknowledged);
+                    acknowledged
+                } else {
+                    let mut work = crate::storage::WorkBudget::new(1 << 20);
+                    let held = owner.invalidate_interval(&object_key(n), interval, 4, &mut work);
+                    let removal = held.expect("an open owner holds the INVALIDATE").unwrap();
+                    assert!(removal.removed.is_some(), "premise: the key was present");
+                    false
+                }
+            }
             Some(Step::Invalidates(n)) => {
                 let mut work = crate::storage::WorkBudget::new(1 << 20);
                 let ended = owner.invalidate(&object_key(n), 4, &mut work);
@@ -538,6 +601,13 @@ where
                 true
             }
             Some(Step::Names) => shard_now(store).checkpoint.is_some(),
+            Some(Step::Captures) => {
+                let record = shard_now(store);
+                let session = owner.tenure().get();
+                let named = (record.checkpoint).is_some_and(|named| named.session == session);
+                let behind = volume.with_suffix(|log| log.blocks_from(record.cut));
+                named && matches!(behind, Ok(Some(0)))
+            }
             Some(Step::Gets(n)) => {
                 let mut peer = peer.borrow_mut();
                 match getting.asked {
@@ -566,6 +636,9 @@ where
             }
         };
         at += usize::from(done);
+        if done && steps.get(at) == Some(&Step::Cuts) {
+            rig.hold();
+        }
         None
     });
     let opened = RefCell::new(None);
@@ -604,7 +677,7 @@ where
             (&gate, StandbyGate::qualified()),
             composition,
             now,
-            (vetting(drive == Drive::Unvetted), lane, told),
+            (vetting(drive == Drive::Unvetted), lane, told, |_| false),
             hook,
             stopped,
             park,
@@ -616,6 +689,7 @@ where
     Ran {
         exit: ending.exit,
         left: ending.left,
+        counted: ending.counted,
         open: ending.open,
         connects: 0,
         admits: 0,
@@ -2086,4 +2160,22 @@ fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded
             &arm,
         );
     }
+}
+
+/// The incarnation's end carries the volume's counters from the owner's shutdown: the root that a fresh tenure wrote is
+/// counted and each metadata command that it sent has ended. An end that carried none, or a fresh count, says nothing
+/// of the tenure. An incarnation that never served carries none.
+#[test]
+fn an_incarnation_s_end_carries_the_counters_that_its_owner_s_shutdown_read() {
+    let (store, mut local) = fresh_at(attached());
+    let device = media(MEDIA);
+    let handed = (Handed::Single(attached()), false);
+    let served = incarnation((&store, &device), &mut local, handed, Drive::Stops);
+    assert_eq!(served.exit, Exit::Stopped, "{:?}", served.open);
+    let (counted, _) = served.counted.expect("the owner shut down");
+    assert!(counted.metadata_done > 0, "{counted:?}");
+    let ended = counted.metadata_done + counted.metadata_failed;
+    assert_eq!(counted.metadata_submitted, ended, "{counted:?}");
+    let refused = incarnation((&store, &device), &mut local, handed, Drive::Unvetted);
+    assert_eq!(refused.counted, None, "{:?}", refused.open);
 }
