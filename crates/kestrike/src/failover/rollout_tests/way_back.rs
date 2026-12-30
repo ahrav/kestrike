@@ -4,6 +4,7 @@ use super::pairs::zone;
 use super::pairs_onset::{Layout, Shape};
 use super::*;
 
+mod abandoned;
 mod standby;
 
 const TICK_US: u64 = 20;
@@ -536,75 +537,6 @@ fn behind_a_gate_that_halts_over_the_controller_s_log_a_rollback_of_another_rele
         }
         run.until(run.ticks + 12 * WINDOW_TICKS);
         assert_eq!(run.last, (State::Done, None));
-    }
-}
-
-#[test]
-fn an_abandoned_restart_holds_its_host_in_the_flight_until_its_owner_has_stayed_out_for_the_bound()
-{
-    let rows: [Arrange; 3] = [
-        ("the owner serves at the admitted tenure", |_| {}),
-        ("the host is silent", |world| {
-            Shape::Silent.leaves(world, shard(1));
-        }),
-        ("the owner is out", |world| {
-            world.hosts.get_mut(&host(1)).unwrap().digest = Some(NEW);
-            Shape::Starting.leaves(world, shard(1));
-        }),
-    ];
-    for (cap, (name, leaves)) in [1, 2]
-        .into_iter()
-        .flat_map(|cap| rows.map(|row| (cap, row)))
-    {
-        let name = format!("cap {cap}, {name}");
-        let mut run = Return::new(8, cap, 0);
-        run.world.hosts.get_mut(&host(5)).unwrap().digest = Some(NEW);
-        run.tick(vec![start(A, release(1, NEW))]);
-        let action = run.landing.remove(0);
-        assert_eq!((action.host, run.admitted.len()), (host(1), 1));
-        run.until(2 * BOUND_TICKS);
-        let halted = (State::Halted, Some(Reason::ProgressUnverified));
-        assert_eq!((run.admitted.len(), run.last), (1, halted), "{name}");
-        run.tick(vec![Command::Abandon { id: action.id }]);
-        let back = Release {
-            colors: vec![B, A],
-            ..release(2, OLD)
-        };
-        leaves(&mut run.world);
-        run.tick(vec![rollback(B, back.clone())]);
-        let took = |run: &Return| -> Vec<u64> {
-            run.admitted[1..]
-                .iter()
-                .map(|(_, number)| *number)
-                .collect()
-        };
-        let charged = |run: &mut Return| {
-            let flight = run.gate.flight(&run.world.observation());
-            flight.hosts.contains(&host(1)) && !flight.rolls.contains(&host(1))
-        };
-        run.until(3 * BOUND_TICKS);
-        assert!(charged(&mut run), "{name}, inside the bound");
-        let inside = took(&run);
-        assert!(!inside.contains(&5), "{name}: {inside:?}");
-        assert!(cap == 2 || inside.is_empty(), "{name}: {inside:?}");
-        run.until(5 * BOUND_TICKS);
-        let read = took(&run);
-        if name.ends_with("the owner is out") {
-            assert!(read.contains(&5), "{name}: {read:?}, {:?}", run.last);
-            assert!(!charged(&mut run), "{name}");
-            Shape::Silent.leaves(&mut run.world, shard(1));
-            assert!(charged(&mut run), "{name}, and then the host is silent");
-            Shape::Silent.returns(&mut run.world, shard(1));
-            Shape::Starting.returns(&mut run.world, shard(1));
-            run.until(6 * BOUND_TICKS);
-            assert_eq!(run.last, (State::Done, None), "{name}");
-            run.tick(vec![rollback(A, back)]);
-            run.until(7 * BOUND_TICKS + 8 * WINDOW_TICKS);
-            assert_eq!((run.last, run.on_the_build()), ((State::Done, None), 0));
-        } else {
-            assert!(!read.contains(&5), "{name}: {read:?}");
-            assert!(cap == 2 || read.is_empty(), "{name}: {read:?}");
-        }
     }
 }
 

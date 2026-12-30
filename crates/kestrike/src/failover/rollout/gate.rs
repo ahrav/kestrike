@@ -56,7 +56,8 @@
 //! - POSITIVE-RELEASE: the gate keeps an action in flight until a tick observes release evidence.
 //!   An unreleased action leaves the flight when a tick reads its verified evidence.
 //!   An `Abandon` ends its action, and the abandoned row stays in the flight until a tick reads [`spent`] for it.
-//!   Under a wave that a `Rollback` installed, OUTLIVED in `gate/way_back.rs` lets one kind of row out ahead of that.
+//!   Under a wave that a `Rollback` installed, OUTLIVED in `gate/way_back.rs` lets one kind of row out ahead of that,
+//!   on no more hosts at once than the host cap.
 //! - PER-TICK: a tick admits one action per accepted `Handoff` command, then at most one wave action or one retry.
 //!   The caller accounts for every element of [`TickOutcome::admitted`].
 //! - KEPT: the gate holds one record of kept takeover baselines ([`Gate::kept`]), apart from the installed wave.
@@ -5052,6 +5053,8 @@ impl Gate {
     /// When `unpaired` holds and the first retry answers `Verifying`, `advance` returns `Held` with `Reason::Store`.
     /// When `self.wave` is `None` and an unreleased action remains, `advance` returns `Held` with `Reason::Store` if
     /// `withholds` holds and `Verifying` otherwise.
+    /// When no action is unreleased and the hosts of [`Gate::outlived`] alone keep the wave from its end, `advance`
+    /// returns `Held` with `Reason::OwnerNotServing`: only a person brings such an owner back.
     fn advance(
         &mut self,
         observation: &Observation<'_>,
@@ -5138,8 +5141,13 @@ impl Gate {
         let barred = self.unkept || self.unnamed(observation, &self.named);
         #[cfg(test)]
         let barred = barred && !super::tests::planted(super::tests::Plant::NamesByCheck);
-        let mut first = None;
+        let mut first: Option<Reason> = None;
         let mut awaits = false;
+        let left: Vec<Host> = (self.outlived(observation).iter())
+            .map(|action| action.host)
+            .collect();
+        let mut stays = false;
+        let mut goes_on = unpaired || self.unreleased().next().is_some();
         let serves = |at: Shard| {
             let record = observation.shard(at).and_then(|fact| fact.record);
             record.is_some_and(|record| owner_serving(record, observation).is_ok())
@@ -5161,6 +5169,10 @@ impl Gate {
                 }
                 Err(reason) => {
                     first.get_or_insert(reason);
+                    match left.contains(&action.host) {
+                        true => stays = true,
+                        false => goes_on |= reason != Reason::HostCap,
+                    }
                     awaits |= leaves && reason == Reason::OwnerNotServing && serves(action.shard.0);
                     if unpaired || barred {
                         break;
@@ -5172,6 +5184,7 @@ impl Gate {
             Some(reason) if !reason.waits() => (State::Held, Some(reason)),
             Some(_) if unpaired => (State::Held, Some(Reason::Store)),
             None if self.withholds(observation) => (State::Held, Some(Reason::Store)),
+            _ if stays && !goes_on => (State::Held, Some(Reason::OwnerNotServing)),
             reason => (State::Verifying, reason),
         }
     }
@@ -5524,6 +5537,16 @@ impl Gate {
         })
     }
 
+    /// The abandoned restarts that OUTLIVED (`gate/way_back.rs`) names, oldest first.
+    fn outlived(&self, observation: &Observation<'_>) -> Vec<&Action> {
+        let progress_us = self.bounds.progress_us;
+        let back = self.way_back();
+        let rows = self.actions.iter();
+        rows.filter(|row| back.is_some_and(|back| back.outlives(row, observation, progress_us)))
+            .map(|row| &row.action)
+            .collect()
+    }
+
     /// [`Gate::flight`] with the unreleased action `except` left out of the gate's own actions.
     fn flight_without(
         &self,
@@ -5531,13 +5554,16 @@ impl Gate {
         except: Option<ExitOperation>,
     ) -> Flight {
         let others = || (self.in_flight()).filter(move |action| Some(action.id) != except);
-        let back = self.way_back();
-        let outlived = |action: &&Action| {
-            let row = self.find(action.id).map(|at| &self.actions[at]);
-            back.zip(row)
-                .is_some_and(|(back, row)| back.outlives(row, observation, self.bounds.progress_us))
-        };
-        let held = others().filter(|action| !outlived(action));
+        let mut outlived = self.outlived(observation);
+        let mut out: Vec<Host> = Vec::new();
+        outlived.retain(|action| {
+            let room = out.contains(&action.host) || out.len() < self.bounds.hosts.get() as usize;
+            if room {
+                out.push(action.host);
+            }
+            room
+        });
+        let held = others().filter(|action| outlived.iter().all(|row| row.id != action.id));
         let mut hosts: Vec<Host> = held.map(|action| action.host).collect();
         hosts.extend(self.moves.keys());
         let mut own: Vec<Host> = Vec::new();

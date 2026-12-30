@@ -7,8 +7,8 @@
 //!   [`WayBack::passes`] skips a pair when its owner reads [`Reason::OwnerNotServing`] and the owner's spell began at
 //!   or ahead of that admission. A row from a log shows no such time, so its pairs count.
 //! - OUTLIVED: an abandoned restart of another release holds its host in no flight while the owner it was to restart
-//!   has read [`Reason::OwnerNotServing`] for at least `progress_us` microseconds and [`flips`] is false. That owner
-//!   is out already, and the request binds no later tenure.
+//!   reads [`Reason::OwnerNotServing`], this gate has heard it out for at least `progress_us` microseconds, and
+//!   [`flips`] is false. That owner is out already, and the request binds no later tenure. A row from a log stays.
 //! - ENDS-AT-THE-TARGET: [`WayBack::counts`] admits an owner's unplanned end to the wave's count of ends only where
 //!   the fresh reports of the owner's host and of the host that its record names standby both name the target.
 
@@ -72,10 +72,11 @@ impl<'a> WayBack<'a> {
                 record.owner == row.action.host
                     && out(record, observation)
                     && !flips(fact, record, observation)
-                    && self.spells.owner_ran_us(record) >= Some(progress_us)
+                    && self.spells.owner_heard_us(record) >= Some(progress_us)
             })
         };
-        matches!(row.progress, Progress::Abandoned { .. })
+        matches!(row.progress, Progress::Abandoned { spent: false, .. })
+            && row.own_us.is_some()
             && row
                 .action
                 .release()
