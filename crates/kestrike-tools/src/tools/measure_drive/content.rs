@@ -25,7 +25,8 @@ const _: () = assert!(BLOCK_BYTES.is_multiple_of(8));
 /// block, the last block cut at the last word the bytes reach: the buffer's length moves once a
 /// block, and no capacity is checked between a block's words. The driver generates a fill's
 /// content between two client turns, so this loop stands inside every request in flight across
-/// it.
+/// it. `#[inline(never)]` keeps the loop in this function: the driver's loops call it and hold
+/// no copy of it.
 ///
 /// # Panics
 ///
@@ -34,6 +35,7 @@ const _: () = assert!(BLOCK_BYTES.is_multiple_of(8));
 /// `capacity overflow`, in every build. A size above that bound whose rounding still fits the
 /// address width dies there as one whose rounding passes it does, which is reserved as the
 /// largest size the width holds. No plan the driver reads holds a class of either size.
+#[inline(never)]
 pub(super) fn fill(out: &mut Vec<u8>, key: u64, bytes: usize) {
     let first = splitmix(key);
     let whole = bytes.checked_next_multiple_of(8).unwrap_or(usize::MAX);
