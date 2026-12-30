@@ -219,9 +219,9 @@
 //!   each count a replacement only while its record reads short of retired.
 //!   A step whose receipt's layout the create step refuses ahead of its spend (CREATE-AFTER-ISSUE in
 //!   `zone_loop::replace`) raises its alarm with no write and no call.
-//! - ATTACH-DEBT: a created replacement owes one attachment slot to the host of its record's attach event, once
-//!   a survey has read that record as `reconcile::unused` admits it, or to the host of this loop's attach record
-//!   write, where that write may have committed. The loop keeps each debt in
+//! - ATTACH-DEBT: a created replacement of a shard at reach `Shared` owes one attachment slot to the host of its
+//!   record's attach event, once a survey has read that record as `reconcile::unused` admits it, or to the host
+//!   of this loop's attach record write, where that write may have committed. The loop keeps each debt in
 //!   memory under the replacement's volume (`Debts`), so the loop charges each host once per volume.
 //!   A debt starts on the write's host at the write's time when the attach record write of
 //!   `ZoneLoop::record_replacement` returns `Ok` or an error that `may_hold` in `zone_loop::replace` accepts
@@ -4375,8 +4375,8 @@ pub(crate) fn inert(records: &ShardRecords, host: Host) -> bool {
 }
 
 /// The created volume and the attaching host of a shard whose surveyed records start a debt (ATTACH-DEBT): the
-/// pending receipt names the volume as created and `reconcile::unused` admits its record under the host of its
-/// one attach event.
+/// pending receipt of a shard at reach `Shared` names the volume as created and `reconcile::unused` admits its
+/// record under the host of its one attach event.
 fn recorded(held: &ShardView) -> Option<(VolumeId, Host)> {
     let read = held.records.as_ref().ok()?.as_ref()?;
     let made = created(read, flips(read)?.phase.volume()?)?;

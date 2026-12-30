@@ -244,7 +244,7 @@
           "whatever the shard's row reads and whether the directory lists the shard",
           "Where that record reads as the loop admits it for a debt (`reconcile::unused`), count one debt against the host that its event names, for a shard that every survey of the last `debt_max_us` read, once a survey has read the record in that state",
           "The record reads so where `kestrike-record` prints `state: fresh`, `source: provisioned`, `lineage: none`, `modification: none`, `fence: 0`, `pairs: 0`, `next: 1` and `events: 1`, with that event an `attach` of `seq 0`, under a layout that the floor admits (`Layout::check_floor`)",
-          "survey sets the debt on that host, and nothing the loop reads or writes later moves it",
+          "For a shard of shared reach that survey sets the debt on that host, and nothing the loop reads or writes later moves it; for a shard of single reach no survey sets a debt, and the count stands as an upper bound",
           "Until then count one debt against each host this proof covers",
           "Where that record reads `Active` or later, or holds a further event, or its one event no longer reads as an attach, count one debt against each host this proof covers, for `debt_max_us` at the most",
           "No survey sets a debt by such a record: a debt that an earlier survey set on the record's host stays there",

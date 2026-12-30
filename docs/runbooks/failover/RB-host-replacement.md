@@ -832,8 +832,9 @@ For the shard of each role, the named host:
    the record in that state. The record reads so where `kestrike-record` prints `state: fresh`,
    `source: provisioned`, `lineage: none`, `modification: none`, `fence: 0`, `pairs: 0`, `next: 1` and
    `events: 1`, with that event an `attach` of `seq 0`, under a layout that the floor admits
-   (`Layout::check_floor`). That survey sets the debt on that host, and nothing the loop reads or writes later
-   moves it. A
+   (`Layout::check_floor`). For a shard of shared reach that survey sets the debt on that host, and nothing the
+   loop reads or writes later moves it; for a shard of single reach no survey sets a debt, and the count stands
+   as an upper bound. A
    survey has read it so where two reads of yours show the record the same and, between them, you read a
    document and behind it a document that counts whose `tick` is two or more above the first one's: the survey
    of that tick ran between your two reads. Until then count one debt against each host this proof covers.
