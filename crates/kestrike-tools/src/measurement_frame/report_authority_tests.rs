@@ -12,7 +12,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::campaign::campaign_id;
 use crate::measurement_frame::edits_support::string as text;
-use crate::measurement_frame::frame_support::{next_version, refused};
+use crate::measurement_frame::frame_support::{next_version, refused, written};
 use crate::measurement_frame::measure_support::{noise, regressing, scored};
 use crate::measurement_frame::records::{RecordKind, Records};
 use crate::measurement_frame::records_support::{build, committed, object};
@@ -22,10 +22,11 @@ use crate::measurement_frame::report::comparison_support::{
     scored_campaign, words_of,
 };
 use crate::measurement_frame::report_support::{
-    CLAIMED, Seams, at, at_mut, bound, held, manifest, only, pinned, supported, word,
+    CLAIMED, Campaign, Seams, at, at_mut, bound, held, manifest, only, pinned, supported, word,
 };
 use crate::measurement_frame::samples_support::samples_file;
 use crate::measurement_frame::test_support::{items, members, padded_key};
+use crate::measurement_frame::tracked_tree::{annotated, environ, output};
 use crate::measurement_frame::vocabulary::{
     CLASSES, COLD, ENVELOPE, EVIDENCE, H, HEADER, LAST_TARGETLESS, PASS, RECORDS_PATH, REGRESSION,
     RETAINED, UNDECIDED, WARM_ONLY,
@@ -3503,6 +3504,7 @@ fn a_pin_whose_version_the_held_policy_record_does_not_state_is_not_retained() {
                 bytes.to_vec(),
             );
         }
+        let again = files.clone();
         let seams = Seams::default()
             .held(move |_, _, path| Ok(files.get(path).cloned()))
             .binding(|_, _, _| panic!("a campaign under another policy reaches no hit gate"));
@@ -3510,14 +3512,32 @@ fn a_pin_whose_version_the_held_policy_record_does_not_state_is_not_retained() {
         let receipt = campaign
             .report_value(loaded, &log, &value, manifest(), seams)
             .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+        let version = format!(
+            "commit {COMMIT} holds a policy record that states {states}, so nothing shows it \
+             preceded the runs"
+        );
+        assert_eq!(
+            (string(at(&receipt, "verdict")), reasons_of(&receipt)),
+            ("inconclusive".to_owned(), vec![version.clone()]),
+            "{states}"
+        );
+        // The same report under a check that refuses the baseline: its reason stands ahead of the
+        // held policy version's, which rejects a baseline's reason listed behind that read.
+        let seams = Seams::default()
+            .held(move |_, _, path| Ok(again.get(path).cloned()))
+            .own(|_, _| Err(Refusal::refused(Text::from("the check refuses"))))
+            .binding(|_, _, _| panic!("a campaign under another policy reaches no hit gate"));
+        let receipt = campaign
+            .report_value(loaded, &log, &value, manifest(), seams)
+            .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
         assert_eq!(
             (string(at(&receipt, "verdict")), reasons_of(&receipt)),
             (
                 "inconclusive".to_owned(),
-                vec![format!(
-                    "commit {COMMIT} holds a policy record that states {states}, so nothing shows \
-                     it preceded the runs"
-                )]
+                vec![
+                    "the check refuses, so the campaign's baseline is unestablished".to_owned(),
+                    version
+                ]
             ),
             "{states}"
         );
@@ -3701,4 +3721,534 @@ fn the_id_and_the_citation_take_the_target_s_rules_above_the_last_targetless_ver
             );
         }
     }
+}
+
+/// The ids of a campaign's tree, as Git gives them: `first` holds the campaign's records at their
+/// pinned paths and `second`, its child, holds the record that registers `warm-takeover/rto/all`
+/// as well. `tag` is an annotated tag of `second`, and `absent` is forty digits that name no
+/// object of the tree.
+struct History {
+    first: String,
+    second: String,
+    tag: String,
+    absent: String,
+}
+
+impl History {
+    /// `of` commits the records of `campaign`, then the record of the registered target, and tags
+    /// the second commit as `tagged`. `cat-file -e` fails for the absent id.
+    fn of(campaign: &Campaign) -> Self {
+        use crate::measurement_frame::report_support::REGISTERED;
+        let first = campaign.commit_records();
+        written(&campaign.root().join(CLAIMED), REGISTERED.as_bytes());
+        let second = campaign.commit();
+        assert_ne!(first, second);
+        let root = campaign.root();
+        let tag = annotated(root, "tagged", &second, &second);
+        let absent = "f".repeat(40);
+        let missing = output(root, &environ(), &["cat-file", "-e", &absent]);
+        assert!(
+            !missing.status.success(),
+            "the tree holds no object {absent}"
+        );
+        Self {
+            first,
+            second,
+            tag,
+            absent,
+        }
+    }
+
+    /// The reason of a read at the revision `id`, which Git resolves to the second commit, behind
+    /// `tail`.
+    fn peeled(&self, id: &str, tail: &str) -> String {
+        format!(
+            "revision '{id}' is the id of no commit: it resolves to commit {}{tail}",
+            self.second
+        )
+    }
+}
+
+const RECORDS_TAIL: &str = ", so nothing shows the records preceded the runs";
+
+const BASELINE_TAIL: &str = ", so the campaign's baseline is unestablished";
+
+const TARGET_TAIL: &str = ", so the registered target is unestablished";
+
+/// `armed` writes `candidate` and `baseline` as the commits of the campaign's revision and of its
+/// baseline.
+fn armed(campaign: &mut Value, candidate: &str, baseline: &str) {
+    object(at_mut(campaign, "revision")).insert("commit", word(candidate));
+    object(at_mut(campaign, "baseline")).insert("commit", word(baseline));
+}
+
+/// A record at a campaign's revision is credited, and a revision contrast's ticket decided, only
+/// where the campaign's `revision.commit` and its `baseline.commit` each resolve to themselves as
+/// a commit. The regressing scored campaign is
+/// reported through the public `report` over its own tree, whose second commit holds its records
+/// and registers its target's term; each row names its two arms by the ids of that tree, with the
+/// file's campaign id, its safety tag and the order of its blocks those that the row's ids derive.
+///
+/// The control names the second commit under its parent: its reasons are the six standing
+/// sentences of the campaign's controls, which the case writes out, so no reason names a commit
+/// id; the gate's result holds no demotion for an unestablished registration or id, and the
+/// ticket reads the regression. That rejects a check
+/// that refuses a commit's own id, at the revision or at the baseline, and a report that rewords
+/// a standing reason.
+///
+/// An annotated tag of the second commit, a second tag of it and a tag of the tag each resolve to
+/// that commit and are refused as the candidate and as the baseline. Each row's reasons open the
+/// receipt's in the order of the registration, the baseline and the registered target, and the
+/// standing reasons follow them, as the case writes them; the ticket's reasons open with them, the ticket is undecided
+/// while rto still bounds as a regression, and the gate's result holds the report's sentence for
+/// an unestablished campaign. That rejects an id admitted by its spelling, a check of the revision
+/// alone, a baseline's reason that the receipt holds and the ticket lacks, and a reason that leaves
+/// the gate's result as it was. The comparison names both arms as the file writes them.
+///
+/// One tag as both arms draws the three reasons and no reason for one build run as both arms,
+/// while the second commit as both arms draws that reason alone: two arms name one build only
+/// once each is a commit's own id. A baseline the tree lacks draws the sentence of an id that
+/// names no commit, with the baseline's tail.
+///
+/// The last report names two tags of one commit under the campaign id of the control: the reason
+/// on the campaign id stands behind the baseline's and ahead of the registered target's.
+#[test]
+fn a_tag_s_id_as_either_arm_withholds_the_bound_verdict_over_a_real_repository() {
+    use crate::hit_gate::run_support::stand_in;
+    const ONE_BUILD: &str = "the baseline is the campaign's own revision, so both arms run one \
+                             build and no bound is a revision effect";
+    const DEMOTED: &str = "the campaign's registration or id is unestablished, so the hit gate's \
+                           samples bind nothing and its verdict decides nothing";
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let ids = History::of(&campaign);
+    let twin = annotated(campaign.root(), "twin", &ids.second, &ids.second);
+    let nested = annotated(campaign.root(), "nested", &ids.tag, &ids.second);
+    assert_ne!(ids.tag, twin);
+    let document = supported();
+    let (first, second) = (ids.first.as_str(), ids.second.as_str());
+    let (tag, twin, nested) = (ids.tag.as_str(), twin.as_str(), nested.as_str());
+    let absent = ids.absent.as_str();
+    let derived = |candidate: &str, baseline: &str| {
+        worked(
+            &records,
+            &[candidate, PATCH, baseline, PATCH, WARM, "rto", "all"],
+        )
+    };
+    let mut reported = |name: &str, candidate: &str, baseline: &str, declared: &str| {
+        armed(&mut campaign.value, candidate, baseline);
+        identified(&mut campaign.value, declared);
+        relist(&mut campaign, &derived(candidate, baseline));
+        let receipt = campaign
+            .published(&log, &document, &stand_in)
+            .unwrap_or_else(|refusal| panic!("{name}: the campaign reports: {refusal}"));
+        let arms = section(&receipt);
+        assert_eq!(
+            (
+                at(at(arms, "revision"), "commit"),
+                at(at(arms, "baseline"), "commit")
+            ),
+            (&word(candidate), &word(baseline)),
+            "{name}: the comparison names both arms as the file writes them"
+        );
+        receipt
+    };
+    let gate_reasons = |receipt: &Value| strings(at(at(receipt, "hit_gate"), "reasons"));
+    let control = reported(
+        "a commit under its parent",
+        second,
+        first,
+        &derived(second, first),
+    );
+    // The reasons that stand behind each row's own are the control rules' sentences for the six
+    // controls of the campaign, written out here in the receipt's order: a list read from the
+    // control's receipt would change with the rows where a report rewords one.
+    let standing: Vec<String> = [
+        "control aa derived 'null' from values the campaign driver declares, which no judge on \
+         this revision derives from their evidence",
+        "control always-miss reports 'retention-fails', but no judge on this revision derives \
+         its outcome from its evidence",
+        "control leaked-capacity reports 'plateau-fails', but no judge on this revision derives \
+         its outcome from its evidence",
+        "control foreground-hog reports 'hit-gate-fails', but no judge on this revision derives \
+         its outcome from its evidence",
+        "control advertised-rate reports 'uncredited', but no judge on this revision derives its \
+         outcome from its evidence",
+        "control calibration-drift derived 'stable' from values the campaign driver declares, \
+         which no judge on this revision derives from their evidence",
+    ]
+    .map(str::to_owned)
+    .into();
+    assert_eq!(
+        reasons_of(&control),
+        standing,
+        "the control's reasons are the standing ones, in the receipt's order"
+    );
+    assert!(
+        !standing
+            .iter()
+            .any(|reason| reason.starts_with("revision ")),
+        "{standing:?}"
+    );
+    assert_eq!(at(ticket_of(&control), "verdict"), &word(REGRESSION));
+    lacks(&gate_reasons(&control), DEMOTED);
+    lacks(&reasons_of(section(&control)), ONE_BUILD);
+    let records_at = |id: &str| ids.peeled(id, RECORDS_TAIL);
+    let baseline_at = |id: &str| ids.peeled(id, BASELINE_TAIL);
+    let target_at = |id: &str| ids.peeled(id, TARGET_TAIL);
+    let rows: [(&str, &str, &str, Vec<String>, bool); 8] = [
+        (
+            "a tag as the candidate",
+            tag,
+            second,
+            vec![records_at(tag), target_at(tag)],
+            false,
+        ),
+        (
+            "a tag as the baseline",
+            second,
+            tag,
+            vec![baseline_at(tag)],
+            false,
+        ),
+        (
+            "a tag of a tag as the baseline",
+            second,
+            nested,
+            vec![baseline_at(nested)],
+            false,
+        ),
+        (
+            "two tags of one commit",
+            twin,
+            tag,
+            vec![records_at(twin), baseline_at(tag), target_at(twin)],
+            false,
+        ),
+        (
+            "a tag of a tag as the candidate",
+            nested,
+            first,
+            vec![records_at(nested), target_at(nested)],
+            false,
+        ),
+        (
+            "one tag as both arms",
+            tag,
+            tag,
+            vec![records_at(tag), baseline_at(tag), target_at(tag)],
+            false,
+        ),
+        ("one commit as both arms", second, second, Vec::new(), true),
+        (
+            "a baseline the tree lacks",
+            second,
+            absent,
+            vec![format!(
+                "revision '{absent}' names no commit of this repository{BASELINE_TAIL}"
+            )],
+            false,
+        ),
+    ];
+    for (name, candidate, baseline, expected, one_build) in &rows {
+        let receipt = reported(name, candidate, baseline, &derived(candidate, baseline));
+        let whole: Vec<String> = expected.iter().chain(&standing).cloned().collect();
+        assert_eq!(reasons_of(&receipt), whole, "{name}");
+        let withheld = expected
+            .iter()
+            .map(String::as_str)
+            .chain(one_build.then_some(ONE_BUILD));
+        for reason in withheld {
+            assert_withheld(&receipt, reason);
+        }
+        let ticket = reasons_of(ticket_of(&receipt));
+        assert_eq!(
+            ticket[..expected.len()],
+            expected[..],
+            "{name}: the ticket's reasons open with the receipt's"
+        );
+        assert_eq!(
+            gate_reasons(&receipt)
+                .iter()
+                .any(|reason| reason == DEMOTED),
+            !expected.is_empty(),
+            "{name}: the gate's result is demoted where a reason names an id"
+        );
+        assert_eq!(
+            reasons_of(section(&receipt))
+                .iter()
+                .any(|reason| reason == ONE_BUILD),
+            *one_build,
+            "{name}: the reason for one build run as both arms"
+        );
+    }
+    let receipt = reported(
+        "two tags under another id",
+        twin,
+        tag,
+        &derived(second, first),
+    );
+    let expected = [
+        records_at(twin),
+        baseline_at(tag),
+        format!(
+            "{ID_MISMATCH}{}, the one its records and revision derive",
+            derived(twin, tag)
+        ),
+        target_at(twin),
+    ];
+    assert_eq!(reasons_of(&receipt)[..expected.len()], expected[..]);
+    assert_eq!(
+        reasons_of(ticket_of(&receipt))[..expected.len()],
+        expected[..]
+    );
+}
+
+/// A campaign under an earlier policy reads `retained` only where its revision and its baseline
+/// are each a commit's own id. Each arm reports a revision contrast through the public `report`
+/// over its own tree, whose commits hold the records the campaign pins, under later records and
+/// their log: one campaign pinned at the committed policy, whose id leaves the target out, and one
+/// pinned one version above the last targetless version that names a target, over a second commit
+/// that registers the target's term.
+///
+/// The second commit under its parent reads `retained`, which rejects a check that refuses a
+/// commit's own id. An annotated tag of the second commit as the revision reads `inconclusive`
+/// with the registration's reason alone, and above the last targetless version with the registered
+/// target's reason behind it; the same tag as the baseline reads `inconclusive` with the
+/// baseline's reason alone. That rejects a check made only where the campaign is judged under the
+/// records' policy, and one that holds the revision and leaves the baseline unread.
+#[test]
+fn a_tag_s_id_as_either_arm_of_an_earlier_policy_s_campaign_is_not_retained() {
+    use crate::hit_gate::run_support::stand_in;
+    let (committed_records, _) = committed();
+    assert!(
+        matches!(
+            at(committed_records.get(RecordKind::Policy).document(), "version"),
+            Value::Integer(version) if *version <= Integer::from(LAST_TARGETLESS)
+        ),
+        "when policy advances, build the targetless arm from separate earlier records and log; \
+         do not raise the constant"
+    );
+    let (relogged, relog) = build(None, None, Some(&next_version), true);
+    let twice = |policy: &mut Value| {
+        next_version(policy);
+        next_version(policy);
+    };
+    let (own, mut log) = build(None, None, Some(&next_version), true);
+    let (later, _) = build(None, None, Some(&twice), true);
+    let Value::Array(entries) = at_mut(&mut log, RecordKind::Policy.name()) else {
+        panic!("the log lists the policy versions");
+    };
+    entries.push(pin(&later, RecordKind::Policy).expect("a built record holds its version"));
+    let mut targeted = Comparison::with(&own, "revision", BASE, PATCH, Some(&TARGET));
+    targeted.cite(None);
+    let arms = [
+        (
+            "a pin at the committed policy",
+            Comparison::new(committed_records),
+            relogged,
+            relog,
+            false,
+        ),
+        (
+            "a pin above the last targetless version",
+            targeted,
+            later,
+            log,
+            true,
+        ),
+    ];
+    for (arm, mut campaign, later, log, targeted) in arms {
+        let pinned = campaign.records.clone();
+        let ids = History::of(&campaign);
+        campaign.records = later;
+        let mut reported = |candidate: &str, baseline: &str| {
+            armed(&mut campaign.value, candidate, baseline);
+            let mut parts = vec![candidate, PATCH, baseline, PATCH];
+            if targeted {
+                parts.extend([WARM, "rto", "all"]);
+            }
+            identified(&mut campaign.value, &worked(&pinned, &parts));
+            let receipt = campaign
+                .published(&log, manifest(), &stand_in)
+                .unwrap_or_else(|refusal| panic!("{arm}: the campaign reports: {refusal}"));
+            (string(at(&receipt, "verdict")), reasons_of(&receipt))
+        };
+        let (verdict, reasons) = reported(&ids.second, &ids.first);
+        assert_eq!(verdict, "retained", "{arm}: {reasons:?}");
+        let mut at_revision = vec![ids.peeled(&ids.tag, RECORDS_TAIL)];
+        if targeted {
+            at_revision.push(ids.peeled(&ids.tag, TARGET_TAIL));
+        }
+        assert_eq!(
+            reported(&ids.tag, &ids.first),
+            ("inconclusive".to_owned(), at_revision),
+            "{arm}: a tag as the revision"
+        );
+        assert_eq!(
+            reported(&ids.second, &ids.tag),
+            (
+                "inconclusive".to_owned(),
+                vec![ids.peeled(&ids.tag, BASELINE_TAIL)]
+            ),
+            "{arm}: a tag as the baseline"
+        );
+    }
+}
+
+/// The report asks the check of the baseline's commit once, for the baseline alone, and takes its
+/// answer three ways. A refusal is a reason of the receipt with the baseline's tail, which the
+/// ticket holds and which leaves it undecided. A fault ends the report as that fault, which
+/// rejects a fault read as a pass and a fault read as a reason. A class contrast and a campaign
+/// with no contrast, which name no baseline, never ask, and neither does a campaign that names a
+/// baseline and no policy, which reads `exploratory`: that rejects a check made ahead of that
+/// return.
+///
+/// The check stands under every loaded policy: a revision contrast pinned and judged under records
+/// at the last targetless version draws the baseline's reason in the receipt and in the ticket
+/// from a refusing check. That rejects a check made only under a policy whose campaign id takes
+/// the target.
+///
+/// A hit-latency cell bound by the gate's run holds its run and its summary where the check passes
+/// and neither where it refuses, with the held records, the campaign id and the registered target
+/// the same in both reports. That rejects a baseline's reason that the receipt and the ticket hold
+/// and that leaves the gate's samples bound.
+///
+/// Two equal written arms draw the reason for one build run as both arms by the baseline's check
+/// alone. With the check passing and one pinned record missing at the commit, the comparison
+/// holds that reason and the receipt the registration's; with the check refusing over the held
+/// records the comparison holds none. That rejects a flag taken from the registration, or from
+/// the whole list of reasons.
+#[test]
+fn the_baseline_s_check_is_asked_once_and_its_fault_is_the_report_s_own() {
+    const ONE_BUILD: &str = "the baseline is the campaign's own revision, so both arms run one \
+                             build and no bound is a revision effect";
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let asked = std::cell::RefCell::new(Vec::new());
+    let answering = |answer: Result<(), Refusal>| {
+        let asked = &asked;
+        move |_: &Sources, id: &Text| {
+            asked.borrow_mut().push(id.to_string());
+            answer.clone()
+        }
+    };
+    let refusal = Refusal::refused(Text::from("the check refuses"));
+    let reason = "the check refuses, so the campaign's baseline is unestablished";
+    {
+        let mut reported = |answer: Result<(), Refusal>| {
+            asked.borrow_mut().clear();
+            let seams = Seams::default()
+                .holding(&records)
+                .own(answering(answer))
+                .pair(passing_gate());
+            let found = campaign.report(&log, &supported(), seams);
+            assert_eq!(*asked.borrow(), [BASE], "one check, of the baseline's id");
+            found
+        };
+        let passed = reported(Ok(())).unwrap_or_else(|refusal| panic!("it reports: {refusal}"));
+        assert_eq!(at(ticket_of(&passed), "verdict"), &word(REGRESSION));
+        let refused = reported(Err(refusal.clone()))
+            .unwrap_or_else(|refusal| panic!("it reports: {refusal}"));
+        assert_eq!(reasons_of(&refused)[0], reason);
+        assert_withheld(&refused, reason);
+        let fault = Refusal::fault(Text::from("the check faults"));
+        assert!(
+            reported(Err(fault.clone())) == Err(fault),
+            "a fault of the baseline's check is the report's own"
+        );
+    }
+    let cell = campaign.hit(None, &[]);
+    for (answer, binds) in [(Ok(()), true), (Err(refusal.clone()), false)] {
+        let seams = Seams::default()
+            .holding(&records)
+            .own(answering(answer))
+            .pair(bound(&cell));
+        let receipt = campaign
+            .report(&log, &supported(), seams)
+            .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+        assert_eq!(
+            reasons_of(&receipt).iter().any(|found| found == reason),
+            !binds,
+            "the baseline's reason alone tells the two reports apart"
+        );
+        for key in ["run", "summary"] {
+            assert_eq!(
+                members(only(&receipt)).get(key).is_some(),
+                binds,
+                "{key} of the bound cell where the baseline's check passes: {binds}"
+            );
+        }
+    }
+    let revision = at(&campaign.value, "revision").clone();
+    object(&mut campaign.value).insert("baseline", revision);
+    let mut files = held(&records);
+    files
+        .remove(&Text::from(format!("{RECORDS_PATH}/policy.json")))
+        .expect("the held read serves the policy record");
+    let seams = Seams::default()
+        .held(move |_, _, path| Ok(files.get(path).cloned()))
+        .own(answering(Ok(())))
+        .pair(passing_gate());
+    let receipt = campaign
+        .report(&log, &supported(), seams)
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    let version = json::line(at(at(&campaign.value, "policy"), "version"));
+    holds(
+        &reasons_of(&receipt),
+        &format!(
+            "commit {COMMIT} does not hold policy version {version}, so nothing shows it \
+             preceded the runs"
+        ),
+    );
+    holds(&reasons_of(section(&receipt)), ONE_BUILD);
+    let seams = Seams::default()
+        .holding(&records)
+        .own(answering(Err(refusal.clone())))
+        .pair(passing_gate());
+    let receipt = campaign
+        .report(&log, &supported(), seams)
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    lacks(&reasons_of(section(&receipt)), ONE_BUILD);
+    holds(&reasons_of(ticket_of(&receipt)), reason);
+    let (six, six_log) = policy_at(LAST_TARGETLESS);
+    let mut legacy = Comparison::new(&six);
+    let seams = Seams::default()
+        .holding(&six)
+        .own(answering(Err(refusal)))
+        .pair(passing_gate());
+    let receipt = legacy
+        .report(&six_log, &supported(), seams)
+        .unwrap_or_else(|refusal| panic!("the campaign under version 6 reports: {refusal}"));
+    holds(&reasons_of(&receipt), reason);
+    holds(&reasons_of(ticket_of(&receipt)), reason);
+    let mut unpolicied = legacy.value.clone();
+    object(&mut unpolicied)
+        .remove("policy")
+        .expect("the campaign names a policy");
+    assert!(members(&unpolicied).get("baseline").is_some());
+    let seams = Seams::default()
+        .holding(&six)
+        .own(|_, id| panic!("a campaign with no policy asks no check, not one of {id}"))
+        .pair(passing_gate());
+    let receipt = legacy
+        .report_value(&six, &six_log, &unpolicied, &supported(), seams)
+        .unwrap_or_else(|refusal| panic!("the campaign with no policy reports: {refusal}"));
+    assert_eq!(at(&receipt, "verdict"), &word("exploratory"));
+    let (records, log) = scored(None, &[&warm_idle()]);
+    let mut class = Comparison::with(&records, "class", BASE, PATCH, None);
+    class.full(&number(noise), WARM);
+    let seams = Seams::default()
+        .holding(&records)
+        .own(|_, id| panic!("a campaign with no baseline asks no check, not one of {id}"))
+        .pair(passing_gate());
+    class
+        .report(&log, &supported(), seams)
+        .unwrap_or_else(|refusal| panic!("the class contrast reports: {refusal}"));
+    let mut plain = Campaign::new(&records);
+    let seams = Seams::default()
+        .holding(&records)
+        .own(|_, id| panic!("a campaign with no baseline asks no check, not one of {id}"))
+        .pair(passing_gate());
+    plain
+        .report(&log, &supported(), seams)
+        .unwrap_or_else(|refusal| panic!("the campaign with no contrast reports: {refusal}"));
 }

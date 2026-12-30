@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN};
-use super::exits::WHERE;
+use super::exits::{WHERE, host_tmp_takes_a_worktree};
 use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
@@ -268,6 +268,49 @@ fn above(directory: &Path, entry: &Path) -> bool {
 fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
+    // The tool judges its scratch directory ahead of the ref lines and reads an unset or empty
+    // `TMPDIR` as `/tmp`, so both rounds need a `/tmp` it accepts. A push of no ref line runs that
+    // judgment and plans no check. The case skips on one end alone, which its own readings of the
+    // host establish: the helper's walk does not pass `/tmp`, `stat` reports an owner of `/tmp`
+    // that is neither the test's user nor id 0, and the tool exits 2 with the whole line of a
+    // `/tmp` that reads as that owner's, and with nothing on standard output. Every other
+    // refusal fails the case, whatever its words. An exit 0 goes on to the two rounds only where
+    // the case's own `stat` reads the owner of `/tmp` as the test's user or id 0: the tool
+    // refuses a scratch directory of any other reported owner, so an exit 0 over one fails the
+    // case with the code, the walk and the owner.
+    let walked = host_tmp_takes_a_worktree();
+    // SAFETY: `getuid` takes no argument and touches no memory.
+    let me = unsafe { libc::getuid() };
+    let owner = fs::metadata("/tmp").expect("/tmp stats").uid();
+    let refusal = format!(
+        "pre-push: the scratch directory /tmp reads as owned by the user id {owner}, which is \
+         neither your id nor one the tool takes for root's; set TMPDIR to a private directory, \
+         one that you own and only you can write\n"
+    );
+    fx.unset("TMPDIR");
+    let asked = fx.push(&[]);
+    match asked.code {
+        Some(0) if [me, 0].contains(&owner) => {}
+        Some(2)
+            if walked.is_err()
+                && ![me, 0].contains(&owner)
+                && asked.stderr == refusal
+                && asked.stdout.is_empty() =>
+        {
+            let reason = asked.stderr.trim_end();
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+            );
+            eprintln!("skipped: the row placement case needs a /tmp the tool accepts: {reason}");
+            return;
+        }
+        code => panic!(
+            "the push of no ref line ended with {code:?}, the helper's walk of /tmp with \
+             {walked:?} and its owner reads as {owner}: {}{}",
+            asked.stderr, asked.stdout
+        ),
+    }
     for value in [None, Some("")] {
         fx.clear();
         match value {

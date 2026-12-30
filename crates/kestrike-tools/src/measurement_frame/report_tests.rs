@@ -16,7 +16,7 @@ use crate::measurement_frame::report_support::{
     Campaign, Filled, GATE_JUDGE, Seams, UNBOUND, at, at_mut, bind, bound, digest, filled, held,
     id_at, id_of, integer, manifest, only, supported, word,
 };
-use crate::measurement_frame::repository::git_show;
+use crate::measurement_frame::repository::held_show;
 use crate::measurement_frame::samples::per_request;
 use crate::measurement_frame::samples_support::samples_file;
 use crate::measurement_frame::test_support::{Opens, items, members};
@@ -687,7 +687,7 @@ fn committed_files() -> std::collections::HashMap<Text, Vec<u8>> {
 #[test]
 fn the_commit_must_hold_the_records_the_campaign_names() {
     let mut c = campaign();
-    let shown = Seams::default().held(git_show);
+    let shown = Seams::default().held(held_show);
     let found = reasons(&taken(c.report(log(), manifest(), shown)));
     holds(
         &found,
@@ -1943,7 +1943,9 @@ fn a_cell_on_a_bound_run_reads_its_summary_through_the_real_derivation() {
     assert_eq!(verdict(&receipt), "inconclusive");
     let mut first_gate = gate_reasons(&receipt);
     assert_eq!(first_gate.pop().as_deref(), Some(FAULTED));
-    let shown = Seams::default().held(git_show).binding(gated(runs.clone()));
+    let shown = Seams::default()
+        .held(held_show)
+        .binding(gated(runs.clone()));
     let receipt = taken(c.report(&log, &document, shown));
     assert!(members(only(&receipt)).get("summary").is_none());
     first_gate.push(UNESTABLISHED.to_string());
@@ -2444,6 +2446,71 @@ fn the_policy_record_is_read_again_after_the_registration_and_its_refusal_ends_t
     assert_eq!(verdict(&receipt), "retained");
 }
 
+/// `retained` rests on bytes of the digest the campaign pins. The registration hashes its read of
+/// the policy record and keeps none of its bytes, and the report reads the record a second time.
+/// The fourth read here gives other bytes than the first three: the committed record's object
+/// with one member more, so its `version`, `frame` and `statistics` are the pinned record's. The
+/// report refuses with the commit, the pin's version and both digests, and writes no receipt. A
+/// fourth read of one brace, which is no JSON, is refused with the same sentence and that read's
+/// digest, so the digest is compared ahead of the parse.
+/// Where the fourth read gives the committed bytes, the receipt reads `retained`. That rejects a
+/// report that parses its second read unhashed, under which bytes the campaign never pinned end
+/// `retained`, and one that parses the read ahead of its digest, which words bytes the campaign
+/// never pinned as a record that is no JSON.
+#[test]
+fn a_second_read_of_the_policy_record_that_holds_other_bytes_than_the_pin_is_refused() {
+    let (later, log) = build(None, None, Some(&fill_window), true);
+    let files = committed_files();
+    let path = Text::from(format!("{RECORDS_PATH}/policy.json"));
+    let pinned = files
+        .get(&path)
+        .expect("the commit holds the policy record");
+    let text = std::str::from_utf8(pinned).expect("the policy record is UTF-8");
+    let mut record = json::parse_unique(text).expect("the policy record is JSON");
+    object(&mut record).insert("remark", word("bytes the campaign did not pin"));
+    let other = json::dump(&record).into_bytes();
+    assert_eq!(
+        string(at(&policy_pin(), "sha256")),
+        hexdigest(pinned),
+        "the campaign pins the committed record's bytes"
+    );
+    let unparsed = b"{".to_vec();
+    let off_pin = |read: &[u8]| {
+        Err(format!(
+            "commit {COMMIT} does not hold policy version {} at the report's second read of its \
+             record: its SHA-256 is {}, not the campaign's {}",
+            version(RecordKind::Policy),
+            hexdigest(read),
+            hexdigest(pinned)
+        ))
+    };
+    for (fourth, expected) in [
+        (other.clone(), off_pin(&other)),
+        (unparsed.clone(), off_pin(&unparsed)),
+        (pinned.clone(), Ok("retained")),
+    ] {
+        let mut c = Campaign::new(&later);
+        c.fields().insert("policy", policy_pin());
+        c.fields()
+            .insert("campaign", Value::String(id_of(records(), NO_PATCH)));
+        let calls = Cell::new(0);
+        let registered = files.clone();
+        let seams = Seams::default().held(move |_, _, path| {
+            calls.set(calls.get() + 1);
+            if calls.get() <= 3 {
+                Ok(registered.get(path).cloned())
+            } else {
+                Ok(Some(fourth.clone()))
+            }
+        });
+        let found = c.report(&log, manifest(), seams);
+        match expected {
+            Err(sentence) => assert_eq!(refused(found), sentence),
+            Ok(read) => assert_eq!(verdict(&taken(found)), read),
+        }
+    }
+}
+
 #[test]
 fn another_frame_or_statistics_pin_under_the_records_policy_is_refused() {
     let mut c = campaign();
@@ -2689,7 +2756,7 @@ fn the_public_report_takes_the_held_read_and_the_binding_of_production() {
     c.fields().insert("hit_gate", gate);
     c.hit(None, &[]);
     let public = taken(c.published(log(), manifest(), &crate::hit_gate::run_support::stand_in));
-    let seamed = taken(c.report(log(), manifest(), Seams::default().held(git_show)));
+    let seamed = taken(c.report(log(), manifest(), Seams::default().held(held_show)));
     assert_eq!(public, seamed);
     let provenance = at(at(&public, "hit_gate"), "gate");
     assert_eq!(
@@ -2708,7 +2775,7 @@ fn the_public_report_takes_the_held_read_and_the_binding_of_production() {
 
 /// The test commits the campaign tree before and after writing the records to their paths. At
 /// the first commit each record's lookup finds no blob, so the registration gives one reason for
-/// each kind; at the second the public report reads each blob through `git_show` and equals the
+/// each kind; at the second the public report reads each blob through `held_show` and equals the
 /// report whose held read returns the committed records' bytes from memory.
 #[test]
 fn the_public_report_reads_the_records_at_a_commit_that_holds_them() {

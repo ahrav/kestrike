@@ -12,7 +12,7 @@ use super::campaign::campaign_id;
 use super::frame_support::{Tree, written};
 use super::records::{RecordKind, Records, canonical, pin};
 use super::records_support::{build, committed, object};
-use super::report::{Binding, Held, Judges, Reader, report_by};
+use super::report::{Binding, Held, Judges, Own, Reader, report_by};
 use super::samples::per_request;
 use super::samples_support::samples_file;
 use super::test_support::members;
@@ -93,8 +93,8 @@ pub(crate) fn pinned(records: &Records) -> HashMap<Text, Vec<u8>> {
 }
 
 /// `held` maps each record path to the bytes [`pinned`] gives it, and [`CLAIMED`] to [`REGISTERED`].
-/// The record at [`CLAIMED`] is a fixture of the held read alone: no commit of a campaign's tree
-/// holds it.
+/// The record at [`CLAIMED`] is a fixture of the held read here; a case that reports over a real
+/// repository commits it at that path in the campaign's own tree.
 pub(crate) fn held(records: &Records) -> HashMap<Text, Vec<u8>> {
     let mut files = pinned(records);
     files.insert(Text::from(CLAIMED), REGISTERED.as_bytes().to_vec());
@@ -179,11 +179,14 @@ pub(crate) fn only(receipt: &Value) -> &Value {
 }
 
 /// An unset seam uses the held read of [`held`] for the committed records, which serves them and
-/// the fixture's registered target at every commit, the binding's own [`hit_gate`] under the
-/// report's manifest, or [`per_request`].
+/// the fixture's registered target at every commit, a check that passes every commit id as a
+/// commit's own, the binding's own [`hit_gate`] under the report's manifest, or [`per_request`].
+/// The fixture's commit ids name no object of a campaign's tree, so the two unset reads together
+/// stand for a checkout that holds both commits; [`Campaign::published`] asks Git.
 #[derive(Default)]
 pub(crate) struct Seams<'s> {
     held: Option<Box<Held<'s>>>,
+    own: Option<Box<Own<'s>>>,
     binding: Option<Box<Binding<'s>>>,
     reader: Option<Box<Reader<'s>>>,
 }
@@ -201,6 +204,17 @@ impl<'s> Seams<'s> {
     #[must_use = "the seam applies only to the returned Seams"]
     pub(crate) fn holding(mut self, records: &Records) -> Self {
         self.held = Some(holding(records));
+        self
+    }
+
+    /// `own` sets the check of the baseline's commit id, which the report asks once for a campaign
+    /// that names a policy and a baseline.
+    #[must_use = "the seam applies only to the returned Seams"]
+    pub(crate) fn own(
+        mut self,
+        own: impl FnMut(&super::Sources, &Text) -> Result<(), Refusal> + 's,
+    ) -> Self {
+        self.own = Some(Box::new(own));
         self
     }
 
@@ -303,6 +317,13 @@ impl Campaign {
 
     pub(crate) fn dir(&self) -> &Path {
         &self.scratch.0
+    }
+
+    /// The top of the campaign's tree, the repository whose commits [`Campaign::commit`] makes and
+    /// [`Campaign::published`] reads. The campaign's evidence stands in [`Campaign::dir`], outside
+    /// it.
+    pub(crate) fn root(&self) -> &Path {
+        self.tree.root()
     }
 
     /// `commit` stages tracked changes and new unignored files in the campaign's tree, commits
@@ -458,7 +479,8 @@ impl Campaign {
 
     /// `published` judges the campaign through the public [`super::report`] under its own records,
     /// `log`, `document` and `lane`, with the digests of [`Campaign::report`]; its held read is
-    /// [`super::git_show`] over the campaign's tree.
+    /// [`super::held_show`] and its check of the baseline's commit id [`super::own_commit`], both
+    /// over the campaign's tree.
     pub(crate) fn published(
         &mut self,
         log: &Value,
@@ -504,8 +526,9 @@ impl Campaign {
 
 /// `judged` reports `value` through [`report_by`] over `sources` with the digests
 /// [`CAMPAIGN_SHA256`] and [`digest`] and [`JUDGE`] as the frame judge's. An unset seam of `seams`
-/// takes the held read of [`held`] for the committed records, the binding's [`hit_gate`] under
-/// `document`, [`digest`] and [`GATE_JUDGE`], or [`per_request`].
+/// takes the held read of [`held`] for the committed records, a check that passes every commit id,
+/// the
+/// binding's [`hit_gate`] under `document`, [`digest`] and [`GATE_JUDGE`], or [`per_request`].
 fn judged(
     sources: &mut super::Sources,
     records: &Records,
@@ -528,6 +551,7 @@ fn judged(
         )
     };
     let mut held = seams.held.unwrap_or_else(|| holding(&committed().0));
+    let mut own = seams.own.unwrap_or_else(|| Box::new(|_, _| Ok(())));
     let binding: &Binding<'_> = match &seams.binding {
         Some(binding) => binding.as_ref(),
         None => &real,
@@ -546,6 +570,7 @@ fn judged(
         digest(),
         &Text::from(JUDGE),
         held.as_mut(),
+        own.as_mut(),
         binding,
         reader,
     )

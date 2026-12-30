@@ -163,7 +163,23 @@ fn usage(help: &str) -> &str {
 /// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
 /// the lister and Git's listing of the tracked files there, each child under the
 /// limit of the `Sources`, and [`report`] and [`prior_log`] start Git there with no time limit, for
-/// each record `report` reads at a campaign's commit and for the log at `check`'s `--base`. The caller
+/// each record `report` reads at a campaign's commit, for its check that the commit of a campaign's
+/// baseline resolves to itself, and for the log at `check`'s `--base`. Each Git child starts
+/// without the variables that point Git at another repository, work tree, index or object store,
+/// without the caller's trace settings and with Git's search ended at that checkout's top, so it
+/// reads the repository whose top the checkout is and none above it, and a trace writes nothing
+/// on the standard error the frame reads. `report` and `ticket`
+/// therefore judge a revision contrast against the commits that checkout holds: in a clone that
+/// lacks the baseline's commit, as a shallow clone of the candidate does, `report` gives the
+/// receipt of a contrast judged under the records' policy the baseline's reason and the bound
+/// verdict `INCONCLUSIVE`, and `ticket`, for a receipt whose bytes are those this checkout derives
+/// and that none of `ticket`'s own refusals stops (a gate head that is no 40-hex commit or is not
+/// the unpatched candidate, a revision off its form, an unprintable character), prints that
+/// verdict's block, with exit 1; a receipt that a clone with both commits wrote
+/// differs in its reasons, and `ticket` refuses it with exit 2. A Git that fails at a lookup, at
+/// the listing of a path's entry or at a read of a blob, with
+/// another end than its answer or with an error reported beside it, ends the command as a fault.
+/// The caller
 /// trusts each file a campaign's references name: `report` and `ticket` open each such path their
 /// checks reach as the campaign gives it, a relative path under the process's working directory,
 /// following links. The caller trusts the parent directory of `report`'s `--output` path and each
@@ -225,7 +241,8 @@ pub(crate) fn unresolved(top: &Path, error: &io::Error) -> Refusal {
 /// [`Sources::new`]: `cargo`, the 600-second limit and the blob limit. Each Cargo
 /// and lister child of a check runs under that limit, and so does the `git ls-files` child of
 /// [`tracked`](super::tracked), which takes the limit of its `Sources`. The Git children of
-/// [`prior_log`] and [`git_show`](super::git_show) run with no bound.
+/// [`prior_log`], [`held_show`](super::held_show) and [`own_commit`](super::own_commit) run with no
+/// bound.
 ///
 /// # Errors
 ///

@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 use super::Sources;
 use super::test_support::{artifact, printed, shell_word};
@@ -66,6 +66,39 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Output {
     ran(root, &environ(), args)
 }
 
+/// `answer` is what Git prints for `args` in `root`, without the white space at its ends.
+pub(crate) fn answer(root: &Path, args: &[&str]) -> String {
+    String::from_utf8(git(root, args).stdout)
+        .expect("Git's answer is UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// `annotated` makes the annotated tag `name` of `object` in `root` and returns the id of the tag
+/// object. `commit` is the commit the tag ends at, which differs from `object` for a tag of a tag.
+/// Git's own answers hold the id to its kind and to that commit: `cat-file -t` reads `tag`, and
+/// `rev-parse` of `<id>^{commit}` prints `commit`. The tagger and its date are fixed, so the id
+/// repeats for the same name, message and object.
+pub(crate) fn annotated(root: &Path, name: &str, object: &str, commit: &str) -> String {
+    let mut dated = environ();
+    set(
+        &mut dated,
+        "GIT_COMMITTER_DATE",
+        "2000-01-01T00:00:00+00:00".into(),
+    );
+    let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let tag = ["tag", "-a", "-m", name, name, object];
+    ran(root, &dated, &[&identity[..], &tag[..]].concat());
+    let id = answer(root, &["rev-parse", &format!("refs/tags/{name}")]);
+    assert_eq!(answer(root, &["cat-file", "-t", &id]), "tag", "{name}");
+    assert_eq!(
+        answer(root, &["rev-parse", &format!("{id}^{{commit}}")]),
+        commit,
+        "{name}"
+    );
+    id
+}
+
 fn ran(root: &Path, environ: &Environ, args: &[&str]) -> Output {
     let output = output(root, environ, args);
     assert!(
@@ -76,8 +109,71 @@ fn ran(root: &Path, environ: &Environ, args: &[&str]) -> Output {
     output
 }
 
+/// `fed` is what Git prints for `args` in `root` with `input` as its standard input, without the
+/// white space at its ends. The crate's `git::fed` writes the input while it collects both
+/// output streams, so a child that prints before it has read its input does not block.
+pub(crate) fn fed(root: &Path, args: &[&str], input: &[u8]) -> String {
+    let child = crate::git::spawned(&environ(), "git", |git| {
+        git.arg("-C")
+            .arg(root)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .expect("git starts");
+    let output = crate::git::fed(child, input).expect("git ends");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("Git's answer is UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// `unread` makes two commits in `root`, a repository of SHA-1 ids, below which Git cannot read a
+/// tree, and returns their ids. The root tree of the first names a tree the store lacks as
+/// `verification`, beside the file `kept` with the bytes `kept` and a line feed. The second is a
+/// commit object whose root tree the store lacks. `mktree --missing` and `hash-object -w` add
+/// objects to the store and take none from it.
+pub(crate) fn unread(root: &Path) -> [String; 2] {
+    let kept = fed(root, &["hash-object", "-w", "--stdin"], b"kept\n");
+    let entries = format!(
+        "040000 tree {}\tverification\n100644 blob {kept}\tkept\n",
+        "1".repeat(40)
+    );
+    let tree = fed(root, &["mktree", "--missing"], entries.as_bytes());
+    let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let made = ["commit-tree", "-m", "Name an absent tree", &tree];
+    let below = answer(root, &[&identity[..], &made[..]].concat());
+    let body = format!(
+        "tree {}\nauthor case <case@example.com> 946684800 +0000\n\
+         committer case <case@example.com> 946684800 +0000\n\nName an absent root tree\n",
+        "2".repeat(40)
+    );
+    let rootless = fed(
+        root,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        body.as_bytes(),
+    );
+    [below, rootless]
+}
+
 pub(crate) fn tracked_tree(root: &Path) {
     planted(root, &environ());
+}
+
+/// `damaged` puts the bytes of the loose object `other` in the place of the loose object `id`, in
+/// the store of `root`, a scratch repository of the case's own that holds both as loose objects.
+/// Git then finds at `id` an object whose bytes have another id.
+pub(crate) fn damaged(root: &Path, id: &str, other: &str) {
+    let loose = |id: &str| root.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    fs::remove_file(loose(id)).expect("the object's file is removed");
+    fs::copy(loose(other), loose(id)).expect("the other object's bytes take its place");
 }
 
 fn planted(root: &Path, environ: &Environ) {
@@ -129,6 +225,51 @@ pub(crate) fn commit(root: &Path, message: &str) -> String {
 
 pub(crate) fn sources(root: &Path) -> Sources {
     Sources::new(root.to_path_buf(), root.to_path_buf(), environ())
+}
+
+/// The whole path of the Git that the fixture's environment finds.
+pub(crate) fn real_git() -> String {
+    let real = String::from_utf8(
+        Command::new("/bin/sh")
+            .args(["-c", "command -v git"])
+            .env_clear()
+            .envs(environ())
+            .output()
+            .expect("the shell starts")
+            .stdout,
+    )
+    .expect("the path of Git is UTF-8");
+    let real = real.trim();
+    assert!(
+        real.starts_with('/'),
+        "Git is found by a whole path: {real}"
+    );
+    real.to_owned()
+}
+
+/// `git_stand_in` writes a `git` into `directory` and returns the fixture's environment with that
+/// directory first on its `PATH`. The stand-in appends its arguments as one line to `log`, ends as
+/// `answers`, the arms of a shell `case` over those arguments, say, and runs the real Git for a
+/// start that no arm ends.
+pub(crate) fn git_stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
+    let real = real_git();
+    script(
+        &directory.join("git"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in\n{answers}\nesac\nexec {} \"$@\"\n",
+            shell_word(log),
+            shell_word(&real)
+        ),
+    );
+    let mut environ = environ();
+    let path = crate::environ::get(&environ, "PATH")
+        .cloned()
+        .unwrap_or_default();
+    let mut joined = directory.as_os_str().to_owned();
+    joined.push(":");
+    joined.push(path);
+    crate::environ::set(&mut environ, "PATH", joined);
+    environ
 }
 
 pub(crate) struct StandIns {

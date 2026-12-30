@@ -2363,8 +2363,16 @@ fn check_command(interrupted_boot: &str, word: Option<&str>) -> (i32, Option<(bo
 
 /// The check through its command: two starts on one boot read `check:same-boot`, the same cycle with the
 /// interrupted start on another boot passes, and with no word the command exits 2 and prints no `RESULT`.
+/// The command refuses a caller outside the host's PID namespace with exit 2 and no `RESULT` as well, so the
+/// case reads the namespace first: where it does not read as the host's, the case prints one line and ends
+/// ahead of the boot's read, the scratch and every assertion.
 #[test]
 fn the_check_command_judges_the_boots_under_a_word_and_refuses_a_held_cycle_with_none() {
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the check command needs the host's PID namespace");
+        return;
+    }
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
     let same = check_command(boot.trim(), Some("data-sent"));
     assert_eq!(same, (0, Some((false, "check:same-boot".to_owned()))));
