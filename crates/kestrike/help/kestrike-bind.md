@@ -1025,7 +1025,11 @@ that run read them: its default routes of the main table; its routes
 of another table, without the kernel's own entries of its
 addresses; and the rules that name it, an IPv4 rule by a word behind
 its priority and an IPv6 rule by its `iif`, `oif`, `src` or `dst`, as
-stated above. An IPv4 entry prints as the words of
+stated above. The class of rules can list a rule of the kernel's own:
+a word of one of the ENI's altnames that such a rule holds names the
+ENI there, as `main` of the altname `up main` stands in
+`32766: from all lookup main`, and a bind refuses with `rules` while
+that altname stands. An IPv4 entry prints as the words of
 its line; an IPv6 entry prints as compact words of the members of its
 object in the JSON listing, in their order, each name followed by its
 value where the words hold one, as

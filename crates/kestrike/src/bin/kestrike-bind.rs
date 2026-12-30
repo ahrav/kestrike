@@ -1092,7 +1092,7 @@ fn unverifiable(what: &str) -> Option<String> {
         "text" => {
             "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
              behind a newline in the device name of an IPv4 rule print, or an alternative name \
-             of the interface holds a line feed"
+             of the interface holds a line feed or no word"
         }
         "tables" => {
             "the IPv4 route listings show no route with no encapsulation that lists a table, or \
