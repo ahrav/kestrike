@@ -115,6 +115,56 @@ fn the_ends_beside_the_canary_halt_under_a_zone_hold() {
 }
 
 #[test]
+fn two_ends_between_a_restart_s_request_and_the_next_tick_halt_the_wave() {
+    let (mut gate, mut world, commands) = zone();
+    let canary = step(&mut gate, &mut world, commands).admitted[0];
+    assert_eq!(canary.host, host(1));
+    world.complete(&canary);
+    for number in [3, 7] {
+        starts_again(&mut world, number, FAULT);
+    }
+    let read = step(&mut gate, &mut world, Vec::new());
+    assert_eq!((read.state, read.reason), HALTED);
+}
+
+#[test]
+fn an_end_between_a_restart_s_admission_and_its_request_counts_nothing() {
+    let (mut gate, mut world, commands) = zone();
+    world.later(20);
+    let canary = gate.tick(&world.observation(), commands).admitted[0];
+    assert_eq!(canary.host, host(1));
+    starts_again(&mut world, 3, FAULT);
+    world.later(20);
+    gate.tick(&world.observation(), Vec::new());
+    gate.sent(canary.id);
+    world.complete(&canary);
+    for (number, halt) in [(7, None), (3, Some(Reason::OwnerEnded))] {
+        starts_again(&mut world, number, FAULT);
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), halt, "shard {number} behind the request");
+    }
+}
+
+#[test]
+fn an_unsent_restart_on_a_host_that_restarted_already_leaves_the_count_beside_that_host_running() {
+    let (mut gate, mut world, commands) = zone();
+    let canary = step(&mut gate, &mut world, commands).admitted[0];
+    world.complete(&canary);
+    world.later(20);
+    let second = gate.tick(&world.observation(), Vec::new()).admitted;
+    assert_eq!(second.len(), 1);
+    assert_eq!((second[0].host, second[0].shard.0), (host(1), shard(5)));
+    starts_again(&mut world, 3, FAULT);
+    world.unreported.push(shard(3));
+    world.later(20);
+    gate.tick(&world.observation(), Vec::new());
+    world.unreported.clear();
+    starts_again(&mut world, 7, FAULT);
+    let read = step(&mut gate, &mut world, Vec::new());
+    assert_eq!((read.state, read.reason), HALTED);
+}
+
+#[test]
 fn a_gate_that_takes_the_record_keeps_a_neighbour_s_end_and_one_over_the_log_reads_the_next_two() {
     for handed in [true, false] {
         let (mut gate, mut world, commands) = zone();
