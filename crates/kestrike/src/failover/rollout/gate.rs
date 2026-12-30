@@ -1709,6 +1709,9 @@ pub struct Gate {
     ended_taken: bool,
     outran: BTreeSet<Shard>,
     toward: BTreeMap<Shard, [u8; 32]>,
+    /// Each shard that a release restarted which a `Rollback` left before the gate read it as kept. Its owner
+    /// opens over what that release left, so its counts are no measure until a restart under a `Start` is sent.
+    thinned: BTreeSet<Shard>,
     restored: BTreeSet<[u8; 32]>,
     last_read: BTreeMap<Shard, Host>,
     rolls: BTreeMap<(Shard, Option<(ShardGeneration, ActivatedEpoch)>), u64>,
@@ -1937,6 +1940,7 @@ impl Gate {
             ended_taken: false,
             outran: BTreeSet::new(),
             toward: BTreeMap::new(),
+            thinned: BTreeSet::new(),
             restored: BTreeSet::new(),
             last_read: BTreeMap::new(),
             rolls: BTreeMap::new(),
@@ -3246,6 +3250,9 @@ impl Gate {
             row.unsent = false;
             if let ActionKind::Restart { digest, .. } = row.action.kind {
                 self.toward.insert(row.action.shard.0, digest);
+                if self.wave.as_ref().is_some_and(|started| !started.rollback) {
+                    self.thinned.remove(&row.action.shard.0);
+                }
             }
         }
     }
@@ -4217,6 +4224,7 @@ impl Gate {
         }
         self.owners.remove(&shard);
         self.toward.remove(&shard);
+        self.thinned.remove(&shard);
         self.kept.remove(&shard);
         self.debts.remove(&shard);
         self.last_read.remove(&shard);
@@ -4620,6 +4628,12 @@ impl Gate {
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
         }
+        let left = (self.wave.as_ref())
+            .filter(|left| compared && left.release.id != release.id)
+            .filter(|left| !left.rollback && left.hits != Hits::Read)
+            .map(|left| left.release.target);
+        let ran = (self.toward.iter()).filter(|&(_, digest)| Some(*digest) == left);
+        self.thinned.extend(ran.map(|(&shard, _)| shard));
         let finished_hosts = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)
             .map(|started| started.finished_hosts.clone())
@@ -5034,7 +5048,8 @@ impl Gate {
             match self.check(&action, observation, &flight, &pairs, names) {
                 Ok(()) => {
                     let again = self.toward.get(&action.shard.0) == Some(&release.target);
-                    let ahead = owned(&action, observation).filter(|_| !again);
+                    let passed = again || self.thinned.contains(&action.shard.0);
+                    let ahead = owned(&action, observation).filter(|_| !passed);
                     let ahead = ahead.and_then(|(_, entry, _)| Answered::of(entry));
                     self.admit(action, ahead, out);
                     return (State::Admitting, None);

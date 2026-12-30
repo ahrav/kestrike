@@ -346,7 +346,67 @@ fn a_rollback_takes_no_reading_and_a_later_start_takes_its_own() {
     all_answer(&mut world, SOUND);
     let again = vec![start(A, release(3, NEW))];
     let (order, last) = runs(&mut gate, &mut world, again, |_| LOST);
-    assert_eq!((&order[..], last), (&[1][..], HALTED));
+    assert_eq!((&order[..], last), (&[1, 5][..], HALTED));
+}
+
+const FIX: [u8; 32] = [0x2F; 32];
+
+fn listed(id: u64, target: [u8; 32]) -> Release {
+    let mut release = release(id, target);
+    release.formats.push((FIX, FormatSet::current()));
+    release
+}
+
+fn goes_back(gate: &mut Gate, world: &mut World, id: u64, left: impl Fn(u32) -> Counts) {
+    let back = vec![rollback(A, listed(id, OLD))];
+    let (order, last) = runs(gate, world, back, left);
+    assert_eq!((&order[..], last), (&[1, 5, 2][..], DONE));
+}
+
+#[test]
+fn behind_a_rollback_the_shards_of_the_release_it_left_are_passed_over_once() {
+    let left = |at| if at == 1 { LOST } else { SOUND };
+    for handed in [false, true] {
+        let (mut gate, mut world, commands) = wave();
+        all_answer(&mut world, SOUND);
+        let (order, last) = runs(&mut gate, &mut world, commands, |_| LOST);
+        assert_eq!((&order[..], last), (&[1][..], HALTED));
+        goes_back(&mut gate, &mut world, 2, left);
+        if handed {
+            gate = successor(&gate, &world);
+        }
+        let fix = vec![start(A, listed(3, FIX))];
+        let (order, last) = runs(&mut gate, &mut world, fix, |_| LOST);
+        assert_eq!((&order[..], last), (&[1, 5][..], HALTED), "handed {handed}");
+        goes_back(
+            &mut gate,
+            &mut world,
+            4,
+            |at| if at == 2 { SOUND } else { LOST },
+        );
+        let sound = vec![start(A, listed(5, NEW))];
+        let (order, last) = runs(&mut gate, &mut world, sound, |_| SOUND);
+        assert_eq!((&order[..], last), (&[1, 5, 2][..], DONE));
+        let next = vec![start(A, listed(6, FIX))];
+        let (order, last) = runs(&mut gate, &mut world, next, |_| LOST);
+        assert_eq!((&order[..], last), (&[1][..], HALTED), "read again");
+    }
+}
+
+#[test]
+fn behind_a_rollback_from_a_release_that_was_read_as_kept_its_canary_is_read() {
+    for (behind, order_of_the_next) in [(SOUND, &[1][..]), (QUIET, &[1, 5, 2][..])] {
+        let (mut gate, mut world, commands) = wave();
+        all_answer(&mut world, SOUND);
+        let (order, last) = runs(&mut gate, &mut world, commands, |_| behind);
+        let read = if behind == SOUND { DONE } else { UNREAD };
+        assert_eq!((&order[..], last), (&[1, 5, 2][..], read));
+        goes_back(&mut gate, &mut world, 2, |_| SOUND);
+        let next = vec![start(A, listed(3, FIX))];
+        let (order, last) = runs(&mut gate, &mut world, next, |_| LOST);
+        let last_wanted = if behind == SOUND { HALTED } else { UNREAD };
+        assert_eq!((&order[..], last), (order_of_the_next, last_wanted));
+    }
 }
 
 #[test]
