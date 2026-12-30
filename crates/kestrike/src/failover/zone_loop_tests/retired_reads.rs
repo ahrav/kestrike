@@ -123,8 +123,8 @@ fn replaced_beside(volumes: usize, cost_us: u64) -> (Option<usize>, Vec<usize>) 
 
 #[test]
 fn a_lost_volume_beside_1_500_retired_volumes_in_error_is_replaced_as_beside_none() {
-    let (beside, reads) = replaced_beside(1_500, 5_000);
-    let (alone, _) = replaced_beside(0, 5_000);
+    let replaced = on_threads(2, |at| replaced_beside([1_500, 0][at], 5_000));
+    let ((beside, reads), (alone, _)) = (&replaced[0], &replaced[1]);
     assert!(alone.is_some());
     assert_eq!(beside, alone);
     assert_eq!(reads.iter().sum::<usize>(), 0, "{reads:?}");
@@ -132,11 +132,18 @@ fn a_lost_volume_beside_1_500_retired_volumes_in_error_is_replaced_as_beside_non
 
 #[test]
 fn a_run_s_restart_read_reads_each_of_5_000_retired_volumes_once() {
-    let mut cell = standing(HOSTS);
-    displace(&mut cell, 5_000, false);
-    cell.restart();
-    cell.fixture.world.report_us = 5_000;
-    let (beside, alone) = (lose_host_1_of(cell, 5_000), lost_beside(0, 5_000, true));
+    let displaced = || {
+        let mut cell = standing(HOSTS);
+        displace(&mut cell, 5_000, false);
+        cell.restart();
+        cell.fixture.world.report_us = 5_000;
+        lose_host_1_of(cell, 5_000)
+    };
+    let told = on_threads(2, |at| match at {
+        0 => displaced(),
+        _ => lost_beside(0, 5_000, true),
+    });
+    let (beside, alone) = (&told[0], &told[1]);
     assert_eq!(alone.taken_over.len(), alone.lost_owners);
     assert_eq!(beside.taken_over, alone.taken_over);
     let reads = displaced_reads(&beside.surveys);

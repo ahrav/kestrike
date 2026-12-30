@@ -1606,9 +1606,14 @@ fn other_owner_slip(
     let own = arguments.record();
     let (cause, remedy) = match record {
         OtherRecord::Running => {
-            let stands = match arguments.action {
-                Action::Bind(_) => "where a device of this command stands".to_owned(),
-                _ => format!("which the record {own} of this release names as well"),
+            let (stands, earlier) = match arguments.action {
+                Action::Bind(_) => ("where a device of this command stands".to_owned(), ""),
+                _ => (
+                    format!("which the record {own} of this release names as well"),
+                    "; where this release's own record is of an earlier boot it owes no restore, \
+                     so leave it in place, stop no serving owner for it, and release it again \
+                     behind that owner's next planned release",
+                ),
             };
             (
                 format!(
@@ -1620,7 +1625,7 @@ fn other_owner_slip(
                     "where the binding meant belongs to another directory, give that one as \
                      --state-dir; otherwise that owner's release, with the directories that its \
                      bind named and that stand on the host now, ends that binding and removes that record, and its \
-                     operator rules on it; a release over a record of mappings format 5 passes \
+                     operator rules on it{earlier}; a release over a record of mappings format 5 passes \
                      an address that its bound function has left and asks no other record \
                      about it, so this refusal of such a release shows that the function at \
                      {bdf} is the one its own record's bind moved, or that it shows no mark; \
@@ -7164,7 +7169,8 @@ mod tests {
             &[
                 "where the binding meant belongs to another directory, give that one as \
                  --state-dir; otherwise that owner's release, with the directories that its bind \
-                 named and that stand on the host now, ends that binding and removes that record",
+                 named and that stand on the host now, ends that binding and removes that record, \
+                 and its operator rules on it; a release over a record of mappings format 5 passes",
                 kept,
             ],
         );
@@ -7202,6 +7208,15 @@ mod tests {
             lines[1].contains(
                 "and names the PCI address 0000:00:1f.0, which the record /run/kb/mappings of \
                  this release names as well: a record of the running boot"
+            ),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[2].contains(
+                "ends that binding and removes that record, and its operator rules on it; where \
+                 this release's own record is of an earlier boot it owes no restore, so leave it \
+                 in place, stop no serving owner for it, and release it again behind that \
+                 owner's next planned release; a release over a record of mappings format 5 passes"
             ),
             "{lines:#?}"
         );

@@ -386,3 +386,73 @@ fn a_rate_holds_a_ceiling_from_two_percent_below_it_on() {
     assert!(reaches(1000, 980) && reaches(1000, 1090));
     assert!(!reaches(1000, 979));
 }
+
+#[test]
+fn a_climb_within_other_limits_ends_by_their_name() {
+    let limits = |queues| ClimbLimits {
+        depth: 32,
+        queues,
+        ran_out: ["queues", "queues and depth"],
+    };
+    let rising = |depth: u64, queues: u64| Ok::<_, ()>(100 * depth * queues);
+    assert_eq!(
+        climbed(limits(2), |_, _| true, |_, _| true, rising),
+        Ok(Bound::Unsettled("queues and depth"))
+    );
+    let shallow = |depth: u64, queues: u64| Ok::<_, ()>(100 * depth.min(4) * queues);
+    assert_eq!(
+        climbed(limits(2), |_, _| true, |_, _| true, shallow),
+        Ok(Bound::Unsettled("queues"))
+    );
+    let flat = |depth: u64, queues: u64| Ok::<_, ()>((100 * depth * queues).min(6_400));
+    assert_eq!(
+        climbed(limits(8), |_, _| true, |_, _| true, flat),
+        Ok(Bound::Drive)
+    );
+}
+
+#[test]
+fn the_ceiling_is_the_higher_plateau_and_within_two_percent_the_lower_p99() {
+    let (drive, unsettled) = (Bound::Drive, Bound::Unsettled("queues"));
+    let cases = [
+        ([(drive, 1000, 9), (drive, 1021, 90)], Some(1)),
+        ([(drive, 1021, 90), (drive, 1000, 9)], Some(0)),
+        ([(drive, 1000, 9), (drive, 1020, 90)], Some(0)),
+        ([(drive, 1020, 90), (drive, 1000, 9)], Some(1)),
+        ([(drive, 1000, 90), (drive, 1020, 9)], Some(1)),
+        ([(drive, 1020, 9), (drive, 1000, 90)], Some(0)),
+        ([(unsettled, 1000, 9), (drive, 1020, 90)], Some(1)),
+        ([(unsettled, 1020, 9), (drive, 1000, 90)], Some(1)),
+        ([(unsettled, 1021, 9), (drive, 1000, 90)], None),
+        ([(unsettled, 500, 9), (drive, 1000, 90)], Some(1)),
+        ([(unsettled, 1000, 9), (unsettled, 1000, 9)], None),
+        ([(drive, 1000, 9), (Bound::Cut, 10, 90)], None),
+    ];
+    for (made, road) in cases {
+        let reached = made.map(|(bound, bytes_per_s, p99_ns)| Reached {
+            bound,
+            bytes_per_s,
+            p99_ns: Some(p99_ns),
+        });
+        assert_eq!(better(&reached), road, "{made:?}");
+    }
+    assert_eq!(better(&[]), None);
+}
+
+#[test]
+fn a_road_without_a_p99_loses_a_tie_to_a_road_that_has_one() {
+    let road = |bytes_per_s, p99_ns| Reached {
+        bound: Bound::Drive,
+        bytes_per_s,
+        p99_ns,
+    };
+    for (roads, expected) in [
+        ([road(1000, None), road(1000, Some(90))], Some(1)),
+        ([road(1020, None), road(1000, Some(90))], Some(1)),
+        ([road(1000, Some(90)), road(1020, None)], Some(0)),
+        ([road(1021, None), road(1000, Some(90))], Some(0)),
+        ([road(1000, None), road(1000, None)], Some(0)),
+    ] {
+        assert_eq!(better(&roads), expected, "{roads:?}");
+    }
+}

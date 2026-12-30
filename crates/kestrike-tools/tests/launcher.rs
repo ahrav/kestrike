@@ -5241,6 +5241,9 @@ fn a_call_with_standard_error_closed_ends_as_with_it_open() {
     }
 }
 
+/// Bash saves an open redirection target on a descriptor numbered 10 or higher and closes the copy after processing the redirection list.
+const UNHELD: &str = "exec 9>&- 10>&- 11>&-";
+
 #[test]
 fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
@@ -5255,7 +5258,7 @@ fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
         command
             .args([
                 "-c",
-                r#"exec 9>&2 10>&2; exec "$@""#,
+                &format!(r#"{UNHELD}; exec 9>&2 10>&2; exec "$@""#),
                 "bash",
                 "/usr/bin/env",
             ])
@@ -5286,7 +5289,7 @@ fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
     command
         .args([
             "-c",
-            r#"exec 10>/dev/full; exec "$@""#,
+            &format!(r#"{UNHELD}; exec 10>/dev/full; exec "$@""#),
             "bash",
             "/usr/bin/env",
         ])
@@ -5400,9 +5403,10 @@ fn the_launcher_leaves_each_descriptor_of_the_caller_s_in_place() {
     for (build, (row, opens, fresh)) in (2..).zip(rows) {
         fs::write(&held, "").expect("the held file is written");
         fs::write(&stderr, "").expect("the standard error file is written");
+        let opened = format!("{UNHELD}; {opens}; shift 2; exec \"$@\"");
         let mut command = Command::new(bash());
         command
-            .args(["-c", &format!("{opens}; shift 2; exec \"$@\""), "bash"])
+            .args(["-c", &opened, "bash"])
             .arg(&held)
             .arg(&stderr)
             .arg(bash())

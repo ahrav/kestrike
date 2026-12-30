@@ -3209,6 +3209,15 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
         ),
         (
             3,
+            40,
+            256,
+            40,
+            30,
+            65_536,
+            "hdd: a queue of 40 holds 30, two under the 32 parts, so reads alone leave in parts",
+        ),
+        (
+            3,
             24,
             256,
             24,
@@ -3220,7 +3229,7 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
     for (case, row) in rows.into_iter().enumerate() {
         let (row, largest, asked, entries, commands, part, why) = row;
         SCRIPT.take();
-        let bdf = format!("0000:ab:16.{case}");
+        let bdf = format!("0000:ab:{:02x}.{}", 7 + case / 8, case % 8);
         let setup = recorded_attach(row, Live::Recorded, &bdf);
         SCRIPT.with_borrow_mut(|script| script.largest_queue = Some(largest));
         let mappings = setup.lock.mappings().unwrap();
@@ -3256,7 +3265,12 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
         let stated = disk.attach_facts().unwrap().identify.queue();
         assert_eq!(stated, Some(granted), "{why}");
         let said = disk.attach_facts().unwrap().part_grant();
-        let owed = (row == 3).then_some((part, commands));
+        let lengths = match entries {
+            40 => (part, 262_144),
+            24 => (part, part),
+            _ => (32_768, part),
+        };
+        let owed = (row == 3).then_some((lengths, commands));
         assert_eq!(said, owed, "{why}: the kind that sends parts says its part");
         assert_eq!(
             disk.geometry().queue_depth,

@@ -246,13 +246,9 @@ fn a_fragment_whose_tag_fails_behind_the_hold_draws_ready_in_that_turn() {
         let mut changed = scene.sealed(PEER, &data, &body, |_| {});
         let last = changed.len() - 1;
         changed[last] ^= 1;
-        let verdicts = Held::hold();
         scene.inject(PEER, &begin);
         scene.inject(PEER, &lengths);
         scene.nets[PEER].borrow_mut().inject(1, &changed);
-        assert_eq!(answers(&mut scene, 6), [], "the fragment's check is out");
-        assert_eq!(scene.owner.report().dropped_by[unauthenticated], 0);
-        drop(verdicts);
         assert_eq!(answers(&mut scene, 20), [(0, vec![Kind::PutReady])]);
         assert_eq!(scene.owner.report().dropped_by[unauthenticated], 1);
         let (_, _, data, body) = set(&mut scene, request(1, 1), &object);

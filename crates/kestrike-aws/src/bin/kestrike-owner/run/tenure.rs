@@ -138,7 +138,7 @@ use kestrike::storage::{
 
 use super::clock::Clocks;
 use super::hold::Unproven;
-use super::lines::{Counted, Last, Under, offered, said, tell};
+use super::lines::{Counted, Last, Under, offered, said, tell, tell_passes};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -471,12 +471,13 @@ fn connected<'l, D, T>(
              keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
         ),
     );
-    if let Some((part, commands)) = pending.part_grant() {
+    if let Some(((read, write), commands)) = pending.part_grant() {
         said(
             err,
             format_args!(
-                "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
-                 bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
+                "read_part_bytes={read} write_part_bytes={write}: a large read and a large write leave in parts of about \
+                 these lengths, a read as far as the queue's free commands hold them, and one queue pair holds \
+                 {commands} commands"
             ),
         );
     }
@@ -587,6 +588,14 @@ where
             plan.lends()
         ),
     );
+    said(
+        err,
+        format_args!(
+            "the owner writes the forms of a shared page (record header 4, journal kinds 4 and 5, checkpoint \
+             version 4): {}",
+            plan.shares_tails()
+        ),
+    );
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -656,6 +665,7 @@ where
     let mut rolling = None::<StrayedRoll>;
     let mut stopped = None::<StoppedFills>;
     let mut told = None::<NamedVersion>;
+    let mut passed = None::<u32>;
     let mut noted = DeviceNotes::default();
     let mut shaped = false;
     let mut counted = None::<Counted>;
@@ -741,6 +751,7 @@ where
                     shaped = offered(out, under);
                 }
                 tell(out, &mut told, duties.named_version(owner));
+                tell_passes(err, &mut passed, duties.pass_ends());
                 let age = owner.authority_report().freshness_age_us;
                 counted.get_or_insert_default().take(duties.views(), age);
                 let notes = owner.device_notes();
@@ -822,9 +833,11 @@ where
         client,
         unpublished,
         counted: last,
+        passes,
         ..
     } = ending;
     last_frames(unpublished.as_deref());
+    tell_passes(err, &mut passed, passes);
     if let Some(mut counted) = counted {
         counted.last = last.map(|(volume, puts)| {
             let absent = volume.clock.absent;
@@ -833,6 +846,7 @@ where
                 kept_reads: volume.reads_kept,
                 undated_fills: absent.total() - absent.of(Absent::LiveDeadlinePassed),
                 journal_waits: puts.journal_waits + puts.record_waits,
+                page_waits: volume.rows_waited,
             }
         });
         said(err, counted);

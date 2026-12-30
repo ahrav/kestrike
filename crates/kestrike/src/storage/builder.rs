@@ -242,6 +242,7 @@ fn promise_locked(
         }
     };
     let locator = Held::Sequence { block, count }.locator();
+    let tail = (tail % super::layout::IO_UNIT as u64) as u16;
     install_filling(tables, live, slot, incarnation, locator, tail);
     live.telemetry().promise(tables, charge);
     Ok((id, block))

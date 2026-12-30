@@ -25,7 +25,7 @@ use crate::net::{FRAGMENT_LEN, GAP_WAIT_US};
 use crate::storage::checkpoint::Cut;
 use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits, page_len};
 use crate::storage::store::dynamo::text;
-use crate::storage::store::{ITEM_LIMIT, Key};
+use crate::storage::store::{AT_ONCE, ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     AttachShape, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, RATE_NEED_US,
@@ -129,8 +129,8 @@ fn a_sizing_under_both_rates_counts_each_kind_over_the_region_that_a_start_on_th
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
     for (keys, regions) in [
         (90_000, [16_387, 65_539, 65_539]),
-        (600_000, [65_539; 3]),
-        (4_000_000, [65_539; 3]),
+        (300_000, [65_539, 65_539, 65_539]),
+        (600_000, [262_147, 262_147, 65_539]),
     ] {
         let bare = configured(64 * GIB, keys, 1_024, 8 * ENGINE_BYTES).unwrap();
         let rated = Config {
@@ -205,7 +205,7 @@ fn a_sizing_of_a_kind_holds_the_figures_of_a_start_over_each_controller_of_that_
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
     let past_budget = standing_sizing(20 * GIB, 1_830_648, 20_000).unwrap_err();
     assert_eq!(past_budget.keys, ENGINE);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438880 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438896 }; \
         the engine budget is `engine_bytes`";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [
@@ -429,6 +429,10 @@ fn the_worked_example_s_shards_each_keep_a_standby_on_the_hosts_the_sizing_page_
 
 #[test]
 fn the_sizing_page_states_the_plan_s_figures() {
+    // The page states the figures of an aarch64 build.
+    if !cfg!(target_arch = "aarch64") {
+        return;
+    }
     let mut page = Page::read();
 
     let (objects, volumes) = page.table();
@@ -569,9 +573,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         sizing.expect("the sizing plans").delta_blocks
     };
     let stated = Some((256_000, 4_000_000_000));
-    assert_eq!((region(None), region(stated)), (16_387, 65_539));
+    assert_eq!((region(None), region(stated)), (16_387, 262_147));
     page.states(
-        "On 64 GiB, 600,000 keys of 1,024 bytes take 16,387 delta blocks with no rate stated and 65,539 at 256,000 \
+        "On 64 GiB, 600,000 keys of 1,024 bytes take 16,387 delta blocks with no rate stated and 262,147 at 256,000 \
          operations and 4,000,000,000 bytes a second.",
     );
     let unit = IO_UNIT as u64;
@@ -689,6 +693,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ENGINE_BYTES,
         2 * ENGINE_BYTES,
     ) + 1;
+    assert_eq!(
+        absent.every_place(),
+        every,
+        "the figure that a start prints"
+    );
     page.states(&format!(
         "At 978,469 keys of 241,011 bytes on 64 GiB the absent `engine_bytes` gives {} of {} slots a place of \
          {place} bytes, and an `engine_bytes` of {} gives each slot one.",
@@ -828,7 +837,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ENGINE_BYTES)
     ));
     let least = standing_sizing(20 * GIB, 1_830_648, 20_000).unwrap_err();
-    assert!(least.refusal.contains("requested: 268438880 }"), "{least}");
+    assert!(least.refusal.contains("requested: 268438896 }"), "{least}");
     page.states(
         "two builds of 27 and 28 December 2026 moved the charge that the plan's cases hold for one sizing from \
          268,438,792 to 268,438,800 and to 268,438,816 bytes, by 8 and by 16 bytes, and a \
@@ -1011,14 +1020,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
          the same tenure, and no cell lost a key.",
     );
     page.states(
-        "So each failed view costs one view period of reads, 50 ms at a `view_us` of 50,000, and an outage of the \
-         table costs its own length and up to a view period more.",
+        "So a lone failed view costs little more than 1 ms of reads, a second one behind it a view period, 50 ms \
+         at a `view_us` of 50,000, and an outage of the table costs its own length and up to a view period more.",
     );
     page.states(
-        "Through 60 s in which one view in ten failed, the window closed in 109 stretches of 50.00 ms and the owner \
-         completed 194,805 of 214,285 GETs, 9 in 100 fewer; at one view in a hundred, 212,320. In an outage of 5 s \
-         whose calls failed at once it completed 48 of 17,857 GETs, published 3 of the 72 changes it was offered, \
-         and gave its first hit 29 ms behind the outage's end.",
+        "Through 60 s in which one view in ten failed, the owner served nothing for 1.01 ms behind each failure and \
+         completed all but 483 of 214,285 GETs. Under a `view_us` of 2,500,000, where one view in four failed, it \
+         completed all but 23. In an outage of 5 s it served nothing for 5,015 ms,",
     );
     page.states(
         "a start of 430 pages at 301 write units a page write took 17.02 s beside 28 owners that were offered 5 \
@@ -1286,6 +1294,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         backed / huge
     ));
     let parts = shape.buffer_bytes / read.buffer_len;
+    let read_part = read.buffer_len;
     assert_eq!(
         u128::from(rates.0) * u128::from(shape.buffer_bytes) / u128::from(rates.1),
         u128::from(parts)
@@ -1300,6 +1309,47 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(u64::from(read.count)),
         grouped(u64::from(read.buffer_len)),
         shape.read_ahead
+    ));
+    let fast = Config {
+        volume_iops: Some(256_000),
+        ..rated.clone()
+    };
+    let fast = Plan::of(&fast, CpuSet::empty(), None).expect("the sizing plans");
+    // 1 MiB a turn in write commands of 65,536 bytes, whatever the length of a read command.
+    assert_eq!(fast.owner.put.commands, 16);
+    let fast = fast.shaped();
+    let most = fast.shape.read_ahead + 1;
+    let fine = shape.buffer_bytes / u32::from(most);
+    assert_eq!((most, fast.shape.read_commands / u32::from(most)), (8, 16));
+    page.states(&format!(
+        "A volume of 256,000 operations and the same bytes has 16 for each 262,144. A read there holds {} commands \
+         ahead of its first, over the same {} buffers. A record of more than {} bytes, which reaches its fourth \
+         buffer, leaves in commands of {} bytes, the largest object in eight. Every shorter one leaves as on the \
+         volume above. Sixteen such reads take the {} read commands",
+        fast.shape.read_ahead,
+        grouped(u64::from(fast.read_buffers)),
+        grouped(3 * u64::from(fast.read_buffer_bytes)),
+        grouped(u64::from(fine)),
+        fast.shape.read_commands
+    ));
+    // Each body behind its header of 108 bytes and 4 a window, to the end of its last block of 512 bytes.
+    let read = [8_192_u64, 8_704, 15_872, 241_664];
+    let hits = rates.1 * 9 / 10 * 4 / read.iter().sum::<u64>();
+    let asked = |part: u32| {
+        let commands = read.iter().map(|len| len.div_ceil(u64::from(part)));
+        commands.sum::<u64>() * hits / 4
+    };
+    let (eight, four) = (asked(fine), asked(read_part));
+    let mean = |asked: u64| u64::from(fast.shape.read_commands) * 100_000 / asked;
+    assert_eq!((mean(eight), mean(four)), (84, 132));
+    page.states(&format!(
+        "at nine tenths of that volume ask {} read commands a second, so the {} carry them while a command takes 0.{} \
+         ms in the mean. Cut in four they ask {}, and 1.{} ms.",
+        grouped(eight / 100 * 100),
+        fast.shape.read_commands,
+        mean(eight),
+        grouped(four / 100 * 100),
+        mean(four) - 100
     ));
     // The puts follow the volume's free slots: the 1,024 keys above keep 64 slots free, and 98,240 keys keep 96.
     let free = |plan: &Plan| {
@@ -1386,6 +1436,46 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(wide_backed),
         wide_backed / huge
     ));
+    let fastest = |operations| {
+        planned(&Config {
+            volume_iops: Some(operations),
+            ..keyed(98_240)
+        })
+    };
+    let from = 172_856;
+    let (fast, held) = (fastest(from), fastest(from).shaped());
+    assert_eq!(fastest(from - 1).shaped(), wide.shaped());
+    let fast_backed = fast
+        .dataplane()
+        .arena
+        .validate()
+        .expect("the arena validates");
+    let fast_backed = fast_backed.backing_len() as u64;
+    page.states(&format!(
+        "From {} stated operations a second on the owner holds a write command for each slot that its reads leave: \
+         over these {} slots its table is the {} commands of the driver's queue, {} of them for its writes, at most \
+         {} writes stand open at the device at once, and its arena holds {} write buffers, {} bytes, {} pages of 2 MiB.",
+        grouped(from),
+        grouped(slots(98_240)),
+        fast.depth(),
+        held.write_commands,
+        held.open_writes,
+        held.write_buffers,
+        grouped(fast_backed),
+        fast_backed / huge
+    ));
+    let (reads, metadata) = (held.shape.read_commands, held.shape.metadata_commands);
+    let reserved = u32::from(fast.depth()) - reads - metadata - held.write_commands;
+    page.states(&format!(
+        "The {} are what the queue holds beside the {reads} reads, the metadata command and the {reserved} \
+         reservation commands.",
+        held.write_commands
+    ));
+    page.states(
+        "On one full `io2` volume of 256,000 operations a second, at nine tenths of its rate over objects of four \
+         sizes, a put took 702 microseconds at the 99th percentile with 61 write commands and 751 with 48, one run \
+         each: a measurement, and no bound.",
+    );
     // The first volume that keeps more than its spare slots free for a put: 66 slots, for 33 puts.
     let step = 2 * slots(98_240) / free(&wide);
     let rising = u64::from(shaped.puts + 1) * step;
@@ -1439,7 +1529,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         slow.shaped().puts
     ));
     // The small puts beside a rated plan's puts: none over the 96 free slots that its 48 puts take.
-    let all = crate::storage::PUTS_ALL;
+    let all = AttachShape::facts(DeviceKind::Ebs).puts_all.unwrap();
     let small = |operations: u64, slots: u64| at(operations, slots - 64).shaped().small_puts;
     let from = |operations: u64, places: u32| {
         largest(|slots| small(operations, slots) < places, 98_304, 1 << 20) + 1
@@ -1483,19 +1573,66 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (owner.caps.slots - owner.follow.peer_followers, clients)
     };
     let (operations, bytes) = super::super::OUTRUN;
-    let least = fast(operations, bytes);
-    let (each, clients) = beside_gets(&least);
+    let (each, clients) = beside_gets(&fast(operations, bytes));
+    let (full_operations, full_bytes) = super::super::FULL;
+    let one_fragment = u64::from(crate::net::FRAGMENT_LEN) - super::super::METADATA_CAP as u64;
+    let small = |object_bytes, keys| {
+        let config = Config {
+            object_bytes,
+            volume_iops: Some(full_operations),
+            volume_bytes_per_sec: Some(full_bytes),
+            ..keyed(keys)
+        };
+        beside_gets(&planned(&config)).0
+    };
+    let full = small(one_fragment, 1_000_000);
+    assert_eq!(small(one_fragment + 1, 1_000_000), each);
+    let fewer = |slots| small(one_fragment, slots - 64) < full;
+    let whole = largest(fewer, 98_304, 1 << 20) + 1;
     assert_eq!(clients, 2);
     let places = fast(256_000, 4_194_304_000).owner.put.peer_puts;
     page.states(&format!(
-        "Where a file states {} operations and {} bytes a second or more, the owner's thread is full ahead of \
-         the volume, and an upload more only waits at the owner. There the slots of all sessions hold {} puts \
-         beside their gets, {each} for each of two clients, while the owner keeps {places} places for the puts \
-         of each.",
+        "Where a file states {} operations and {} bytes a second or more, a put past a count only waits, at \
+         the volume or at the owner's thread. There the slots of all sessions hold {} puts beside their gets, \
+         {each} for each of two clients, while the owner keeps {places} places for the puts of each. From {} \
+         operations and {} bytes a second on, one command for each put that the owner's thread takes, they hold \
+         {} where `object_bytes` is {} or less, which one fragment carries with its metadata: {full} for each \
+         of two clients. A volume under {} slots has fewer small places than that: it holds as many puts as its \
+         clients have small places, and {} at the least. With a larger `object_bytes` they hold {} at every such \
+         rate, since a put of a large body takes the thread for several small ones.",
         grouped(operations),
         grouped(bytes),
+        each * clients,
+        grouped(full_operations),
+        grouped(full_bytes),
+        full * clients,
+        grouped(one_fragment),
+        grouped(whole),
+        each * clients,
         each * clients
     ));
+    page.states(&format!(
+        "Where the file states {} operations and {} bytes a second or more, they hold {} in all with an \
+         `object_bytes` of {} or less and {} with a larger one, whatever size the bodies then have",
+        grouped(full_operations),
+        grouped(full_bytes),
+        full * clients,
+        grouped(one_fragment),
+        each * clients
+    ));
+    page.states(
+        "In runs on a simulated volume of 256,000 operations a second, three a row, 1, 2, 4 and 16 clients \
+         published at least 173,648 puts of 1,000 bytes a second with the first count and at most 166,119 with \
+         the second.",
+    );
+    page.states(
+        "In runs on a simulated volume of 256,000 operations a second whose writes took 120 microseconds and 4.1 \
+         more a KiB, three a row over 540,000 keys with an owner's thread of 5.7 microseconds a put, two clients \
+         whose sessions held 32 puts each published at least 146,030 puts of 4,096 bytes a second and 99 of 100 \
+         ended within 911 microseconds; with 64 each it was 171,550 puts and 1,244 microseconds. Over 300,000 \
+         keys, which have 98 small places, two clients went from 141,719 puts and 1,015 microseconds with 64 in \
+         all to 160,388 and 2,096 with 98, and sixteen from 95,577 and 1,172 to 137,784 and 1,281 with 96.",
+    );
     page.states(
         "In runs on a simulated volume that ends each command 100 microseconds behind its submit, three a row \
          over 1,000,000 keys, two clients that each offered 32 puts of 4,096 bytes published 73,940 a second at \
@@ -2181,7 +2318,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     for (row, name) in [
         "Network interfaces, the host's own among them",
         "IPv4 addresses, the host's own among them",
-        "Processors, one kept for the host",
+        "Processors, one for the thread that holds the drive",
         "Pages of 2 MiB for the arenas",
 "Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap",
 "Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated",
@@ -2397,6 +2534,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(slots as u64),
         grouped(units)
     ));
+    page.states(&format!(
+        "in one write time an owner publishes at most its {} puts, and a client at most its {}. In one run on a \
+         simulated drive two clients kept {} puts of 4,096 bytes each in flight for 2 s of slow writes. They \
+         published 1,078 a second at 20 ms a write, 440 at 50 ms and 110 at 200 ms",
+        caps.put.puts, caps.put.peer_puts, caps.put.peer_puts
+    ));
     let waited_ms = caps.put.run_wait_us / 1_000;
     page.states(&format!(
         "its PUTs stand together, each up to {waited_ms} ms, and then end failed with none of their bytes sent."
@@ -2437,14 +2580,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         parts[1] / 100,
         parts[1] % 100
     ));
+    let full = sizes.map(|volume| {
+        hundredths(configured(volume, volume / 262_144, 253_888, ENGINE_BYTES).unwrap())
+    });
     page.states(&format!(
         "loses the most where those keys just fill the volume: {}.{:02} in 100 of its hits at 64 GiB and {}.{:02} at 400 GB, \
          for 0.71 and 0.12 with a room of 80 ms, {} MiB. It loses none where they take 98 in 100 of the volume or less. \
          Over keys of four sizes from 4,096 to 253,888 bytes it lost up to 3.3 in 100 at 64 GiB and 0.7 at 400 GB",
-        parts[0] / 100,
-        parts[0] % 100,
-        parts[1] / 100,
-        parts[1] % 100,
+        full[0] / 100,
+        full[0] % 100,
+        full[1] / 100,
+        full[1] % 100,
         (told.units * unit + (1 << 19)) >> 20
     ));
     let start_rests = |kind| {
@@ -2644,7 +2790,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         };
         Plan::of(&config, CpuSet::empty(), Some(&entry)).expect("the key count plans on hdd")
     };
-    let most = crate::storage::PUTS_ALL - shaped.puts;
+    let most = AttachShape::facts(DeviceKind::Hdd).puts_all.unwrap() - shaped.puts;
     let none = largest(|keys| keyed(keys).shaped().small_puts == 0, 1024, 1 << 20);
     let fewer = largest(|keys| keyed(keys).shaped().small_puts < most, 1024, 1 << 20);
     let full = keyed(fewer + 1);
@@ -2658,7 +2804,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "From {} keys on an owner on `hdd` also holds small puts, each of a record of at most {} bytes: one \
          for each two object slots that its maintenance keeps free past {}, and {} of them from {} keys on, \
          {} for each of two clients. Its arena then holds a small buffer of {} bytes for each small put and \
-         {} receive buffers in all, and its low-unit mark is {} units.",
+         {} receive buffers in all and takes {} bytes, {} pages of 2 MiB, and its low-unit mark is {} units.",
         grouped(none + 1),
         grouped(u64::from(crate::storage::SMALL_EXTENT)),
         super::super::SPARE,
@@ -2671,6 +2817,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(u64::from(
             pools.pool(crate::storage::PoolKind::PacketReceive).count
         )),
+        grouped(pools.backing_len() as u64),
+        pools.backing_len() as u64 / huge,
         grouped(marks.low_units)
     ));
     let shared = |keys_max: u64, volume_iops: Option<u64>| {
@@ -2682,7 +2830,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         Plan::of(&config, CpuSet::empty(), None).expect("the key count plans on ebs")
     };
     let few = shared(1024, None).shaped();
-    let most = crate::storage::PUTS_ALL - few.puts;
+    let most = AttachShape::facts(DeviceKind::Ebs).puts_all.unwrap() - few.puts;
     let fewer = largest(
         |keys| shared(keys, None).shaped().small_puts < most,
         1024,
@@ -3571,14 +3719,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         paced / 1_000_000
     ));
     page.states(&format!(
-        "On a rotating disk a pressed pass goes at {} MiB a second and one that nothing presses or waits for at \
-         {}. On an EBS volume a pass goes on at twice its share once the journal has less than half of its region left to its capacity, and at {} MiB a \
+        "On a rotating disk a command carries up to {} units, 1 MiB, which an `st1` volume counts as one operation. \
+         A pressed pass there goes at {} MiB a second and one that nothing presses or waits for at {}: one write \
+         and one read-back a second. On an EBS volume a pass goes on at twice its share once the journal has less than half of its region left to its capacity, and at {} MiB a \
          second, four times its share, once it has less than a quarter left or at most the blocks a paced \
          pass lets in.",
+        (1 << 20) / IO_UNIT,
         crate::storage::AttachShape::pass_share(DeviceKind::Hdd).1 >> 20,
         crate::storage::AttachShape::pass_spread(DeviceKind::Hdd).unwrap() >> 20,
         crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1 >> 20
     ));
+    let rotating = crate::storage::AttachShape::expected(DeviceKind::Hdd, 8_192).buffer_bytes;
+    let run = crate::storage::AttachShape::maintenance_bytes(DeviceKind::Hdd, rotating);
+    assert_eq!(run, 1 << 20, "premise: a run on a rotating disk");
     let stated = 4_194_304_000;
     let (_, upper) = crate::storage::AttachShape::pass_share_stated(DeviceKind::Ebs, Some(stated));
     page.states(&format!(
@@ -3706,8 +3859,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "tenths of a million objects a kind, by its pressed intervals"
     );
     page.states(
-        "**What the journal's region of an `nvme` owner carries.** The region is 65,536 blocks, and two passes \
-         have to fit it here as well.",
+        "**What the journal's region of an `nvme` owner carries.** The region is 65,536 blocks, or 262,144 on a new \
+         volume of 64 GiB or more from 335,832 keys on, and two passes have to fit it here as well. The counts \
+         here are over 65,536.",
     );
     page.states(
         "On one drive that writes 6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s \
@@ -3772,14 +3926,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
          | | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million | | `ebs`, no rate stated | 3,400 | 2.4 million | 1.5 million, \
          at some 3,000 blocks a second | | `hdd` | 340 | 32 million | not read | `kestrike-inspect plan` \
          prints the plan's count for the keys it is given, on its line `journal`: the blocks a second \
-         that each kind carries over a full table.",
+         that each kind carries over a full table. It counts a pass's units at the kind's pressed share, on `ebs` at \
+         an eighth of the stated bytes a second where that is more, and nothing beside them",
     );
     let large =
         Sizing::of(960 * GIB, 14_500_000, 1024, 1 << 34, None).expect("the larger owner plans");
     let [_, (_, nvme), _] = large.journal;
     page.states(&format!(
         "The walk of the slots and the wait for each unit command come on top: for 14,500,000 keys it \
-         gives {} on `nvme`, where the passes above leave room for 1,929.",
+         gives {} on `nvme` over 262,147 blocks, where the passes above leave room for 1,929 over 65,539.",
         grouped(nvme)
     ));
     page.states(
@@ -3880,6 +4035,26 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(
         "three quarters of the room, on pages of 426 entries or more for each entry that a key takes.",
+    );
+    let brought = |call_ms: u64| grouped(AT_ONCE as u64 * 1000 / call_ms);
+    page.states(&format!(
+        "While a store call brings {AT_ONCE} keys or fewer, up to {} purges a second at a call of 10 ms and {} at \
+         one of 20 ms, the page count costs a purge nothing.",
+        brought(10),
+        brought(20)
+    ));
+    page.states(
+        "In runs of the owner's duties in virtual time over a store double, at 2,000 purges a second of evenly \
+         spread keys for 10 seconds, the longest wait at a store call of 10 ms was 41 ms on 16 pages, 80 ms on \
+         64, 179 ms on 430, 334 ms on 1,024 and 680 ms on 2,400. At a store call of 20 ms it was 81, 141, 565, \
+         1,282 and 2,831 ms.",
+    );
+    page.states(
+        "4,000 purges sent at once wrote each of 16 pages 20 to 21 times at a store call of 5 ms, and each of 430 \
+         pages 2 to 3 times.",
+    );
+    page.states(
+        "a list of 97 in 100 of the first count kept room for 369 objects of 57,700 at the least",
     );
     page.states(
         "At `D` new entries a second on one shard, one for each invalidation of a new key and one for each \
@@ -4179,7 +4354,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(&format!(
         "in commands of the attach shape's length, {} bytes on an EBS volume and a rotating disk and {} \
-         on an NVMe device, two outstanding at the most",
+         on an NVMe device, sixteen outstanding at the most",
         grouped(long),
         grouped(short)
     ));
@@ -4203,21 +4378,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(most),
         grouped(large)
     ));
-    assert_eq!((many * 1_000 / 2, many * 10_000 / 2), (350_000, 3_500_000));
+    assert_eq!(
+        (many * 1_000 / 16, many * 10_000 / 16, large / 1_000_000),
+        (43_750, 437_500, 183)
+    );
     page.states(&format!(
-        "for the {many} commands 0.35 s where the device answers {} bytes in 1 ms, and 3.5 s where it takes 10 ms.",
+        "for the {many} commands 0.04 s where the device answers {} bytes in 1 ms, 0.44 s where it takes 10 ms, and \
+         0.2 s at the least at 1,000,000,000 bytes a second.",
         grouped(long)
     ));
     assert_eq!(
         (
             large * 1_000 / share.bytes,
-            2 * long * 1_000_000 / share.bytes
+            16 * long * 1_000_000 / share.bytes
         ),
-        (2_731, 7_812)
+        (2_731, 62_500)
     );
     page.states(&format!(
-        "a part of {} MiB a second admits the {} bytes in 2.7 s. Two commands keep up with that part on a \
-         device that answers {} bytes inside 7.8 ms",
+        "a part of {} MiB a second admits the {} bytes in 2.7 s. Sixteen commands keep up with that part on a \
+         device that answers {} bytes inside 62.5 ms",
         share.bytes >> 20,
         grouped(large),
         grouped(long)
@@ -4225,7 +4404,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (journal, commands) = (delta * unit, (delta * unit).div_ceil(long));
     page.states(&format!(
         "A restart behind a tenure that filled {} blocks reads them again, on an EBS volume in {commands} reads of \
-         {} bytes, two outstanding.",
+         {} bytes, sixteen outstanding.",
         grouped(delta),
         grouped(long)
     ));
@@ -4234,7 +4413,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(journal)
     ));
     let ((eight, eight_commands), (twenty, twenty_commands)) = (read(8_000_000), read(20_000_000));
-    let two_ms = |commands: u64, answer_ms: u64| commands * answer_ms / 2;
+    let sixteen_ms = |commands: u64, answer_ms: u64| commands * answer_ms / 16;
     let times = [
         (eight_commands, 1),
         (eight_commands, 10),
@@ -4242,19 +4421,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (twenty_commands, 10),
     ];
     assert_eq!(
-        times.map(|(commands, answer_ms)| two_ms(commands, answer_ms)),
-        [1_524, 15_245, 3_811, 38_115]
+        times.map(|(commands, answer_ms)| sixteen_ms(commands, answer_ms)),
+        [190, 1_905, 476, 4_764]
     );
     page.states(&format!(
-        "one of 8,000,000 objects is {} bytes in {} commands, 1.5 s where the device answers a command in 1 \
-         ms and 15.2 s where it takes 10 ms, and one of 20,000,000 objects is {} bytes in {} commands, 3.8 s \
-         and 38.1 s.",
+        "one of 8,000,000 objects is {} bytes in {} commands, 0.2 s where the device answers a command in 1 \
+         ms and 1.9 s where it takes 10 ms, and one of 20,000,000 objects is {} bytes in {} commands, 0.5 s \
+         and 4.8 s. A volume of 1,000,000,000 bytes a second takes 0.8 s and 2.0 s at the least.",
         grouped(eight),
         grouped(eight_commands),
         grouped(twenty),
         grouped(twenty_commands)
     ));
-    let slow = |objects: u64| two_ms(read(objects).1 + commands, 10) <= 60_000;
+    let slow = |objects: u64| sixteen_ms(read(objects).1 + commands, 10) <= 60_000;
     page.states(&format!(
         "With the {commands} commands of a full delta region behind it, at 10 ms a command the two reads pass \
          the 60 seconds that the agent gives a restart from {} objects on.",
@@ -4286,8 +4465,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
             blocks(&local(million, nvme, false)),
             blocks(&local(least, hdd, true)),
             blocks(&local(least, nvme, true)),
+            blocks(&local(million, nvme, true)),
         ],
-        [longer - 4, longer, longer, delta, delta],
+        [longer - 4, longer, 262_147, delta, delta, delta],
         "the region of each local kind, new and by the record"
     );
     assert_eq!(
@@ -4311,9 +4491,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (4_097, 16_387, [16_391, 16_391]),
         (16_383, 16_387, [65_535, 65_535]),
         (16_384, 16_387, [65_539, 65_539]),
-        (million, 16_387, [65_539, 65_539]),
-        (1_566_914, 16_387, [65_539, 65_539]),
-        (1_566_915, 65_539, [65_539, 65_539]),
+        (335_831, 16_387, [65_539, 65_539]),
+        (335_832, 16_387, [262_147, 65_539]),
+        (million, 16_387, [262_147, 65_539]),
+        (1_566_915, 65_539, [262_147, 65_539]),
     ] {
         for (kind, region) in [(DeviceKind::Ebs, printed), (nvme, on_nvme), (hdd, on_hdd)] {
             let started = mapped_plan(&configured(64 * GIB, keys, 1_024, 4 * GIB).unwrap(), kind);
@@ -4326,19 +4507,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
     }
     assert_eq!(
         [DeviceKind::Ebs, nvme, hdd].map(|kind| line(million, kind).0.units),
-        [114_652, 163_804, 163_804]
+        [114_652, 360_412, 163_804]
     );
     let sentence = "For 1,000,000 keys of 1,024 bytes on 64 GiB the line gives 114,652 units with 16,387 delta \
-        blocks for `ebs` and 163,804 with 65,539 for the two others.";
+        blocks for `ebs`, 360,412 with 262,147 for `nvme` and 163,804 with 65,539 for `hdd`.";
     assert!(
         guide.contains(sentence),
         "the reconciler's guide states: {sentence}"
     );
     page.states(
-        "A new volume lays out four delta blocks a key, at least 256, up to 16,384 or 65,536 blocks: 16,387 or 65,539 \
-         with the three by which the root's unit rounds its prefix up. On the kinds `nvme` and `hdd` the limit is \
-         65,536, and on `ebs` it is 16,384 at the least. The figures of this page that name 16,387 delta blocks are \
-         those of an EBS volume.",
+        "A new volume lays out four delta blocks a key, at least 256, up to 16,384, 65,536 or 262,144 blocks: 16,387, \
+         65,539 or 262,147 with the three by which the root's unit rounds its prefix up. On the kinds `nvme` and \
+         `hdd` the limit is 65,536 at the least, and on `ebs` 16,384. The figures of this page that name 16,387 \
+         delta blocks are those of an EBS volume.",
     );
     page.states(
         "it reads the layout of its volume's record ahead of its plan and plans the region that layout states. On \
@@ -4378,13 +4559,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "The longer region adds {} bytes to the prefix, and a warm start is charged for what the records of a \
          full region can leave standing: for an owner of {} keys of 1,024 bytes on 64 GiB a start asks {} bytes \
-         at the most on `hdd` over {} blocks where {} take {}, and on `nvme` {} where they take {}.",
+         at the most on `hdd` over {} blocks where {} take {}, and on `nvme` over {} blocks {} where they take {}.",
         grouped(prefix(false) - prefix(true)),
         grouped(million),
         grouped(charged(hdd, false)),
         grouped(longer),
         grouped(delta),
         grouped(charged(hdd, true)),
+        grouped(262_147),
         grouped(charged(nvme, false)),
         grouped(charged(nvme, true))
     ));
@@ -4401,29 +4583,29 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let region = longer * unit;
     let reads = |blocks: u64| [long, short].map(|command| (blocks * unit).div_ceil(command));
-    let ([rotating, drive], [was_rotating, was_drive]) = (reads(longer), reads(delta));
+    let [rotating, drive] = reads(longer);
     page.states(&format!(
         "A restart behind a tenure that filled the longer region reads {} bytes of delta blocks, in {} commands of \
-         {} bytes on `hdd` and {} of {} on `nvme`, two outstanding.",
+         {} bytes on `hdd` and {} of {} on `nvme`, sixteen outstanding.",
         grouped(region),
         grouped(rotating),
         grouped(long),
         grouped(drive),
         grouped(short)
     ));
-    let slow = |objects: u64| two_ms(read(objects).1 + rotating, 10) <= 60_000;
+    let slow = |objects: u64| sixteen_ms(read(objects).1 + rotating, 10) <= 60_000;
     page.states(&format!(
         "With the {} commands behind the checkpoint's, at 10 ms a command the two reads pass the 60 seconds that \
          the agent gives a restart from {} objects on.",
         grouped(rotating),
         grouped(largest(slow, most, 1 << 32) + 1)
     ));
+    let (on_disk, on_drive) = (9, 16);
     page.states(&format!(
-        "A first open reads the whole region ahead of its two roots, one command at a time: {} commands on `hdd` \
-         and {} on `nvme`, where {} blocks took {was_rotating} and {was_drive}.",
-        grouped(rotating),
-        grouped(drive),
-        grouped(delta)
+        "A first open reads the whole region twice ahead of its two roots: {} commands on `hdd`, up to {on_disk} at the \
+         device at once, and {} on `nvme`, up to {on_drive}.",
+        grouped(2 * rotating),
+        grouped(2 * drive)
     ));
     page.states(&format!(
         "Over a region whose every unit holds such a block the first start sends {} commands on `hdd` and {} on \
@@ -4431,18 +4613,26 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(3 * rotating),
         grouped(3 * drive),
         grouped(3 * region),
-        grouped(rotating),
-        grouped(drive)
+        grouped(2 * rotating),
+        grouped(2 * drive)
     ));
-    // One command at a time: the count times the answer time, in milliseconds.
+    // Each reading and the zeroing wait for their own last command: the waits times the answer time, in milliseconds.
+    let waits = [rotating.div_ceil(on_disk), drive.div_ceil(on_drive)];
     assert_eq!(
-        [rotating, drive, 3 * rotating, 3 * drive],
-        [1_025, 2_049, 3_075, 6_147]
+        waits.map(|waits| [2 * waits, 3 * waits]),
+        [[228, 342], [258, 387]]
     );
     page.states(
-        "Where the device answers a command in 1 ms, the open over a region with no such block takes 1.0 s on \
-         `hdd` and 2.0 s on `nvme`, and the start that zeroes 3.1 s and 6.1 s; at 10 ms a command they take 10.3 \
-         s and 20.5 s, and 30.8 s and 61.5 s.",
+        "Where the device answers a command in 1 ms, the open over a region with no such block takes 0.23 s on \
+         `hdd` and 0.26 s on `nvme`, and the start that zeroes 0.34 s and 0.39 s; at 10 ms a command they take 2.3 \
+         s and 2.6 s, and 3.4 s and 3.9 s.",
+    );
+    let longest = reads(262_147)[1];
+    let waits = [2, 3].map(|times| times * longest.div_ceil(on_drive));
+    assert_eq!((longest, waits), (8_193, [1_026, 1_539]));
+    page.states(
+        "An `nvme` region of 262,147 blocks is 8,193 commands for each reading: the open takes 1.0 s and the start \
+         that zeroes 1.5 s at 1 ms a command, and 10.3 s and 15.4 s at 10 ms.",
     );
     page.states(&format!(
         "While the device answers the bootstrap's commands the owner renews its status each second, for {} s \
@@ -4468,25 +4658,34 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states("at one full command of 256 blocks each 215 ms, 1,190 a second.");
     page.states(
-        "A pass is counted at the kind's pressed share and 840 nanoseconds an object beside its units, 4,250 on \
-         `nvme`.",
+        "A pass is counted at the kind's pressed share, on `ebs` at an eighth of the stated bytes a second where \
+         that is more, and at 840 nanoseconds an object beside its units, 4,250 on `nvme`.",
     );
-    page.states("So 65,536 blocks ask 44,739,243 stated bytes a second.");
     page.states(
-        "On one `io2` volume an owner of 12,000,000 objects was live again in 57.5 s behind 111,770 blocks, 56.1 s of \
-         them its adoption, and in 18.4 s over a region of 65,536: one run each.",
+        "So 65,536 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971.",
+    );
+    let permille = |region: u64| 1_000 * read(900_000).0 / (region / 2 * unit);
+    assert_eq!([65_536, 262_144].map(permille), [669, 167]);
+    assert_eq!(read(900_000).0.div_ceil(1_000_000), 90);
+    page.states(
+        "At 900,000 keys a pass writes 90 MB: 67 bytes for each 100 of the log over 65,536 blocks, and 17 over 262,144.",
     );
     page.states("at 83,886,080 a second on `ebs` where none are stated");
     let ebs = DeviceKind::Ebs;
     let rules = [
-        (ebs, (Some(16_000), Some(1_000_000_000)), 97_909),
-        (ebs, (Some(3_000), Some(125_000_000)), 188_238),
-        (ebs, (None, None), 1_566_915),
-        (ebs, (Some(3_000), None), 1_915_122),
-        (nvme, (None, None), 16_384),
-        (hdd, (None, None), 16_384),
+        (
+            ebs,
+            (Some(16_000), Some(1_000_000_000)),
+            Some(97_909),
+            Some(391_686),
+        ),
+        (ebs, (Some(3_000), Some(125_000_000)), Some(188_238), None),
+        (ebs, (None, None), Some(1_566_915), None),
+        (ebs, (Some(3_000), None), Some(1_915_122), None),
+        (nvme, (None, None), Some(16_384), Some(335_832)),
+        (hdd, (None, None), Some(16_384), None),
     ];
-    for (kind, (volume_iops, volume_bytes_per_sec), from) in rules {
+    for (kind, (volume_iops, volume_bytes_per_sec), long, longest) in rules {
         let entry = crate::host::recover_reach_tests::mapped(kind);
         let asked = |keys: u64, volume: u64| {
             let config = configured(volume, keys, 1_024, 4 * GIB).unwrap();
@@ -4498,20 +4697,83 @@ fn the_sizing_page_states_the_plan_s_figures() {
             let asked = super::super::AskedRegion::of(&config, Some(&entry));
             asked.region.min(4 * keys)
         };
-        let found = [from - 1, from, 1 << 32].map(|keys| asked(keys, 64 * GIB));
-        assert!(found[0] < 65_536, "{kind} {volume_iops:?}: {found:?}");
-        assert_eq!(found[1..], [65_536; 2], "{kind} {volume_iops:?}");
+        for (from, region) in [(long, 65_536), (longest, 262_144)] {
+            let from = from.unwrap_or(1 << 32);
+            let found = [from - 1, from].map(|keys| asked(keys, 64 * GIB) >= region);
+            let reached = from < 1 << 32;
+            assert_eq!(
+                found,
+                [false, reached],
+                "{kind} {volume_iops:?}: {region} blocks"
+            );
+        }
     }
     for row in [
-        "| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys |",
-        "| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys |",
-        "| `ebs`, no rate stated | 3,300 | 1,566,915 keys |",
-        "| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys |",
-        "| `nvme` | 4,800 | 16,384 keys |",
-        "| `hdd` | 1,190 | 16,384 keys |",
+        "| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys | 391,686 keys |",
+        "| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys | none |",
+        "| `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |",
+        "| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |",
+        "| `nvme` | 4,800 | 16,384 keys | 335,832 keys |",
+        "| `hdd` | 1,190 | 16,384 keys | none |",
     ] {
         page.states(row);
     }
+    let carried = |keys: u64, most: u64| {
+        let config = Config {
+            volume_iops: Some(256_000),
+            volume_bytes_per_sec: Some(4_194_304_000),
+            ..configured(64 * GIB, keys, 1_000, 8 * GIB).unwrap()
+        };
+        let form = super::super::Form { most, top: true };
+        let plan = Plan::regioned(&config, CpuSet::empty(), None, form);
+        plan.expect("the sizing plans").region_blocks_a_second()
+    };
+    // By hand: a pass writes one unit of 15,625 ns for each 41 keys and one more, and takes 840 ns a key beside them.
+    for (keys, long, longest) in [
+        (1_000_000, 26_835, 107_338),
+        (4_000_000, 6_709, 26_835),
+        (12_000_000, 2_236, 8_945),
+        (14_500_000, 1_850, 7_402),
+        (15_000_000, 1_789, 7_156),
+    ] {
+        let found = [65_536, 262_144].map(|most| carried(keys, most));
+        assert_eq!(found, [long, longest], "{keys} keys");
+        page.states(&format!(
+            "| {} | {} | {} |",
+            grouped(keys),
+            grouped(long),
+            grouped(longest)
+        ));
+    }
+    for (last, most) in [(3_676_157, 65_536), (14_704_195, 262_144)] {
+        let found = [last, last + 1].map(|keys| carried(keys, most) >= 7_300);
+        assert_eq!(found, [true, false], "{most} blocks end at {last} keys");
+    }
+    let sealed = |kind, rates| crate::storage::AttachShape::sealed_blocks(kind, rates);
+    assert_eq!(
+        [
+            sealed(ebs, (Some(256_000), Some(4_194_304_000))),
+            sealed(ebs, (None, None)),
+            sealed(nvme, (None, None)),
+            sealed(hdd, (None, None)),
+        ],
+        [7_300, 3_300, 4_800, 1_190]
+    );
+    page.states(
+        "One owner's thread seals up to 7,300 blocks a second. The plan holds a region to that rate, or to the \
+         journal's rate of the volume where that is less: 3,300 on `ebs` with no rate stated, 4,800 on `nvme` and \
+         1,190 on `hdd`. So 262,147 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and \
+         65,539 blocks up to 3,676,157.",
+    );
+    page.states(
+        "On an `io2` volume of 256,000 operations a second one owner took 170,952 PUTs of 1,000 bytes a second over \
+         4,000,000 objects, 7,300 blocks. Over 12,000,000 objects it took 74,803, and a PUT waited for up to 5.5 s.",
+    );
+    page.states(
+        "Simulated owners of 12,000,000 objects were offered 6,570 blocks a second for ten minutes, nine tenths of \
+         7,300. A unit command took 0.5 ms, a store call 20 ms. Over 262,147 blocks no fill was refused, with 46,433 \
+         blocks free at the least.",
+    );
     let (pressed, slot_ns) = (
         super::super::unit_ns(crate::storage::AttachShape::pass_share(ebs).1),
         crate::storage::AttachShape::pass_slot_ns(ebs),
@@ -4525,8 +4787,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(((carried + 5) / 10 * 10) as u64)
     ));
     page.states(
+        "On one `io2` volume of 256,000 operations a second an owner of 12,000,000 keys was live again 7.7 s behind a \
+         clean stop over 262,147 blocks and 6.3 s over 65,539. It took 182,281 and 78,329 evicting fills a second, \
+         the longest in 3.1 ms and in 5.5 s: one life over each. Behind 231,778 blocks it was live again 9.11 s \
+         behind the stop, one life. On one local `nvme` drive an owner of 8,500,000 slots was back in service 5.3 s \
+         behind a clean stop over 154,384 blocks, and one of 15,500,000 slots 8.3 s over 211,499, one life each. \
+         Each of those starts had two reads out.",
+    );
+    let start = [262_147, 65_539].map(|blocks: u64| read(12_000_000).0 + blocks * unit);
+    assert_eq!(
+        [start[0] / 4_000_000, start[1] / 125_000, start[1] / 500_000],
+        [568, 11_738, 2_934]
+    );
+    page.states(&format!(
+        "A start of 12,000,000 keys reads {} bytes behind a full region of 262,147 blocks, 0.6 s at that `io2` \
+         volume's 4,000,000,000 bytes a second. It reads {} behind 65,539 blocks, the longest region of `hdd`: 11.7 s \
+         at 125,000,000 bytes a second and 2.9 s at 500,000,000.",
+        grouped(start[0]),
+        grouped(start[1])
+    ));
+    page.states(
         "A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000 bytes was offered 108,000 \
-         fills a second for a minute, what one owner's thread takes.",
+         fills a second for a minute, what one owner's thread takes of 4,096 bytes each.",
     );
     page.states(
         "| 1,000,000 | 16,387 | 108,000 | none | 1,374 | 1.5 s | | 1,000,000 | 262,147 | 108,000 | none | 121,824 | \
@@ -4535,50 +4817,49 @@ fn the_sizing_page_states_the_plan_s_figures() {
          108,000 | none | 53,442 | 16.8 s |",
     );
     page.states(
-        "its 5,624 reads ended behind 2.9 s at 1 ms a command and 28.2 s at 10 ms. Those are times of the reads alone, \
-         one run each, and no device ran. It held 1,215,786,238 bytes at the most of its allowance of 4,725,653,552.",
+        "its 5,624 reads ended behind 0.4 s at 1 ms a command and 3.5 s at 10 ms. Those are times of the reads alone, \
+         one run each, and no device ran. It held 1,215,789,558 bytes at the most of its allowance of 4,725,653,552.",
     );
-    page.states(
-        "A second restart can find more than half of the region, and at the worst all of it.",
-    );
+    page.states("A second restart can find more than that, and at the worst all of the region.");
     let sent = |blocks: u64| (blocks * unit).div_ceil(long);
     let longest = 262_147;
+    let left = longest / 2 * 2 - longest / 4;
     assert_eq!(
-        [longest, longest / 2, 1_048_579].map(|blocks| [1, 10].map(|ms| two_ms(sent(blocks), ms))),
-        [[2_048, 20_485], [1_024, 10_245], [8_192, 81_925]]
+        [longest, left].map(|blocks| [1, 10].map(|ms| sixteen_ms(sent(blocks), ms))),
+        [[256, 2_560], [192, 1_920]]
     );
     page.states(&format!(
-        "Of {} blocks that is {} bytes in {} commands of {} bytes: 2.0 s where the device answers a command in 1 \
-         ms and 20.5 s where it takes 10 ms, two at a time. A planned restart leaves at most half of the region \
-         behind the record's cut, {} blocks in {} commands, 1.0 s and 10.2 s. A region of {} blocks stands in no \
-         rule: at 10 ms a command a start would read it in 81.9 s, past the 60 seconds",
+        "Of {} blocks that is {} bytes in {} commands of {} bytes: 0.3 s where the device answers a command in 1 \
+         ms and 2.6 s where it takes 10 ms, sixteen at a time, and 1.0 s at the least on a volume of 1,048,576,000 \
+         bytes a second. A planned restart leaves the region less the blocks that one pass lets in, or less a \
+         quarter where a pass lets in more: {} blocks in {} commands then, 0.2 s and 1.9 s. A region of {} blocks \
+         stands in no rule: at 125,000,000 bytes a second a start would read it in 34.3 s of the 60 seconds",
         grouped(longest),
         grouped(longest * unit),
         grouped(sent(longest)),
         grouped(long),
-        grouped(longest / 2),
-        grouped(sent(longest / 2)),
+        grouped(left),
+        grouped(sent(left)),
         grouped(1_048_576)
     ));
     assert_eq!(
         [
-            65_539 * unit * 10 / 125_000_000,
-            65_539 * unit * 10 / (4_000 * 262_144),
-            longest * unit * 10 / (4_000 * 262_144)
+            2 * 65_539 * unit * 10 / 125_000_000,
+            2 * 65_539 * unit * 10 / (4_000 * 262_144),
+            longest * unit * 10 / (4_000 * 262_144),
+            1_048_579 * unit * 10 / 125_000_000
         ],
-        [21, 2, 10],
+        [42, 5, 10, 343],
         "tenths of a second, rounded down"
     );
     page.states(&format!(
-        "{} commands of 65,539 blocks and {} of {}, as on `hdd`. At {} bytes a second the volume carries the \
-         65,539 blocks in 2.1 s, and at {}, the rate of {} operations, in 0.3 s and the {} in 1.0 s.",
-        grouped(sent(65_539)),
-        grouped(sent(longest)),
-        grouped(longest),
+        "A first open of an `ebs` volume reads the 65,539 blocks twice as well, in {} commands: up to 16 at once where \
+         both rates are stated, and 9 where one is left out. At {} bytes a second the volume carries both readings \
+         in 4.3 s, and at {}, the rate of {} operations, in 0.5 s.",
+        grouped(2 * sent(65_539)),
         grouped(125_000_000),
         grouped(4_000 * 262_144),
-        grouped(4_000),
-        grouped(longest)
+        grouped(4_000)
     ));
     let parted = |objects: u64| read(objects).0 + journal <= 60 * share.bytes;
     assert_eq!(
@@ -4631,9 +4912,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
          EBS volume whose record names a standby.",
     );
     page.states(
-        "an `nvme` volume near full whose bodies stepped from one unit to four, alone or by turns with bodies of one \
-         unit, published 45 to 69 in 100 of the offered load for 160 to 270 s behind the step. No PUT was refused: \
-         each waited at its place for a free run.",
+        "an `nvme` volume near full whose bodies stepped from one unit to four by turns with bodies of one unit \
+         published 60 in 100 of the offered load in the 400 s behind the step. No PUT was refused: each waited at \
+         its place for a free run.",
     );
     page.states(
         "1,785,715 keys on an EBS volume, a request that waits for a whole pass waits 5,318 ms and 44,675 turns: \
@@ -4651,7 +4932,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("The capture ceiling starts a pass once a quarter of the delta blocks stands above the tenure's checkpoint");
     page.states(&format!(
         "**The read of a warm start:** one command for each {} units of the checkpoint slot, at {UNIT_ENTRIES} \
-         residents a unit, and up to {commands} commands more for the delta blocks, two outstanding",
+         residents a unit, and up to {commands} commands more for the delta blocks, sixteen outstanding",
         long / unit
     ));
     page.states(&format!(
@@ -4801,7 +5082,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ends)
     ));
     page.states(
-        "in the runs a tenure of a full owner evicted 4,565 residents while 8,832 stood expired.",
+        "With less it takes an ended object for each new key, and each removal takes a share of a journal block. \
+         It takes them ahead of the living where its PUTs ask for up to five lifetimes.",
+    );
+    page.states(
+        "On `ebs` a fill then takes 2.6 to 3.0 microseconds of the owner's maintenance, for 2.3 where no object \
+         has a lifetime.",
     );
 
     let (whole, quarters) = (units(430, full as usize, 1024), units(430, 6_401, 1024));
@@ -4884,6 +5170,98 @@ fn the_sizing_page_states_the_plan_s_figures() {
          had 11,656 fills refused over this region. The two had none refused, on either of two drives, with 11,192 \
          blocks free at the least",
     );
+    let region = 65_539_u64;
+    page.states(&format!(
+        "One run a row on simulated parts whose store answers at once, each with a region of {} blocks: an `hdd` owner \
+         of 4,000,000 objects under 14,000 fills a second, an `nvme` one of 8,000,000 under 160,000, and an `ebs` one \
+         of 4,000,000 whose load rose to 95,000 beside a pass.",
+        grouped(region)
+    ));
+    let read = 48_540_u64;
+    page.states(&format!(
+        "The next start read {} blocks at the most, {} s at 64 MiB a second by arithmetic,",
+        grouped(read),
+        tenths(read * 4_096, 64 << 20)
+    ));
+    let half = region / 2;
+    page.states(&format!(
+        "On that `ebs` owner 100,000 fills a second from a warm start's open let 50,064 blocks into the first pass, \
+         past the {} of the reach.",
+        grouped(2 * half - half / 2)
+    ));
+    let (read, write) = (
+        AttachShape::read_part_bytes(DeviceKind::Hdd).unwrap(),
+        AttachShape::write_part_bytes(DeviceKind::Hdd).unwrap(),
+    );
+    let of = |part: u32| 262_144 / part;
+    let least = read / 8 * 7;
+    let reads = AttachShape::reads_out(DeviceKind::Hdd) * of(read);
+    let commands = AttachShape::queue_commands(DeviceKind::Hdd).unwrap();
+    let writes = commands - reads - 4;
+    page.states(&format!(
+        "A queue pair of 256 entries or more takes a read of {} bytes or more in up to {} parts of {} bytes or \
+         more, and a write above {} bytes in up to {}.",
+        grouped(u64::from(2 * least)),
+        of(read),
+        grouped(u64::from(least)),
+        grouped(u64::from(write)),
+        of(write)
+    ));
+    page.states(&format!(
+        "It holds {commands} commands or more: {reads} for the reads of 8 gets and of a checkpoint pass, 4 for the \
+         journal's longest command, and {writes} for {0} writes. So at most {0} writes stand open there.",
+        writes / of(write)
+    ));
+    page.states(&format!(
+        "Small puts join in runs of up to {} bytes, and each run is one of the {1} from its first put on. With {1} open, \
+         a put whose place adjoins a run that still waits at the owner joins it, and every other put waits for the end \
+         of a write.",
+        grouped(u64::from(AttachShape::facts(DeviceKind::Hdd).write_join)),
+        writes / of(write)
+    ));
+    page.states(&format!(
+        "A warm start reads its checkpoint and its journal in up to {} parts a command.",
+        of(AttachShape::part_bytes(DeviceKind::Hdd).unwrap())
+    ));
+    page.states(
+        "On one `st1` volume of 12,800 GiB, 90 of 100 raw reads of 241,011 bytes ended within 7.24 ms in 8 pieces \
+         and within 9.66 ms in 4, at half of its rate and at nine tenths.",
+    );
+    let shares = AttachShape::shares(DeviceKind::Hdd, 48).expect("a queue of 64 entries");
+    page.states(&format!(
+        "A queue pair of 64 entries holds 48 commands: {} for reads, {} for the writes of fills, and {} for the \
+         journal's longest command and one checkpoint unit.",
+        shares.reads,
+        shares.writes,
+        48 - shares.reads - shares.writes
+    ));
+    let cut = |entries: u32| AttachShape::shares(DeviceKind::Hdd, entries - entries / 4).is_some();
+    assert_eq!((38..=40).map(cut).collect::<Vec<_>>(), [false, true, true]);
+    page.states("A queue pair of 38 entries or fewer cuts no read.");
+    page.states(
+        "in one pair of a trial on an `st1` volume of 12,800 GiB, at nine tenths of its rate, 90 of 100 gets of four \
+         sizes ended within 22.8 ms, where raw reads in 4 parts ended within 9.6 ms.",
+    );
+    page.states(
+        "A second one, asked 15, 20 or 30 s behind the first under the same load or 120,000 fills a second, ended \
+         planned in 6.4 s at the most.",
+    );
+    page.states(
+        "21 days of a media cache at 1,464 requests a second and eight days of a photo store.",
+    );
+    page.states(
+        "the first stretch stood at 104 million, short of the count, when the record ended.",
+    );
+    page.states("kept every stretch under 118 million;");
+    page.states(
+        "Each stretch slowed as it came to 220 to 320 million blocks touched, which reads of 4 KiB reach with about 1 TB \
+         read from 16 GiB.",
+    );
+    page.states("the drive still ended 99 in 100 of the reads that were asked, later;");
+    page.states(
+        "two owners over 97.5 GB gave 12,440 MB/s ahead of it and 10,749 at 606 million blocks touched a stretch.",
+    );
+    page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();

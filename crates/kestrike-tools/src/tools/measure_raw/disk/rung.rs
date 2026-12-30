@@ -377,14 +377,19 @@ pub(super) fn groups_on(
     let mut held = BTreeSet::new();
     let read = jobs.iter().zip(queue_ids).enumerate();
     let read = read.map(|(at, (job, queue_ids))| {
-        let own = queue_ids.iter().filter(|id| **id > 0);
-        let own = own.filter(|id| held.insert((&job.word, **id))).count();
-        let counts = [queue_ids.len(), own].map(|count| count as u64);
-        if engine != Engine::Libaio && counts != [job.queues; 2] {
-            return Err(format!(
-                "{}: the engine names the queues {queue_ids:?} for its {}",
-                job.name, job.queues
-            ));
+        let named = |rule: String| {
+            let (name, queues) = (&job.name, job.queues);
+            format!("{name}: the engine names the queues {queue_ids:?} for its {queues}, {rule}")
+        };
+        if engine != Engine::Libaio && queue_ids.len() as u64 != job.queues {
+            return Err(named("and each thread takes one".to_owned()));
+        }
+        if queue_ids.contains(&0) {
+            return Err(named("and queue 0 takes no reads or writes".to_owned()));
+        }
+        let mut again = queue_ids.iter();
+        if let Some(id) = again.find(|id| !held.insert((&job.word, **id))) {
+            return Err(named(format!("and queue {id} of the drive has a thread")));
         }
         let own = entries.by_ref().take(job.queues as usize).enumerate();
         let own = own.map(|(queue, entry)| {
@@ -531,10 +536,17 @@ fn shared(jobs: &[Job], groups: &[Group], elapsed: Duration) -> Result<(), Strin
     let timed = jobs.iter().find_map(|job| job.timed);
     let sides = groups.iter().flat_map(|group| &group.sides);
     let longest = sides.clone().map(|side| side.ran_ms).max().unwrap_or(0);
-    if timed.is_some() && u128::from(longest) > elapsed.as_millis() {
+    let saw = elapsed.as_millis();
+    let (within, drift) = match timed {
+        Some(_) => (saw, ""),
+        None => (
+            saw + saw / 64,
+            ", which the two clocks' drift of a 64th does not span",
+        ),
+    };
+    if u128::from(longest) > within {
         return Err(format!(
-            "fio states a run of {longest} ms, and the command saw {}",
-            elapsed.as_millis()
+            "fio states a run of {longest} ms, and the command saw {saw}{drift}"
         ));
     }
     let latest = sides.map(|side| side.latest_ns).max().unwrap_or(0);

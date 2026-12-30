@@ -16,6 +16,7 @@ use super::{BoundClaim, Checked, SpdkAttachError, SpdkConfig, SpdkDisk};
 use crate::bind::{Host, Mappings, OwnerLock, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::records::Reach;
+use crate::host::several_start::Readied;
 use crate::native::{ArenaRegistration, DeviceStopped, DriveStage, Unregistered};
 use crate::storage::device::attaches_kind;
 use crate::storage::{BufferArena, IdentityPart, Platform, PoolKind};
@@ -50,7 +51,17 @@ pub struct HeldDrive<'l, N: Native = Spdk> {
 }
 
 impl<'l, N: Native> HeldDrive<'l, N> {
-    pub fn new(
+    pub fn of(
+        host: &'l Host,
+        ready: &'l Readied,
+        config: SpdkConfig,
+        count: u8,
+        units: u64,
+    ) -> Self {
+        Self::new((host, ready.lock(), ready.drive()), config, count, units)
+    }
+
+    pub(crate) fn new(
         (host, lock, inventory): (&'l Host, &'l OwnerLock, &'l Mappings),
         config: SpdkConfig,
         count: u8,
