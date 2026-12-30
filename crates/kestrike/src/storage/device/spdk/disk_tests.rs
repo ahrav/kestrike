@@ -387,9 +387,14 @@ type Sectors = BTreeMap<u64, Vec<u8>>;
 
 pub(crate) type Medium = Arc<Mutex<Sectors>>;
 
+pub(crate) fn scripted_drive(drive: Medium) {
+    SCRIPT.with_borrow_mut(|script| (script.medium, script.shared) = (true, Some(drive)));
+}
+
 pub(crate) fn scripted_range(drive: Medium, sector: usize) {
+    scripted_drive(drive);
     SCRIPT.with_borrow_mut(|script| {
-        (script.medium, script.shared, script.attached_sector) = (true, Some(drive), Some(sector));
+        script.attached_sector = Some(sector);
         script.registers.clear();
         script.registers.resize(1 << 12, ready_masks());
     });

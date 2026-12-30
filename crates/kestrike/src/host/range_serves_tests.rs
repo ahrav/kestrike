@@ -25,7 +25,7 @@ use crate::host::owner_body::Tenure;
 use crate::host::owners::{Over, Owned};
 use crate::host::plan::INTERVALS;
 use crate::host::plan::tests::{cpus, shared_by};
-use crate::host::provision::tests::init;
+use crate::host::provision::tests::{init, reset};
 use crate::host::range_process::{Finished, Pace, Process, Way, driven};
 use crate::host::several::tests::UNCONTAINED;
 use crate::host::several::{
@@ -49,7 +49,8 @@ use crate::soak::store::RangesStore;
 use crate::storage::device::held::HeldDrive;
 use crate::storage::device::held::tests::{DRIVE, NVME, rig};
 use crate::storage::device::{
-    Medium, Scripted, assume_supplies, scripted_loss, scripted_range, scripted_written,
+    Medium, Scripted, assume_supplies, scripted_drive, scripted_loss, scripted_range,
+    scripted_written,
 };
 use crate::storage::page_coverage::page_len;
 use crate::storage::portable::scripted::ScriptedClock;
@@ -150,6 +151,8 @@ where
 
 pub(crate) struct World {
     setup: Setup,
+    config: Config,
+    files: PathBuf,
     several: Several,
     locks: PathBuf,
     medium: Medium,
@@ -245,6 +248,8 @@ impl World {
         made(&aside);
         setup.lock = OwnerLock::acquire(&aside).unwrap();
         Self {
+            config,
+            files,
             several,
             locks,
             medium: Medium::default(),
@@ -298,6 +303,11 @@ impl World {
             .state
             .join(STORE_DIR)
             .join(format!("shard-{}", owner + 1))
+    }
+
+    fn reset(&self) {
+        let mut lock = OwnerLock::acquire(&self.setup.state).unwrap();
+        reset(&self.config, &self.files, self.setup.host(), &mut lock);
     }
 
     fn cut_behind_the_first_range(&self) {
@@ -497,6 +507,7 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
         std::thread::sleep(Duration::from_micros(200));
     };
     let units = first.layout().units;
+    scripted_drive(Arc::clone(&world.medium));
     let mut stage = HeldDrive::<Scripted>::of(host, &ready, first.spdk(), OWNERS, units);
     let raise = Raise {
         host,
@@ -573,9 +584,9 @@ fn object(owner: usize) -> Vec<u8> {
     (0..WORDS).flat_map(word).collect()
 }
 
-fn until(done: impl Fn() -> bool) -> impl Fn(&Now<'_>) -> bool {
+fn until(done: impl Fn(&Now<'_>) -> bool) -> impl Fn(&Now<'_>) -> bool {
     let began = Instant::now();
-    move |_| done() || began.elapsed() > Duration::from_secs(20)
+    move |now| done(now) || began.elapsed() > Duration::from_secs(20)
 }
 
 fn in_a_child(name: &str, case: fn()) {
@@ -801,7 +812,7 @@ fn two_owners_of_one_drive_fill_one_key_and_each_reads_its_own_bytes_back_from_i
         "two_owners_of_one_drive_fill_one_key_and_each_reads_its_own_bytes_back_from_its_own_range";
     in_a_child(name, || {
         let (world, errands) = World::new(6).called();
-        let read = || errands.iter().all(|errand| errand.got().read.is_some());
+        let read = |_: &Now<'_>| errands.iter().all(|errand| errand.got().read.is_some());
         let seen = run(&world, until(read));
         let (medium, sector) = (world.medium.lock().unwrap(), world.sector as u64);
         for (owner, errand) in errands.iter().enumerate() {
@@ -885,7 +896,7 @@ fn each_owner_opens_the_function_of_its_own_record_and_the_shard_of_its_own_numb
     let name = "each_owner_opens_the_function_of_its_own_record_and_the_shard_of_its_own_number";
     in_a_child(name, || {
         let (world, errands) = World::new(7).called();
-        let answered = || errands.iter().all(|errand| errand.got().session);
+        let answered = |_: &Now<'_>| errands.iter().all(|errand| errand.got().session);
         let seen = run(&world, until(answered));
         let own = [
             ("0000:77:00.0", "vol-0123456789abcd20", 1),
@@ -957,10 +968,52 @@ fn a_start_behind_one_that_was_cut_between_the_first_records_of_two_ranges_serve
 }
 
 #[test]
+fn behind_a_reset_alone_every_owner_parks_and_behind_a_wipe_of_each_range_as_well_every_owner_serves()
+ {
+    let name = "behind_a_reset_alone_every_owner_parks_and_behind_a_wipe_of_each_range_as_well_every_owner_serves";
+    in_a_child(name, || {
+        let world = World::stated(16, None, false);
+        let both = |now: &Now<'_>| now.served(0) > 0 && now.served(1) > 0;
+        let first = run(&world, until(both));
+        assert_eq!([0, 1].map(|owner| first.served(owner)), [true; 2]);
+
+        world.reset();
+        let stood = world.medium.lock().unwrap().clone();
+        let parked = [0, 1].map(|owner| format!("owner {owner}: phase Parked"));
+        let parks = |now: &Now<'_>| parked.iter().all(|line| now.says(line));
+        let behind = run(&world, until(parks));
+        assert!(
+            parked.iter().all(|line| behind.said.contains(line)),
+            "{:#?}",
+            behind.said
+        );
+        assert_eq!([0, 1].map(|owner| behind.served(owner)), [false; 2]);
+        let kept = *world.medium.lock().unwrap() == stood;
+        assert!(
+            kept,
+            "a start over the roots of the earlier cycle writes no sector"
+        );
+
+        world.reset();
+        let sector = world.sector as u64;
+        let mut medium = world.medium.lock().unwrap();
+        medium.retain(|lba, _| lba * sector % RANGE >= 32_768);
+        drop(medium);
+        let served = run(&world, until(both));
+        assert_eq!(
+            [0, 1].map(|owner| served.served(owner)),
+            [true; 2],
+            "{:#?}",
+            served.said
+        );
+    });
+}
+
+#[test]
 fn two_owners_behind_the_process_s_word_state_it_and_the_next_start_of_one_states_its_own_end() {
     let name = "two_owners_behind_the_process_s_word_state_it_and_the_next_start_of_one_states_its_own_end";
     in_a_child(name, || {
-        let world = World::new(16);
+        let world = World::new(17);
         let asked = Cell::new(false);
         let seen = run_behind(&world, Some(Ended::Fault), |now| {
             if now.served(0) > 0 && now.served(1) > 0 && !asked.replace(true) {
