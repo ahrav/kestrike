@@ -33,6 +33,8 @@ const RECORD: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs");
 const INPUTS: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs");
+const JOURNAL: &str =
+    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/journal.rs");
 const BOUNDED: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
 const DEVICE: &str =
@@ -1415,11 +1417,11 @@ fn a_fills_in_flight_of_1_passes() {
 #[test]
 fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_value() {
     let (_, behind) = MERGE
-        .split_once("const COMPARED: [&str; 18] = [")
+        .split_once("const COMPARED: [&str; 21] = [")
         .expect("the keys");
     let (keys, _) = behind.split_once("];").expect("the end of the keys");
     let keys: Vec<&str> = keys.split('"').skip(1).step_by(2).collect();
-    assert_eq!(keys.len(), 18, "{keys:?}");
+    assert_eq!(keys.len(), 21, "{keys:?}");
     assert!(MERGE.contains("const BOUND_PPM: u64 = 250_000;"));
     let digest = format!("\"{}\"", sha256::hex(b"another"));
     let shape = SHAPE.replace("\"read_ops\":8", "\"read_ops\":16");
@@ -1449,6 +1451,7 @@ fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_val
             "pool_bytes" => ("unlike", "64"),
             "concurrency" => ("unlike", "1"),
             "fills_in_flight" => ("unlike", "3"),
+            "bodies" | "bounds" | "recovery_share" => continue,
             "journal" => ("unlike", "\"open\""),
             _ => ("unlike", digest.as_str()),
         };
@@ -1833,17 +1836,22 @@ fn each_word_that_the_cell_writes_for_compare_and_journal_passes() {
         .split_once("fn journaled(")
         .expect("the words of journal");
     let (journals, _) = journals.split_once(".contains").expect("their end");
-    let (_, written) = RECORD
-        .split_once("pub(crate) const JOURNAL: &str = ")
-        .expect("the word of journal that the cell writes");
-    let (written, _) = written.split_once(';').expect("its end");
+    let (_, written) = JOURNAL.split_once("impl Word {").expect("the word");
+    let (_, written) = written
+        .split_once("pub(crate) fn word(self) -> &'static str {\n        match self {")
+        .expect("the words of journal that the cell writes");
+    let (written, _) = written.split_once("\n        }").expect("their end");
     let words = |text: &str| -> Vec<String> {
         let words = text.split('"').skip(1).step_by(2);
         words.map(|word| format!("\"{word}\"")).collect()
     };
     let (compares, journals) = (words(compares), words(journals));
     assert_eq!((compares.len(), journals.len()), (2, 2));
-    assert!(journals.contains(&written.to_owned()), "{written}");
+    let written = words(written);
+    assert_eq!(written.len(), 2);
+    for word in &written {
+        assert!(journals.contains(word), "{word}");
+    }
     for (key, word) in compares
         .iter()
         .map(|word| ("compare", word))

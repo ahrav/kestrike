@@ -1,0 +1,1270 @@
+//! The tests run `owner_body::body` in a two-owner loop. Tenures that reach `incarnate` use the range's
+//! simulated device and store with the frame's storage and arena.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::bind::OwnerLock;
+use crate::host::link::StatusCell;
+use crate::host::owner_body::{self, End, Entry, Kept, Step, Tenure};
+use crate::host::owners::{self, Holding, Over, Owned, Owners};
+use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
+use crate::native::{
+    ArenaRegistration, DeviceLease, DeviceStopped, Environment, RangeTenure, Watchdog,
+    registration_tests,
+};
+use crate::net::owner_tests::{PRINCIPALS, entries};
+use crate::storage::test_platform::Log;
+use crate::storage::warm_sim::log_of;
+use crate::storage::{FormatId, Turn};
+
+const MODULE: &str = "host::incarnation::tests::owner_body";
+const DEADLINE: Duration = Duration::from_secs(600);
+const S: u64 = 1_000_000;
+const STEP_US: u64 = S / 10;
+const OWNERS: usize = 2;
+const STALL: Duration = Duration::from_millis(5);
+const GAP: Duration = Duration::from_millis(100);
+const FORMAT: FormatId = FormatId([0x44; 16]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Serve,
+    StrikeInTurn(u32),
+    StrikeBeforeIncarnate,
+    SilentFromTurn(u32),
+    LeakReader,
+    Refuse(Step),
+    StrikeInRegister,
+    LoseLease,
+    LosePort,
+    LosePortAlone,
+    LoseWatchdog,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Line {
+    Placed {
+        owner: usize,
+        kept: Kept,
+    },
+    Opened {
+        owner: usize,
+        warm: bool,
+        attempts: u32,
+        hit: bool,
+    },
+    Told(usize),
+    Served(usize),
+    ClientDropped {
+        owner: usize,
+        storage: usize,
+    },
+    Returned {
+        owner: usize,
+        storage: usize,
+        arena: usize,
+        locked: bool,
+    },
+    Unplaced {
+        owner: usize,
+        locked: bool,
+    },
+    Refused {
+        owner: usize,
+        step: Step,
+    },
+    Ended {
+        owner: usize,
+        kept: Kept,
+        unwound: bool,
+        noted: bool,
+        unproven: bool,
+        undone: bool,
+    },
+}
+
+struct Carried(World);
+
+// SAFETY: one thread at a time holds a range's world and every handle made of it. `Lent` takes the world on
+// the incarnation's thread and returns it before that thread ends, and the loop joins that thread before
+// it starts the range's next incarnation.
+unsafe impl Send for Carried {}
+
+#[derive(Default)]
+struct Range {
+    lent: AtomicBool,
+    tenures: AtomicU64,
+    left: Mutex<Option<(DeviceLease, RangeTenure)>>,
+    world: Mutex<Option<Carried>>,
+    runs: AtomicBool,
+    read: AtomicBool,
+    turns: AtomicU32,
+    reported: AtomicU64,
+    ends: AtomicU32,
+    served: Mutex<Vec<Instant>>,
+    acts: Mutex<VecDeque<Act>>,
+    word: AtomicBool,
+    cell: StatusCell,
+}
+
+struct Sim {
+    clock: AtomicU64,
+    ranges: [Range; OWNERS],
+    closing: AtomicBool,
+    rooted: AtomicBool,
+    stop: AtomicBool,
+    lines: Mutex<Vec<Line>>,
+    logs: Mutex<Vec<Log>>,
+    places: AtomicU32,
+    room: AtomicU64,
+    serial: Mutex<()>,
+    unserial: AtomicU32,
+    unproven: AtomicBool,
+    unwatched: AtomicBool,
+    dir: PathBuf,
+}
+
+thread_local! {
+    static FRAME: RefCell<(Option<Log>, Option<Log>)> = const { RefCell::new((None, None)) };
+}
+
+fn live() -> (usize, usize) {
+    FRAME.with_borrow(|(storage, arena)| {
+        let live = |log: &Option<Log>| log.as_ref().map_or(0, Log::live);
+        (live(storage), live(arena))
+    })
+}
+
+impl Sim {
+    fn new(room: u64) -> Self {
+        let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "owner-body", 0o700);
+        for owner in 0..OWNERS {
+            let mut made = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+            made.create(dir.join(format!("owner.{owner}")))
+                .expect("the owner's state directory");
+        }
+        Self {
+            clock: AtomicU64::new(0),
+            ranges: Default::default(),
+            closing: AtomicBool::new(false),
+            rooted: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            lines: Mutex::default(),
+            logs: Mutex::default(),
+            places: AtomicU32::new(0),
+            room: AtomicU64::new(room),
+            serial: Mutex::default(),
+            unserial: AtomicU32::new(0),
+            unproven: AtomicBool::new(false),
+            unwatched: AtomicBool::new(false),
+            dir,
+        }
+    }
+
+    fn state(&self, owner: usize) -> PathBuf {
+        self.dir.join(format!("owner.{owner}"))
+    }
+
+    fn locked(&self, owner: usize) -> bool {
+        OwnerLock::acquire(&self.state(owner)).is_err()
+    }
+
+    fn log(&self, line: Line) {
+        self.lines.lock().unwrap().push(line);
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        self.lines.lock().unwrap().clone()
+    }
+
+    fn act(&self, owner: usize, acts: &[Act]) {
+        self.ranges[owner].acts.lock().unwrap().extend(acts);
+    }
+
+    fn turns(&self, owner: usize) -> u32 {
+        self.ranges[owner].turns.load(Ordering::Acquire)
+    }
+
+    fn began(&self, owner: usize) -> usize {
+        let placed = |line: &&Line| matches!(line, Line::Placed { owner: of, .. } if *of == owner);
+        self.lines.lock().unwrap().iter().filter(placed).count()
+    }
+
+    fn read(&self, owner: usize) {
+        let from = self.clock.load(Ordering::Acquire);
+        let began = Instant::now();
+        loop {
+            self.ranges[owner].read.store(true, Ordering::Release);
+            std::thread::yield_now();
+            let stepped = self.clock.load(Ordering::Acquire) != from;
+            if stepped || began.elapsed() >= STALL {
+                break;
+            }
+        }
+    }
+
+    fn park(&self) {
+        let behind = |range: &&Range| {
+            let runs = range.runs.load(Ordering::Acquire);
+            runs && !range.read.swap(false, Ordering::AcqRel)
+        };
+        if self.ranges.iter().filter(behind).count() == 0 {
+            self.clock.fetch_add(STEP_US, Ordering::AcqRel);
+        }
+        std::thread::yield_now();
+    }
+
+    fn gap(&self, owner: usize) -> Duration {
+        let served = self.ranges[owner].served.lock().unwrap();
+        let gaps = served.windows(2).map(|pair| pair[1] - pair[0]);
+        gaps.max().unwrap_or_default()
+    }
+}
+
+struct Seat<'s> {
+    sim: &'s Sim,
+    range: usize,
+    tenure: u64,
+}
+
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        let (storage, arena) = live();
+        self.sim.log(Line::Returned {
+            owner: self.range,
+            storage,
+            arena,
+            locked: self.sim.locked(self.range),
+        });
+        self.sim.ranges[self.range]
+            .lent
+            .store(false, Ordering::Release);
+    }
+}
+
+struct Holder<'s>(&'s Sim);
+
+impl<'s> Holding for Holder<'s> {
+    type Seat = Seat<'s>;
+
+    fn lend(&mut self, range: usize) -> Option<Seat<'s>> {
+        let sim = self.0;
+        let held = &sim.ranges[range];
+        let closing = sim.closing.load(Ordering::Acquire);
+        let free = !closing && !held.lent.swap(true, Ordering::AcqRel);
+        free.then(|| {
+            held.read.store(false, Ordering::Release);
+            held.runs.store(true, Ordering::Release);
+            Seat {
+                sim,
+                range,
+                tenure: held.tenures.fetch_add(1, Ordering::AcqRel) + 1,
+            }
+        })
+    }
+
+    fn waits(&self, range: usize) -> bool {
+        range > 0 && !self.0.rooted.load(Ordering::Acquire)
+    }
+
+    fn turn(&mut self, _: u64) -> Turn {
+        let lent = |range: &Range| range.lent.load(Ordering::Acquire);
+        match (
+            self.0.closing.load(Ordering::Acquire),
+            self.0.ranges.iter().any(lent),
+        ) {
+            (false, _) => Turn::Lending,
+            (true, true) => Turn::Closing,
+            (true, false) => Turn::Stopped,
+        }
+    }
+
+    fn close(&mut self, _: u64) {
+        self.0.closing.store(true, Ordering::Release);
+    }
+
+    fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
+        let left = self.0.ranges[range].left.lock().unwrap().take();
+        left.map(|(lease, tenure)| lease.drained(tenure))
+    }
+}
+
+struct Leased<'s> {
+    sim: &'s Sim,
+    at: RangeTenure,
+    lease: Option<DeviceLease>,
+}
+
+impl Drop for Leased<'_> {
+    fn drop(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            *self.sim.ranges[self.at.range].left.lock().unwrap() = Some((lease, self.at));
+        }
+    }
+}
+
+struct Lent<'s> {
+    sim: &'s Sim,
+    range: usize,
+    world: Option<Carried>,
+}
+
+impl<'s> Lent<'s> {
+    fn take(sim: &'s Sim, range: usize) -> Self {
+        let kept = sim.ranges[range].world.lock().unwrap().take();
+        Self {
+            sim,
+            range,
+            world: Some(kept.unwrap_or_else(|| Carried(World::warm(false)))),
+        }
+    }
+
+    fn world(&self) -> &World {
+        &self.world.as_ref().expect("the range's world").0
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        *self.sim.ranges[self.range].world.lock().unwrap() = self.world.take();
+    }
+}
+
+struct Place<'s> {
+    sim: &'s Sim,
+    owner: usize,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.sim.places.fetch_sub(1, Ordering::AcqRel);
+        self.sim.log(Line::Unplaced {
+            owner: self.owner,
+            locked: self.sim.locked(self.owner),
+        });
+    }
+}
+
+struct Probe<'s> {
+    sim: &'s Sim,
+    owner: usize,
+    _client: Option<Client<Recorder, MemLog>>,
+}
+
+impl Drop for Probe<'_> {
+    fn drop(&mut self) {
+        self.sim.log(Line::ClientDropped {
+            owner: self.owner,
+            storage: live().0,
+        });
+    }
+}
+
+struct Rig<'s>(&'s Sim);
+
+impl Rig<'_> {
+    fn refuses(&self, owner: usize, step: Step) -> Result<(), String> {
+        let mut acts = self.0.ranges[owner].acts.lock().unwrap();
+        match acts.front() {
+            Some(Act::Refuse(refused)) if *refused == step => {
+                acts.pop_front();
+                Err(format!("planted at {step:?}"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl<'s> owner_body::Owner for Rig<'s> {
+    type Platform = TestPlatform;
+    type Seat = Seat<'s>;
+    type Place = Place<'s>;
+    type Env = Environment;
+    type Client = Probe<'s>;
+    type Returned<'l>
+        = Seat<'s>
+    where
+        Self: 'l;
+    type Serial<'g>
+        = std::sync::MutexGuard<'g, ()>
+    where
+        Self: 'g;
+    type Refusal = String;
+
+    fn place(&self, owner: usize, kept: Kept) -> Result<Place<'s>, String> {
+        self.refuses(owner, Step::Place)?;
+        self.0.places.fetch_add(1, Ordering::AcqRel);
+        self.0.log(Line::Placed { owner, kept });
+        Ok(Place { sim: self.0, owner })
+    }
+
+    fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
+        self.refuses(owner, Step::Lock)?;
+        OwnerLock::acquire(&self.0.state(owner)).map_err(|error| error.to_string())
+    }
+
+    fn storage(&self, owner: usize) -> Result<Storage<TestPlatform>, String> {
+        self.refuses(owner, Step::Storage)?;
+        let storage = storage(1);
+        let log = log_of(&storage);
+        self.0.logs.lock().unwrap().push(log.clone());
+        FRAME.set((Some(log), None));
+        Ok(storage)
+    }
+
+    fn serial(&self) -> std::sync::MutexGuard<'_, ()> {
+        let serial = self.0.serial.lock();
+        serial.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn env(&self) -> Environment {
+        Environment::detached()
+    }
+
+    fn arena(&self, owner: usize) -> Result<BufferArena<TestPlatform>, String> {
+        self.refuses(owner, Step::Arena)?;
+        let arena = arena_with(16, 9);
+        let log = arena.platform().log();
+        self.0.logs.lock().unwrap().push(log.clone());
+        FRAME.with_borrow_mut(|frame| frame.1 = Some(log));
+        Ok(arena)
+    }
+
+    fn register<'a>(
+        &self,
+        owner: usize,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        self.0.held_serial();
+        let strikes = {
+            let mut acts = self.0.ranges[owner].acts.lock().unwrap();
+            let strikes = acts.front() == Some(&Act::StrikeInRegister);
+            if strikes {
+                acts.pop_front();
+            }
+            strikes
+        };
+        assert!(!strikes, "planted in a maker of owner {owner}");
+        self.refuses(owner, Step::Registration)?;
+        Ok(registration_tests::ready(env, arena))
+    }
+
+    fn watchdog(&self) -> Result<Watchdog, String> {
+        self.0.held_serial();
+        if self.0.unwatched.swap(false, Ordering::AcqRel) {
+            return Err("planted at the undo's watchdog".to_owned());
+        }
+        Ok(registration_tests::watchdog())
+    }
+
+    fn patience(&self) -> Duration {
+        let lost = self.0.unproven.load(Ordering::Acquire);
+        Duration::from_millis(if lost { 300 } else { 20_000 })
+    }
+
+    fn room(&self, _: &mut Place<'s>, kept: Kept) -> bool {
+        let bytes = kept.storage.saturating_add(kept.arena);
+        let taken = |room: u64| room.checked_sub(bytes);
+        let room = &self.0.room;
+        room.try_update(Ordering::AcqRel, Ordering::Acquire, taken)
+            .is_ok()
+    }
+
+    fn refused(&self, owner: usize, step: Step, _: String) {
+        self.0.log(Line::Refused { owner, step });
+    }
+
+    fn ended(&self, owner: usize, end: End) {
+        self.0.log(Line::Ended {
+            owner,
+            kept: end.kept,
+            unwound: end.unwound,
+            noted: end.note.is_some(),
+            unproven: end.unproven,
+            undone: end.undo.is_none(),
+        });
+        self.0.ranges[owner].ends.fetch_add(1, Ordering::AcqRel);
+        self.0.ranges[owner].runs.store(false, Ordering::Release);
+    }
+
+    fn tenure<'l>(&self, held: owner_body::Held<'l, '_, '_, Self>) -> Tenure<Probe<'s>, Seat<'s>> {
+        tenure(self.0, held)
+    }
+}
+
+fn tenure<'s>(
+    sim: &'s Sim,
+    held: owner_body::Held<'_, '_, '_, Rig<'s>>,
+) -> Tenure<Probe<'s>, Seat<'s>> {
+    let owner_body::Held {
+        owner,
+        incarnation,
+        ended,
+        storage,
+        arena,
+        registration,
+        seat,
+        stop,
+        report,
+        ..
+    } = held;
+    let range = &sim.ranges[owner];
+    let act = range.acts.lock().unwrap().pop_front();
+    let act = act.unwrap_or(Act::Serve);
+    let at = RangeTenure {
+        range: owner,
+        tenure: seat.tenure,
+    };
+    let mut leased = Leased {
+        sim,
+        at,
+        lease: Some(registration.range_attached(at)),
+    };
+    assert!(
+        act != Act::StrikeBeforeIncarnate,
+        "planted ahead of the incarnation of owner {owner}"
+    );
+    if act == Act::LeakReader {
+        std::mem::forget(storage.register().expect("a reader registration"));
+    }
+    if matches!(act, Act::LosePort | Act::LosePortAlone) {
+        std::mem::forget(registration.device_attached());
+    }
+    if act == Act::LoseWatchdog {
+        sim.unwatched.store(true, Ordering::Release);
+    }
+    let lent = Lent::take(sim, owner);
+    let link = Link::default();
+    let (turn, last) = (Cell::new(0_u32), Cell::new(None::<Status>));
+    let hooked = |_: Open| -> Option<Exit> {
+        turn.set(turn.get() + 1);
+        if turn.get() == 1 {
+            sim.log(Line::Served(owner));
+        }
+        range.turns.fetch_add(1, Ordering::AcqRel);
+        range.served.lock().unwrap().push(Instant::now());
+        report.rooted(Some(FORMAT), |_| sim.rooted.store(true, Ordering::Release));
+        let beside = sim.turns((owner + 1) % OWNERS) >= 3;
+        let strikes = matches!(act, Act::StrikeInTurn(from) if turn.get() >= from && beside);
+        assert!(!strikes, "planted in a turn of owner {owner}");
+        let silent = matches!(act, Act::SilentFromTurn(from) if turn.get() >= from && beside);
+        if let Some(status) = last.get().filter(|_| !silent) {
+            report.status(&status);
+            let now = sim.clock.load(Ordering::Acquire);
+            range.reported.store(now, Ordering::Release);
+        }
+        None
+    };
+    let reading = |_: u32, _: &SimControl, _: &AtomicBool| {
+        if let Some(status) = link.status.take() {
+            last.set(Some(status));
+        }
+        sim.read(owner);
+    };
+    let principals = entries();
+    let keys = Keys {
+        principals: &PRINCIPALS[..1],
+        entries: &principals[..1],
+        epoch: 1,
+        put: &[],
+    };
+    let mut key = [0; KEY_LEN];
+    key.copy_from_slice(principals[0].key);
+    let drive = Drive {
+        word: Some(stop),
+        arena: Some(arena),
+        hooked: Some(Box::new(hooked)),
+        reading: Box::new(reading),
+        run: (std::process::id(), incarnation),
+        ended,
+        keyed: Some((keys, key)),
+        ..Drive::plain()
+    };
+    let ran = incarnation_over(lent.world(), &link, drive, storage);
+    let ending = ran.ending.expect("the incarnation's end");
+    let stopped = ran.custody == Some(Handed::Driver) && ending.stopped == Stopped::Custody(Ok(()));
+    let lease = stopped.then(|| leased.lease.take()).flatten();
+    let lease = match act {
+        Act::LoseLease => {
+            sim.unproven.store(true, Ordering::Release);
+            std::mem::forget(lease);
+            None
+        }
+        Act::LosePortAlone => {
+            let proof = lease.map(|lease| lease.drained(at));
+            let retired = proof.map(|proof| registration.device_stopped(proof));
+            assert_eq!(
+                retired,
+                Some(Ok(())),
+                "the range's lease comes back in the tenure"
+            );
+            None
+        }
+        _ => lease,
+    };
+    sim.log(Line::Opened {
+        owner,
+        warm: matches!(ending.open, Opening::Warm(..)),
+        attempts: shard_now(&lent.world().store).attempts,
+        hit: ran.client == Some((SessionState::Active, Some(Fetched::Complete))),
+    });
+    let planned = ending.exit == Exit::Stopped;
+    Tenure {
+        label: Some(if planned {
+            Label::Stopped
+        } else {
+            Label::Rerun
+        }),
+        planned,
+        unpublished: ending.unpublished,
+        client: Some(Probe {
+            sim,
+            owner,
+            _client: ending.client,
+        }),
+        returned: Some(seat),
+        proof: lease.map(|lease| lease.drained(at)),
+    }
+}
+
+fn policy() -> Policy {
+    let terms = Terms {
+        backoff_us: BACKOFF_US,
+        cap_us: BACKOFF_CAP_US,
+        run_behind_us: 42 * S,
+        start_us: 10 * S,
+        tries: PUBLISH_TRIES,
+    };
+    Policy::new(terms, None).unwrap()
+}
+
+fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
+    let rig = Rig(sim);
+    let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start);
+    let owned = |range: &'s Range| Owned {
+        stop: &range.word,
+        cell: &range.cell,
+    };
+    let ranges: Vec<Owned<'_>> = sim.ranges.iter().map(owned).collect();
+    let began = Instant::now();
+    let mut now_us = || sim.clock.load(Ordering::Acquire);
+    let mut park = || {
+        let stands = began.elapsed() > Duration::from_secs(240);
+        assert!(!stands, "the case stands still: {:?}", sim.lines());
+        script();
+        sim.park();
+    };
+    let owners = Owners {
+        holder: Holder(sim),
+        ranges: &ranges,
+        policy: policy(),
+        time: &Source::INITIAL,
+        stop: &sim.stop,
+        now_us: &mut now_us,
+        park: &mut park,
+    };
+    let ran = owners::run(owners, &body).expect("a time namespace the cores admit");
+    (ran.over, ran.held)
+}
+
+impl Sim {
+    fn count(&self, wanted: &Line) -> usize {
+        let lines = self.lines.lock().unwrap();
+        lines.iter().filter(|line| *line == wanted).count()
+    }
+
+    fn mapped(&self) -> u64 {
+        let logs = self.logs.lock().unwrap();
+        let left = |log: &Log| {
+            let mapped: usize = log.mapped().iter().map(|(_, len)| len).sum();
+            let unmapped: usize = log.ranges(Op::Unmap).iter().map(|(_, len)| len).sum();
+            (mapped - unmapped) as u64
+        };
+        logs.iter().map(left).sum()
+    }
+}
+
+fn position(lines: &[Line], from: usize, wanted: impl Fn(&Line) -> bool) -> usize {
+    let found = lines[from..].iter().position(wanted);
+    from + found.unwrap_or_else(|| panic!("no such line from {from} on: {lines:?}"))
+}
+
+fn ends(lines: &[Line], of: usize) -> Vec<(Kept, bool, bool, bool, bool)> {
+    let ended = |line: &Line| match line {
+        Line::Ended {
+            owner,
+            kept,
+            unwound,
+            noted,
+            unproven,
+            undone,
+        } if *owner == of => Some((*kept, *unwound, *noted, *unproven, *undone)),
+        _ => None,
+    };
+    lines.iter().filter_map(ended).collect()
+}
+
+fn opens(lines: &[Line], of: usize) -> Vec<(bool, u32, bool)> {
+    let opened = |line: &Line| match line {
+        Line::Opened {
+            owner,
+            warm,
+            attempts,
+            hit,
+        } if *owner == of => Some((*warm, *attempts, *hit)),
+        _ => None,
+    };
+    lines.iter().filter_map(opened).collect()
+}
+
+fn settled(sim: &Sim, lines: &[Line]) {
+    let counted = |line: &Line| match line {
+        Line::Ended { kept, .. } => kept.storage.saturating_add(kept.arena),
+        _ => 0,
+    };
+    let kept: u64 = lines.iter().map(counted).sum();
+    assert_eq!(
+        sim.mapped(),
+        kept,
+        "the bytes that stay mapped are the bytes the ends counted: {lines:?}"
+    );
+    assert_eq!(
+        sim.places.load(Ordering::Acquire),
+        0,
+        "every place is given back"
+    );
+    assert_eq!(
+        sim.unserial.load(Ordering::Acquire),
+        0,
+        "each register and each watchdog runs under the serial guard"
+    );
+    for owner in 0..OWNERS {
+        assert!(!sim.locked(owner), "the lock of owner.{owner} is free");
+    }
+}
+
+struct Played {
+    sim: Sim,
+    over: Over,
+    lines: Vec<Line>,
+    asked: Option<(u64, u64)>,
+    beside: (u32, u32),
+}
+
+fn played(acts: &[Act], tell: bool, serves: usize, room: u64) -> Played {
+    let sim = Sim::new(room);
+    sim.act(0, acts);
+    let (mut told, mut asked, mut again, mut ended) = (false, None, None, None);
+    let mut script = || {
+        let word = sim.ranges[0].word.load(Ordering::Acquire);
+        let stops = sim.stop.load(Ordering::Acquire);
+        if tell && !told && sim.turns(0) >= 3 && sim.turns(1) >= 3 {
+            told = true;
+            sim.log(Line::Told(0));
+            sim.ranges[0].word.store(true, Ordering::Release);
+        } else if word && !told && !stops && asked.is_none() {
+            let reported = sim.ranges[0].reported.load(Ordering::Acquire);
+            asked = Some((reported, sim.clock.load(Ordering::Acquire)));
+            told = true;
+        }
+        if ended.is_none() && sim.ranges[0].ends.load(Ordering::Acquire) > 0 {
+            ended = Some(sim.turns(1));
+        }
+        if again.is_none() && sim.count(&Line::Served(0)) == serves {
+            again = Some(sim.turns(1));
+        }
+        if again.is_some_and(|again| sim.turns(1) >= again + 3) {
+            sim.stop.store(true, Ordering::Release);
+        }
+    };
+    let (over, held) = ran(&sim, &mut script);
+    assert!(
+        held.is_empty(),
+        "no owner of these cases ends held: {held:?}"
+    );
+    let lines = sim.lines();
+    let beside = (ended.unwrap_or(u32::MAX), again.unwrap_or(0));
+    Played {
+        sim,
+        over,
+        lines,
+        asked,
+        beside,
+    }
+}
+
+fn sibling_served(played: &Played) {
+    let Played {
+        sim, lines, beside, ..
+    } = played;
+    assert_eq!(
+        sim.began(1),
+        1,
+        "the sibling keeps its one incarnation: {lines:?}"
+    );
+    assert_eq!(
+        sim.ranges[1].word.load(Ordering::Acquire),
+        sim.stop.load(Ordering::Acquire),
+        "the sibling's word is set by the process's stop alone"
+    );
+    assert!(
+        beside.1 > beside.0,
+        "the sibling served turns across the act and the restart: {beside:?}"
+    );
+    let gap = sim.gap(1);
+    assert!(
+        gap <= GAP,
+        "the sibling serves without a gap above {GAP:?}: {gap:?}"
+    );
+}
+
+#[test]
+fn a_stopped_owner_ends_in_order_and_opens_warm_beside_a_serving_sibling() {
+    let id =
+        format!("{MODULE}::a_stopped_owner_ends_in_order_and_opens_warm_beside_a_serving_sibling");
+    crate::exact_child::run(&id, DEADLINE, || {
+        let played = played(&[], true, 2, 0);
+        let lines = &played.lines;
+        assert_eq!(played.over, Over::Requested, "{lines:?}");
+        let told = position(lines, 0, |line| *line == Line::Told(0));
+        let own = |wanted: fn(&Line) -> bool, from: usize| position(lines, from, wanted);
+        let dropped = own(
+            |line| matches!(line, Line::ClientDropped { owner: 0, .. }),
+            told,
+        );
+        let returned = own(
+            |line| matches!(line, Line::Returned { owner: 0, .. }),
+            dropped,
+        );
+        let unplaced = own(
+            |line| matches!(line, Line::Unplaced { owner: 0, .. }),
+            returned,
+        );
+        let ended = own(
+            |line| matches!(line, Line::Ended { owner: 0, .. }),
+            unplaced,
+        );
+        let placed = own(|line| matches!(line, Line::Placed { owner: 0, .. }), ended);
+        assert!(
+            matches!(lines[dropped], Line::ClientDropped { storage, .. } if storage > 0),
+            "the store client drops while the storage is mapped: {lines:?}"
+        );
+        let whole = Line::Returned {
+            owner: 0,
+            storage: 0,
+            arena: 0,
+            locked: true,
+        };
+        assert_eq!(
+            lines[returned], whole,
+            "the seat returns behind the storage's and the arena's last unmap, under the lock"
+        );
+        let unlocked = Line::Unplaced {
+            owner: 0,
+            locked: false,
+        };
+        assert_eq!(
+            lines[unplaced], unlocked,
+            "the place returns behind the lock"
+        );
+        let none = Kept::default();
+        assert_eq!(
+            ends(lines, 0)[0],
+            (none, false, false, false, true),
+            "{lines:?}"
+        );
+        let again = Line::Placed {
+            owner: 0,
+            kept: none,
+        };
+        assert_eq!(lines[placed], again, "the next start stands behind the end");
+        let opened = opens(lines, 0);
+        assert_eq!(opened.len(), 2, "{lines:?}");
+        assert!(
+            opened.iter().all(|(warm, _, hit)| *warm && *hit),
+            "each incarnation opens warm and its client's GET completes: {opened:?}"
+        );
+        assert_eq!(
+            opened[1].1,
+            opened[0].1 + 1,
+            "the second open bumps the record the first one left: {opened:?}"
+        );
+        sibling_served(&played);
+        settled(&played.sim, lines);
+    });
+}
+
+#[test]
+fn a_panic_in_a_turn_and_one_ahead_of_the_incarnation_each_end_at_the_frame_and_the_range_serves_again()
+ {
+    let id = format!(
+        "{MODULE}::a_panic_in_a_turn_and_one_ahead_of_the_incarnation_each_end_at_the_frame_and_the_range_serves_again"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let room = 1 << 40;
+        let turn = played(&[Act::StrikeInTurn(2)], false, 2, room);
+        let early = played(&[Act::Serve, Act::StrikeBeforeIncarnate], true, 2, room);
+        for (played, struck, unwinds) in [(&turn, 0, false), (&early, 1, true)] {
+            let lines = &played.lines;
+            assert_eq!(played.over, Over::Requested, "{lines:?}");
+            let ended = ends(lines, 0);
+            let (kept, unwound, noted, unproven, _) = ended[struck];
+            assert!(
+                unwound == unwinds && noted && !unproven,
+                "the struck tenure ends at the frame with its note and the holder's proof: {lines:?}"
+            );
+            let carried = ended[..=struck]
+                .iter()
+                .fold(Kept::default(), |sum, end| Kept {
+                    storage: sum.storage + end.0.storage,
+                    arena: sum.arena + end.0.arena,
+                });
+            let entered = |line: &Line| match line {
+                Line::Placed { owner: 0, kept } => Some(*kept),
+                _ => None,
+            };
+            let entered: Vec<Kept> = lines.iter().filter_map(entered).collect();
+            assert_eq!(
+                entered[struck + 1],
+                carried,
+                "the next start enters with the {kept:?} the struck end kept: {lines:?}"
+            );
+            assert_eq!(played.sim.count(&Line::Served(0)), 2, "{lines:?}");
+            sibling_served(played);
+            settled(&played.sim, lines);
+        }
+    });
+}
+
+#[test]
+fn a_silent_owner_is_asked_at_the_restart_grace_ends_by_its_word_and_serves_again() {
+    let id = format!(
+        "{MODULE}::a_silent_owner_is_asked_at_the_restart_grace_ends_by_its_word_and_serves_again"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let played = played(&[Act::SilentFromTurn(2)], false, 2, 0);
+        let lines = &played.lines;
+        assert_eq!(played.over, Over::Requested, "{lines:?}");
+        let (reported, asked) = played.asked.expect("the loop sets the silent owner's word");
+        let grace = crate::host::agent::RESTART_GRACE_US;
+        assert!(
+            (grace..=grace + 5 * STEP_US).contains(&(asked - reported)),
+            "the word is set one restart grace behind the last status: {} us",
+            asked - reported
+        );
+        assert_eq!(
+            ends(lines, 0)[0],
+            (Kept::default(), false, false, false, true),
+            "the asked owner ends whole: {lines:?}"
+        );
+        assert_eq!(played.sim.count(&Line::Served(0)), 2, "{lines:?}");
+        sibling_served(&played);
+        settled(&played.sim, lines);
+    });
+}
+
+#[test]
+fn a_refused_finalize_keeps_its_bytes_counted_and_a_full_table_ends_the_process_by_plan() {
+    let id = format!(
+        "{MODULE}::a_refused_finalize_keeps_its_bytes_counted_and_a_full_table_ends_the_process_by_plan"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let sim = Sim::new(1 << 40);
+        sim.act(0, &[Act::LeakReader, Act::LeakReader]);
+        let mut told = 0;
+        let mut script = || {
+            let served = sim.count(&Line::Served(0));
+            let clear = !sim.ranges[0].word.load(Ordering::Acquire);
+            if told < 2 && served == told + 1 && clear && sim.turns(1) >= 3 {
+                told += 1;
+                sim.ranges[0].word.store(true, Ordering::Release);
+            }
+            if !ends(&sim.lines(), 0).is_empty() {
+                sim.room.store(0, Ordering::Release);
+            }
+        };
+        let (over, held) = ran(&sim, &mut script);
+        assert!(held.is_empty(), "{held:?}");
+        let lines = sim.lines();
+        assert_eq!(
+            over,
+            Over::Full,
+            "the second end's bytes find no room: {lines:?}"
+        );
+        let ended = ends(&lines, 0);
+        let held = ended[0].0;
+        assert!(
+            held.storage > 0 && held.arena == 0,
+            "a refused finalize keeps the storage and returns the arena: {lines:?}"
+        );
+        let kept = (held, false, false, false, true);
+        assert_eq!(ended, [kept, kept], "{lines:?}");
+        let entered = |line: &Line| match line {
+            Line::Placed { owner: 0, kept } => Some(*kept),
+            _ => None,
+        };
+        let entered: Vec<Kept> = lines.iter().filter_map(entered).collect();
+        assert_eq!(
+            entered,
+            [Kept::default(), held],
+            "the second start enters with the first end's bytes: {lines:?}"
+        );
+        assert_eq!(
+            ends(&lines, 1),
+            [(Kept::default(), false, false, false, true)],
+            "the sibling ends whole at the process's planned end: {lines:?}"
+        );
+        settled(&sim, &lines);
+    });
+}
+
+#[test]
+fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner_starts_no_more() {
+    let id = format!(
+        "{MODULE}::an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner_starts_no_more"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        for act in [Act::LoseLease, Act::LosePort, Act::LosePortAlone] {
+            let sim = Sim::new(1 << 40);
+            sim.act(0, &[act]);
+            let (mut told, mut ended) = (None, None);
+            let (mut asked, mut beside) = (false, None);
+            let mut script = || {
+                let now = sim.clock.load(Ordering::Acquire);
+                if told.is_none() && sim.turns(0) >= 3 && sim.turns(1) >= 3 {
+                    told = Some(Instant::now());
+                    sim.ranges[0].word.store(true, Ordering::Release);
+                }
+                if ended.is_none() && sim.ranges[0].ends.load(Ordering::Acquire) > 0 {
+                    let took = told.map(|told| told.elapsed());
+                    ended = Some((now, sim.turns(1), took));
+                }
+                if !asked && ended.is_some_and(|(_, turns, _)| sim.turns(1) > turns + 10) {
+                    asked = true;
+                    sim.ranges[1].word.store(true, Ordering::Release);
+                }
+                if beside.is_none() && sim.ranges[1].ends.load(Ordering::Acquire) > 0 {
+                    beside = Some(now);
+                }
+                if beside.is_some_and(|at| now >= at + 10 * BACKOFF_US) {
+                    sim.stop.store(true, Ordering::Release);
+                }
+            };
+            let (over, held) = ran(&sim, &mut script);
+            let siblings = if act == Act::LoseLease { 2 } else { 1 };
+            let lines = sim.lines();
+            assert_eq!(
+                (over, held),
+                (Over::Requested, vec![0]),
+                "{act:?}: the loop names the owner: {lines:?}"
+            );
+            let (kept, unwound, noted, unproven, undone) = ends(&lines, 0)[0];
+            assert!(
+                kept.storage == 0 && kept.arena > 0,
+                "{act:?}: the storage is finalized and the arena stays registered and mapped: {lines:?}"
+            );
+            assert_eq!(
+                (unwound, noted, unproven, undone),
+                (false, false, true, false),
+                "{act:?}: the end reads unproven and its undo refused: {lines:?}"
+            );
+            assert_eq!(
+                (sim.began(0), sim.began(1)),
+                (1, siblings),
+                "{act:?}: ten backoffs behind the sibling's end the owner has not started again, and the sibling has where no port is lost: {lines:?}"
+            );
+            let took = ended.and_then(|(.., took)| took);
+            assert!(
+                took.is_some_and(|took| took < Duration::from_secs(10)),
+                "{act:?}: the end waits its twenty seconds for no proof that the holder has none of: {took:?}"
+            );
+            let beside = ended.map(|(_, turns, _)| turns);
+            assert!(
+                beside.is_some_and(|turns| sim.turns(1) > turns + 10),
+                "{act:?}: the sibling serves on: {beside:?} to {}",
+                sim.turns(1)
+            );
+            settled(&sim, &lines);
+        }
+    });
+}
+
+#[test]
+fn a_proven_stop_with_no_undo_keeps_its_arena_counted_and_the_next_start_enters_with_it() {
+    let id = format!(
+        "{MODULE}::a_proven_stop_with_no_undo_keeps_its_arena_counted_and_the_next_start_enters_with_it"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let played = played(&[Act::LoseWatchdog], true, 2, 1 << 40);
+        let lines = &played.lines;
+        assert_eq!(played.over, Over::Requested, "{lines:?}");
+        let refused = Line::Refused {
+            owner: 0,
+            step: Step::Watchdog,
+        };
+        assert_eq!(played.sim.count(&refused), 1, "{lines:?}");
+        let (kept, unwound, noted, unproven, _) = ends(lines, 0)[0];
+        assert!(
+            kept.storage == 0 && kept.arena > 0,
+            "the storage is finalized and the arena stays registered and mapped: {lines:?}"
+        );
+        assert_eq!(
+            (unwound, noted, unproven),
+            (false, false, false),
+            "each leased device proved its stop: {lines:?}"
+        );
+        let entered = |line: &Line| match line {
+            Line::Placed { owner: 0, kept } => Some(*kept),
+            _ => None,
+        };
+        let entered: Vec<Kept> = lines.iter().filter_map(entered).collect();
+        assert_eq!(
+            entered,
+            [Kept::default(), kept],
+            "the next start enters with the arena's bytes: {lines:?}"
+        );
+        assert_eq!(played.sim.count(&Line::Served(0)), 2, "{lines:?}");
+        sibling_served(&played);
+        settled(&played.sim, lines);
+    });
+}
+
+#[test]
+fn a_start_that_a_part_refuses_runs_the_end_from_that_part_and_the_range_starts_again() {
+    let id = format!(
+        "{MODULE}::a_start_that_a_part_refuses_runs_the_end_from_that_part_and_the_range_starts_again"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let steps = [
+            Step::Place,
+            Step::Lock,
+            Step::Storage,
+            Step::Arena,
+            Step::Registration,
+        ];
+        let acts = steps.map(Act::Refuse);
+        let played = played(&acts, false, 1, 0);
+        let lines = &played.lines;
+        assert_eq!(played.over, Over::Requested, "{lines:?}");
+        let refused = |line: &Line| match line {
+            Line::Refused { owner: 0, step } => Some(*step),
+            _ => None,
+        };
+        let refused: Vec<Step> = lines.iter().filter_map(refused).collect();
+        assert_eq!(refused, steps, "{lines:?}");
+        let whole = (Kept::default(), false, false, false, true);
+        assert_eq!(
+            ends(lines, 0)[..steps.len()],
+            [whole; 5],
+            "each refused start ends with nothing mapped: {lines:?}"
+        );
+        let placed = Line::Placed {
+            owner: 0,
+            kept: Kept::default(),
+        };
+        assert_eq!(
+            played.sim.count(&placed),
+            steps.len(),
+            "a start refused at its place takes none: {lines:?}"
+        );
+        assert_eq!(played.sim.count(&Line::Served(0)), 1, "{lines:?}");
+        settled(&played.sim, lines);
+    });
+}
+
+#[test]
+fn a_panic_of_a_maker_leaves_the_frame_and_the_loop_ends_the_sibling_by_its_word() {
+    let id = format!(
+        "{MODULE}::a_panic_of_a_maker_leaves_the_frame_and_the_loop_ends_the_sibling_by_its_word"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let sim = Sim::new(0);
+        sim.act(1, &[Act::StrikeInRegister]);
+        let run = || ran(&sim, &mut || {});
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_err();
+        let text = payload.downcast_ref::<String>().cloned();
+        assert_eq!(
+            text.as_deref(),
+            Some("planted in a maker of owner 1"),
+            "the maker's panic leaves the loop"
+        );
+        let lines = sim.lines();
+        assert_eq!(
+            ends(&lines, 0),
+            [(Kept::default(), false, false, false, true)],
+            "the sibling ends whole by its word: {lines:?}"
+        );
+        assert!(ends(&lines, 1).is_empty(), "{lines:?}");
+        assert!(
+            sim.ranges[0].word.load(Ordering::Acquire),
+            "the loop's unwind sets every owner's word"
+        );
+    });
+}
+
+fn threads() -> usize {
+    let tasks = std::fs::read_dir("/proc/self/task").expect("the process's tasks");
+    tasks.count()
+}
+
+#[test]
+fn twenty_rounds_of_a_stop_and_a_start_leave_threads_mappings_and_locks_at_their_start() {
+    const ROUNDS: usize = 20;
+    let id = format!(
+        "{MODULE}::twenty_rounds_of_a_stop_and_a_start_leave_threads_mappings_and_locks_at_their_start"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let sim = Sim::new(0);
+        let before = threads();
+        let mut told = 0;
+        let mut script = || {
+            let served = sim.count(&Line::Served(0));
+            let clear = !sim.ranges[0].word.load(Ordering::Acquire);
+            if told < ROUNDS && served == told + 1 && clear && sim.turns(1) >= 3 {
+                told += 1;
+                sim.ranges[0].word.store(true, Ordering::Release);
+            }
+            if told == ROUNDS && served == ROUNDS + 1 {
+                sim.stop.store(true, Ordering::Release);
+            }
+        };
+        let (over, held) = ran(&sim, &mut script);
+        assert!(held.is_empty(), "{held:?}");
+        let lines = sim.lines();
+        assert_eq!(over, Over::Requested, "{lines:?}");
+        assert_eq!(threads(), before, "every thread of the rounds is joined");
+        let whole = (Kept::default(), false, false, false, true);
+        let ended = ends(&lines, 0);
+        assert_eq!(ended.len(), ROUNDS + 1, "{lines:?}");
+        assert!(ended.iter().all(|end| *end == whole), "{ended:?}");
+        let opened = opens(&lines, 0);
+        assert!(
+            opened.iter().all(|(warm, _, hit)| *warm && *hit),
+            "each round opens warm and its client's GET completes: {opened:?}"
+        );
+        let attempts: Vec<u32> = opened.iter().map(|(_, attempts, _)| *attempts).collect();
+        assert!(
+            attempts.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "each round opens on the record the round before it left: {attempts:?}"
+        );
+        assert_eq!(sim.began(1), 1, "the sibling keeps its one incarnation");
+        let gap = sim.gap(1);
+        assert!(gap <= GAP, "the sibling's longest gap: {gap:?}");
+        settled(&sim, &lines);
+    });
+}
+
+impl Sim {
+    fn held_serial(&self) {
+        if self.serial.try_lock().is_ok() {
+            self.unserial.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
