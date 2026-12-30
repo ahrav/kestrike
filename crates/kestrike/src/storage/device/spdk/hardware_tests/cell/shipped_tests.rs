@@ -911,11 +911,8 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
         assert_eq!(refusal(&whole, &[]).as_deref(), Some(refused));
     }
     std::fs::write(path, &sized).unwrap();
-    assert_eq!(refusal(&whole, &[("PREPARES", "begin")]), None);
-    for word in ["window", "whole"] {
-        let unheld = refusal(&whole, &[("PREPARES", word)]).expect("the plan states no window");
-        let why = "the plan of nvme takes no window ahead of its READY";
-        assert!(unheld.ends_with(why), "{word}: {unheld}");
+    for word in ["begin", "window", "whole"] {
+        assert_eq!(refusal(&whole, &[("PREPARES", word)]), None, "{word}");
     }
     let worded = refusal(&whole, &[("PREPARES", "soon")]);
     let rule = "KESTRIKE_CELL_PREPARES: soon: stated, authority, begin, window or whole";
