@@ -5822,6 +5822,7 @@
             "host::plan::tests::places::a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_over_the_lab_s",
             "host::plan::tests::places::a_volume_laid_out_under_no_rate_starts_warm_under_48_puts_and_under_no_rate_again",
             "host::plan::tests::places::each_report_beside_48_open_writes_returns_inside_half_its_deadline_as_beside_32",
+            "host::plan::tests::full_table::each_report_behind_a_table_full_of_reads_and_writes_returns_inside_half_its_deadline_at_four_rates",
             "host::plan::tests::places::forty_eight_puts_in_flight_are_each_published_and_the_forty_ninth_is_refused_for_its_place",
             "host::plan::tests::places::forty_eight_puts_of_one_unit_objects_on_a_full_volume_of_98_304_slots_are_refused_no_slot",
             "host::plan::tests::a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_same_storage",
