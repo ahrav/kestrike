@@ -62,7 +62,7 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for seven of the ten patches of
+//! The build checks the install for eight of the twelve patches of
 //! `native/patches`, using `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
@@ -85,6 +85,9 @@
 //!   `nvme_ctrlr_set_doorbell_buffer_config_done`.
 //! - `0007-nvme-keep-what-a-controller-holds.patch`: the symbols of
 //!   `libspdk_nvme.a`, with a definition of `spdk_nvme_kept_ctrlr_count`.
+//! - `0012-nvme-reap-completions-with-no-submission-doorbell.patch`: the
+//!   symbols of `libspdk_nvme.a`, with a definition of
+//!   `spdk_nvme_qpair_reap_completions`.
 //!
 //! It reads the symbols of `librte_net_ena.a` for the marks of the other
 //! two, `0008-ena-return-failed-statistics-command.patch` on the driver's
@@ -103,7 +106,7 @@
 //! main crate's start refuses on that answer on a host with no IOMMU.
 //!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
-//! `COMMIT_PATCHES` when all seven patch checks pass.
+//! `COMMIT_PATCHES` when all eight patch checks pass.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -355,6 +358,29 @@ pub const SPDK_NVME_CTRLR_SGL_SUPPORTED: u64 = 1 << 0;
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
+    /// The completion poll of `spdk_nvme_qpair_process_completions` that releases no submission on an I/O queue
+    /// pair made with delayed submission (`delay_cmd_submit`), live through the call and polled by one thread,
+    /// whose callbacks neither free the pair nor poll it again. The poll reaps the completion queue, runs the
+    /// callbacks and writes the completion queue's head doorbell as any poll does, and it writes no submission
+    /// doorbell: every entry written since the last ring stays unrung until the next call of
+    /// `spdk_nvme_qpair_process_completions`, one the poll writes again for a completion the library retries
+    /// among them. The library retries under a controller's `transport_retry_count`, and every connect of the
+    /// shipped driver sets that count to 0, so on a controller the product connects no poll writes a command
+    /// again. On a queue pair made without delayed submission each submit rings its own entry, a retry's
+    /// inside this call among them, and the call does what `spdk_nvme_qpair_process_completions` does.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`. `qpair` stays live through
+    /// the call and is polled by one thread, and no completion callback the poll runs frees `qpair` or polls it
+    /// again: the call sets a bit on the queue pair ahead of its poll and clears it behind, a write to freed
+    /// memory where a callback freed the pair, and a call inside a callback clears the bit of the call around
+    /// it.
+    pub fn spdk_nvme_qpair_reap_completions(
+        qpair: *mut spdk_nvme_qpair,
+        max_completions: u32,
+    ) -> i32;
+
     /// # Safety
     ///
     /// The caller must keep `dev` valid for the duration of the call.
@@ -549,6 +575,9 @@ mod ena_stop_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod reap_tests;
 
 #[cfg(test)]
 #[path = "../native/answer.rs"]
