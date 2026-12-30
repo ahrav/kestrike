@@ -827,21 +827,32 @@ For the shard of each role, the named host:
    records: read `replacement#<shard>` of every shard of the zone, as item 6 reads the receipts, whatever the
    shard's row reads and whether the directory lists the shard, and for each receipt at `Created` of a
    generation above its shard record's, read the record `volume#<volume id>` of the volume it names. Where
-   that record reads `Fresh` and holds one event, an attach, count one debt against the host that event names,
-   for a shard that every survey of the last `debt_max_us` read, once a survey has read the record in that
-   state: that survey sets the debt on that host, and nothing the loop reads or writes later moves it. A
+   that record reads as the loop admits it for a debt (`reconcile::unused`), count one debt against the host
+   that its event names, for a shard that every survey of the last `debt_max_us` read, once a survey has read
+   the record in that state. The record reads so where `kestrike-record` prints `state: fresh`,
+   `source: provisioned`, `lineage: none`, `modification: none`, `fence: 0`, `pairs: 0`, `next: 1` and
+   `events: 1`, with that event an `attach` of `seq 0`, under a layout that the floor admits
+   (`Layout::check_floor`). That survey sets the debt on that host, and nothing the loop reads or writes later
+   moves it. A
    survey has read it so where two reads of yours show the record the same and, between them, you read a
    document and behind it a document that counts whose `tick` is two or more above the first one's: the survey
    of that tick ran between your two reads. Until then count one debt against each host this proof covers.
-   Where that record reads `Retired` or later, or holds a further event, count one debt against each host this
+   Where that record reads `Active` or later, or holds a further event, or its one event no longer reads as an
+   attach, count one debt against each host this
    proof covers, for `debt_max_us` at the most. No survey sets a debt by such a record, so a debt that an
    attach record write of the loop started stays on that write's host, and where that write was lost no record
-   names that host. The loop starts no debt of the volume behind a read that shows such a record, and it ends
+   names that host. The loop starts no debt of the volume behind a read that shows such a record, since a state
+   never moves back, an event stays, and an entry that reads ended never reads as an attach again; and it ends
    each debt `debt_max_us` after its start at the latest. So count nothing for the volume once a document that
    counts reads an `observed_us` of `debt_max_us` or more above that of an earlier document of the same run,
    whose `tick` is two or more above the `tick` of a document that you read behind your read of the record.
+   Where that record holds an event and reads in no way these two cases state, as at `Fresh` with its one
+   attach event beside a recorded pair, a fence, a modification or another origin, or where you cannot show a
+   part of the first case, count one debt against each host this proof covers for as long as the record reads
+   so: no survey sets a debt by it, and it can come to read as the first case states.
    Where that record
-   holds no event, count one debt against each host this proof covers: a write of that event by the loop that
+   holds no event and reads short of `Retired`, count one debt against each host this proof covers: a write of
+   that event by the loop that
    returned an error and can still commit starts the debt on the host the loop chose, and no record names that
    host. For a shard the directory omits, or one that a survey of that time left unread, the record does not
    show the host the loop charges, since the loop sets a debt by the record only where it reads the shard's
