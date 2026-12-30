@@ -83,6 +83,13 @@ cargo build --locked --release -p kestrike --bins      # target/release/kestrike
 cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
 ```
 
+The second command builds a sixth program beside the five its line names:
+`target/release/kestrike-end-to-end`, the program of the end-to-end benchmark,
+whose files stand under `crates/kestrike/benches/end_to_end/`. Run with
+`--help` or with `--version`, it prints its usage on the error stream and
+exits 2. "The five programs of the second command" below are the five that
+line names.
+
 A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
 of this section, records no source revision, so each of the five programs of
 the second command answers `--version` with the word `unrecorded` and a
