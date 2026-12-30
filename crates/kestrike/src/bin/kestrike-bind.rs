@@ -1099,7 +1099,11 @@ fn unverifiable(what: &str) -> Option<String> {
              another of its addresses, that address's brd or the last address of its prefix"
         }
         "deprecated" => "an IPv4 address of the interface is deprecated",
-        "ipv6" => "the interface holds an IPv6 address other than one link-local address",
+        "ipv6" => {
+            "the interface holds an IPv6 address other than one link-local address, or an IPv6 \
+             address arrived on it between the tool's two reads of its addresses, where a second \
+             bind can pass"
+        }
         "text" => {
             "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
              behind a newline in the device name of an IPv4 rule print, or an alternative name \
@@ -1169,9 +1173,10 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
                 "a route of the interface of --eni {eni} lies outside what a release restores, \
                  a route of the host stands beside one of its routes or could leave with the \
                  interface or its addresses, the IPv4 listing of every table holds a route \
-                 under the interface's name that the IPv4 listing by device does not, or a \
-                 route of a listing could not be read; kestrike-bind --help states the routes a \
-                 bind admits"
+                 under the interface's name that the IPv4 listing by device does not, the \
+                 kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a line on \
+                 the interface that the IPv6 ip listing does not account for, or a route of a \
+                 listing could not be read; kestrike-bind --help states the routes a bind admits"
             ),
             classes,
         ),
@@ -6711,7 +6716,9 @@ mod tests {
                  release restores, a route of the host stands beside one of its routes or could \
                  leave with the interface or its addresses, the IPv4 listing of every table \
                  holds a route under the interface's name that the IPv4 listing by device does \
-                 not, or a route of a listing could not be read",
+                 not, the kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a \
+                 line on the interface that the IPv6 ip listing does not account for, or a route \
+                 of a listing could not be read",
             ),
             (
                 EniError::Unverifiable("rules"),
@@ -6940,7 +6947,11 @@ mod tests {
                 "is the broadcast address of another of its addresses",
             ),
             ("deprecated", "is deprecated"),
-            ("ipv6", "an IPv6 address other than one link-local address"),
+            (
+                "ipv6",
+                "an IPv6 address other than one link-local address, or an IPv6 address arrived on \
+                 it between the tool's two reads of its addresses, where a second bind can pass",
+            ),
             ("text", "opens with no index"),
             (
                 "tables",
