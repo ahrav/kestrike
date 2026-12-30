@@ -932,8 +932,6 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             slots: Some(seat.slots),
             limits: seat.limits,
             part: seat.limits.transfer,
-            read_part: seat.limits.transfer,
-            write_part: seat.limits.transfer,
             slice: seat.slice,
             reservation_limits: None,
             own: None,
