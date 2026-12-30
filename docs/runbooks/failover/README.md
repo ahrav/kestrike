@@ -1652,7 +1652,18 @@ file and records them. No runbook step writes the first line.
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
 names of the persons who acted. Never copy key material: for a key in the
 directory file, record its host and the SHA-256 of the key's 32 bytes, the
-value that `check` prints for it. A step that takes a
+value that `check` prints for it.
+
+Open an acting step's entry ahead of its act, with the object, its ids and the time,
+and write what followed behind it: each wait that a step counts from its act counts
+from that time. A person who takes a step over reads the last entry first. Where no
+entry stands, the state reads show the act neither made nor open, and nobody can say
+which it is, he treats the act as made and counts from his own first read, a time that
+is never too early. A step with a rule of its own for a missing time, as
+[step 2 of RB-handoff](RB-handoff.md#step-2-request-the-handoff) and
+[step F2 of RB-retirement](RB-retirement.md#step-f2-force-the-detach-of-a-fenced-instance), goes by that rule.
+
+A step that takes a
 proof of [editing the directory file](#editing-the-directory-file) records
 its readings as read: each reply of the unit, for each document its `tick`, its `run` and `directory_read`
 members and its whole seconds with their time in UTC, which of them was a baseline, and the count of seconds that
