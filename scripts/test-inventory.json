@@ -7398,6 +7398,7 @@
             "net::takeover_history_tests::stale_owner::control_a_flip_target_c_never_held_fails_the_refusal_check",
             "net::takeover_history_tests::stale_owner::control_a_frame_counted_after_the_observation_fails_the_quiet_check",
             "net::takeover_history_tests::stale_owner::control_a_get_that_sends_only_its_cancel_fails_the_delivery_premise",
+            "net::takeover_history_tests::stale_owner::control_a_removal_of_another_object_read_as_the_held_entrys_fails_the_load_that_restored_it",
             "net::takeover_history_tests::stale_owner::control_a_reply_received_before_the_observation_fails_the_no_byte_check",
             "net::takeover_history_tests::stale_owner::control_a_store_that_applies_a_stale_page_write_fails_the_fence_check",
             "net::takeover_history_tests::stale_owner::control_an_unanswered_invalidate_judged_by_its_acknowledgment_alone_fails_the_load_that_left_its_entry_out",

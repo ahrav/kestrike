@@ -34,6 +34,10 @@
 //! | the entry is held | whole | D's replay excludes the entry |
 //! | the page write is begun and never run | whole | D's replay excludes the entry |
 //!
+//! A control runs the first cut with an INVALIDATE of object 4, whose key lies on object 2's coverage page, ahead of
+//! the hold: acknowledged, so that D's fenced page holds object 4's entry, or with its removal's record whole on the
+//! media. D leaves object 4 out and restores object 2 in both, and [`left`] reads neither as object 2's.
+//!
 //! The agreed properties the histories judge:
 //!
 //! - Safety is the same under every clock strategy: WINDOW-IS-AVAILABILITY of the serving machine. The Report window
@@ -365,7 +369,7 @@ enum Ahead {
 /// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, where a block of
 /// `lost`'s suffix on the media holds one. This reads every block that the shard record names. The scan classifies no
 /// hole. A load drops the exclusions behind a tail hole; it keeps those behind a damage hole and refuses to install.
-/// So a history that hands on a removal asserts that its load met no hole.
+/// So a history that hands on a removal asserts that its load met no hole ahead of the removal's block.
 ///
 /// # Panics
 ///
@@ -1029,6 +1033,16 @@ enum Cut {
     Acknowledged,
 }
 
+/// What C makes of an INVALIDATE of object 4, whose key lies on object 2's coverage page, ahead of the hold of object
+/// 2 that its host is lost at, so that the stored page or the media holds a removal that is not object 2's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    /// C acknowledges it, so the fenced page holds its entry, and no block holds its removal's record.
+    Acknowledged,
+    /// Its removal's record stands whole on the media, and C begins no page write of it.
+    Landed,
+}
+
 /// What D's load and the history oracle made of one case of [`lost_at`].
 #[derive(Debug)]
 struct Lost {
@@ -1047,16 +1061,35 @@ struct Lost {
 /// [`Cut::Acknowledged`] alone, and at every other cut as unanswered with what `recorded` gives for what [`left`]
 /// reads.
 fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> Lost {
-    let (n, name) = (2, format!("{cut:?}, removal landed {landed}"));
+    lost_beside(None, cut, landed, recorded)
+}
+
+/// As [`lost_at`], with an INVALIDATE of object 4 that C takes to `beside` ahead of its hold of object 2. The history
+/// records the acknowledged one as acknowledged and the landed one as unanswered with what [`left`] reads of object
+/// 4, which the case requires to be the page's entry or the removal's record. A landed record of object 4 stands in
+/// the first block of a suffix two blocks wide, and object 2's stays unwritten behind it.
+fn lost_beside(
+    beside: Option<Beside>,
+    cut: Cut,
+    landed: bool,
+    recorded: impl Fn(Left) -> Option<Left>,
+) -> Lost {
+    let (n, mut name) = (2, format!("{cut:?}, removal landed {landed}"));
+    if let Some(beside) = beside {
+        name = format!("{name}, object 4 {beside:?} ahead");
+    }
+    let written = landed || beside == Some(Beside::Landed);
     let mut world = World::new(OBJECTS, false);
     let page = world.page_key(n);
     let ran = serve_taken(&mut world, super::c_host(), |world, c, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "{name}: C's load opens");
         assert_eq!(c.read_all(world).len(), usize::from(OBJECTS), "{name}");
-        let opened = match landed {
+        let opened = match written {
             true => {
+                // Object 2's record needs a block of its own behind object 4's landed one.
+                let step = if landed { 1 } else { 2 };
                 let bounds = SuffixBounds {
-                    step: 1,
+                    step,
                     ..super::suffix_bounds()
                 };
                 c.open_suffix_under_refused_bounds(&world.records, bounds)
@@ -1064,13 +1097,26 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
             false => c.open_suffix(&world.records),
         };
         assert!(opened, "{name}: C's suffix opens");
+        let mut client = store_client(&world.records);
+        if let Some(beside) = beside {
+            assert_eq!(world.page_key(4), page, "{name}: one page holds both keys");
+            assert_eq!(hold(c, 4), Ok(true), "{name}: C removes object 4");
+            match beside {
+                Beside::Acknowledged => {
+                    assert_eq!(cover(c, &mut client), (Ok(()), 1), "{name}");
+                }
+                Beside::Landed => {
+                    c.capture_pass();
+                    c.run_until_quiet();
+                }
+            }
+        }
         assert_eq!(hold(c, n), Ok(true), "{name}: C removes the member");
         if landed {
             c.capture_pass();
             c.run_until_quiet();
         }
         let before = counts(&world.records, page);
-        let mut client = store_client(&world.records);
         let mut begun = None;
         let grown = match cut {
             Cut::Held => (0, 0),
@@ -1099,7 +1145,7 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
         let writes = c.control.accepted(Operation::Write);
         assert_eq!(
             writes,
-            usize::from(landed),
+            usize::from(written),
             "{name}: C's device accepted the removal's block or nothing"
         );
         assert_eq!(
@@ -1112,7 +1158,27 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
         let (taken, _) = world.takeover(super::d_host());
         let taken = taken.expect("D's takeover succeeded");
         assert!(c.deposed(), "{name}: C was deposed");
-        let (tenure, left) = (c.tenure, left(world, c.tenure, taken.session().get(), n));
+        let (tenure, session) = (c.tenure, taken.session().get());
+        let other = beside.map(|beside| (beside, left(world, tenure, session, 4)));
+        match other {
+            None => {}
+            Some((Beside::Acknowledged, other)) => {
+                assert_eq!(other, Left::Covered, "{name}: the page holds object 4");
+                let tenure = Some(tenure);
+                world.events.push(Event::Invalidate { n: 4, tenure });
+            }
+            Some((Beside::Landed, other)) => {
+                let removed = matches!(other, Left::Removed { .. });
+                assert!(removed, "{name}: the media holds object 4's removal");
+                world.events.push(Event::Unanswered {
+                    n: 4,
+                    label: super::first(4),
+                    tenure,
+                    left: Some(other),
+                });
+            }
+        }
+        let left = left(world, tenure, session, n);
         let fact = recorded(left).filter(|_| cut != Cut::Acknowledged);
         world.events.push(match cut {
             Cut::Acknowledged => Event::Invalidate {
@@ -1132,7 +1198,8 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
         });
         drop(begun);
         // With no block of C's suffix ever written, D's load meets the first one as the unflushed tail. The landed
-        // removal's block is the whole suffix, so that load meets no hole and applied the record.
+        // removal's block is the whole suffix, so that load meets no hole and applied the record. Behind object 4's
+        // landed record the second block is the unflushed tail, and the load applied the record ahead of it.
         assert_eq!(warm.suffix_tails, u32::from(!landed), "{name}: {warm:?}");
         assert_eq!(warm.suffix_behind, 0, "{name}: {warm:?}");
         (left, fact, (warm.installed, warm.omitted), served)
@@ -1226,6 +1293,35 @@ fn control_an_unanswered_invalidate_judged_by_its_acknowledgment_alone_fails_the
         Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. }))
     );
     assert!(unknown, "{:?}", silent.judged);
+}
+
+/// The stored page and the media are read for the INVALIDATE's own object. Ahead of the hold of object 2 that C's
+/// host is lost at, C acknowledges an INVALIDATE of object 4, whose entry D's fenced page then holds beside no entry
+/// of object 2, or the record of object 4's removal lands whole on the media. Neither is object 2's: D leaves object
+/// 4 out, by its coverage or by its replay, restores object 2 and serves its exact bytes, and the history passes.
+/// Plant: the history hands the oracle an exclusion of object 2, which is what a reader says that takes the page's
+/// other entry or the suffix's other record for object 2's. D restored the entry, so the judgment fails by the
+/// revived-exclusion rule.
+#[test]
+fn control_a_removal_of_another_object_read_as_the_held_entrys_fails_the_load_that_restored_it() {
+    let violated = "a recovery-safe exclusion was revived after restart";
+    for (beside, loaded) in [(Beside::Acknowledged, (3, 1)), (Beside::Landed, (3, 0))] {
+        let read = lost_beside(Some(beside), Cut::Held, false, Some);
+        let name = format!("{beside:?}: {read:?}");
+        assert_eq!(read.left, Left::Neither, "{name}");
+        assert_eq!(read.loaded, loaded, "{name}");
+        assert_eq!(read.served, [1, 2, 3], "{name}");
+        let accounts = read.judged.as_ref().expect(&name);
+        let members: Vec<_> = accounts.iter().map(|account| account.members).collect();
+        assert_eq!(members, [4, 3], "{name}");
+        let taken = lost_beside(Some(beside), Cut::Held, false, |_| Some(Left::Covered));
+        assert_eq!(taken.served, [1, 2, 3], "{beside:?}");
+        assert_eq!(
+            super::violated(taken.judged),
+            (Obligation::Restart, violated),
+            "{beside:?}"
+        );
+    }
 }
 
 /// Plant: the hook installs D before C's retry is forwarded and then schedules `Arm::DoubleWin`, a reply outside
