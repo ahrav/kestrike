@@ -867,8 +867,8 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
 /// tenure, a deposed end, a request to retire, a refused device and a fault each stand as they were returned. A hold at the tenure
 /// and an unwound turn stand as well over a stored read of the same checkpoint and figure that names another
 /// tenure or another active volume than the owner's. A decision that
-/// read the record alone would park the request to retire, whose park publishes no request, and one that took
-/// the count of any stored read would park a start on another tenure's record.
+/// read the record alone would give the request to retire the warm load's park, which publishes no request, and
+/// one that took the count of any stored read would park a start on another tenure's record.
 #[test]
 fn at_the_count_no_exit_but_a_hold_at_the_tenure_and_an_unwound_turn_parks() {
     use crate::failover::records::VolumeId;
