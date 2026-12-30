@@ -180,7 +180,7 @@ guard beyond that premise, and a file system that gives a name a second spelling
 what they tell. `init` and `reset` judge the places once, at their admission, and
 guard their paths against other users alone: they read the configuration through one descriptor and admit
 its place by a second resolution of its path, so a move of it by the same user or root between the two
-is not seen; they hold the key file's directory from its walk on, by the descriptor through which the walk judged it, and look up, stage, load, create and sync the key file through that descriptor, so a link on the `keys` path that names another directory behind the walk sends no file of theirs there, while a start resolves the path again by the loader's rules;
+is not seen; they hold the key file's directory from its walk on, by the descriptor through which the walk judged it, and look up, stage, load, create and sync the key file through that descriptor, so a link on the `keys` path that names another directory behind the walk sends no file of `init`'s there, while a start resolves the path again by the loader's rules; `reset` keeps the key file that the `keys` path names when it holds its files, beside the one under the key file's name in that directory, and ends with nothing removed on a `keys` path it cannot open;
 where its admission read a store directory, `reset` compares the directory under the store's
 name with it once, ahead of its first removal, and refuses another one with nothing removed; the admitted
 store directory is held open from the admission through the reset, so a directory made under the name
