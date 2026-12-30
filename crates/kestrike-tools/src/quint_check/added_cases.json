@@ -406,6 +406,20 @@
 {"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"},
 {"family": "saturation", "name": "saturation-reach-witnessWriteBesideStep", "after": "saturation-reach-witnessSettledByWrite"},
 {"family": "saturation", "name": "saturation-mutant-write-moves-the-reserved-slot", "after": "saturation-mutant-extend-past-capacity"},
-{"family": "saturation", "name": "saturation-mutant-stage-ends-beside-a-step", "after": "saturation-mutant-write-moves-the-reserved-slot"}
+{"family": "saturation", "name": "saturation-mutant-stage-ends-beside-a-step", "after": "saturation-mutant-write-moves-the-reserved-slot"},
+{"family": "binder", "name": "binder-reach-republish", "after": "binder-mutant-release-skips-rebind"},
+{"family": "binder", "name": "binder-reach-reboot", "after": "binder-reach-republish"},
+{"family": "binder", "name": "binder-reach-depart", "after": "binder-reach-reboot"},
+{"family": "binder", "name": "binder-reach-clear-refused", "after": "binder-reach-depart"},
+{"family": "binder", "name": "binder-reach-earlier-cleared", "after": "binder-reach-clear-refused"},
+{"family": "binder", "name": "binder-reach-left-passed", "after": "binder-reach-earlier-cleared"},
+{"family": "binder", "name": "binder-mutant-consult-passes-earlier-record", "after": "binder-reach-left-passed"},
+{"family": "binder", "name": "binder-mutant-consult-by-serial-alone", "after": "binder-mutant-consult-passes-earlier-record"},
+{"family": "binder", "name": "binder-mutant-bind-over-keeps-earlier-mark", "after": "binder-mutant-consult-by-serial-alone"},
+{"family": "binder", "name": "binder-mutant-rollback-removes-earlier-record", "after": "binder-mutant-bind-over-keeps-earlier-mark"},
+{"family": "binder", "name": "binder-mutant-release-passes-standing-device", "after": "binder-mutant-rollback-removes-earlier-record"},
+{"family": "binder", "name": "binder-reach-bind-beside-an-earlier-record", "after": "binder-mutant-release-passes-standing-device"},
+{"family": "binder", "name": "binder-reach-bind-over-an-earlier-record", "after": "binder-reach-bind-beside-an-earlier-record"},
+{"family": "binder", "name": "binder-reach-release-beside-an-earlier-record", "after": "binder-reach-bind-over-an-earlier-record"}
 ]
 }

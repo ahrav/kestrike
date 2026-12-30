@@ -29,6 +29,8 @@ const MODELS: [(&str, &[&str]); 58] = [
             "OneLiveRecordPerVfioDevice",
             "RecordBeforeDriverExit",
             "ReleaseRestoresOwnRecordOnly",
+            "RollbackKeepsEarlierRecord",
+            "WritesUnderOwnRecordOnly",
             "safety",
         ],
     ),

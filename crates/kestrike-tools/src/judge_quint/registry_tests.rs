@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 349] = [
+static CITED: [(&str, &str, &str); 354] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2325,6 +2325,31 @@ static CITED: [(&str, &str, &str); 349] = [
         "tail-page-shared-by-many-objects-model",
         "tail-control-page-waits-for-a-second-fill",
         "violation progress",
+    ),
+    (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-consult-passes-earlier-record",
+        "violation OneLiveRecordPerVfioDevice",
+    ),
+    (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-consult-by-serial-alone",
+        "violation WritesUnderOwnRecordOnly",
+    ),
+    (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-bind-over-keeps-earlier-mark",
+        "violation RecordBeforeDriverExit",
+    ),
+    (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-rollback-removes-earlier-record",
+        "violation RollbackKeepsEarlierRecord",
+    ),
+    (
+        "binder-two-owner-record-authority-model",
+        "binder-mutant-release-passes-standing-device",
+        "violation RecordBeforeDriverExit",
     ),
 ];
 
