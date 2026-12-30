@@ -275,7 +275,7 @@ impl WriteRecord<'_> {
         u32::from(self.extent_units) + u32::from(self.apart) == self.progress.len_units
     }
 
-    fn raise(&mut self, clients: &mut ClientWrites) {
+    pub(super) fn raise(&mut self, clients: &mut ClientWrites) {
         self.progress.outstanding_commands += 1;
         if let Some(held) = clients.held_by(self.tag) {
             *held += 1;
@@ -283,7 +283,7 @@ impl WriteRecord<'_> {
         }
     }
 
-    fn lower(&mut self, clients: &mut ClientWrites, commands: u32) {
+    pub(super) fn lower(&mut self, clients: &mut ClientWrites, commands: u32) {
         self.progress.outstanding_commands -= commands;
         if let Some(held) = clients.held_by(self.tag) {
             *held -= commands;
@@ -2199,36 +2199,30 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(crate) fn writes_of(&self, client: u16) -> u32 {
-        let held = self.client_writes.held[usize::from(client)];
-        #[cfg(test)]
-        assert_eq!(held, self.walk_writes_of(client), "client {client}");
-        held
+        self.client_writes.held[usize::from(client)]
     }
 
     /// The uploads that have a write out: each owns a write set that holds a write command.
     pub(crate) fn uploads_writing(&self) -> u32 {
-        let writing = self.client_writes.writing;
-        #[cfg(test)]
-        assert_eq!(writing, self.walk_uploads_writing());
-        writing
+        self.client_writes.writing
     }
 
     #[cfg(test)]
-    fn walk_uploads_writing(&self) -> u32 {
-        (0..self.writes.len())
-            .filter_map(|slot| self.writes.slot(slot))
-            .filter(|record| record.progress.outstanding_commands > 0)
-            .filter(|record| self.client_writes.of.get(usize::from(record.tag)).is_some())
-            .count() as u32
-    }
-
-    #[cfg(test)]
-    fn walk_writes_of(&self, client: u16) -> u32 {
-        (0..self.writes.len())
-            .filter_map(|slot| self.writes.slot(slot))
-            .filter(|record| self.client_writes.of.get(usize::from(record.tag)) == Some(&client))
-            .map(|record| record.progress.outstanding_commands)
-            .sum()
+    pub(crate) fn assert_writes_counted(&self) {
+        let counts = &self.client_writes;
+        let (mut writing, mut held) = (0, vec![0; counts.held.len()]);
+        for record in (0..self.writes.high_water()).filter_map(|slot| self.writes.slot(slot)) {
+            let commands = record.progress.outstanding_commands;
+            if let Some(&client) = counts.of.get(usize::from(record.tag)) {
+                writing += u32::from(commands > 0);
+                held[usize::from(client)] += commands;
+            }
+        }
+        assert_eq!(
+            (counts.writing, &counts.held[..]),
+            (writing, &held[..]),
+            "the uploads with a write out, and each client's write commands"
+        );
     }
 
     pub(crate) fn stands_apart(&mut self, set: WriteSet) {

@@ -3413,3 +3413,6 @@ fn a_roll_with_no_capture_stops_mutations_only_behind_the_page_of_an_answered_fi
         assert_eq!(served.exit, Exit::Rerun(crate::host::Rerun::Planned));
     });
 }
+
+#[path = "duties_roll_certified_end_tests.rs"]
+mod certified_end_tests;

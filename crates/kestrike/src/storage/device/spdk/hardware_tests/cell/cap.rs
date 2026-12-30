@@ -88,14 +88,6 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         }
     }
 
-    fn long_write(&self) -> u32 {
-        self.disk.long_write()
-    }
-
-    fn long_read(&self) -> u32 {
-        self.disk.long_read()
-    }
-
     unsafe fn submit_read(
         &mut self,
         token: CommandToken,
@@ -124,30 +116,13 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         Ok(())
     }
 
-    unsafe fn submit_write_list(
-        &mut self,
-        token: CommandToken,
-        device: DeviceRange,
-        pieces: &[DmaRange],
-    ) -> Result<(), SubmitRefusal> {
-        self.admit(device)?;
-        #[cfg(test)]
-        if self.unlisted {
-            let reason = RefusalReason::Unsupported;
-            return Err(SubmitRefusal { reason, code: None });
-        }
-        // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
-        unsafe { self.disk.submit_write_list(token, device, pieces) }?;
-        commanded(1);
-        (self.out).sent(token, device, || self.disk.geometry().queue_depth);
-        Ok(())
-    }
-
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.disk.reservation_limits()
     }
 
     super::binding::forward_single_reach!();
+
+    super::binding::forward_write_list!();
 
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
         self.disk.check_reservation_report(bytes)
@@ -169,6 +144,8 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         commanded(room.saturating_sub(sink.remaining()));
     }
 
+    super::binding::forward_reaping_pick!();
+
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
     }
@@ -183,23 +160,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.disk.service();
     }
 
-    fn service_waits(&self) -> bool {
-        self.disk.service_waits()
-    }
-
-    fn statistics_handle(&self) -> Option<crate::storage::StatisticsHandle> {
-        self.disk.statistics_handle()
-    }
-
-    fn ring(&mut self) -> u32 {
-        self.disk.ring()
-    }
-
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
-    }
-
-    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
-        self.disk.write_lane(lane);
     }
 }

@@ -472,7 +472,6 @@
 {"family": "prefix", "name": "prefix-run-unknownLands", "after": "prefix-run-ceE4"},
 {"family": "suffix", "name": "suffix-run-handoffSealed", "after": "suffix-run-handoffResumeAdmitsFill-reached"},
 {"family": "suffix", "name": "suffix-run-handoffSealed-reached", "after": "suffix-run-handoffSealed"},
-{"family": "suffix", "name": "suffix-standing-safety", "after": "suffix-handoff-reach-witnessHandoffSuffixReplayed"},
 {"family": "suffix", "name": "suffix-standing-reach-witnessHandoffInsertLoaded", "after": "suffix-standing-safety"},
 {"family": "suffix", "name": "suffix-standing-reach-witnessHandoffInsertAndRemoval", "after": "suffix-standing-reach-witnessHandoffInsertLoaded"},
 {"family": "suffix", "name": "suffix-pass-safety", "after": "suffix-standing-reach-witnessHandoffInsertAndRemoval"},
@@ -493,6 +492,9 @@
 {"family": "suffix", "name": "suffix-mutant-transfer-lowers-standing-cut", "after": "suffix-mutant-transfer-drops-checkpoint-at-transfer"},
 {"family": "suffix", "name": "suffix-mutant-transfer-drops-chain", "after": "suffix-mutant-transfer-lowers-standing-cut"},
 {"family": "suffix", "name": "suffix-mutant-certify-moves-sealed-cut", "after": "suffix-mutant-transfer-drops-chain"},
+{"family": "suffix", "name": "suffix-mutant-drain-loss-drop-without-damage", "after": "suffix-mutant-certify-moves-sealed-cut"},
+{"family": "suffix", "name": "suffix-mutant-drain-loss-drop-behind-older-damage", "after": "suffix-mutant-drain-loss-drop-without-damage"},
+{"family": "suffix", "name": "suffix-mutant-drain-loss-with-open-block", "after": "suffix-mutant-drain-loss-drop-behind-older-damage"},
 {"family": "suffix", "name": "suffix-run-stopBetweenWrites", "after": "suffix-run-fallBackUnnames-reached"},
 {"family": "suffix", "name": "suffix-run-stopBetweenWrites-reached", "after": "suffix-run-stopBetweenWrites"},
 {"family": "suffix", "name": "suffix-run-splitAtClosedEnd", "after": "suffix-run-stopBetweenWrites-reached"},
@@ -535,6 +537,8 @@
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand-reached", "after": "suffix-run-lostBlockInsideItsCommand"},
 {"family": "suffix", "name": "suffix-run-twoLateBlocksLand", "after": "suffix-run-lostBlockInsideItsCommand-reached"},
 {"family": "suffix", "name": "suffix-run-twoLateBlocksLand-reached", "after": "suffix-run-twoLateBlocksLand"},
+{"family": "suffix", "name": "suffix-run-handoffLostDuringDrainDamaged", "after": "suffix-run-twoLateBlocksLand-reached"},
+{"family": "suffix", "name": "suffix-run-handoffLostDuringDrainDamaged-reached", "after": "suffix-run-handoffLostDuringDrainDamaged"},
 {"family": "suffix", "name": "suffix-completed-reach-witnessRunTurned", "after": "suffix-completed-safety"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock", "after": "suffix-completed-reach-witnessRunTurned"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock-reached", "after": "suffix-run-completedRunLosesItsFirstBlock"},
@@ -589,7 +593,7 @@
 {"family": "creation", "name": "creation-first-mutant-first-volume-provisioning", "after": "creation-first-mutant-shard-creation-ahead-of-its-volume"},
 {"family": "suffix", "name": "suffix-mutant-stray-keeps-the-ring", "after": "suffix-run-healedBlockIsRead-reached"},
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand", "after": "suffix-mutant-load-reads-a-damaged-block"},
-{"family": "suffix", "name": "suffix-completed-safety", "after": "suffix-run-twoLateBlocksLand-reached"},
+{"family": "suffix", "name": "suffix-completed-safety", "after": "suffix-run-handoffLostDuringDrainDamaged-reached"},
 {"family": "suffix", "name": "suffix-reach-witnessTwoLate", "after": "suffix-reach-witnessColdOpen"},
 {"family": "suffix", "name": "suffix-replay", "after": "suffix-mutant-failed-run-keeps-the-ring"},
 {"family": "suffix", "name": "suffix-mutant-terminal-counts-an-uncarried-block", "after": "suffix-run-failedRunLandsInPart-reached"},
@@ -603,6 +607,8 @@
 {"family": "suffix", "name": "suffix-attempt-joined-reach-neverEndedMemberBesideAnEntry", "after": "suffix-attempt-joined-reach-neverEndedUnderItsRun"},
 {"family": "suffix", "name": "suffix-attempt-joined-reach-neverFailedOverItsBytes", "after": "suffix-attempt-joined-reach-neverEndedMemberBesideAnEntry"},
 {"family": "suffix", "name": "suffix-attempt-joined-reach-neverJoinedHit", "after": "suffix-attempt-joined-reach-neverFailedOverItsBytes"},
-{"family": "suffix", "name": "suffix-ring-safety", "after": "suffix-attempt-joined-reach-neverJoinedHit"}
+{"family": "suffix", "name": "suffix-ring-safety", "after": "suffix-attempt-joined-reach-neverJoinedHit"},
+{"family": "suffix", "name": "suffix-handoff-reach-witnessDrainLostDamaged", "after": "suffix-handoff-reach-witnessHandoffSuffixReplayed"},
+{"family": "suffix", "name": "suffix-standing-safety", "after": "suffix-handoff-reach-witnessDrainLostDamaged"}
 ]
 }

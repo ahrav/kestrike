@@ -1,4 +1,5 @@
 use super::*;
+use crate::failover::sim::on_threads;
 
 const ZONE_HOSTS: u64 = 24;
 const STANDS: usize = 360;
@@ -71,27 +72,27 @@ fn returns_every_host(outage: Outage, stood: (usize, usize), wanted: &[End]) {
 
 #[test]
 fn a_rollback_returns_every_host_of_a_build_whose_fault_shows_at_300_s_and_leaves_no_shard_out() {
-    for ahead in [false, true] {
+    on_threads(2, |at| {
         let outage = Outage {
             fault: Fault::Pairs,
             late_us: 300 * S,
             cap: 1,
-            ahead,
+            ahead: at == 1,
         };
         returns_every_host(outage, (4, 12), &[TAKEN, End::Done]);
-    }
+    });
 }
 
 #[test]
 fn a_rollback_returns_every_host_of_a_build_that_strikes_owners_on_either_build_at_a_host_cap_of_3()
 {
-    for ahead in [false, true] {
+    on_threads(2, |at| {
         let outage = Outage {
             fault: Fault::Either,
             late_us: 400 * S,
             cap: 3,
-            ahead,
+            ahead: at == 1,
         };
         returns_every_host(outage, (10, 36), &[TAKEN, MOVED]);
-    }
+    });
 }

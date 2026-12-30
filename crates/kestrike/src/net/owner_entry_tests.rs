@@ -115,6 +115,10 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             (full.connect_us, full.store_silent),
             (Some(118_000), Some(7))
         );
+        assert_eq!(
+            (full.unanswered, full.get_refusals),
+            (None, crate::failover::report::GetRefusals::UNAVAILABLE)
+        );
         let parts = |entry: &VolumeEntry| {
             (
                 entry.enumeration,

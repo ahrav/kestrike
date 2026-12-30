@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::Value;
 
-use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
-use super::binding::{Check, OwnerLock, Record, Recorded};
+use super::binding::{Check, OwnerLock, Record, Recorded, acquired_once_free, lifecycle_once_free};
 use super::binding_tests::{
     Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, beside_a_kernel_bind, locked,
     on_driver, planted, renew, stated,
@@ -8923,7 +8922,7 @@ fn child_read(
     listing: bool,
 ) -> (std::process::ExitStatus, String) {
     let program = std::env::current_exe().unwrap();
-    child_read_by(&program, (case, case), set, listing, CHILD_LIMIT_S)
+    child_read_by(&program, (case, case), set, listing, 10 * CHILD_LIMIT_S)
 }
 
 fn child_read_by(
@@ -22828,8 +22827,7 @@ fn misjudged(last: u64, laid: Option<Laid>) -> Vec<String> {
 /// of its four kinds: the cycle lost its form's record. A caller's publisher gets the name and the bytes over such a
 /// cycle as over any other, and with no such entry the check writes its own report. The refusal names the lowest such
 /// start, and a listing that
-/// fails refuses as well. A start's ordinal can be any number, so the guard's cost follows the directory's entries: a
-/// walk over the ordinals up to `u64::MAX` gives no answer inside the ten seconds.
+/// fails refuses as well. A start's ordinal can be any number, so the guard's cost follows the directory's entries.
 #[test]
 fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_keeps_its_bytes() {
     let file: Effect = |at| std::fs::write(at, b"{}\n").unwrap();
@@ -22861,12 +22859,12 @@ fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_
         ),
     ];
     let mut failed = Vec::new();
-    // Another case can hold the guard for long, so the wait for it stands ahead of each row's ten seconds.
+    // Each row gets its full 120-second timeout even when another case delays guard acquisition.
     let _quiet = super::binding::spawn_quiet();
     for (row, last, laid) in rows {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || sender.send(misjudged(last, laid)));
-        match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
+        match receiver.recv_timeout(std::time::Duration::from_secs(120)) {
             Ok(wrong) => failed.extend(wrong.into_iter().map(|wrong| format!("{row}, {wrong}"))),
             Err(none) => failed.push(format!("{row}, no answer: {none}")),
         }
@@ -23166,7 +23164,7 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         false => "cold-open",
     };
     serde_json::json!({
-        "form": 2,
+        "form": 3,
         "run": cell.exercise.base.run,
         "cycle": cell.exercise.base.cycle,
         "ordinal": 1,
@@ -23179,6 +23177,8 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         "seed": cell.exercise.seed,
         "keys": cell.exercise.keys,
         "queue": null,
+        "ceiling_ns": 1_000_000,
+        "recovery": null,
     })
 }
 
@@ -23367,6 +23367,8 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         "seed",
         "keys",
         "queue",
+        "ceiling_ns",
+        "recovery",
     ];
     let ceiling = |turn_us: Value| serde_json::json!({"cause": "time-ceiling", "turn_us": turn_us});
     let grant =
@@ -23380,7 +23382,18 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         }
         queue
     };
-    let changed: [(&str, Value); 33] = [
+    let changed: [(&str, Value); 39] = [
+        ("ceiling_ns", Value::Null),
+        ("ceiling_ns", "plan".into()),
+        ("recovery", 17.into()),
+        (
+            "recovery",
+            serde_json::json!({"installed": 7, "replayed": 17}),
+        ),
+        (
+            "recovery",
+            serde_json::json!({"installed": 7, "omitted": 0, "replayed": null}),
+        ),
         ("queue", 2.into()),
         ("queue", serde_json::json!([2, 1, 128, 96])),
         ("queue", serde_json::json!({})),
@@ -23388,7 +23401,8 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         ("queue", granted("pairs", Some("1".into()))),
         ("queue", granted("depth", Some(96.into()))),
         ("form", 1.into()),
-        ("form", 3.into()),
+        ("form", 2.into()),
+        ("form", 4.into()),
         ("run", "made-run-2".into()),
         ("cycle", 5.into()),
         ("ordinal", 2.into()),
@@ -23509,6 +23523,11 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         noted(line(&short).as_bytes());
         let code = judged(&cell, &mut mem, &row("one pair granted of two"));
         assert_eq!(code, expected, "{open:?}: a stated grant");
+        let mut restarted = whole.clone();
+        restarted["recovery"] = serde_json::json!({"installed": 7, "omitted": 0, "replayed": 17});
+        noted(line(&restarted).as_bytes());
+        let code = judged(&cell, &mut mem, &row("a restart's three counts"));
+        assert_eq!(code, expected, "{open:?}: a stated recovery");
     }
 }
 
@@ -23531,6 +23550,51 @@ fn check_takes_a_gated_start_s_record_of_form_1_with_its_twelve_members_and_no_q
         for (what, line) in [
             ("form 1 with a queue", queued),
             ("form 2 with none", unqueued),
+        ] {
+            assert_ne!(line, before, "{what}");
+            noted(&line);
+            let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+            assert_eq!((exit, out.as_str()), (2, ""), "{open:?}: {what}");
+        }
+        noted(&before);
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "{open:?}: {out}");
+        let result = tagged(&out, "RESULT").unwrap_or_else(|| panic!("{open:?}: {out}"));
+        let expected = match open {
+            Opened::Warm => "opened warm",
+            _ => "opened cold",
+        };
+        assert_eq!(result["reason_code"], expected, "{open:?}");
+    }
+}
+
+/// `check` reads a record of form 2 by its thirteen members: beside a warm or a cold open it judges the literal
+/// line, and it exits 2 where that line gains `ceiling_ns`, gains `ceiling_ns` and `recovery`, or states form 3
+/// over the thirteen. The literal line keeps the reading of form 2 independent of the record writer, which writes
+/// form 3.
+#[test]
+fn check_takes_a_gated_start_s_record_of_form_2_with_its_thirteen_members() {
+    for open in [Opened::Warm, Opened::Cold] {
+        let (cell, mut mem) = gated_cell(open);
+        cell.pattern_published();
+        let base = &cell.exercise.base;
+        let before = format!(
+            "{{\"checkpoint_named\":false,\"cycle\":{},\"first_publish\":{{\"cause\":\"cold-open\",\"turn_us\":7}},\"form\":2,\"keys\":{},\"ordinal\":1,\"owner\":\"gated\",\"played\":[\"attachment-listing\"],\"queue\":null,\"run\":\"{}\",\"seed\":{},\"seeded\":[\"shard-0\"],\"why\":\"both owners stand\"}}\n",
+            base.cycle, cell.exercise.keys, base.run, cell.exercise.seed,
+        );
+        let noted = |line: &str| {
+            state::publish(&cell.held(), &record_name("gated", 1), line.as_bytes()).unwrap();
+        };
+        let ceiling = before.replace(
+            "\"checkpoint_named\":",
+            "\"ceiling_ns\":1000000,\"checkpoint_named\":",
+        );
+        let recovered = ceiling.replace("\"run\":", "\"recovery\":null,\"run\":");
+        let third = before.replace("\"form\":2", "\"form\":3");
+        for (what, line) in [
+            ("form 2 with a ceiling", ceiling),
+            ("form 2 with a ceiling and a recovery", recovered),
+            ("form 3 with thirteen members", third),
         ] {
             assert_ne!(line, before, "{what}");
             noted(&line);

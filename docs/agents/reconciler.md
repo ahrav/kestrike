@@ -987,10 +987,10 @@ how it meets each:
   every host's answer of that tick with it. For a zone that lists no host
   the loop calls it with an empty list.
 - It carries the reports of a whole zone on each tick. A report is at most
-  89,579 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`) and
+  93,163 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`) and
   the directory lists at most 4,096 hosts (`MAX_HOSTS` in
   `crates/kestrike/src/failover/zone_loop/directory.rs`), so the reports
-  of one call can hold 367 MB (4,096 x 89,579 bytes), which the loop holds
+  of one call can hold 382 MB (4,096 x 93,163 bytes), which the loop holds
   in memory until it has read them. The figure counts the reports' bytes
   alone, and nothing that a source or the loop allocates around them.
 - Its requests for a whole zone end inside the tick beside the zone's
@@ -2297,7 +2297,8 @@ fails ends `Rerun::Records` and comes up no sooner than its supervisor's
 next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
 owners' rate costs starts, the planned restarts among them. On a shard of
 single reach it costs reads first: a view whose read of the shard record
-the table throttles closes the owner's serving window for one view period
+the table throttles closes the owner's serving window until the view 1 ms
+behind it, and a second such view in a row for one view period
 ([On a local NVMe device](../sizing.md#on-a-local-nvme-device)).
 
 An owner writes a throttled coverage page again, and it sizes its page jobs
@@ -2409,6 +2410,22 @@ pages, 15,020 a second with the tenth, and 960,000 for 2,400 pages,
 35,200 a second. The read capacities beside them are 9,012 and 21,120
 units a second.
 
+A table in the on-demand mode has no capacity to set and does not admit its
+quota from the first hour. DynamoDB states that a new one sustains 4,000
+write units and 12,000 read units a second, that one in use admits at once up
+to twice its previous peak, and that a rise past that inside 30 minutes can
+be throttled
+([on-demand capacity mode](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/on-demand-capacity-mode.html),
+as read on 30 December 2026). A zone whose keys seldom change has a low peak,
+so its first takeover of a full shard can meet the figure of a new table. The
+figure is the table's warm throughput: `DescribeTable` replies with it as
+`Table.WarmThroughput`, and `UpdateTable` raises it ahead of the need, for a
+charge, and never lowers it
+([warm throughput](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/warm-throughput.html)).
+Raise it to the two capacities above when the table is made, and again ahead
+of a purge that asks more. A raise takes a time that depends on its values
+and on the table's size, by the same page, which gives no figure.
+
 An owner ends no tenure by its changes: a tenure takes each journal block
 and each checkpoint slot again
 ([How a tenure ends](../sizing.md#how-a-tenure-ends)), so the table takes
@@ -2424,8 +2441,7 @@ things:
   waits for room, and one write more for each checkpoint.
 - **The pages.** A purge that no page the owner committed already fences
   takes a write of its key's whole page, shared with the purges that the
-  owner then holds for that page, up to 64 of them: 400 write units on a
-  page of 400 KB.
+  owner then holds for that page: 400 write units on a page of 400 KB.
 - **The views.** An owner and a waiting host each take two read units a
   view period, and an owner one more for each view that meets a commit of
   its volume record.
@@ -2603,7 +2619,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | --- | --- |
 | `state` | The state directory, an absolute path that holds no control character, such as a line feed. The service prints this path in its lines. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. The service holds the word to the form of a label, 1 to 32 lowercase letters, digits and hyphens, and builds both endpoint names from it, `dynamodb.<region>.amazonaws.com` and `ec2.<region>.amazonaws.com`. No check reads whether the region exists. A `region` that names no region, or a region whose endpoints stand under another suffix, passes `init` where `name` extends it, and each start of `run` then ends at exit 1. Where the host's name service answers, the line reads `stage: Connect, step: lookup, kind: Uncategorized` and names the host the open asked, as `store table "<table>" at dynamodb.<region>.amazonaws.com` ([Name service and network path](#name-service-and-network-path)). |
-| `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, 16 at a time, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second in the mean, asked at the tick's start at `16 / c` reads a second for a call time of `c`. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above what the survey asks in one second for the zone's shard count ([Store reads](#store-reads)). That rate is this service's alone: each owner and each waiting host of the zone reads the table `2 / view_us` times a second and the owners write it, so a provisioned table takes its read capacity and its write capacity from the sum that [Store reads](#store-reads) gives. |
+| `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, 16 at a time, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second in the mean, asked at the tick's start at `16 / c` reads a second for a call time of `c`. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity and admits at once what its warm throughput states, 4,000 write units and 12,000 read units a second for a new table, less than one start can ask ([Store reads](#store-reads)), or, in the provisioned mode, a read capacity at or above what the survey asks in one second for the zone's shard count ([Store reads](#store-reads)). That rate is this service's alone: each owner and each waiting host of the zone reads the table `2 / view_us` times a second and the owners write it, so a provisioned table takes its read capacity and its write capacity from the sum that [Store reads](#store-reads) gives. |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. Write twice that lower bound, and 8 at the least: a listing asks for a further page only behind the token of the page ahead of it, so a `pages` above the need sends no request more, and one below it ends the listing at the bound on every tick, with `<action> holds a further page behind the page bound of <pages>` on the tick's line for its source ([Failed reads](#failed-reads)). The factor and the floor are this guide's choice: no run against EC2 stands behind them. The factor covers pages down to half their size: 800 volumes in pages of 50 read complete under a `pages` of 16, and in pages of 40 they end at the bound. A listing whose last full page carries a token needs one page more than its count gives. The deadline is a second limit, and no setting moves it or the page size: the pages of both volume actions have to arrive inside the 10 s, which leaves 217 ms a page for 4,100 volumes of every workload (46 pages), 109 ms for 8,200 (91), 45 ms for 20,000 (220) and 18 ms for 50,000 (550). The service prints neither the pages a complete listing took nor, on a tick that kept to `tick_us`, the listing's own time: the document's `ended_us - observed_us` is the whole tick's. A `verdict` run gives both for the volume listing ([Verdict output](#verdict-output)): `listed=<n>` is the zone's volume count, and the run's duration is one listing's time and its credential read's. |
 | `writer` | The nonzero host number the reconciler status names as its writer. The number is this process's own: two reconcilers that run at one time never share one, on one zone or on two, the reconcilers of the other zones on the same table among them ([Status output](#status-output)). |
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
@@ -3585,7 +3601,8 @@ wait follows the volume's own row of the listing: `complete.volumes` of
 `status.json` reads false where the zone's listing failed, and it reads true
 where that one row is absent, holds an unreadable attachment ID or shows the
 volume in use with no attachment. The `End`'s `Wait(Unlisted)` outcome is the
-signal in each case, and no alarm row fires on the volume listing alone. An
+signal in each case. Where the zone's listing failed, `volumes-unread` tickets
+at the sixth such status in a row; no alarm row reads one volume's row. An
 entry that binds its instance ends with no listing.
 
 Under a row that names the host's attached instance, the record step's
@@ -3771,7 +3788,7 @@ An earlier build reads format 2 alone and refuses a file of format 3 whole,
 whether or not it lists a disk. A running loop of that build prints
 `directory file <path>: format 3, expected 2` at each tick, reads no shard
 and takes no step. A start of it exits 2, and the unit is not started again
-(`RestartPreventExitStatus=2 3 4`). So every loop of the zone runs a build
+(`RestartPreventExitStatus` lists 2). So every loop of the zone runs a build
 that reads format 3 ahead of the first edit that writes it:
 `kestrike-reconciler --version` prints `family=directory reads=2-3` for such
 a build and `reads=2-2` for an earlier one. A rollback to an earlier build
@@ -5005,7 +5022,7 @@ columns read this way:
 | `.part.flags.store` | is one of [false] | 6 | - | - | `.part.flags.reports` false; `.part.flags.instances` false; `.part.flags.volumes` false | `sources-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `complete=<sources>` | the zone; `.directory_version` is null on a refused directory file, and `.shards[] \| select(.source == "Directory" or .source == "Succession") \| {shard, source, error}` shows the refusal where the run admitted a directory before; a row with source `Store` shows a failed store read | decision table of RB-route-control-plane: read complete and the rows with source Directory or Succession, then RB-control-plane step 1 |
 | `.part.flags.volumes` | is one of [false] | 6 | - | - | - | `volumes-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `complete=<sources>` | the zone's volume listing | decision table of RB-route-control-plane: read complete.volumes, then RB-control-plane step 1 |
 | `.part.flags["cap-below"]` | is one of [true] | 1 | - | - | - | `census-cap-below-shards` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the zone; `.cap_below` prints the cap and the shard count | RB-census step 1: read the census (step 4 holds a cap kept below by choice) |
-| `.part.flags["warm-up"]` | is one of [true] | 30 | - | - | - | `warm-up-unended` (ticket) | the condition on every tick of the run so far, since the flag does not come back within one run: with `tick` at 30 or more the row has fired where the evaluator accepted 30 of those statuses in a row. Earlier ticks: status line: `holds=warm_up` and `complete=<sources>` | the zone; the status lines' `complete` lists the sources that read complete on each tick | decision table of RB-route-control-plane: read holds.warm_up, then the complete field of each status line since the start |
+| `.part.flags["warm-up"]` | is one of [true] | 30 | - | - | - | `warm-up-unended` (ticket) | the condition on every tick of the run so far, since the flag does not come back within one run: with `tick` at 30 or more the row has fired where the evaluator accepted 30 of those statuses in a row, and at a lower `tick` it can have fired too, since the evaluator counts on across runs that each end in warm-up. Earlier ticks: status line: `holds=warm_up` and `complete=<sources>` | the zone; the status lines' `complete` lists the sources that read complete on each tick | decision table of RB-route-control-plane: read holds.warm_up, then the complete field of each status line since the start |
 | `.part.gate.hold_alarm` | is one of ["raised"] | 1 | - | - | - | `wave-held` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the zone's deploy gate: `.gate.state`, `.gate.reason` and `.gate.hold_alarm` | decision table of RB-route-deploy: read gate, then RB-wave step 4 (a held wave) |
 | `.part.gate.state` | is one of ["halted"] | 1 | - | - | - | `wave-halted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the zone's deploy gate: `.gate.state` and `.gate.reason` | decision table of RB-route-deploy: read gate, then RB-wave step 5 (a halted wave) |
 | `.part.hosts.self_suspect` | > 0 | 1 | - | - | - | `self-suspect-zone` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints the count and no host | decision table of RB-route-network: record the count with the tick, then each host's report |
@@ -5152,7 +5169,10 @@ kestrike-reconciler: tick 9: report of host 12: this tick's read of it refused n
   also where the host seals a new report for every tick. The names are
   those of `ReportError` in `crates/kestrike/src/failover/report.rs`:
   `Length`, `Magic`, `Schema { found: <n> }`, `Writer`, `Tag`, `Flag`,
-  `Field` and `Duplicate`.
+  `Field`, `SecondOwner(<rule>)` and `Duplicate`. `SecondOwner` refuses
+  the part of a volume's second owner behind the entries: its place
+  (`Entry`, `Order`), the count of its volume's ranges (`Ranges`), its own
+  range (`Index`) or its shard (`Shard`).
 - The second line prints on the first tick whose read of that host's
   report the source answered and the loop did not refuse: the loop
   accepted a report, read the last report it accepted once more, or the
@@ -5163,8 +5183,9 @@ kestrike-reconciler: tick 9: report of host 12: this tick's read of it refused n
   `Schema`, `Writer` and `Tag` refuse the bytes at or ahead of the tag's
   check, and the line reads `not verified`: such bytes show nothing of who
   sealed them, so the line names the directory's host whose read returned
-  them and no sender. `Flag`, `Field` and `Duplicate` refuse bytes whose
-  tag verified under that host's key, and the line reads `verified`.
+  them and no sender. `Flag`, `Field`, `SecondOwner` and `Duplicate` refuse
+  bytes whose tag verified under that host's key, and the line reads
+  `verified`.
 - `Duplicate` is a report the loop cannot order behind the ones it
   accepted from the host: its sequence stands at or below the highest the
   loop accepted from its boot, as a source that serves an earlier report
@@ -5174,8 +5195,8 @@ kestrike-reconciler: tick 9: report of host 12: this tick's read of it refused n
   seals such reports from its next boot on, until its clock passes that
   time. A read that returns the last accepted report once more is no
   refusal. No count of the status holds a `Duplicate`,
-  `zones.events.refused` counts every other name, so this line is its
-  record.
+  `zones.events.refused` counts every other name, `SecondOwner` under
+  `field`, so this line is its record.
 - The run holds one refusal for each host of the zone that the directory
   it last admitted lists. A host that a later directory lists no longer
   leaves that set with no line; no directory the loop admits drops a
@@ -5199,7 +5220,8 @@ standard error:
 
 ```text
 kestrike-reconciler: tick 7: looked-up record volume#vol-0f does not decode (Version); read it with kestrike-record 'volume#vol-0f'
-kestrike-reconciler: tick 9: 5 looked-up records do not decode: replacement#3 (Length), volume#vol-0a (Version), volume#vol-0b (Version) and 2 more; read each with kestrike-record, the first as kestrike-record 'replacement#3'
+kestrike-reconciler: tick 9: 5 looked-up records do not decode: volume#vol-0a (Version), volume#vol-0b (Version), volume#vol-0c (Version) and 2 more; read each with kestrike-record, the first as kestrike-record 'volume#vol-0a'
+kestrike-reconciler: tick 10: 2 looked-up records do not decode: volume#vol-0d (Version), replacement#3 (Length); read each with kestrike-record, the first as kestrike-record 'volume#vol-0d'
 ```
 
 - The key is the item's `pk`, the key `kestrike-record` takes. The word
@@ -5209,10 +5231,16 @@ kestrike-reconciler: tick 9: 5 looked-up records do not decode: replacement#3 (L
   on the item's bytes prints the format field that a `Version` refusal
   met
   ([reading a store record](../runbooks/failover/README.md#reading-a-store-record)).
-- A record is named on the first tick that reads it so, and again on a
-  tick that reads it under another word. A tick with several new records
-  prints one line, which names the first three in read order, receipts
-  ahead of volumes, and counts the others.
+- A record is named once, and again on a tick that reads it under
+  another word. A tick that reads records that no line has named prints
+  one line. It names at most three of them in key order, volume records
+  ahead of receipts, volume ids of one length by their characters and
+  receipts by their shard number, and counts the others; the number that
+  opens the line counts all of them. The run remembers the records a line
+  named and none that it counted, so each later tick that still reads
+  counted records names the next three: the five records above are named
+  by the lines of two ticks, and 300 by the lines of 100. A record that a
+  line counted and that decodes by the next tick is named by no line.
 - The run forgets a record on a tick whose `complete` holds `store` and
   `volumes` and whose lookups read it otherwise or not at all, so a record
   that stops decoding again after that is named again. A tick that read no
