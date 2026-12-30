@@ -402,13 +402,13 @@ fn warmed(handle: &Handle) -> Service {
     service
 }
 
-/// Arms, for the calling thread's next put that ends `Published`, the act of an owner replaced behind that put's reply and ahead of the word's second read of the rows: the owner is relaunched at shard generation 2, and gets of a key nothing holds draw the READY of its successor, until endpoint 0's row counts an activation beyond the one it counts at this call. The act then returns once `held` has passed on the runtime's clock since it began: a put whose limit is no longer than `held` has no time left behind it.
-fn replaced_behind_the_reply(gate: &Arc<Gate>, handle: &Handle, held: Duration) {
+/// Arms, for the calling thread's next put that ends `Published`, the act of an owner replaced behind that put's reply and ahead of the word's second read of the rows: the owner is relaunched at shard generation 2, and gets of a key nothing holds draw the READY of its successor, until endpoint 0's row counts an activation beyond the one it counts at this call. With no `limit` the act ends there. With one it waits until `limit` has passed on the runtime's clock since it began, so that a put of that limit has no time left behind it, and then arms [`READ`] to fail the case on any further read of the rows: a word that makes a further attempt behind its limit reads them.
+fn replaced_behind_the_reply(gate: &Arc<Gate>, handle: &Handle, limit: Option<Duration>) {
     let row = handle.peer().expect("a turn has finished");
     let (taken, shard) = (row.session.activations, row.session.active.unwrap().shard);
     let (relaunched, asking) = (Arc::clone(gate), handle.clone());
     PUBLISHED.set(Some(Box::new(move || {
-        let until_us = asking.now_us() + held.as_micros() as u64;
+        let began_us = asking.now_us();
         ordered(&relaunched, Order::Relaunch(shard.get(), 2));
         let began = Instant::now();
         while asking.peer().map(|row| row.session.activations) == Some(taken) {
@@ -418,9 +418,14 @@ fn replaced_behind_the_reply(gate: &Arc<Gate>, handle: &Handle, held: Duration) 
                 drop(asking.wait(get.ticket));
             }
         }
-        while asking.now_us() < until_us {
+        let Some(limit) = limit else {
+            return;
+        };
+        while asking.now_us() < began_us + limit.as_micros() as u64 {
             thread::sleep(Duration::from_millis(1));
         }
+        let further = || panic!("the word reads its rows behind its put's limit");
+        READ.set(Some(Box::new(further)));
     })));
 }
 
@@ -579,12 +584,13 @@ fn a_put_whose_session_was_activated_between_the_read_of_its_row_and_its_submit_
     // The word's first read of the rows is of the attempt that no owner answers, whose silence opens a session. Behind its next read, once: the successor's turns, and the wait until the client took its READY.
     let (owner, asking, mut first) = (Arc::clone(&gate), handle.clone(), true);
     READ.set(Some(Box::new(move || {
-        if std::mem::take(&mut first) || !owner.silent.swap(false, Ordering::SeqCst) {
+        if std::mem::take(&mut first) || !owner.silent.load(Ordering::SeqCst) {
             return;
         }
-        // The premise: the row counts no activation beyond the first owner's behind the word's read of it, so that read counted none.
+        // The premise, read while the successor still takes no turn: the row counts no activation beyond the first owner's behind the word's read of it, so that read counted none.
         let activations = || asking.peer().map(|row| row.session.activations);
         assert_eq!(activations(), Some(taken), "a silent owner sends no READY");
+        owner.silent.store(false, Ordering::SeqCst);
         let began = Instant::now();
         while activations() == Some(taken) {
             assert!(began.elapsed() < PROMPT, "the successor's READY comes");
@@ -638,9 +644,9 @@ fn the_put_word_submits_again_behind_each_ending_but_published_stopped_and_conta
     }
 }
 
-/// The session is read ahead of the submit of the request that published and behind its completion, and a status states a session for a put only where that session's owner published it. The link's first owner publishes a second put, and behind its reply, ahead of the word's second read of the rows, that owner is relaunched and a get of the case draws the READY of its successor: the row then holds the session of an owner that published nothing of the put. The put's limit of 1,500 ms ends inside that act, so the word makes no further attempt behind it. The status states the put's endpoint and no session, so the start saw no change and no arm takes the run for a restart: the check reads `check:session` under `restart`.
+/// The session is read ahead of the submit of the request that published and behind its completion, and a status states a session for a put only where that session's owner published it. The link's first owner publishes a second put, and behind its reply, ahead of the word's second read of the rows, that owner is relaunched and a get of the case draws the READY of its successor: the row then holds the session of an owner that published nothing of the put. The put's limit of 1,500 ms ends inside that act, so the word makes no further attempt behind it: from the act's end on, a further read of the rows fails the case. The status states the put's endpoint and no session, so the start saw no change and no arm takes the run for a restart: the check reads `check:session` under `restart`.
 ///
-/// The case rejects a word that states a put's owner from the row behind the reply alone: its status names the successor for a put the first owner published, and its check under `restart` passes the session and the tenure.
+/// The case rejects a word that states a put's owner from the row behind the reply alone: its status names the successor for a put the first owner published, and its check under `restart` passes the session and the tenure. It rejects as well a word that submits once more behind its limit and then returns the put it kept: that word reads the rows again.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -662,8 +668,8 @@ fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_
         assert!(reply.starts_with("ok "), "{line}: {reply}");
     }
     let before = stated(&handle, "100.10");
-    // Behind the second put's reply: the relaunch, gets of a key nothing holds until the client took the successor's READY, and the rest of the put's limit.
-    replaced_behind_the_reply(&gate, &handle, Duration::from_millis(1_500));
+    // Behind the second put's reply: the relaunch, gets of a key nothing holds until the client took the successor's READY, the rest of the put's limit, and a failure armed for any further read of the rows.
+    replaced_behind_the_reply(&gate, &handle, Some(Duration::from_millis(1_500)));
     let put = step(
         &mut service,
         &handle,
@@ -698,7 +704,7 @@ fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_is_put_aga
     let handle = runtime.handle();
     let mut service = warmed(&handle);
     let before = stated(&handle, "100.10");
-    replaced_behind_the_reply(&gate, &handle, Duration::ZERO);
+    replaced_behind_the_reply(&gate, &handle, None);
     let put = step(
         &mut service,
         &handle,
@@ -736,7 +742,7 @@ fn a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_pub
     let mut service = warmed(&handle);
     let before = stated(&handle, "100.10");
     let taken = handle.peer().map(|row| row.session.activations);
-    replaced_behind_the_reply(&gate, &handle, Duration::ZERO);
+    replaced_behind_the_reply(&gate, &handle, None);
     // Behind the first read of the rows that counts the successor's READY, the successor takes no turn.
     let (owner, asking) = (Arc::clone(&gate), handle.clone());
     READ.set(Some(Box::new(move || {
@@ -761,9 +767,9 @@ fn a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_pub
     drop(runtime);
 }
 
-/// The session is read ahead of the submit of the request that published and behind its completion, and that request can be a later submit than its attempt's first. The runtime starts beside an owner that takes no turn, so no session opens, and the case lends itself every entry of the table: the word's first submit is refused `Busy`, with no session standing. The owner then takes its turns, the client's session becomes active, and the case returns its entries once one more submit was refused behind that activation, so that each submit the table then takes read its rows with the session standing: a later submit of the same attempt is sent under that session and published. The status states the session the put was published under, endpoint 0 with the boot nonce and the tenure of its row.
+/// The session is read ahead of the submit of the request that published and behind its completion, and that request can be a later submit than its attempt's first. The runtime starts beside an owner that takes no turn, so no session opens, and the case lends itself every entry of the table: the word's first submit is refused `Busy`, with no session standing. The owner then takes its turns, the client's session becomes active, and the case returns its entries once one more submit was refused behind that activation, so that each submit the table then takes read its rows with the session standing: a later submit of the same attempt is sent under that session and published. The status states the session the put was published under, endpoint 0 with the boot nonce and the tenure of its row, and the reply counts one attempt: the submits that the table refused stand inside it.
 ///
-/// The case rejects a word that reads the rows once, ahead of the first submit alone: that reading holds no session, the reading behind the completion holds one, and the status then states `100.10:0:-:-` for a put whose owner the client can name. Behind a takeover an attempt begins so in the gap in which no endpoint of the slot admits a request.
+/// The case rejects a word that reads the rows once, ahead of the first submit alone: that reading holds no session and the reading behind the completion holds one, so that word states `100.10:0:-:-` for a put whose owner the client can name, or puts the object a second time to read its owner and counts two attempts. Behind a takeover an attempt begins so in the gap in which no endpoint of the slot admits a request.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -809,6 +815,7 @@ fn a_put_whose_attempt_began_with_no_session_states_the_session_it_published_und
         word.join().expect("the word returns")
     });
     assert!(put.starts_with("ok put=100.10:Published "), "{put}");
+    assert_eq!(pairs(&put)["attempts"], "1", "{put}");
     assert_eq!(pairs(&told)["session"], stated(&handle, "100.10"), "{told}");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
