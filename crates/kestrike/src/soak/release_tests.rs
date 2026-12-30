@@ -5,9 +5,10 @@ use std::time::Duration;
 use super::bound::{
     Begun, BoundConfig, SMOKE_BOUND, SPDK, arena_with, drive, guarded, soak_status,
 };
+use super::bound_tests::marked_tests::{HELD_ACT, Place};
 use super::release::{Releasing, released};
 use super::{AT_READ_BACK, FillCause, SMOKE, SoakConfig, SoakFailure};
-use crate::bind::DeviceKind;
+use crate::bind::{DeviceKind, HeldStart};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::identity::{Exhid, Key};
@@ -54,6 +55,7 @@ struct Case {
     proof: Quiesced,
     /// How long the release waits for its table to quiesce.
     patience: Duration,
+    files: Option<HeldStart>,
 }
 
 struct Ran {
@@ -111,7 +113,13 @@ const REPORT: (Call, u32, u32, [u8; 16]) = (Call::Report, 0, 0, [0; 16]);
 
 fn ran(case: Case) -> Ran {
     let pool = limits(20_000_000, 20_000_000);
-    let arena = arena_with(TestPlatform::heap(4096), Some(pool), &EBS, None).unwrap();
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        Some(pool),
+        &EBS,
+        case.files.as_ref(),
+    )
+    .unwrap();
     let arena: &'static BufferArena<TestPlatform> = Box::leak(Box::new(arena));
     let env = Environment::detached();
     let mut registration = registration_tests::registered(&env, arena);
@@ -172,6 +180,7 @@ fn clean(address: &'static str) -> Case {
         failure: None,
         proof: Quiesced::AllReturned,
         patience: PATIENCE,
+        files: None,
     }
 }
 
@@ -585,26 +594,33 @@ fn a_release_whose_table_stays_unquiesced_parks_behind_its_own_line_and_the_park
                 "premise: the release that returned left the lines of a later park, and the parked one starts with \
                  none"
             );
-            let Parked { why, printed, .. } = parked("release-park-lines", move || {
-                let _ = ran(silent(
-                    "scripted:soak-release-park",
-                    Duration::from_nanos(1),
-                ));
-            });
-            assert_eq!(
-                why, "the release's table stayed unquiesced",
-                "premise: the release parks where its table stays unquiesced"
-            );
-            assert_eq!(
-                printed,
-                format!(
-                    "kestrike-soak: {kept}\n\
-                     {PARK_ACT}\n\
+            let place = Place::new();
+            for (address, filed, act) in [
+                ("scripted:soak-release-park", false, PARK_ACT),
+                ("scripted:soak-release-park-files", true, HELD_ACT),
+            ] {
+                let files = filed.then(|| place.files());
+                let Parked { why, printed, .. } = parked("release-park-lines", move || {
+                    let _ = ran(Case {
+                        files,
+                        ..silent(address, Duration::from_nanos(1))
+                    });
+                });
+                assert_eq!(
+                    why, "the release's table stayed unquiesced",
+                    "premise: the release parks where its table stays unquiesced"
+                );
+                assert_eq!(
+                    printed,
+                    format!(
+                        "kestrike-soak: {kept}\n\
+                     {act}\n\
                      kestrike: the release's table stayed unquiesced; custody stays held until the host is contained\n\
                      kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n"
-                ),
-                "the release's line and the park's act, then the park's notice"
-            );
+                    ),
+                    "{address}: the release's line and the park's act, then the park's notice"
+                );
+            }
         },
     );
 }

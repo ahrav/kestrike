@@ -98,6 +98,34 @@ fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_holds_a_third_of_the
 }
 
 #[test]
+fn an_owner_of_a_split_drive_asks_two_pairs_and_the_whole_table_and_keeps_its_part_of_four_joined_commands_out()
+ {
+    let alone = whole(DeviceKind::Nvme, "vol-0123456789abcde");
+    let ranges = [
+        ranged("vol-0123456789abcde20", 2, 0),
+        ranged("vol-0123456789abcde21", 2, 1),
+        ranged("vol-0123456789abcde32", 3, 2),
+        ranged("vol-0123456789abcde43", 4, 3),
+    ];
+    let asked = |plan: &Plan| {
+        let (spdk, shaped) = (plan.spdk(), plan.shaped());
+        (spdk.queue_pairs, spdk.queue_depth, shaped.gets)
+    };
+    let pages = |plan: &Plan| plan.storage.volume().pages_out;
+    assert_eq!((asked(&alone), pages(&alone)), ((2, 192, 168), 3));
+    assert_eq!(
+        ranges.each_ref().map(asked),
+        [(2, 192, 168); 4],
+        "each owner reaches both halves of the drive at every count of owners"
+    );
+    assert_eq!(
+        ranges.each_ref().map(pages),
+        [2, 2, 1, 1],
+        "two owners keep four joined commands out, and three or four owners one each"
+    );
+}
+
+#[test]
 fn a_plan_of_a_whole_device_hands_the_driver_no_slice_on_every_kind_and_length_of_name() {
     let names = ["vol-0a", "vol-0123456789abcde", "vol-0123456789abcde99"];
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme] {

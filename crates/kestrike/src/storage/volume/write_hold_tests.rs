@@ -909,7 +909,8 @@ fn a_refusal_saved_on_a_cut_segment_s_set_cuts_its_rest_from_the_held_run_at_the
 }
 
 #[test]
-fn a_held_run_whose_serving_window_ends_is_refused_at_the_next_flush_below_the_count_and_at_it() {
+fn a_held_run_whose_serving_window_ends_is_refused_ahead_of_its_submit_below_the_count_and_at_the_next_turn_s_sample_at_it()
+ {
     for below in [true, false] {
         let storage = deep_storage(JOIN);
         let arena = deep_arena();
@@ -941,6 +942,20 @@ fn a_held_run_whose_serving_window_ends_is_refused_at_the_next_flush_below_the_c
         );
         time.set(end);
         volume.flush_writes();
+        if !below {
+            let progress = volume.write_progress(set).expect("live");
+            assert_eq!(
+                (
+                    accepted_writes(&control).len(),
+                    newest(&volume),
+                    progress.completed_units,
+                    progress.is_ready()
+                ),
+                (HOLD, (RunState::Open, 1, UNIT), 0, false),
+                "between two turns the run waits on, unwritten and with no unit acknowledged"
+            );
+            volume.poll_terminals(0, &out);
+        }
         assert_eq!(
             (
                 accepted_writes(&control).len(),
@@ -949,7 +964,7 @@ fn a_held_run_whose_serving_window_ends_is_refused_at_the_next_flush_below_the_c
                 volume.write_terminal_failed(set)
             ),
             (HOLD, 0, Some(Refusal::Closed), Some(false)),
-            "below {below}: the flush past the window refuses the run, and no write follows"
+            "below {below}: the run is refused, and no write follows"
         );
         held_matches_census(&volume, "the refused run");
     }

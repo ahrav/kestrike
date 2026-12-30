@@ -212,6 +212,11 @@ pub(super) fn climbed(
 
 type Read<'r> = &'r dyn Fn(&str) -> Result<String, String>;
 
+pub(in super::super) fn spread(queues: &BTreeSet<u64>) -> String {
+    let odd = queues.iter().filter(|queue| **queue % 2 == 1).count();
+    format!("{} device queues, {odd} of them odd", queues.len())
+}
+
 fn place(
     record: &Doc,
     over: impl Fn(Read<'_>) -> Result<String, String>,
@@ -230,8 +235,7 @@ fn place(
         let queue = |own: u64| record.number(&format!("drives.{at}.processor_queues.{own}.1"));
         let queues = 0..record.number(&format!("{path}.queues"))?;
         let queues = queues.map(queue).collect::<Result<BTreeSet<_>, _>>()?;
-        let odd = queues.iter().filter(|queue| **queue % 2 == 1).count();
-        Ok(format!("{} device queues, {odd} of them odd", queues.len()))
+        Ok(spread(&queues))
     };
     Ok([
         ("road", over(&road)?),
@@ -246,10 +250,18 @@ pub(super) fn left_out(
 ) -> Result<Option<(&'static str, String)>, String> {
     let count = |value: &Value| matches!(value, Value::Integer(_));
     let part = |name: &str| stated(record, &format!("{settled}.{name}"), count);
-    Ok(match record.at(settled)? {
-        Value::Null => None,
-        _ => Some((BURST, burst(&part("burst_s")?, &part("burst_bytes")?))),
-    })
+    match record.at(settled)? {
+        Value::Null => Ok(None),
+        Value::Object(_) => {
+            let burst = burst(&part("burst_s")?, &part("burst_bytes")?);
+            Ok(Some((BURST, burst)))
+        }
+        _ => Err(format!("{} holds another form of {settled}", record.name)),
+    }
+}
+
+pub(super) fn as_asked(offered: f64, asked: f64) -> bool {
+    (offered - asked).abs() <= OFFERED_WITHIN * asked
 }
 
 pub(super) fn burst(seconds: &str, bytes: &str) -> String {
@@ -277,7 +289,7 @@ pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, 
         _ => {
             let rate = |name: &str| record.number(&format!("{path}.pacing.{name}"));
             let (asked, offered) = (rate("asked_per_s")?, rate("offered_per_s")?);
-            let within = asked.abs_diff(offered) as f64 <= OFFERED_WITHIN * asked as f64;
+            let within = as_asked(offered as f64, asked as f64);
             Ok(format!(
                 "{} requests a second",
                 if within { asked } else { offered }
@@ -420,7 +432,10 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
     };
     let fills = |value: &Value| count(value) || *value == Value::Text(UNSTATED.to_owned());
     let shape = |value: &Value| match value {
-        Value::Object(held) => held.iter().all(|(_, value)| count(value)),
+        Value::Object(held) => held.iter().all(|(name, value)| match name.as_str() {
+            "best_fit" | "hold_full" => matches!(value, Value::Bool(_)),
+            _ => count(value),
+        }),
         _ => false,
     };
     let own = |path: &str| {

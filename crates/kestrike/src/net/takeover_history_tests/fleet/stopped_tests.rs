@@ -817,6 +817,10 @@ fn a_deposed_owner_s_last_record_view_counts_apart_in_the_watch_of_its_successor
         writes: 0,
         moved: 1,
     };
+    let views = |watch: &oracles::Watched| (watch.shard.get(), watch.views.deposed);
+    let mut deposed: Vec<_> = report.evidence.watched.iter().map(views).collect();
+    deposed.retain(|&(_, views)| views != oracles::DeposedViews::default());
+    assert_eq!(deposed, [1, 2, 3].map(|shard| (shard, once)));
     for shard in [1, 2, 3] {
         let of_shard = |watch: &&oracles::Watched| watch.shard.get() == shard;
         let watches: Vec<_> = report.evidence.watched.iter().filter(of_shard).collect();
@@ -824,7 +828,6 @@ fn a_deposed_owner_s_last_record_view_counts_apart_in_the_watch_of_its_successor
             panic!("one watch of shard {shard}: {watches:?}");
         };
         let views = watch.views;
-        assert_eq!(views.deposed, once, "shard {shard}");
         assert_eq!((views.shard, views.moved), (views.volume, 0), "{views:?}");
         let summed = oracles::Watched {
             views: oracles::Views {
