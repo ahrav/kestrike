@@ -147,7 +147,7 @@ fn recorded_action(act: &str, ev: &Value) -> String {
 ///
 /// # Panics
 ///
-/// If a number that the replay reads is missing or is no number.
+/// If a number of a state that the replay reads is missing or is no number.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let Trace { states, meta } = replay_trace::opened::<i64>(json, MODEL, "watchdog")?;
     let recipe = meta["recipe"].as_array().ok_or("fixture recipe")?;

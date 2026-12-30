@@ -156,8 +156,8 @@ pub(crate) fn step_line(model: &str, step: &str) -> Result<(), &'static str> {
 /// `refuses_a_grown_step` is the control of a replay's [`step_line`]. It asserts that `step_line`
 /// refuses each text of `model` whose `step` holds one more choice, the model's own `init` ahead of
 /// its first or behind its last, whatever blanks or comment part the declaration's two words, by
-/// itself and below a copy of `step` in line comments or in a block comment, and the text whose
-/// `step` goes on behind its last line.
+/// itself and below a copy of `step` in line comments or in a block comment, the text whose `step`
+/// goes on behind its last line, and the text that keeps `step` whole below another `action step`.
 pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     let model = std::str::from_utf8(model).unwrap();
     assert!(
@@ -185,6 +185,7 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
         }
     }
     refused(&format!("{step}\n    .then(init)"));
+    refused(&format!("  action step = init\n{step}"));
 }
 
 /// `refuses_a_partial_trace` is the control of a replay that opens its trace through [`opened`] with
@@ -194,39 +195,41 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
 /// recorded steps are lowered to match, and refuses for the length alone the same cut beside the
 /// steps as recorded, a trace short of its last state, and steps of -1, of 0, of null and of no
 /// member, each with every state kept, with the first alone and with none. The first state alone
-/// fits steps of 0, and `replay` passes it.
-pub(crate) fn refuses_a_partial_trace<T>(
+/// fits steps of 0: `replay` returns `init` and no other action of it.
+pub(crate) fn refuses_a_partial_trace(
     json: &str,
     (family, state): (&str, &str),
-    replay: impl Fn(&str) -> Result<T, String>,
+    replay: impl Fn(&str) -> Result<Vec<(String, String)>, String>,
 ) {
-    let refusal = |edit: &dyn Fn(&mut Vec<Value>, &mut Value)| {
+    let replayed = |edit: &dyn Fn(&mut Vec<Value>, &mut Value)| {
         replay(&edited(json, |trace| {
             let mut states = trace["states"].take();
             edit(states.as_array_mut().unwrap(), &mut trace["#meta"][family]);
             trace["states"] = states;
         }))
-        .err()
     };
-    let length = || Some("fixture length".to_owned());
+    let length = || Err("fixture length".to_owned());
     let trace = parsed(json).unwrap();
     let second = trace["states"][1][state]["ev"]["act"].as_str().unwrap();
     assert_eq!(
-        refusal(&|states, meta| {
+        replayed(&|states, meta| {
             states.remove(0);
             meta["steps"] = (states.len() - 1).into();
         }),
-        Some(format!(
+        Err(format!(
             "action 0: the trace starts at {second}, not at init"
         ))
     );
-    assert_eq!(refusal(&|states, _| drop(states.remove(0))), length());
-    assert_eq!(refusal(&|states, _| drop(states.pop())), length());
+    assert_eq!(replayed(&|states, _| drop(states.remove(0))), length());
+    assert_eq!(replayed(&|states, _| drop(states.pop())), length());
     for steps in [Some((-1).into()), Some(0.into()), Some(Value::Null), None] {
         for kept in [usize::MAX, 1, 0] {
-            let whole = kept == 1 && steps == Some(0.into());
+            let expected = match kept == 1 && steps == Some(0.into()) {
+                true => Ok(vec![("init".to_owned(), String::new())]),
+                false => length(),
+            };
             assert_eq!(
-                refusal(&|states, meta| {
+                replayed(&|states, meta| {
                     states.truncate(kept);
                     let meta = meta.as_object_mut().unwrap();
                     match steps.clone() {
@@ -234,7 +237,7 @@ pub(crate) fn refuses_a_partial_trace<T>(
                         None => meta.remove("steps"),
                     };
                 }),
-                length().filter(|_| !whole),
+                expected,
                 "steps {steps:?}, states kept: {kept}"
             );
         }
