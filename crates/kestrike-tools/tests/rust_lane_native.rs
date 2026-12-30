@@ -693,6 +693,46 @@ fn preflight_starts_a_record_s_line_behind_a_lone_carriage_return() {
     assert!(native.contains(&line), "{native}");
 }
 
+/// The qualified envelope's reader takes a record's target and header digest from lines that a
+/// carriage return ends as well, where the crate's build and the word `target-line` read the
+/// lines that a line feed ends. A record with a note, a carriage return that no line feed
+/// follows and a `Header digest: ` of other digits, ahead of its own lines, is the record's own
+/// digest to the build and those other digits to the envelope. The lane ends at such a record,
+/// for a `Target: `, a `Header digest: ` and an `Output: ` field there, under line feeds and
+/// under carriage returns and line feeds, and names no lineage: a lane that read on wrote
+/// `native.txt` and went on to the envelope.
+#[test]
+fn preflight_refuses_a_record_with_a_field_the_build_reads_behind_a_lone_carriage_return() {
+    let set = measured_install(&ARCHIVES);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    let fields = [
+        format!("Target: {machine}-unknown-linux-gnu. Flags: -I/other/include -Inative"),
+        format!("Header digest: {}", "2".repeat(64)),
+        "Output: fedcba9876543210".to_owned(),
+    ];
+    for field in &fields {
+        for end in ["\n", "\r\n"] {
+            let row = format!("{field:?} under {end:?}");
+            let (root, record, evidence) = preflight_tree(lane, machine, lineage, None);
+            let own = String::from_utf8(bytes(&record)).expect("the record is text");
+            written(
+                &record,
+                format!("Note: n\r{field}\n{own}").replace('\n', end),
+            );
+            let step = preflight_run(lane, &root, &[]);
+            assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
+            let failure = kept(&evidence.join("failure.txt"), &step, &row);
+            let reason = "holds a Target, Header digest or Output field behind a carriage return \
+                          that ends no line";
+            assert!(failure.contains(reason), "{row}: {failure}{}", step.stderr);
+            assert!(
+                absent(&evidence.join("native.txt")),
+                "{row}: the lane named the record's lineage"
+            );
+        }
+    }
+}
+
 #[test]
 fn preflight_refuses_a_record_that_holds_a_nul_byte() {
     let set = measured_install(&ARCHIVES);

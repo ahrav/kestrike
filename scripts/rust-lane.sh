@@ -965,6 +965,7 @@ step() {
 native_identity() {
   local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer stored records=() output compilers archives
   local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls rows
+  local returned=0
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
@@ -1006,6 +1007,17 @@ native_identity() {
   [ "${#records[@]}" -eq 1 ] || fail "${#records[@]} install records name \`$line\`"
   nuls=$(LC_ALL=C tr -cd '\0' < "${records[0]}" | wc -c) || fail "reading ${records[0]} failed"
   [ "$nuls" -eq 0 ] || fail "${records[0]} holds a NUL byte; an install record is text"
+  # The crate's build and the word `target-line` take a record's `Target: `, `Header digest: ` and `Output: `
+  # fields from lines that a line feed ends. The qualified envelope's reader
+  # (crates/kestrike-tools/src/qualified_envelope/records.rs) reads a carriage return as a line's end as well, so
+  # one of those fields behind a carriage return that no line feed follows is a field to that reader alone, and
+  # its value would stand in qualified.json where the build compares the record's own line.
+  grep -qaE $'\r(Target|Header digest|Output): ' "${records[0]}" || returned=$?
+  case $returned in
+    0) fail "${records[0]} holds a Target, Header digest or Output field behind a carriage return that ends no line; the crate's build reads no field there" ;;
+    1) ;;
+    *) fail "reading ${records[0]} failed" ;;
+  esac
   # The output's name without the carriage return that ends its line in a record whose lines a carriage return
   # and a line feed end: the crate's build and the word `target-line` above read such a record, so the name is
   # the one the build takes. A carriage return at the end of a record that ends short of a line feed is dropped
