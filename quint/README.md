@@ -1345,8 +1345,10 @@ reads the mark of the holder it shows (`ArmCapturesLiveOrMarked`), and no
 other Report, Register, preempt or tenure command of the model reads a mark,
 so the fence's model closes no clause of I3 by itself. `standbyBind` and
 `standbyAttach` can list a marked host again, since they read its attach event
-and no entry; no registered case holds them beside the fence, so the model
-holds the order up to the mark and stops short of a relist behind it. That no
+and no entry; no registered case holds them beside the fence, so these
+schedules hold the order up to the mark and stop short of a relist behind it.
+The mark schedule lists a detached host again beside the fence and holds a
+mark whose reply was lost (see "A fence's mark in doubt"). That no
 command
 of an instance reaches the volume once two settled listings omit it is the
 provider's premise, which the model does not assume; the record
@@ -2131,17 +2133,87 @@ Quint hands each case to Apalache as one JSON string, and Apalache's reader
 refuses a string of more than 20,000,000 characters. The case then fails at
 its compile with `error: error`, which the runner reports as an outcome other
 than the declared one. The family's reclaim searches stand closest to that
-limit. `tenure-reclaim-ended-h3`, the largest, is 19,773,105 bytes of
-`quint compile --target json` over its case directory and passes. At
-20,053,273, with the three frames of the restart state spelled out in each
-action, it failed, and `tenure-reclaim-serving-h3` failed at 20,161,649 with
-the state of a start as three fields of the reclaim record. So that state
-stands in a variable of its own (`st`), the frames stand under names
-(`unchangedHolder`, `unchangedCard`, `unchangedActs`), `pauseSafety` stands
-apart from `safety`, and the steps of a pause stand in a schedule of their
-own, whose actions the instance of a reclaim case leaves out. A change that
-adds a step to `reclaimStep`, a conjunct to `safety` or a field to the
-reclaim record is held to that size first.
+limit. `tenure-reclaim-afterDecidedPreempt`, the largest of the family, is
+19,839,512 bytes of `quint compile --target json` over its case directory
+and passes, and `tenure-reclaim-ended-h3` is 19,787,139. With the three
+frames of the restart state spelled out in each action
+`tenure-reclaim-ended-h3` failed at 20,053,273, and
+`tenure-reclaim-serving-h3` failed at 20,161,649 with the state of a start
+as three fields of the reclaim record. So that state stands in a variable of
+its own (`st`), the frames stand under names (`unchangedHolder`,
+`unchangedCard`, `unchangedActs`), `pauseSafety` stands apart from `safety`,
+and the steps of a pause and of a mark in doubt stand in schedules of their
+own, whose actions the instance of a reclaim case leaves out. The two fields
+that `st` holds for a mark in doubt cost the largest case 12,569 bytes. A
+change that adds a step to `reclaimStep`, a conjunct to `safety` or a field
+to the reclaim record is held to that size first.
+
+### A fence's mark in doubt
+
+The takeover fence counts a host fenced once its mark stands in the volume
+record. The mark is an exact-version write (`Reconciler::mark_deposed`), and
+a reply that is lost leaves its commit open: the write can land later, when
+the provider lists the host's instance again. The loop remembers the volume
+of such a write, and its next actuation writes that record back unchanged
+ahead of every other step (`Reconciler::settle_mark`, `settle_marks` in
+`failover/zone_loop/reclaim.rs`). The write-back commits or finds the record
+moved, and either way the stored version is later than the one the mark asked
+for. A loop does the same once behind its start, for a write an ended loop
+left.
+
+The mark schedule, `markStep` from `reclaimInit`, takes these steps beside
+the named standby's takeover:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `fenceDetach(h)` | The listing drops the instance of a host whose newest entry is ended, keeps its pair and is unmarked. | The loop's detach request and the two settled listings that omit the instance. |
+| `markSend(h, heard)` | The mark is sent while the listing shows neither `h` nor a marked host. Heard, it stands. Unheard, the write is out (`st.markOut`) and the loop owes the record a write-back (`st.markOwed`). | `mark_deposed`, whose unknown reply puts the volume into the loop's `doubts`. |
+| `markLand` | The write that is out lands over the entry as its read found it. | The store commits the write behind its lost reply. |
+| `relist(h)` | The provider lists the instance of a host again whose newest entry is ended and keeps its pair, marked or not. | An attach request that lands late. |
+| `settleMark` | The loop no longer owes the write-back, and the write that is out can no longer land. | `settle_mark`, ahead of every other step of the actuation. |
+
+| Property | Statement | Check |
+| --- | --- | --- |
+| `SettledMarkNeverLands` | A mark write lands only while the loop still owes its record a write-back. | `tenure-mark-safety`, `tenure-run-markInDoubtSettlesAheadOfTheLoopsNextStep`; `-goes-on-with-no-write-back` breaks it. |
+| `safety`, `EndedGrantsNothing`, `EndOrder`, `EndedHoldsNoRole` | Each holds over the mark schedule, `TakeoverBehindFence`, `MarkFollowsEnd` and `FenceUnderEnrolledStandby` of `safety` among them. | `tenure-mark-safety`. |
+
+`markSafety` conjoins them.
+[The tables of a mark in doubt](../crates/kestrike-tools/src/quint_check/tenure/doubt.rs)
+declare six cases, which the family lists directly ahead of
+`tenure-handoff-replay`:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-mark-safety` | `markSafety` holds over the mark schedule to `BOUND = 24`: 214,499 distinct states. The bound cuts the search, nine turns behind the longest run below. |
+| `tenure-reach-witnessMarkLandsOverRelisting` | A mark in doubt lands while its host's instance is listed again. |
+| `tenure-reach-witnessMarkSettled` | The write-back runs while the mark write is out, and the host stays unmarked. |
+| `tenure-run-markInDoubtSettlesAheadOfTheLoopsNextStep` | `h3` is fenced. The owner's mark goes unheard and the owner lists again. The write-back runs, the loop detaches the owner again and its second mark is heard, and the standby's takeover CAS is submitted with only the standby listed. |
+| `tenure-run-lateLastMarkOverARelistingMeetsTheTakeoversPreempt` | The owner's mark, the fence's last write, goes unheard, the owner lists again and the mark lands. The set is complete beside the listed owner, the standby takes over, and its Preempt-and-Abort removes the owner's registration. |
+| `tenure-run-markInDoubtSettlesAheadOfTheLoopsNextStep-goes-on-with-no-write-back` | A loop that goes on with no write-back leaves the mark write out, it lands behind the loop's next step, and the run breaks `SettledMarkNeverLands`. |
+
+What these checks do not say:
+
+- One loop acts. Two loops that actuate at once stand outside the rule: the
+  second can list a host again and act on the record while the first loop's
+  mark is out.
+- A mark in doubt that lands ahead of the loop's next actuation still
+  completes the set beside a host that lists again. The takeover's
+  Preempt-and-Abort is what stops that host, as the second run shows; the
+  model's takeover has no reread of the listing.
+- The model takes for granted of the store that a write conditioned on a
+  version fails once the stored version moved. It holds no version number of
+  the volume record: the write-back's effect is that the write in doubt can
+  no longer land.
+- One mark write is out at a time, and the schedule ends no entry while one
+  is out. A committed write of another entry moves the version as the
+  write-back does, and the schedule takes the write-back for it. The code's
+  loop that failed its write-back goes on with every step but a designation.
+- The gone write in doubt, which the code settles by the same write-back, is
+  no step of the model.
+- The search is cut at its bound and steps no restart, bump or reclaim of an
+  attach.
+- Every other schedule takes the detach, its listings and the mark in one
+  step (`fenceMark`) with the mark acknowledged.
 
 ### Reclaim schedule
 

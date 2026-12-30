@@ -2,6 +2,7 @@
 
 mod again;
 mod cases;
+mod doubt;
 mod family;
 mod handoff;
 mod head;
@@ -18,6 +19,8 @@ mod settle;
 
 #[cfg(test)]
 mod again_tests;
+#[cfg(test)]
+mod doubt_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
@@ -42,6 +45,7 @@ mod settle_tests;
 mod tenure_tests;
 
 pub use again::*;
+pub use doubt::*;
 use handoff::*;
 pub use head::*;
 pub use marks::*;

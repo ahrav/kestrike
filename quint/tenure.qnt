@@ -251,7 +251,9 @@ module tenure {
   /// starts that paused ahead of their tenure (`paused`). The model holds no version number of the shard record.
   /// Each committed request changes `(g, active, owner, E)`, which the request's own condition compares, and a
   /// closing write changes none of them, so `stale` holds the one further comparison an exact write makes.
-  type Start = { page: int, stale: Set[int], paused: Set[int] }
+  /// Two further fields hold a fence's mark in doubt: the host whose mark write is out with its commit open, "" for
+  /// none (`markOut`), and the host whose volume record the loop owes a write-back, "" for none (`markOwed`).
+  type Start = { page: int, stale: Set[int], paused: Set[int], markOut: str, markOwed: str }
   pure val EVENTS = Set("reset", "abort", "queueDelete")
   pure val VOLUMES = Set("v1", "v2", "v3", "v4")
   /// A stale attacher is a fleet host whose attach event the volume record holds; an unrecorded one is software
@@ -381,7 +383,7 @@ module tenure {
     detaches: Set(), absent: Set(), unshown: Set(), roleEnds: Set(), spared: Set(), endedPolls: Set(),
     rereads: Set(), report2s: Set(), rekeys: Set(), judged: Set()
   }
-  pure val ST0: Start = { page: 0, stale: Set(), paused: Set() }
+  pure val ST0: Start = { page: 0, stale: Set(), paused: Set(), markOut: "", markOwed: "" }
   action init = all {
     rec' = { g: 1, active: "v1", owner: "h1", e: 0, spare: "v2", spareHost: "h2", standby: "h2" },
     pending' = Set(), decided' = Map(), procs' = Map(), activations' = Set(), history' = Set((1, "v1")), bumps' = Set(),
@@ -775,8 +777,10 @@ module tenure {
   /// one step: the listing drops the host's instance and the entry's attach request reads `deposed`, the detach
   /// completed with the mark behind the entry. An ended entry with no pair takes no mark: the code releases it to
   /// gone (`Reconciler::detachable`, `Reconciler::release_attach`), and the model through the reclaim schedule's
-  /// detach, clean listings and gone mark (`detachRequest`, `detachDone`, `markGone`). No action
-  /// lists a marked host again. The step's id is the entry's number.
+  /// detach, clean listings and gone mark (`detachRequest`, `detachDone`, `markGone`). The step takes the mark's
+  /// write as acknowledged, and no action of its schedules lists a marked host again; the mark schedule takes the
+  /// detach, the write and its landing apart and lists such a host again (`fenceDetach`, `markSend`, `markLand`,
+  /// `relist`). The step's id is the entry's number.
   action fenceMark(h: str): bool = {
     val i = newest(h)
     val a = rc.attaches.get(i)
@@ -786,6 +790,78 @@ module tenure {
       listed' = listed.set(rec.active, listed.get(rec.active).exclude(Set(a.host))),
       attaching' = attaching.exclude(Set((rec.active, a.host))), bound' = bound,
       events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired, unchangedChecks,
+    }
+  }
+  /// Whether entry `i` is ended, keeps its pair and stands unmarked: the entry a fence's mark is written behind.
+  def unmarked(i: int): bool = rc.attaches.get(i).state == "ended" and rc.attaches.get(i).pair
+    and rc.attaches.get(i).req != "deposed"
+  /// The fence's detach of host `h` alone, the first half of `fenceMark`: while the record is fenceable and `h`'s
+  /// newest entry is ended, keeps its pair and is unmarked, the reconciler detaches its instance and two settled
+  /// listings omit it. The mark follows as a write of its own (`markSend`).
+  action fenceDetach(h: str): bool = {
+    val i = newest(h)
+    all {
+      fenceable, rc.attaches.keys().contains(i), unmarked(i),
+      listed.get(rec.active).contains(h), tick("fenceDetach", i), unchangedRestart, unchangedShard,
+      listed' = listed.set(rec.active, listed.get(rec.active).exclude(Set(h))),
+      attaching' = attaching.exclude(Set((rec.active, h))), bound' = bound,
+      events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired, unchangedChecks,
+    }
+  }
+  /// The mark write of host `h` behind its detach (`Reconciler::mark_deposed`): an exact-version write of the
+  /// volume record, sent while the host's instance is unlisted and the listing shows no marked host again. With
+  /// `heard` the commit is acknowledged and the mark stands. Without it the reply is lost and the commit stays open: the write is out (`st.markOut`) and can
+  /// land at any later step, and the loop remembers that it owes the record a write-back (`st.markOwed`). A loop
+  /// that restarts owes the same write-back once behind its start, so the debt stands across a restart. One mark
+  /// write is out at a time.
+  action markSend(h: str, heard: bool): bool = {
+    val i = newest(h)
+    val a = rc.attaches.get(i)
+    all {
+      fenceable, st.markOut == "", rc.attaches.keys().contains(i), unmarked(i),
+      not(listed.get(rec.active).exists(x => x == h or deposed(x))),
+      turned(if (heard) "mark" else "markUnheard", i), unchangedRestart, unchangedShard, unchangedAttachments,
+      rc' = if (heard) withEntry(i, { ...a, req: "deposed" }) else rc,
+      st' = if (heard) st else { ...st, markOut: h, markOwed: h },
+    }
+  }
+  /// The mark write that is out lands: the store applies it over the entry as its read found it, ended, with its
+  /// pair and unmarked, and the mark stands. The loop hears nothing of it. A committed write of another entry of
+  /// the record between the send and this step moves the record's version as the write-back does and refuses the
+  /// mark; the mark schedule ends no entry while a mark is out and takes the write-back for that write.
+  action markLand: bool = {
+    val i = newest(st.markOut)
+    val a = rc.attaches.get(i)
+    all {
+      st.markOut != "", unmarked(i), turned("markLand", i),
+      unchangedRestart, unchangedShard, unchangedAttachments,
+      rc' = withEntry(i, { ...a, req: "deposed" }), st' = { ...st, markOut: "" },
+    }
+  }
+  /// The provider lists the instance of host `h` again behind the fence's detach, while the host's entry is ended
+  /// and keeps its pair, with the mark behind it or with none: an attach request of the protocol that lands late.
+  /// A mark in doubt can land beside that listing.
+  action relist(h: str): bool = {
+    val i = newest(h)
+    all {
+      rc.attaches.keys().contains(i), rc.attaches.get(i).state == "ended", rc.attaches.get(i).pair,
+      not(listed.get(rec.active).contains(h)), tick("relist", i), unchangedRestart, unchangedShard,
+      listed' = listed.set(rec.active, listed.get(rec.active).union(Set(h))),
+      attaching' = attaching.union(Set((rec.active, h))), bound' = bound,
+      events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired, unchangedChecks,
+    }
+  }
+  /// The write-back the loop owes a volume record (`Reconciler::settle_mark`), ahead of every other step of its
+  /// next actuation and whatever the listing shows: the record is written back unchanged at the loop's read. The
+  /// write commits or finds the record moved, and either way the stored version is later than the one the mark in
+  /// doubt asked for, so that write can no longer land (`settles`). One loop acts here; two loops that actuate at
+  /// once stand outside the rule.
+  action settleMark: bool = {
+    val settles = true
+    all {
+      st.markOwed != "", turned("settleMark", newest(st.markOwed)), rc' = rc,
+      unchangedRestart, unchangedShard, unchangedAttachments,
+      st' = { ...st, markOwed: "", markOut: if (settles) "" else st.markOut },
     }
   }
   /// The owner's poll under the reclaim schedule reads the listing first.
@@ -2047,6 +2123,22 @@ module tenure {
     reportPoll,
   }
 
+  /// The mark schedule over `reclaimInit`: the takeover fence with its mark as a write of its own, which is
+  /// acknowledged or stays out and lands later, the relisting of a detached host, the loop's write-back, and the
+  /// named standby's takeover with its Register, Report, preempt and Report #2, with the store deciding requests in
+  /// any order. The loop ends an entry only while no mark is out.
+  action markStep = any {
+    nondet r = pending.union(Set({ id: 0, kind: "none", g: 0, active: "", owner: "", e: 0, spare: "", spareHost: "", to: "" })).oneOf()
+    decide(r),
+    nondet p = 1.to(REQUESTS).oneOf()
+    any { reply(p), takeoverReport1(p), takeoverPreempt(p), restartReport2(p) },
+    nondet h = HOSTS.oneOf()
+    nondet heard = Set(true, false).oneOf()
+    any { all { st.markOut == "", fenceEnd(h) }, fenceDetach(h), markSend(h, heard), relist(h), takeoverStart(h) },
+    markLand,
+    settleMark,
+  }
+
   /// The handoff schedule over `reclaimInit`, whose owner serves past its FB with a named standby: the owner's
   /// planned exit, which drains, resumes, restarts or withdraws and transfers, the transfer's outcomes, the
   /// record-named owner's restart with its lineage arm, standby designations and takeovers racing the transfer,
@@ -2343,6 +2435,15 @@ module tenure {
     and TakeoverBehindFence and ArmCapturesLiveOrMarked and MarkFollowsEnd and FenceUnderEnrolledStandby and EndedRestartRefusesAtReport1
     and DeviceFailureRetainsVolume and TransferNamesStandby and NoEmissionAfterTransfer and TransferRetainsVolume
     and TransferByOwnTenure and TransferLeavesBump and TransferAckMatchesCommit
+  /// No mark lands behind the loop's write-back of its record: a mark write whose commit stayed open lands only
+  /// while the loop still owes that write-back, ahead of the loop's next actuation. Behind that actuation each
+  /// mark of the fence is a write the loop sent behind its own detach and listings. A mark that lands ahead of it,
+  /// beside a host that lists again, stays possible (`witnessMarkLandsOverRelisting`): where it is the fence's last
+  /// write it completes the set, and the takeover's preempt is what stops that host.
+  val SettledMarkNeverLands = ev.act == "markLand" implies st.markOwed == rc.attaches.get(ev.id).host
+  /// The properties of the mark schedule: `safety`, the ended attach's properties that the fence touches, and
+  /// `SettledMarkNeverLands`.
+  val markSafety = safety and EndedGrantsNothing and EndOrder and EndedHoldsNoRole and SettledMarkNeverLands
   /// The properties of a start between its FB and its tenure, beside `safety`: the pause schedule's search and
   /// its runs check this conjunction.
   val pauseSafety = safety and PausedStartYieldsToSuccessor and UntenuredWritesActivationOnly
@@ -2375,6 +2476,11 @@ module tenure {
   /// READY-COVERS-RECLAIM or registers the issuer's key ahead of the decision by a second unended process of the
   /// issuer's host.
   val witnessEndedPreemptMovesHolder = ev.act == "endedPreemptLands" and rc.spared.exists(s => s._3)
+  /// A mark in doubt lands in this step while its host's instance is listed again.
+  val witnessMarkLandsOverRelisting = ev.act == "markLand"
+    and listed.get(rec.active).contains(rc.attaches.get(ev.id).host)
+  /// The loop's write-back runs in this step while the mark write is still out, and the write cannot land.
+  val witnessMarkSettled = ev.act == "settleMark" and st.markOut == "" and not(deposed(rc.attaches.get(ev.id).host))
   /// An entry is marked gone, and a later entry of the same host is recorded.
   val witnessReattach = HOSTS.exists(h => entriesOf(h).exists(i => rc.attaches.get(i).state == "gone")
     and live(h))
