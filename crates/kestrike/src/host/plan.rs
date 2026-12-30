@@ -1959,6 +1959,10 @@ impl Plan {
         &self.checks.cpus
     }
 
+    pub fn shares_tails(&self) -> bool {
+        self.configured.volume.shared_tails
+    }
+
     pub fn lends(&self) -> bool {
         let data = self.receive() - receive_of(self.owner.put.window).1;
         self.owner.put.lends(data, FRAGMENT_LEN)

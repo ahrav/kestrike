@@ -587,6 +587,14 @@ where
             plan.lends()
         ),
     );
+    said(
+        err,
+        format_args!(
+            "the owner writes the forms of a shared page (record header 4, journal kinds 4 and 5, checkpoint \
+             version 4): {}",
+            plan.shares_tails()
+        ),
+    );
     let composition = Composition {
         announce: Announce {
             link: &link,
