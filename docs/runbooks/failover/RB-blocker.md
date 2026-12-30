@@ -3047,8 +3047,8 @@ While the remedy is open, the operator does not:
   the supervisor's ([RB-activation](RB-activation.md)), and one incarnation shows no recurrence. Record the entry
   and the record as last read, escalate to `{escalation_owner}` with the evidence of step M1, and stop. The entry
   reads `serving` on a later report: record it and stop. The record names another active volume: resume this shard's
-  pass at step 1. On a shard that held, a restart whose own sequence refuses `exhausted` with `next` `flip` parks
-  on its request and supplies no owner entry: its incarnation hands the request to the caller of the driver, and
+  pass at step 1. On a shard that held, a restart whose own sequence refuses `exhausted` with `next` `flip` parks on
+  its request and supplies no entry for it: its incarnation hands the request to the caller of the driver, and
   no host report carries it. If a separate entry for that restart is in hand and reads
   `entries.recovery.check` `exhausted` with `next` `flip`, return to step 3, whose row for `next` `flip` opens
   [RB-retirement](RB-retirement.md). For this volume and incarnation, a captured `Exit::Retire` opens
