@@ -958,7 +958,14 @@ impl Former {
     /// The former owner's files as the environment names them: `None` where `KESTRIKE_FORMER_OPEN_LINE` is
     /// unset, which is a check of no takeover.
     fn stated() -> Option<Self> {
-        let file = |name: &str| std::env::var_os(name).map(|path| std::fs::read(path).ok());
+        Self::read(&|name| std::env::var_os(name).map(|path| std::fs::read(path).ok()))
+    }
+
+    /// The former owner's files as `file` gives them by an input's name: `None` for an input that is
+    /// unset, and `Some(None)` for one whose file did not read. `None` where `file` gives no
+    /// `KESTRIKE_FORMER_OPEN_LINE`. A former open file that is named and did not read is a takeover's
+    /// with no line, which fails its rule.
+    fn read(file: &dyn Fn(&str) -> Option<Option<Vec<u8>>>) -> Option<Self> {
         let line = file("KESTRIKE_FORMER_OPEN_LINE")?;
         let registrant =
             |name| file(name).unwrap_or_else(|| panic!("set {name}; see the module docs"));
@@ -1441,6 +1448,26 @@ fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
     Load::of(&|name| (!checked(name)).then(|| word(name)).flatten())
 }
 
+/// Tries `attempt` toward each of `owners` in turn until one gives a result, handing each attempt what the
+/// one ahead of it handed back: the walk of `check` over the owners it is given, whose attempt opens a
+/// session toward one owner and whose handed state is the port between two sessions. Gives the first
+/// result, `None` where no attempt gave one, and what the last attempt handed back.
+fn walked<O: Copy, S, T>(
+    owners: &[O],
+    ahead: S,
+    mut attempt: impl FnMut(O, S) -> (Option<T>, S),
+) -> (Option<T>, S) {
+    let mut handed = ahead;
+    for owner in owners {
+        let (found, back) = attempt(*owner, handed);
+        handed = back;
+        if found.is_some() {
+            return (found, handed);
+        }
+    }
+    (None, handed)
+}
+
 /// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
 /// first hit's time holds the bring-up that ran ahead of the body. Given one owner it opens its session
 /// over the transport the bring-up built. Given two it takes the port into a burst of its own toward each
@@ -1476,15 +1503,14 @@ fn check_the_keys<'e>(
     let (found, port) = match accepted(line) {
         Err(found) => (found, transport.into_port()),
         Ok(open) => {
-            let mut found = Checked::failed(Some(open.0.open()), "session", None);
-            let (mut built, mut port) = (Some(transport), None);
-            for owner in owners {
-                let (local, peer) = stations(mappings, CLIENT_PORT, &[*owner])
+            let ahead = (Some(transport), None::<EnaPort<'e>>);
+            let (found, (_, port)) = walked(owners, ahead, |owner, (built, port)| {
+                let (local, peer) = stations(mappings, CLIENT_PORT, &[owner])
                     .expect("the owner's station, as the bring-up read it");
-                let burst = match built.take() {
+                let burst = match built {
                     Some(burst) if owners.len() == 1 => burst,
                     built => {
-                        let port = built.map(Burst::into_port).or(port.take());
+                        let port = built.map(Burst::into_port).or(port);
                         let port = port.expect("the port, between two sessions");
                         over(port, (local, &peer), pools, registration)
                     }
@@ -1492,11 +1518,11 @@ fn check_the_keys<'e>(
                 let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
                 match carried_client(who, view, &releases, Box::default(), burst, &mut pump) {
                     Ok(mut client) => {
-                        found = checked(open, former, &mut client, &mut pump, load, WAIT_US, kept);
+                        let found =
+                            checked(open, former, &mut client, &mut pump, load, WAIT_US, kept);
                         let (report, burst) = client.close(pump.now_us());
                         kept.push(format!("close {report:?}"));
-                        port = Some(burst.into_port());
-                        break;
+                        (Some(found), (None, Some(burst.into_port())))
                     }
                     // The reclaim stands ahead of a burst toward the pair's other owner.
                     Err((mut burst, cause)) => {
@@ -1504,11 +1530,15 @@ fn check_the_keys<'e>(
                         if owners.len() > 1 {
                             burst.reclaim();
                         }
-                        port = Some(burst.into_port());
+                        (None, (None, Some(burst.into_port())))
                     }
                 }
-            }
-            (found, port.expect("the port, behind the last session"))
+            });
+            let no_session = || Checked::failed(Some(open.0.open()), "session", None);
+            (
+                found.unwrap_or_else(no_session),
+                port.expect("the port, behind the last session"),
+            )
         }
     };
     kept_ahead(result, found, || {
@@ -2742,6 +2772,60 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
         |n| changed[usize::from(n)].clone(),
     );
     assert_eq!((found.ok, &*found.reason_code), (false, "check:bytes"));
+}
+
+/// The former owner's files reach a takeover's `check` through one lookup of an input's name. With no
+/// `KESTRIKE_FORMER_OPEN_LINE` the check is of no takeover. With that input named and its file unread,
+/// the check is a takeover's with no former line: it ends at `check:former-open-line` with no key read. A
+/// reader that took an unread former file for no takeover passes the check of a takeover whose files
+/// were never carried.
+#[test]
+fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_read() {
+    let registrant = registrant_of('a');
+    let unset = |_: &str| None;
+    assert_eq!(Former::read(&unset), None);
+    let unread = |name: &str| match name {
+        "KESTRIKE_FORMER_OPEN_LINE" => Some(None),
+        "KESTRIKE_FORMER_REGISTRANT" | "KESTRIKE_REGISTRANT" => Some(registrant.clone()),
+        _ => None,
+    };
+    let former = Former::read(&unread).expect("a takeover's files");
+    assert_eq!((&former.line, &former.record), (&None, &None));
+    let above = (Opened::Warm, (3, 6));
+    let found = judged(
+        above,
+        Some(above.1),
+        Some(&former),
+        &mut Vec::new(),
+        0..2,
+        |_| panic!("no key is read behind a former line that did not read"),
+    );
+    assert_eq!(
+        (found.ok, &*found.reason_code),
+        (false, "check:former-open-line")
+    );
+}
+
+/// The walk of `check` over the owners it is given: the second owner is tried behind a first that opens
+/// no session, with what the first attempt handed back; no owner is tried behind one that gave a result;
+/// and where none gives one the walk ends with no result and the last hand-back. A walk that stopped at
+/// the first owner, as a check of one owner does, fails the first row, and one that tried every owner
+/// whatever the first gave fails the second.
+#[test]
+fn a_check_tries_the_pair_s_second_owner_behind_a_first_that_opens_no_session() {
+    let rows = [
+        ("the second owner opens", 'b', (Some('b'), 2), "ab"),
+        ("the first owner opens", 'a', (Some('a'), 1), "a"),
+        ("no owner opens", 'c', (None, 2), "ab"),
+    ];
+    for (row, opens, ended, order) in rows {
+        let mut tried = String::new();
+        let found = walked(&['a', 'b'], 0, |owner, handed| {
+            tried.push(owner);
+            ((owner == opens).then_some(owner), handed + 1)
+        });
+        assert_eq!((found, tried.as_str()), (ended, order), "{row}");
+    }
 }
 
 /// The digest of a registrant file is the `local=` word of its one line: a file with no line feed, a line
