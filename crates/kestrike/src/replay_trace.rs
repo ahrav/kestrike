@@ -123,9 +123,9 @@ pub(crate) fn edited(json: &str, edit: impl FnOnce(&mut Value)) -> String {
     trace.to_string()
 }
 
-/// `step_line` requires `model` to end in `step`, the declaration of the model's `step` whose
-/// choices a replay drives, and the closing brace of its module, line for line, and to hold no other
-/// `action step`. So the declaration stands in no comment and nothing goes on behind it.
+/// `step_line` requires `step`, the declaration of the model's `step` whose choices a replay
+/// drives, to stand in `model` as consecutive whole lines outside comments, with another action or
+/// the end of the module behind it, and to be the one `action step` there.
 ///
 /// The count of `action step` ignores whitespace and includes comments, and an action whose name
 /// begins with `step` counts as well.
@@ -134,8 +134,19 @@ pub(crate) fn edited(json: &str, edit: impl FnOnce(&mut Value)) -> String {
 ///
 /// `step_line` returns `Err` for every other `model`.
 pub(crate) fn step_line(model: &str, step: &str) -> Result<(), &'static str> {
+    let mut parts = model.split("/*");
+    let mut live = parts.next().unwrap_or_default().to_owned();
+    live.extend(parts.filter_map(|part| Some(part.split_once("*/")?.1)));
+    let lines: Vec<&str> = (live.lines())
+        .filter_map(|line| Some(line.split("//").next()?.trim_end()))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let step: Vec<&str> = step.lines().collect();
+    let at = lines.windows(step.len()).position(|run| run == step);
+    let behind = at.and_then(|at| lines.get(at + step.len()));
+    let ends = behind.is_some_and(|line| *line == "}" || line.starts_with("  action "));
     let dense: String = model.split_whitespace().collect();
-    if model.ends_with(&format!("\n{step}\n}}\n")) && dense.matches("actionstep").count() == 1 {
+    if ends && dense.matches("actionstep").count() == 1 {
         Ok(())
     } else {
         Err("the model's step chooses among other actions than the replay drives")
