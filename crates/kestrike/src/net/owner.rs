@@ -72,7 +72,8 @@ use super::frame::{
     AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, InRun,
     KIND_AT, Kind, Leader, MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status,
     accepted_put_data, canonical_put_data, encode, encode_with_body_crc, following_put_data, parse,
-    principal_and_key_epoch, put_data_header, raw_count_and_flags, raw_sequence, same_upload, seal,
+    principal_and_key_epoch, put_body_at, put_data_header, raw_count_and_flags, raw_sequence,
+    same_upload, seal,
 };
 use super::geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,

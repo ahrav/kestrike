@@ -2875,7 +2875,7 @@ impl<'m> PutCore<'m> {
                     let total = put.fingerprint.manifest().total();
                     let may_lend = self.references
                         && put.class != Some(PutClass::Small)
-                        && (put.ahead == Ahead::Unasked || put.first() != FRAGMENT_LEN);
+                        && (put.ahead == Ahead::Unasked || u32::from(put.first) != FRAGMENT_LEN);
                     let lent = (may_lend.then(|| fill.lends(volume)).flatten())
                         .and_then(|first| u32::try_from(first).ok())
                         .filter(|first| (1..FRAGMENT_LEN).contains(first))
