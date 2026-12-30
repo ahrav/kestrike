@@ -1235,9 +1235,14 @@ the workflow's pins in its environment; a whole run of the lane on `main`'s
 tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
+Before starting a full gate, reserve the batch and its base in the shared
+queue under [Landing](../DECISIONS.md#landing). Keep the batch order,
+base commit, pull request heads, merged tree and gate profile with the result.
+Check them again before publishing to `main`.
+
 | Job | Judgment | Cover |
 | --- | --- | --- |
-| `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
+| `workspace` | the atomic-site census check and the census library's cases | At each landing run `bash scripts/tool.sh classify-atomics check`. Count `classify_atomics::` once in the `kestrike-tools` library suite. A split suite must cover those cases with the same settings. |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
