@@ -374,7 +374,9 @@ head of this record gives to every guarantee, holds beside every list as well.
   that the repository does not establish. The converted deadline is bounded until the host's first suspend: a
   serving tenure ends at the first deadline pass behind a suspend that its serving clock detects, and the next
   incarnation's load converts each stored pair again, while a suspend under that clock's detection, 1 microsecond
-  plus the gap between its two reads, is served late by its length. The conversion grants a backward error of the
+  plus the gap between its two reads, is served late by its length. That clock detects a suspend shorter than 50
+  microseconds up to 50 microseconds behind its last reading of both clocks, and until then an object is served late
+  by less than the suspend's length. The conversion grants a backward error of the
   recovering host's clock as extra life where the error is at or below the age of the youngest pair that the
   load keeps, with the widths of the two readings added: it refuses a backward step only where the reading's latest bound lies below the earliest bound
   that a pair was written from.
