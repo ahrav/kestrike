@@ -305,6 +305,11 @@ fn across(caller: Caller) -> Across {
 }
 
 fn crossed(crossing: Crossing) -> Across {
+    // The fixture and a case's hook hold the state directory's owner lock through a file of their own, drop
+    // it and take it anew. A child forked while such a file is open holds a copy of it until it executes,
+    // and the lock with the copy, so a take of the lock behind that fork would refuse. The membership keeps
+    // each start behind `spawn_quiet` away from ahead of the fixture's first lock to behind its last.
+    let _live = crate::bind::fixture::Live::enter();
     let Crossing {
         caller,
         short,
