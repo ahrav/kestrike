@@ -32,7 +32,7 @@
 //! [`RefusedChange`](kestrike::failover::zone_loop::observe::RefusedChange) of the tick's observation.
 //!
 //! UNDECODED-LOOKUP: the run reports decoding failures for looked-up records on standard error after the tick's
-//! status line and any refused-report lines.
+//! status line and any refused-report lines. Each undecoded-lookup line names at most [`NAMED_MAX`] records.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -609,7 +609,7 @@ where
         for change in refused.changes(tick.survey.observation()) {
             cli::report(format_args!("tick {}: {change}", tick.survey.status().tick));
         }
-        let records = undecoded.changes(tick.survey.observation());
+        let records = undecoded.changes(tick.survey.observation(), NAMED_MAX);
         if !records.is_empty() {
             cli::report(format_args!(
                 "tick {}: {}",
