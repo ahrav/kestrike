@@ -1476,7 +1476,10 @@ fn a_start_over_format_1_pages_with_a_page_unread_in_every_pass_writes_none_and_
         run.waits
     );
     assert!(run.elapsed_us >= FENCE_SPAN_US, "{} us", run.elapsed_us);
-    assert!(run.elapsed_us < FENCE_LIMIT_US, "{} us", run.elapsed_us);
+    // The start ends at the first wait behind which the span has passed with no page gained: each pass moves the
+    // store double's clock by one call and one wait.
+    let end = FENCE_SPAN_US + FENCE_WAIT_US + WIDE_CALL_US;
+    assert!(run.elapsed_us < end, "{} us", run.elapsed_us);
 }
 
 #[test]
