@@ -2477,7 +2477,7 @@ fn a_tenure_that_refused_gets_writes_their_counts_by_cause_once_at_its_end() {
         assert_eq!(
             stage.rounds.lines(),
             [format!(
-                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0 volume {}",
+                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0 followers 0 volume {}",
                 generation.get(),
                 epoch.get(),
                 volume.as_str()

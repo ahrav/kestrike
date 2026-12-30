@@ -1797,11 +1797,12 @@ pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// zero:
 ///
 /// ```text
-/// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> volume <volume>
+/// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> followers <n> volume <volume>
 /// ```
 ///
 /// `g` and `a` identify the tenure's generation and epoch. `busy`, `peer`, `table` and `reads` are the fields
-/// of [`PressureRefusals`], and `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport).
+/// of [`PressureRefusals`], `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport), and
+/// `followers` is [`ParkedReport::refused`](crate::net::ParkedReport::refused).
 pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Option<String> {
@@ -1813,7 +1814,8 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         reads,
     } = report.refused_pressure;
     let deadline = report.refused_deadline;
-    if [busy, peer, table, reads, deadline] == [0; 5] {
+    let followers = owner.report().parked.refused();
+    if [busy, peer, table, reads, deadline, followers] == [0; 6] {
         return None;
     }
     let (generation, epoch) = owner.authority_report().tenure;
@@ -1821,7 +1823,7 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let volume = owner.tenure().active();
     Some(format!(
         "get-refusals g {generation} a {epoch} busy {busy} peer {peer} table {table} reads {reads} deadline \
-         {deadline} volume {}",
+         {deadline} followers {followers} volume {}",
         volume.as_str()
     ))
 }
