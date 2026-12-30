@@ -643,7 +643,7 @@ pub use geometry::{
 };
 pub(crate) use geometry::{FLOWS, GET_WINDOW};
 #[cfg(test)]
-pub(crate) use geometry::{gets_backed, read_backed};
+pub(crate) use geometry::{buffers_a_read, gets_backed, read_backed};
 #[cfg(test)]
 pub(crate) use hit_walk::LEAVES_HITS;
 pub use memory::{

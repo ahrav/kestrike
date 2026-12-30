@@ -1294,6 +1294,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         backed / huge
     ));
     let parts = shape.buffer_bytes / read.buffer_len;
+    let read_part = read.buffer_len;
     assert_eq!(
         u128::from(rates.0) * u128::from(shape.buffer_bytes) / u128::from(rates.1),
         u128::from(parts)
@@ -1308,6 +1309,47 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(u64::from(read.count)),
         grouped(u64::from(read.buffer_len)),
         shape.read_ahead
+    ));
+    let fast = Config {
+        volume_iops: Some(256_000),
+        ..rated.clone()
+    };
+    let fast = Plan::of(&fast, CpuSet::empty(), None).expect("the sizing plans");
+    // 1 MiB a turn in write commands of 65,536 bytes, whatever the length of a read command.
+    assert_eq!(fast.owner.put.commands, 16);
+    let fast = fast.shaped();
+    let most = fast.shape.read_ahead + 1;
+    let fine = shape.buffer_bytes / u32::from(most);
+    assert_eq!((most, fast.shape.read_commands / u32::from(most)), (8, 16));
+    page.states(&format!(
+        "A volume of 256,000 operations and the same bytes has 16 for each 262,144. A read there holds {} commands \
+         ahead of its first, over the same {} buffers. A record of more than {} bytes, which reaches its fourth \
+         buffer, leaves in commands of {} bytes, the largest object in eight. Every shorter one leaves as on the \
+         volume above. Sixteen such reads take the {} read commands",
+        fast.shape.read_ahead,
+        grouped(u64::from(fast.read_buffers)),
+        grouped(3 * u64::from(fast.read_buffer_bytes)),
+        grouped(u64::from(fine)),
+        fast.shape.read_commands
+    ));
+    // Each body behind its header of 108 bytes and 4 a window, to the end of its last block of 512 bytes.
+    let read = [8_192_u64, 8_704, 15_872, 241_664];
+    let hits = rates.1 * 9 / 10 * 4 / read.iter().sum::<u64>();
+    let asked = |part: u32| {
+        let commands = read.iter().map(|len| len.div_ceil(u64::from(part)));
+        commands.sum::<u64>() * hits / 4
+    };
+    let (eight, four) = (asked(fine), asked(read_part));
+    let mean = |asked: u64| u64::from(fast.shape.read_commands) * 100_000 / asked;
+    assert_eq!((mean(eight), mean(four)), (84, 132));
+    page.states(&format!(
+        "at nine tenths of that volume ask {} read commands a second, so the {} carry them while a command takes 0.{} \
+         ms in the mean. Cut in four they ask {}, and 1.{} ms.",
+        grouped(eight / 100 * 100),
+        fast.shape.read_commands,
+        mean(eight),
+        grouped(four / 100 * 100),
+        mean(four) - 100
     ));
     // The puts follow the volume's free slots: the 1,024 keys above keep 64 slots free, and 98,240 keys keep 96.
     let free = |plan: &Plan| {
@@ -5211,6 +5253,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "the first stretch stood at 104 million, short of the count, when the record ended.",
     );
     page.states("kept every stretch under 118 million;");
+    page.states(
+        "Each stretch slowed as it came to 220 to 320 million blocks touched, which reads of 4 KiB reach with about 1 TB \
+         read from 16 GiB.",
+    );
+    page.states("the drive still ended 99 in 100 of the reads that were asked, later;");
+    page.states(
+        "two owners over 97.5 GB gave 12,440 MB/s ahead of it and 10,749 at 606 million blocks touched a stretch.",
+    );
     page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))

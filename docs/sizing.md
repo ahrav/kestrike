@@ -952,7 +952,8 @@ So set `host_roles_max` no higher than each of the five allows on the host:
 **What an owner asks of its volume.** In commands a second an owner asks
 its hits, at most twice its changes, and a pass's own commands in the
 seconds of a checkpoint pass. A hit is one read command where the object
-fits the attach shape's command, as every object does on an EBS volume. A
+fits one read command. A large one on an EBS volume whose file states both
+rates is up to 4, or 8 from 172,856 operations a second on. A
 fill is one such write command for its body and one for its journal block,
 a removal is the block's write alone, and changes that arrive together
 share a block. A pass's own commands are a write and a read-back for each
@@ -1287,7 +1288,22 @@ table's shares, the gets and the puts are those of whole buffers at each
 count, so a read's further commands take read commands that stand free and
 wait where none does.
 
-A put writes by the same cut: a record of more than 131,072 bytes leaves in
+A volume of 256,000 operations and the same bytes has 16 for each 262,144. A
+read there holds 7 commands ahead of its first, over the same 1,024 buffers. A
+record of more than 196,608 bytes, which reaches its fourth buffer, leaves in
+commands of 32,768 bytes, the largest object in eight. Every shorter one leaves
+as on the volume above. Sixteen such reads take the 128 read commands, and a
+further one waits for eight that stand free. At 128 gets of the largest object
+no read buffer is spare: each get holds eight of the 1,024 until its client's
+receipt, and a command that fails its check is read a second time only where a
+buffer is free. Hits of 8,076, 8,192, 15,743 and 241,011 bytes in equal
+parts at nine tenths of that volume ask 151,300 read commands a second, so the
+128 carry them while a command takes 0.84 ms in the mean. Cut in four they ask
+96,200, and 1.32 ms. Where commands take longer, waiting gets fill the 128
+places and a further get ends `Pressure`; the program that asked may submit it
+again.
+
+A put is cut in four at the most: a record of more than 131,072 bytes leaves in
 write commands of 65,536 bytes on this volume, each once its own fragments are
 in and checked, and the one with the record's header leaves last. A body of
 253,888 bytes arrives in 32 fragments, 8 to a command: its first write leaves
@@ -1398,7 +1414,8 @@ table of 18 commands, 5 of them for its writes, and 5 puts.
 
 Where the driver keeps 48 of them, the same owner attaches once and serves
 over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
-11 puts. A host whose volume gives a shorter queue therefore starts with
+11 puts. Four hits of eight commands take 32 of those 34 reads, where eight of
+four do. A host whose volume gives a shorter queue therefore starts with
 fewer requests in flight and the same memory, where that queue still holds
 the 16 commands of the table of an owner with no stated rate; under a queue
 below them the attach refuses.
@@ -1730,6 +1747,15 @@ its place for a free run. While bodies of one unit still come, the low-unit
 mark does not mend it. Where the bodies of four units came alone the mark made
 their room, and 99 in 100 were published.
 
+One client that keeps every get of its session under way takes the volume's
+rate, and the hits of the others wait behind those commands: their count over
+the rate. In runs on a simulated device that takes 16,000 commands a second,
+a hit of another client took 2.0 ms at the median with 2 clients, 1.5 with 8
+and 0.8 with 32, for 0.36 with no such client. The plan's commands bound that
+wait at 4.3 ms. No request of another client was refused. On `nvme` the
+others wait for the owner's turn instead: with 8 clients 0.25 ms at the 99th
+percentile beside one such client and 0.4 beside two, for 0.13 with none.
+
 Where the driver keeps 48 commands, the same owner attaches once and serves
 over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
 11 puts. Where it keeps 24, the table is 24: 16 reads and 7 writes, 16 gets
@@ -1896,22 +1922,22 @@ the length of a read: a stretch of 16 GiB of what the drive wrote in order
 fell to 0.89 of its rate near 118 million blocks touched (five falls lay at
 107 to 130 million), and to 0.71 near 2.2 times that. That first count is 28
 touches for each page of 4,096 bytes. Pages at rest in the stretch fall with
-the pages that are read. With hits of one and two pages the drives also
-stopped for 0.4 to 4.5 s past the count, where one-page reads of the raw
+the pages that are read. With hits of one and two pages requests also
+waited 0.4 to 4.5 s past the count, where one-page reads of the raw
 drive kept their rate. A write of the bytes, at the same place or another,
 brought the full rate back for what was written and for nothing else, and a
 volume that lay idle kept its rate. These are readings of two drive types.
 What the drive does inside is not known.
 
 On `nvme` a volume can write a much-read object once more in place. It starts
-with these rewrites off, and an owner whose rewrites are off counts no read
-and holds no table for it. While they are on, the owner counts, for each
-object, the 64 KiB blocks that its read commands crossed since the object's
-bytes were written, repeats and its own second reads of a failed command
-included. It is a count of reads and protects no cell of the drive. The count
-begins at the call that turns the rewrites on. Where the volume had ended a
-read or loaded an object warm by then, the owner reports the touches before
-the call as unknown and never as zero.
+with these rewrites off, no owner program turns them on, and an owner whose
+rewrites are off counts no read and holds no table for it. While they are on,
+the owner counts, for each object, the 64 KiB blocks that its read commands
+crossed since the object's bytes were written, repeats and its own second
+reads of a failed command included. It is a count of reads and protects no
+cell of the drive. The count begins at the call that turns the rewrites on.
+Where the volume had ended a read or loaded an object warm by then, the owner
+reports the touches before the call as unknown and never as zero.
 
 At 14 touches for each page of its extent, half of the first count, an object
 is written once more in place: the owner sends the record that a hit has just
@@ -1942,15 +1968,32 @@ known. A rate of small hits holds for objects read under some 60 million
 blocks a stretch since their laying.
 
 An owner starts with the rewrites off, and then its stretches come to the
-count by what is read. Four things to plan by. They rest on the readings of
-the two drive types above and on counts over recorded requests: 21 days of a
-media cache at 1,464 requests a second and eight days of a photo store. No
-drive ran for them.
+count by what is read. Five things to plan by. The second is a reading of
+drives. The others rest on the readings of the two drive types above and on
+counts over recorded requests, for which no drive ran: 21 days of a media
+cache at 1,464 requests a second and eight days of a photo store.
 
 - **A load under some eight tenths of the drive's read rate loses no rate.**
   On the media cache's requests a volume reads at 0.94 of the drive's rate on
-  the third day, 0.81 on the seventh and 0.78 on the twenty-first. Whether
-  the stops of 0.4 to 4.5 s come at a low load has not been read.
+  the third day, 0.81 on the seventh and 0.78 on the twenty-first.
+- **A stretch that is read evenly slows once, and for some seconds each read of
+  the drive then takes longer.** Bare programs read fresh and worn stretches on
+  three drives. Each stretch slowed as it came to 220 to 320 million blocks
+  touched, which reads of 4 KiB reach with about 1 TB read from 16 GiB. At four
+  tenths of the drive's rate for such reads and above, each read, wherever it
+  fell, then took 1 to 16 ms in the drive in place of a tenth of one, for 4 to
+  18 seconds. In the run that counted them the drive still ended 99 in 100 of
+  the reads that were asked, later; a program that held too few open for that
+  had its requests queue in front of the drive, for up to 8 s. At three tenths
+  of the rate and under no request waited over 5 ms, in three of three. On a
+  further drive, paced requests at three tenths to nine tenths of its rate
+  waited 0.4 to 4.5 s about once a minute, so no load is named here as safe.
+  One owner came to the count at the drive's full rate: its worst second gave
+  a ninth less, and no hit took over 15 ms. None was read through it at a
+  steady rate, and an owner refuses a hit that finds all its read places
+  taken. Behind the count the loss stays: two owners over 97.5 GB gave 12,440
+  MB/s ahead of it and 10,749 at 606 million blocks touched a stretch. The
+  last of these five keeps each stretch under its count.
 - **No rate of fills keeps a read stretch under its count.** By its code the
   eviction of `nvme` leaves an object that is read where its fill wrote it
   (`crates/kestrike/src/storage/evict.rs`), and its rule of age takes only
@@ -2138,9 +2181,10 @@ of 241,011 bytes ended within 7.24 ms in 8 pieces and within 9.66 ms in 4,
 at half of its rate and at nine tenths. The pieces of a read adjoin. That
 volume carried its rate in 8 pieces of some 30 KB. In 16 of 15 KB it did
 not, since it counts each such piece as an operation of its own. A volume
-that joins no pieces counts up to 8 operations for a large get. No volume
-was read with an owner's gets in 8 parts. A warm start reads its checkpoint
-and its journal in up to 4 parts a command.
+that joins no pieces counts up to 8 operations for a large get. With gets in
+8 parts an owner on that volume stood within 2 in 100 of raw at the 90th
+percentile, at half of its rate and at nine tenths. A warm start reads its
+checkpoint and its journal in up to 4 parts a command.
 
 A shorter queue pair takes a write of at most 262,144 bytes as one command,
 and cuts the reads as far as their share of the queue holds them. A queue
