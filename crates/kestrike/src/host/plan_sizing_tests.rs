@@ -1265,6 +1265,38 @@ fn the_sizing_page_states_the_plan_s_figures() {
         all - needed.shaped().puts,
         grouped(from(16_000, all - needed.shaped().puts))
     ));
+    let fast = |operations: u64, bytes: u64| {
+        let config = Config {
+            volume_iops: Some(operations),
+            volume_bytes_per_sec: Some(bytes),
+            ..keyed(1_000_000)
+        };
+        planned(&config)
+    };
+    let beside_gets = |plan: &Plan| {
+        let (owner, clients) = (&plan.owner, plan.peers.len() as u32);
+        (owner.caps.slots - plan.shaped().gets / clients, clients)
+    };
+    let (operations, bytes) = super::super::OUTRUN;
+    let least = fast(operations, bytes);
+    let (each, clients) = beside_gets(&least);
+    assert_eq!(clients, 2);
+    let places = fast(256_000, 4_194_304_000).owner.put.peer_puts;
+    page.states(&format!(
+        "Where a file states {} operations and {} bytes a second or more, the owner's thread is full ahead of \
+         the volume, and an upload more only waits at the owner. There the slots of all sessions hold {} puts \
+         beside their gets, {each} for each of two clients, while the owner keeps {places} places for the puts \
+         of each.",
+        grouped(operations),
+        grouped(bytes),
+        each * clients
+    ));
+    page.states(
+        "In runs on a simulated volume that ends each command 100 microseconds behind its submit, three a row \
+         over 1,000,000 keys, two clients that each offered 32 puts of 4,096 bytes published 73,940 a second at \
+         the median and 99 of 100 gets beside them ended within 673 microseconds; with 128 each it was 64,415 \
+         puts and 3,846 microseconds.",
+    );
     // A driver that keeps 48 of the commands asked: the rule's result under its own queue, as the serving gate
     // derives it.
     let small = crate::storage::DriverGrant {
