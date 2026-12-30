@@ -50,6 +50,9 @@ pub const DRAIN_BOUND_US: u64 = 30_000_000;
 
 pub const PROOF_BOUND_US: u64 = 4 * DRAIN_BOUND_US;
 
+/// Each turn adds at most `TURN_US` to the disable's wait: SPDK advances the disable in the holder's polls alone.
+const TURN_US: u64 = 1_000_000;
+
 /// The token of the holder's reads of the drive's first two root slots.
 const HEAD: CommandToken = CommandToken::from_raw(u64::MAX);
 
@@ -480,7 +483,7 @@ pub struct Drive<'l, N: Native = Spdk> {
     head: HeadSlots,
     closing: Option<u64>,
     undrained: Option<usize>,
-    disabling: Option<u64>,
+    disabling: Option<(u64, u64)>,
     mark: Option<BootMark>,
     _end: LossAtDrop,
 }
@@ -793,7 +796,9 @@ impl<'l, N: Native> Drive<'l, N> {
         if calling {
             return if stuck { Turn::Kept } else { Turn::Closing };
         }
-        let began = *self.disabling.get_or_insert(now);
+        let (mut waited, last) = self.disabling.unwrap_or((0, now));
+        waited += now.saturating_sub(last).min(TURN_US);
+        self.disabling = Some((waited, now));
         let stopped = self.disk.quiesced(frees);
         if self.disk.disable_shown() {
             self.shared.disabled.store(true, Ordering::Release);
@@ -801,7 +806,7 @@ impl<'l, N: Native> Drive<'l, N> {
         match stopped {
             QuiesceStatus::Stopped => Turn::Stopped,
             _ if self.disk.disable_shown() => Turn::Closing,
-            _ if now.saturating_sub(began) >= DRAIN_BOUND_US => Turn::Kept,
+            _ if waited >= DRAIN_BOUND_US => Turn::Kept,
             _ => Turn::Closing,
         }
     }
