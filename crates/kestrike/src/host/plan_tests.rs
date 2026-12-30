@@ -6109,6 +6109,7 @@ const READS_AT_ONCE: usize = 4;
 /// Each tenure reads drawn keys and attempts one PUT per miss. After two refusals, the tenure waits for
 /// `journal_at_rest` before cutting power; exhausting the GET budget triggers an immediate cut.
 fn churned(mix: &Mix) -> Churned {
+    crate::storage::warm_sim::ONE_THREAD.set(true);
     let sized = |volume_bytes| Config {
         endpoint: OWNER.endpoint,
         keys_max: u64::from(mix.keys),
