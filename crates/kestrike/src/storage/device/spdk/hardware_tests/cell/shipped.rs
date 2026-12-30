@@ -26,7 +26,7 @@ use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::{Prepares, Form, LaidLines, Watch, Wire};
+use super::peer::{Prepares, Form, LaidLines, Watch, Wire, uploads};
 use super::seconds::SECOND_US;
 use crate::bind::{DeviceKind, FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
@@ -243,7 +243,7 @@ impl Seats {
             watch: Watch::None,
             lines: LaidLines::Cache,
             changes: false,
-            prepares: Prepares::Authority,
+            prepares: Prepares::Stated,
             ttl_ms: super::peer::TTL_MS,
         }
     }
@@ -355,7 +355,7 @@ impl Plan {
         };
         let facts = AttachShape::facts(drive.kind);
         let refused = match seats.prepares {
-            Prepares::Authority => None,
+            Prepares::Stated | Prepares::Authority => None,
             Prepares::Begin => (facts.put_ahead == 0).then_some("PREPARE"),
             Prepares::Window | Prepares::Whole => {
                 (facts.put_ahead_large < 2).then_some("PREPARE and first fragments")
@@ -500,7 +500,9 @@ impl Plan {
     ) -> Result<crate::net::OwnerConfig, String> {
         let mut caps = self.product.owner(storage)?;
         caps.put.ahead_large = match self.seats.prepares {
-            Prepares::Authority | Prepares::Window => caps.put.ahead_large,
+            Prepares::Stated | Prepares::Authority | Prepares::Window => {
+                caps.put.ahead_large
+            }
             Prepares::Begin => caps.put.ahead.min(1),
             Prepares::Whole => caps.put.window,
         };
@@ -1492,6 +1494,7 @@ where
         "puts": caps.put.puts,
         "peer_puts": caps.put.peer_puts,
         "peer_small_puts": caps.put.peer_small_puts,
+        "session_uploads": uploads(&caps),
         "window": caps.caps.window,
         "batch": caps.batch,
         "maintain_work": caps.maintain_work,
