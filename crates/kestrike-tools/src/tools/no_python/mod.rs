@@ -40,7 +40,8 @@ pub use rule::{
 use rule::{LISTED, SCRATCH, taken};
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, LISTING, SETS, STORED, Start, Tree, WHOLE, entered, entered_of,
-    is_object_id, judged, output, output_of, output_within, read, read_within, rows, verdict,
+    is_object_id, judged, output, output_of, output_within, read, read_within, reported, rows,
+    verdict,
 };
 pub use tree::{PARENT_LISTING, started_of};
 use tree::{STALL, full};

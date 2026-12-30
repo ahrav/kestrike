@@ -24,7 +24,7 @@ use crate::json::{Integer, Value};
 use crate::python::{int, returncode};
 use crate::red_green::tree::blob_id;
 use crate::text::{Text, text};
-use crate::tools::no_python::STORED;
+use crate::tools::no_python::{STORED, reported};
 
 /// `Tracked` groups tracked file names by directory.
 pub type Tracked = BTreeMap<Text, BTreeSet<Text>>;
@@ -482,10 +482,13 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 }
 
 /// Each `Sources` caches the first successful listing of its root's Git index, and `tracked` returns
-/// it on every later call. The listing is `git --no-optional-locks -C <root> ls-files -z`, run by
-/// [`command_within`] under the limit of `sources`, in the caller's working directory and in the
-/// environment of `sources` without the variables of [`git::REPOSITORY_VARIABLES`], so it lists
-/// the index of the repository Git finds from the root. Until
+/// it on every later call. The listing is
+/// `git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks -C <root> ls-files -z`,
+/// run by [`command_within`] under the limit of `sources`, in the caller's working directory and in
+/// the environment of `sources` without the variables of [`git::REPOSITORY_VARIABLES`], so it lists
+/// the index of the repository Git finds from the root, and with `LC_ALL=C`, under which Git
+/// writes the words `error:` and `fatal:` in English. The flag and [`STORED`] make Git read each
+/// object as the repository stores it, as the reads of a blob do. Until
 /// the call returns, the caller keeps the conditions of [`output_within`](super::child): the call is
 /// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler, with
 /// `SA_NOCLDWAIT` clear in both cases.
@@ -494,8 +497,13 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 ///
 /// `tracked` refuses with `the tracked files cannot be listed: <reason>` a Git that does not start,
 /// a listing for which [`command_within`] returns [`Ended::Passed`] (`git ls-files timed out after
-/// <limit> seconds`), a Git that exits other than 0, a listing whose last record has no NUL behind
-/// it, and a record that starts with `/`. The runner returns [`Ended::Passed`] when a clock reading
+/// <limit> seconds`), a Git that exits other than 0, a Git that exits 0 and wrote, on its
+/// standard error, a line that opens with `error:` or `fatal:` (`git ls-files exited 0: <that
+/// line>`, the line [`reported`] gives), a listing whose last record has no NUL behind
+/// it, and a record that starts with `/`. Git can leave a directory it cannot read out of a
+/// listing and exit 0 behind such a line, so that listing is refused ahead of the cache, and the
+/// next call starts Git again; a line of another kind, as one that opens with `warning:`, passes.
+/// The runner returns [`Ended::Passed`] when a clock reading
 /// reaches the limit while an output stream of Git is still open, which includes a Git that has
 /// exited while a descendant still holds a stream open, or before a look finds Git ended. After
 /// both streams end, the runner looks for Git's exit before it reads the clock, so it accepts an
@@ -509,6 +517,9 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     let unlisted =
         |reason: Text| Refusal::refused(text!("the tracked files cannot be listed: ", reason));
     let args = [
+        OsStr::new("--no-replace-objects"),
+        OsStr::new(STORED[0]),
+        OsStr::new(STORED[1]),
         OsStr::new("--no-optional-locks"),
         OsStr::new("-C"),
         sources.root.as_os_str(),
@@ -518,7 +529,9 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
     startable(OsStr::new("git"))?;
     let limit = sources.limit;
-    let done = match command_within(&unredirected(sources), &args, limit)? {
+    let mut environ = unredirected(sources);
+    environ::set(&mut environ, "LC_ALL", "C".into());
+    let done = match command_within(&environ, &args, limit)? {
         Ended::Exited(done) => done,
         Ended::Unstarted(error) => return Err(unlisted(Text::from(error.to_string()))),
         Ended::Passed(_) => {
@@ -537,6 +550,9 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
             ": ",
             lossy(&done.stderr).strip()
         )));
+    }
+    if let Some(line) = reported(&done.stderr) {
+        return Err(unlisted(text!("git ls-files exited 0: ", line)));
     }
     let found = grouped(&done.stdout).map_err(|reason| unlisted(Text::from(reason)))?;
     let found = Arc::new(found);
@@ -595,10 +611,12 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
     Text::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// `unredirected` is the environment of each Git child of the frame: that of `sources` without the
-/// variables of [`git::REPOSITORY_VARIABLES`]. A Git child that keeps one of them reads the
-/// repository, work tree, index or object store the variable names in place of the one it finds
-/// from its `-C` directory.
+/// `unredirected` is the environment that each Git child of the frame starts from: that of
+/// `sources` without the variables of [`git::REPOSITORY_VARIABLES`]. A Git child that keeps one
+/// of them reads the repository, work tree, index or object store the variable names in place of
+/// the one it finds from its `-C` directory. The listing of a path's entry starts in it without
+/// the variables of [`git::PATHSPEC_MODES`], and the listing of the tracked files in it with
+/// `LC_ALL=C`.
 fn unredirected(sources: &Sources) -> Environ {
     let mut own = sources.environ.clone();
     for name in git::REPOSITORY_VARIABLES {

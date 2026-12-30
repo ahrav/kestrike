@@ -842,9 +842,65 @@ fn a_failed_listing_gives_gits_code_and_its_stripped_standard_error_whole() {
     assert_eq!(
         logged(&log),
         [format!(
-            "--no-optional-locks -C {} ls-files -z",
+            "--no-replace-objects -c core.useReplaceRefs=false --no-optional-locks -C {} ls-files -z",
             scratch.0.display()
         )]
+    );
+}
+
+/// A listing that reports an error is refused and not kept. Git can leave a directory it cannot
+/// read out of its listing, write a line that opens with `error:` on its standard error and exit
+/// 0. The stand-in prints a framed listing of one name with such a line behind a line of another
+/// kind, and then with a line that opens with `fatal:`, at exit 0: `tracked` refuses each with
+/// the line, and a second call on the same `Sources` starts Git again. A line that opens with
+/// `warning:` beside the same listing passes, and that listing is kept. The `Sources` hold
+/// `LC_ALL=de_DE.UTF-8`, and the stand-in records `C` as its own `LC_ALL`, the locale in which
+/// Git writes the two words in English. That rejects a reader that keeps a listing whatever Git
+/// reported, one that refuses any standard error, and a child started in the caller's locale.
+#[test]
+fn a_listing_that_reports_an_error_or_a_fatal_line_at_exit_0_is_refused_and_not_kept() {
+    let scratch = repository("tracked-reported", &[("file", b"bytes\n")]);
+    let bin = Scratch::new("tracked-reported-bin");
+    let (log, seen) = (bin.0.join("git.log"), bin.0.join("seen"));
+    let reading = |line: &str| {
+        let answers = format!(
+            "*\"ls-files\"*) printf '%s\\n' \"${{LC_ALL-unset}}\" > {}; printf 'one.py\\000'; \
+             printf '%s\\n' 'hint: a line of another kind' '{line}' >&2; exit 0;;",
+            shell_word(&seen)
+        );
+        let mut environ = git_stand_in(&bin.0, &log, &answers);
+        crate::environ::set(&mut environ, "LC_ALL", "de_DE.UTF-8".into());
+        Sources::new(scratch.0.clone(), scratch.0.clone(), environ)
+    };
+    for line in [
+        "error: unable to read tree 1234",
+        "fatal: unable to read tree 1234",
+    ] {
+        let mut reader = reading(line);
+        for _ in 0..2 {
+            assert_eq!(
+                refused(tracked(&mut reader)),
+                (
+                    Kind::Refused,
+                    format!("the tracked files cannot be listed: git ls-files exited 0: {line}")
+                )
+            );
+            assert_eq!(starts(&seen), ["C"], "{line}");
+        }
+        assert_eq!(
+            logged(&log).len(),
+            2,
+            "{line}: the refused listing is not kept, so the second call starts Git again"
+        );
+    }
+    let mut reader = reading("warning: a line that reports no error");
+    let listed = tracked(&mut reader).expect("a warning beside the listing passes");
+    assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("one.py")]));
+    assert_eq!(tracked(&mut reader).expect("the listing is kept"), listed);
+    assert_eq!(
+        logged(&log).len(),
+        1,
+        "the kept listing starts no second Git"
     );
 }
 
