@@ -1375,7 +1375,6 @@ impl Plan {
             clients: u16::try_from(config.clients.len()).unwrap_or(u16::MAX),
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
-            open_writes: AttachShape::shared_writes(kind, config.owners),
             free_slots,
             owners: u16::from(config.owners),
             ..HostGrant::planned(kind)
