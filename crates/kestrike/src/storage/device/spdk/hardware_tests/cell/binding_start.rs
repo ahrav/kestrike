@@ -2556,53 +2556,67 @@ fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. It leaves the roads unread only where the posture rules out a physical address for a device: under a guest IOMMU that reads present, or with VFIO's no-IOMMU mode read as off. Under every other reading, one that did not read among them, it reads both: the start commit's registration reads the posture again and holds no such check, so a reading that failed here and reads there would hand a device a page's physical address with no road read. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line; either field is a count of kibibytes whose bytes fit a `u64`. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each file is opened once and parsed from that open. The start commit's `Host` checks no open file for the kernel's own, so this read makes no such check. A road opened behind the read is not seen.
+/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. It leaves the roads unread only where the posture rules out a physical address for a device: under a guest IOMMU that reads present, or with VFIO's no-IOMMU mode read as off. Under every other reading, one that did not read among them, it reads both: the start commit's registration reads the posture again and holds no such check, so a reading that failed here and reads there would hand a device a page's physical address with no road read. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line; either field is a count of kibibytes whose bytes fit a `u64`. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each file is read through the cell's checked reader, `shown_or_absent` of `cell/measure.rs`: the entry is pinned with no link followed and nothing opened for data, its type is read on the pin, and a regular file alone is read, with no wait, where it stands on the mount of its root. `sys/vm` is held as a directory of that mount ahead of the lookup of its two entries, so only a name missing from the held directory is the kernel's own absence. A road opened behind the read is not seen.
 pub(crate) fn movable_frames(host: &Host) -> Option<String> {
     let (guest, mode) = (host.0.guest_iommu(), vfio_no_iommu(&host.0.sys));
     if guest == Some(true) || mode == Some(false) {
         return None;
     }
-    let vm = host.0.proc.join("sys/vm");
-    let roads = [
-        contiguous_road(&host.0.proc.join("meminfo")),
-        offline_road(&vm),
-    ];
+    let roads = [contiguous_road(&host.0.proc), offline_road(&host.0.proc)];
     let roads: Vec<String> = roads.into_iter().flatten().collect();
     let opening = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses";
     (!roads.is_empty()).then(|| format!("{opening}: {}", roads.join("; and ")))
 }
 
-/// The most bytes [`frame_text`] takes of one file.
-const FRAME_BYTES: u64 = 1 << 16;
+/// The most bytes a read of the roads takes of one file.
+const FRAME_BYTES: usize = 1 << 16;
 
-/// VFIO's no-IOMMU mode as the first byte of its module parameter under `sys` reads: on for `Y`, off for another byte and for an absent parameter, and no reading where the open fails otherwise or the read gives no byte.
+/// The directory that `names` lead to below `root`, held by its descriptor. `root` and then each name are opened as directories with no link followed, each name through the descriptor of the directory ahead of it, and each must stand on the mount of `root` (`held_directory` of `cell/measure.rs`). `Ok(None)` where a name is absent from the directory held ahead of it, which is the kernel's own absence. A link at a name, an entry of another type and a directory of another mount are errors.
+fn frame_directory(root: &Path, own: libc::c_long, names: &[&str]) -> io::Result<Option<File>> {
+    let mut held = super::measure::held_directory(root, own, root)?;
+    for name in names {
+        let named = super::commands::within(&held).join(name);
+        held = match super::measure::held_directory(root, own, &named) {
+            Ok(next) => next,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(Some(held))
+}
+
+/// VFIO's no-IOMMU mode as its module parameter under `sys` reads: on for a first byte `Y` and off for another byte. Each directory of the parameter's path is held on the mount of `sys` ahead of the next lookup, so a name that is absent there, a directory's or the parameter's, is the kernel's own absence and reads as the mode off, as the pinned DPDK reads an absent parameter. No reading where a directory of the path or the parameter is refused by the reader, a link or a cover at one of them among those, or where the parameter gives no byte.
 fn vfio_no_iommu(sys: &Path) -> Option<bool> {
-    use std::io::Read;
-    let mut first = [0u8; 1];
-    match File::open(sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode")) {
-        Ok(mut parameter) => (parameter.read(&mut first).ok()? == 1).then_some(first[0] == b'Y'),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+    let own = libc::SYSFS_MAGIC;
+    let parameters = match frame_directory(sys, own, &["module", "vfio", "parameters"]) {
+        Ok(Some(parameters)) => parameters,
+        Ok(None) => return Some(false),
+        Err(_) => return None,
+    };
+    let parameter = super::commands::within(&parameters).join("enable_unsafe_noiommu_mode");
+    match super::measure::shown_or_absent(sys, own, &parameter, FRAME_BYTES) {
+        Ok(Some(text)) => text.first().map(|&first| first == b'Y'),
+        Ok(None) => Some(false),
         Err(_) => None,
     }
 }
 
-/// The text of the file at `path`, read through one open. A text above [`FRAME_BYTES`] bytes is `InvalidData`.
-fn frame_text(path: &Path) -> io::Result<String> {
-    use std::io::Read;
-    let mut text = String::new();
-    File::open(path)?
-        .take(FRAME_BYTES + 1)
-        .read_to_string(&mut text)?;
-    match text.len() as u64 > FRAME_BYTES {
-        true => Err(io::ErrorKind::InvalidData.into()),
-        false => Ok(text),
+/// The text of the regular file at `path` under `root`, read through the cell's checked reader: `Ok(None)` where no entry stands at the path's last name, and an error for a text above [`FRAME_BYTES`] bytes or outside UTF-8 and for each entry the reader refuses.
+fn frame_text(root: &Path, own: libc::c_long, path: &Path) -> io::Result<Option<String>> {
+    let Some(bytes) = super::measure::shown_or_absent(root, own, path, FRAME_BYTES)? else {
+        return Ok(None);
+    };
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(Some(text)),
+        Err(_) => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
-/// The road of a contiguous memory area as the text of `meminfo` shows it, in the refusal's words: `None` where it reads closed.
-fn contiguous_road(meminfo: &Path) -> Option<String> {
+/// The road of a contiguous memory area as the text of `meminfo` under `proc` shows it, in the refusal's words: `None` where it reads closed.
+fn contiguous_road(proc: &Path) -> Option<String> {
     let unread = "CmaTotal of /proc/meminfo gives no reading, and a start needs it at 0";
-    let Ok(text) = frame_text(meminfo) else {
+    let meminfo = frame_text(proc, libc::PROC_SUPER_MAGIC, &proc.join("meminfo"));
+    let Ok(Some(text)) = meminfo else {
         return Some(unread.to_owned());
     };
     // A field is one line of its name, a colon, spaces, decimal digits and ` kB`: a count of kibibytes whose bytes fit a `u64`.
@@ -2630,24 +2644,31 @@ fn contiguous_road(meminfo: &Path) -> Option<String> {
     }
 }
 
-/// The road of soft offlining as the two entries under `vm` show it, in the refusal's words: `None` where it reads closed.
-fn offline_road(vm: &Path) -> Option<String> {
+/// The road of soft offlining as the two entries of `sys/vm` under `proc` show it, in the refusal's words: `None` where it reads closed. `vm` is held ahead of both lookups. The entry of the handling is judged by its metadata alone, with no open: a regular file on the device of the held `vm` is the handling present, no entry at its name is the handling absent, and anything else is no reading.
+fn offline_road(proc: &Path) -> Option<String> {
     let unread = "vm.enable_soft_offline gives no reading, and a start needs it at 0";
-    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-    match frame_text(&vm.join("enable_soft_offline")) {
-        Ok(text) => match text.strip_suffix('\n').unwrap_or(&text) {
+    let own = libc::PROC_SUPER_MAGIC;
+    let Ok(Some(held)) = frame_directory(proc, own, &["sys", "vm"]) else {
+        return Some(unread.to_owned());
+    };
+    let vm = super::commands::within(&held);
+    match frame_text(proc, own, &vm.join("enable_soft_offline")) {
+        Ok(Some(text)) => match text.strip_suffix('\n').unwrap_or(&text) {
             "0" => None,
             "1" => Some("vm.enable_soft_offline = 1: set vm.enable_soft_offline=0".to_owned()),
             _ => Some(unread.to_owned()),
         },
-        Err(error) if absent(&error) => match File::open(vm.join("memory_failure_recovery")) {
-            Err(error) if absent(&error) => None,
-            Ok(_) => Some(
-                "a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and set vm.enable_soft_offline=0"
-                    .to_owned(),
-            ),
-            Err(_) => Some(unread.to_owned()),
-        },
+        Ok(None) => {
+            let handling = fs::symlink_metadata(vm.join("memory_failure_recovery"));
+            match (handling, held.metadata()) {
+                (Err(error), _) if error.kind() == io::ErrorKind::NotFound => None,
+                (Ok(entry), Ok(holder)) if entry.is_file() && entry.dev() == holder.dev() => Some(
+                    "a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and set vm.enable_soft_offline=0"
+                        .to_owned(),
+                ),
+                _ => Some(unread.to_owned()),
+            }
+        }
         Err(_) => Some(unread.to_owned()),
     }
 }
