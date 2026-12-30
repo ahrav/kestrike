@@ -5,7 +5,9 @@
 //! - BUILD-FIRST: a build that keeps no rings and a closed serving gate refuse the start ahead of its first lock.
 //! - LIFT-THEN-ADMISSION: the lift of an earlier start's mark stands behind the drive's lock and ahead of the
 //!   admission. The admission counts the memory and the pages that an ended process's files hold, so an admission
-//!   ahead of the lift would refuse each next start on a host sized for one process until the host boots.
+//!   ahead of the lift would refuse each next start on a host sized for one process until the host boots. A mark
+//!   that the lift passed over, as where the host's boot does not read, refuses the start ahead of the admission too:
+//!   its line names the act, and a line of the host's room would name none.
 //! - MARK-THEN-RECORDS: where the plan admits a host without an IOMMU, the mark of the boot is laid ahead of the
 //!   first owner's lock, and each owner's record is read behind that owner's lock. A binder meets the lock or
 //!   reads the mark, so the record that the process reads names the function that it takes. [`Cards`] keeps each
@@ -262,11 +264,11 @@ pub fn readied(
         _ => failed(format!("the state directory's lock: {error}")),
     })?;
     lift(&lock).map_err(Unreadied::Marked)?;
-    let admitted = several.admitted(site.host, site.locks, &site.seating, site.rings);
-    let admitted = admitted.map_err(|unfit| failed(unfit.to_string()))?;
     let boot = site.shown.map(|(_, boot)| boot);
     lock.admit_boot(boot)
         .map_err(|refused| Unreadied::Marked(refused.to_string()))?;
+    let admitted = several.admitted(site.host, site.locks, &site.seating, site.rings);
+    let admitted = admitted.map_err(|unfit| failed(unfit.to_string()))?;
     let laid = match (several.ground(), boot) {
         (Ground::Iommu, _) => None,
         (Ground::Files, Some(boot)) => {

@@ -340,9 +340,12 @@ fn a_refusal_behind_the_mark_s_lay_leaves_no_directory_and_no_mark() {
     assert!(refused.starts_with(another), "{refused}");
 }
 
+/// The host has no free page. An admission ahead of the mark's judgment would answer with the pages, which is no act
+/// for a person and another status.
 #[test]
-fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_every_owner_s_lock() {
+fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_the_host_s_table_and_every_owner_s_lock() {
     let world = World::new(true);
+    world.free(0);
     fs::write(world.mark(), "no boot's id").unwrap();
     let touched = Rc::new(Cell::new(false));
     let seen = Rc::clone(&touched);
@@ -351,5 +354,14 @@ fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_every_owner_s_lock() {
         panic!("the mark holds no boot's id");
     };
     assert!(line.contains("holds no boot's id"), "{line}");
+    fs::write(world.mark(), &world.record.boot).unwrap();
+    let unread = world.changed(|site| site.shown = None, |_| Ok(()));
+    let Err(Unreadied::Marked(line)) = unread.map(drop) else {
+        panic!("the host's boot id does not read, so the lift passes the mark over");
+    };
+    assert!(
+        line.contains("the host's boot id cannot be read; reboot the host"),
+        "{line}"
+    );
     assert!(!touched.get() && world.mark().exists());
 }
