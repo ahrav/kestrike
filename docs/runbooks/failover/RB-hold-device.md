@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 110 |
+| Revision | 111 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1093,7 +1093,11 @@ one instance type, 29 kills of a serving owner each ended with the owner serving
 kill. An owner killed inside its own proof can leave the network device in its reset: the owner's next start ends
 that reset and makes a whole one of its own, as above. A device that does not end it is refused at step 6 with
 `the reset that stood on entry: reset in progress stayed set in DEV_STS`, and the reboot that the line asks for is
-the way on. No device ran that first write.
+the way on. On one Graviton host with no IOMMU, at the build `9070aec9aa38` on 2026-12-30, that first write ended
+11 of 11 standing resets at the start's first look, about 1.06 ms behind the write, and the start behind each
+served: six of the resets were made by hand, an earlier build had just refused one, and four were left by a kill of
+the lifting start between its two writes. One card, with no load. A card that does not leave its reset is read by
+cases alone.
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
 nothing serves it until a start passes.

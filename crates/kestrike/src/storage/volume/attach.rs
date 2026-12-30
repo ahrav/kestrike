@@ -545,6 +545,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// after the gate the ticks probe root slot A, then B, and refuse `ForeignFormat` over a root pair of another
     /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot.
     /// Receives refuse `Bootstrapping` until the volume opens: both RESET roots are persisted, or the warm bootstrap committed allocation readiness with no root write. Fill reservations and builder promises refuse `Bootstrapping` until the readiness reaches `Live`, which a matching [`begin_replay`](Self::begin_replay) reaches over no restored binding and [`complete_replay`](Self::complete_replay) reaches after one. Every record a fill then writes carries the session in its header, which every read checks before exposing payload bytes (IDENTITY-BEFORE-BYTES).
+    /// A labeled volume begins replay through [`begin_replay_under`](Self::begin_replay_under), and `begin_replay` returns `NotReady` for it.
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
     ///
