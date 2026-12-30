@@ -887,7 +887,7 @@
   `mappings` file held the next hop for the target's address at its own start and the target's configuration
   held the client's line at the target's start (needs 4 and 5 below); this step starts nothing for it. So from the
   withdrawal on, each client process whose slot does not list the target reads nothing of the shard,
-  whatever the target serves. A unit over `kestrike-client` is such a process: its one slot lists its one
+  whatever the target serves. A unit over `kestrike-client` that names one `--peer` is such a process: its one slot lists its one
   peer. Three things end that: this step's start of the process toward the target; a
   second client process of the same service that stood ready toward the target ahead of the handoff (Expected
   invariant); or the shard's return to the former owner (Rollback or roll-forward). Behind a takeover no
@@ -910,7 +910,7 @@
   3. The target's endpoint identifier, for `--endpoint`: the `endpoint` line of the same file.
   4. A next hop for the target's address in the client host's `mappings` file. A client's bind writes that
      file from its `--peer` words, and a start whose peer has no next hop there fails. A bind takes more
-     than one `--peer`, and a start looks up its own peer's hop alone: a bind made ahead of the host's first
+     than one `--peer`, and a start that names one `--peer` looks up its own peer's hop alone: a bind made ahead of the host's first
      client start in the boot can record the standby's hop beside the owner's, and the start of this step
      then needs no further bind. A bind that leaves one hop unresolved is refused whole, and the run that
      shows a bind of both addresses and a start over its file reads `TBD - BLOCKS EXECUTION`. On a host where a

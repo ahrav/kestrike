@@ -242,7 +242,10 @@ signal; each of the two falls back by itself where the clock refused it twice, t
 second to the first reading. Its caller stands in \
 the PID namespace and the time namespace of the supervisor that wrote the record, as the callers of \
 start and of supervised-restart do: each of the three reads a child as one that runs by the process \
-under its recorded ID, with its start tick and its command line. One kill runs at a \
+under its recorded ID, with its start tick and its command line. A child that is still inside its exec \
+shows no command line: a kill at that look, right behind the child's start, ends with status 1 and the \
+line that the process under the recorded ID could not be held to the record, and sends no signal. Run \
+kill again: behind the exec it holds the child. One kill runs at a \
 time over a state directory. A kill that sends no signal keeps the kill file of an earlier kill, but \
 for one whose signal the kernel refused, which has removed it and writes none. Behind a signal that was \
 sent no earlier kill's note stands: the kill file holds this kill's note where its write was confirmed \
