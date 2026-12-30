@@ -26,7 +26,7 @@ fn the_added_rows_place_the_settlement_s_cases_directly_ahead_of_the_further_ask
     let names: Vec<&str> = built.iter().map(|c| c.fields().name.as_str()).collect();
     assert_eq!(names, CASES.map(|row| row.0));
     let family = super::cases::family_cases().unwrap();
-    let behind = again_cases().unwrap().len() + 1;
+    let behind = again_cases().unwrap().len() + pause_cases().unwrap().len() + 1;
     let ahead = &family[..family.len() - behind];
     assert_eq!(ahead[ahead.len() - built.len()..], built);
     let rows: Vec<_> = ADDED.iter().filter(|row| row.family == "tenure").collect();

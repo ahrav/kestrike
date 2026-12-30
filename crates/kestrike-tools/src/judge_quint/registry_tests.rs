@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 349] = [
+static CITED: [(&str, &str, &str); 353] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -955,6 +955,26 @@ static CITED: [(&str, &str, &str); 349] = [
         "tenure-no-epoch-reuse-model",
         "tenure-run-againRefusesBesideAPausedTwin-goes-on-by-a-read",
         "violation NoEpochReuse",
+    ),
+    (
+        "tenure-paused-start-yields-to-successor-model",
+        "tenure-run-pausedStartLosesItsCloseToTheResume-close-commits-at-any-version",
+        "violation PausedStartYieldsToSuccessor",
+    ),
+    (
+        "tenure-paused-start-yields-to-successor-model",
+        "tenure-run-pausedRestartLosesItsCloseToTheResume-close-commits-at-any-version",
+        "violation PausedStartYieldsToSuccessor",
+    ),
+    (
+        "tenure-paused-start-yields-to-successor-model",
+        "tenure-run-pausedStartClosesAheadOfTheResumesBump-bump-asks-no-version",
+        "violation PausedStartYieldsToSuccessor",
+    ),
+    (
+        "tenure-paused-start-yields-to-successor-model",
+        "tenure-run-activationWriteStandsAheadOfTheTenure-commands-at-the-boundary",
+        "violation UntenuredWritesActivationOnly",
     ),
     (
         "binding-end-model",
