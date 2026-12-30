@@ -1560,9 +1560,10 @@ fn refused_load((store, media): &(Shared, Media)) -> Option<(String, Fell)> {
     })
 }
 
-/// The zeroed block holds the FILL and the INVALIDATE acknowledged behind the deadline, so the control loses both at
-/// once. The load refuses the checkpoint and the settlement drops it, so the next tenure opens cold. Its check stops
-/// at object 3, the first key it should hold, and tells neither lost change from the other.
+/// The zeroed block holds both changes acknowledged behind the deadline, the FILL of object 6 and the INVALIDATE of
+/// object 2, so the control loses both at once. The load refuses the block as a stale write and the settlement drops
+/// the whole checkpoint, so the next tenure opens cold. Its check stops at object 3, the first key it should hold:
+/// that key is neither of the two late changes, and the control does not tell the loss of one from the other's.
 #[test]
 fn control_a_lost_block_of_the_resumed_tenure_s_journal_fails_the_next_tenure_s_check() {
     let (_, refused, next) = rolled_behind_a_late_pass(LatePass::Requested, |rolled, volume| {
