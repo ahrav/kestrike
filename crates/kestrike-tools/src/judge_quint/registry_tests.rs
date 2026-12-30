@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 385] = [
+static CITED: [(&str, &str, &str); 392] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -920,6 +920,26 @@ static CITED: [(&str, &str, &str); 385] = [
         "join-coverage-ack-recovered-membership-model",
         "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
         "violation InvalidationNotReinstated",
+    ),
+    (
+        "join-coverage-ack-recovered-membership-model",
+        "join-coverage-preserve-mutant-recover-reads-acks-alone",
+        "violation CoveredExcluded",
+    ),
+    (
+        "join-coverage-ack-recovered-membership-model",
+        "join-coverage-preserve-mutant-cover-at-submission",
+        "violation ExclusionCovered",
+    ),
+    (
+        "join-pass-publication-named-cut-membership-model",
+        "join-pass-publication-mutant-publish-before-read-back",
+        "violation NamedCutGivesOneMembership",
+    ),
+    (
+        "join-pass-publication-named-cut-membership-model",
+        "join-pass-publication-mutant-replay-from-earlier-cut",
+        "violation NamedCutGivesOneMembership",
     ),
     (
         "preserve-takeover-chain-model",
@@ -1430,6 +1450,21 @@ static CITED: [(&str, &str, &str); 385] = [
         "suffix-transfer-keeps-record-model",
         "suffix-mutant-certify-moves-sealed-cut",
         "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-drain-loss-accounts-damage-model",
+        "suffix-mutant-drain-loss-drop-without-damage",
+        "violation DrainLossAccountsDamage",
+    ),
+    (
+        "suffix-drain-loss-accounts-damage-model",
+        "suffix-mutant-drain-loss-drop-behind-older-damage",
+        "violation DrainLossAccountsDamage",
+    ),
+    (
+        "suffix-drain-loss-accounts-damage-model",
+        "suffix-mutant-drain-loss-with-open-block",
+        "violation DrainLossAccountsDamage",
     ),
     (
         "suffix-closed-admission-model",

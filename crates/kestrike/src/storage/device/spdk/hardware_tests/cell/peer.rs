@@ -472,13 +472,28 @@ impl<'s> Peer<'s> {
             let watcher = far.watcher(wire.bounds().0);
             let shared = Arc::new(Shared::default());
             let state = Arc::clone(&shared);
+            #[cfg(test)]
+            let turns = loads::turns::another();
             let thread = std::thread::Builder::new()
                 .name("cell-watch".to_owned())
                 .spawn_scoped(scope, move || {
+                    #[cfg(test)]
+                    loads::turns::hold(turns);
                     if let Err(failed) = seat(Some(cpu)) {
                         state.mail().failed.get_or_insert(failed);
                     }
-                    watcher.run(loads::clock, || state.stopped());
+                    let clock = || {
+                        #[cfg(test)]
+                        if let Some(now) = loads::turns::now() {
+                            return Some(now);
+                        }
+                        loads::clock()
+                    };
+                    watcher.run(clock, || {
+                        #[cfg(test)]
+                        loads::turns::read();
+                        state.stopped()
+                    });
                 })?;
             peer.watcher = Some((shared, Some(thread)));
         }
@@ -491,9 +506,13 @@ impl<'s> Peer<'s> {
             let shared = Arc::new(Shared::default());
             let state = Arc::clone(&shared);
             let changes = changes && peer.threads.is_empty();
+            #[cfg(test)]
+            let turns = loads::turns::another();
             let thread = std::thread::Builder::new()
                 .name("cell-peer".to_owned())
                 .spawn_scoped(scope, move || {
+                    #[cfg(test)]
+                    loads::turns::hold(turns);
                     let load = (bodies, classes);
                     let ran = match form {
                         Form::Client => run(theirs, &wire, load, cpu, &state),
@@ -1355,6 +1374,8 @@ impl loads::Peer for Peer<'_> {
             .collect();
         let now = loads::clock().ok_or("the load's clock gave no reading")?;
         let begin = begins(now.saturating_add(LEAD_NS));
+        #[cfg(test)]
+        loads::turns::idle_until(begin);
         let mut mails: Vec<_> = (self.threads.iter())
             .map(|(shared, _)| shared.mail())
             .collect();

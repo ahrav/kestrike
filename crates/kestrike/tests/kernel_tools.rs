@@ -101,8 +101,7 @@ fn a_missing_tool_is_not_found() {
 
 /// A run given a standard-output bound of its own captures up to that
 /// bound, where a plain run of the same tool is stopped at the first byte
-/// past the runner's 1 MiB. The tool prints one byte more than 1 MiB; a
-/// restore's route read runs within 2 MiB this way.
+/// past the runner's 1 MiB. The tool prints one byte more than 1 MiB.
 #[test]
 fn a_run_within_a_bound_of_its_own_returns_output_past_the_runner_s_bound() {
     const PRINTED: usize = (1 << 20) + 1;

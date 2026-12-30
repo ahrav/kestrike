@@ -648,9 +648,10 @@ impl Valid {
         &self.config
     }
 
-    /// The completion table, built from the entries and the caps whose bytes the budget was debited, with what the start goes on with. It consumes the validated value, so one debit stands behind one table. A start builds its table here alone, behind the debit, and its lock over this table.
+    /// The completion table, built from the entries and the caps whose bytes the budget was debited, at the configured key epoch, with what the start goes on with. It consumes the validated value, so one debit stands behind one table. A start builds its table here alone, behind the debit, and its lock over this table.
     pub(crate) fn table(self) -> (Table, Charged) {
-        let table = Table::new(self.config.entries, self.config.limits());
+        let table = Table::new(self.config.entries, self.config.limits())
+            .at_key_epoch(self.config.key_epoch);
         let charged = Charged {
             config: self.config,
             endpoint: self.endpoint,

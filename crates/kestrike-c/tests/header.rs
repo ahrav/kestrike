@@ -52,7 +52,7 @@ use kestrike::net::FetchConfig;
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 32] = [
+const LINES: [&str; 33] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -79,6 +79,7 @@ const LINES: [&str; 32] = [
     "wait-nothing",
     "cancel-nothing",
     "completion-release-nothing",
+    "rekey-nothing",
     "submit-entry",
     "lending-slot",
     "written",
@@ -116,9 +117,11 @@ type Script = (
 
 /// What the first program does behind each answer of the start, of the get
 /// and of the stop, read off the header's table "When the process may end".
-/// The process stays alive when start or stop returns `KESTRIKE_PANICKED`:
-/// the library returns that number for a caught panic and for a
-/// containment. The process also stays alive when `kestrike_stop` returns
+/// The process stays alive when start or stop returns `KESTRIKE_PANICKED`,
+/// the library's number for a caught panic, when the start returns
+/// `KESTRIKE_START_CONTAINED`, and when the stop's report names the start's
+/// stages, which a stop writes that returned on a containment's notice.
+/// The process also stays alive when `kestrike_stop` returns
 /// `KESTRIKE_REFUSED`, since a refused stop leaves the runtime as it stood.
 /// The program enters each hold silently.
 /// The program exits on every other return code:
@@ -128,8 +131,10 @@ type Script = (
 /// stopped one; and
 /// with 1 behind a get the hosted client refused, whose cause it prints.
 /// The refused stages are the first and the last number of each row of
-/// stages in the table, and three between.
-const SCRIPTS: [Script; 16] = [
+/// stages in the table, and three between. The two scripts of a
+/// containment stand last, behind the rows the controls name by their
+/// place.
+const SCRIPTS: [Script; 18] = [
     (&[("KESTRIKE_SCRIPT_START", "panicked")], HELD, &[]),
     (&[("KESTRIKE_SCRIPT_START", "refused")], 0, &["start"]),
     (&[], 0, &["start", "get-outcome", "stop-outcome-present"]),
@@ -166,6 +171,12 @@ const SCRIPTS: [Script; 16] = [
     (&[("KESTRIKE_SCRIPT_START", "port-attach")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "map")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "driver")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "contained")], HELD, &[]),
+    (
+        &[("KESTRIKE_SCRIPT_STOP", "noticed")],
+        HELD,
+        &["start", "get-outcome"],
+    ),
 ];
 
 /// What the program at `source` prints, compiled with `compiler` under
@@ -538,9 +549,9 @@ mod interface {
     /// defect is its null credential and each call of a token that names
     /// nothing are refused, a record the hosted client refuses for its
     /// empty list of nodes returns that field's number, and no refused
-    /// start wrote its result. A record that passes every check ahead of its
-    /// client's fetch boxes, which are one below the fetch window, returns
-    /// the boxes' number. A caller's
+    /// start wrote its result's token. A record that passes every check
+    /// ahead of its client's fetch boxes, which are one below the fetch
+    /// window, returns the boxes' number. A caller's
     /// first program, built the same two ways, starts from a whole record
     /// that names a mappings' file that does not stand, and its start
     /// answers the header's number of a refused `mappings`. That number is
@@ -696,9 +707,12 @@ mod interface {
     /// checks, with the constant's name. The first program with one of its
     /// decisions taken out ends with another status than the header's table
     /// asks under the script that decision answers: the one with no hold
-    /// behind a panicked start ends with 0 there, the one that ends behind
-    /// a stop that did not answer `KESTRIKE_OK` ends with 0 behind a
-    /// panicked stop, and each of the four that set no action of one
+    /// behind a panicked start ends with 0 there, the one that takes a
+    /// contained start for a refusal ends with 0 behind one, the one that ends
+    /// behind a stop that did not answer `KESTRIKE_OK` ends with 0 behind a
+    /// panicked stop, the one that reads no stage of the stop's report ends
+    /// with 0 behind a stop that returned on a containment's notice, and each
+    /// of the four that set no action of one
     /// of `SIGPIPE`, `SIGXFSZ`, `SIGTERM` and `SIGINT` begins with its
     /// signal ignored, as every run does, and ends with the stand-in's
     /// status all the same. The copy with no budget of a first program whose
@@ -843,17 +857,19 @@ mod interface {
         let first = first();
         let plants = [
             (
-                "\tif (answer == KESTRIKE_PANICKED)\n\t\tstay_alive();\n",
+                "\tif (answer == KESTRIKE_START_CONTAINED || answer == KESTRIKE_PANICKED)\n\t\tstay_alive();\n",
                 "",
                 0,
                 0,
             ),
+            ("answer == KESTRIKE_START_CONTAINED || ", "", 16, 0),
             (
-                "\tif (answer != KESTRIKE_OK)\n\t\tstay_alive();\n",
-                "\tif (answer != KESTRIKE_OK)\n\t\treturn failed;\n",
+                "\tif (answer != KESTRIKE_OK || report.stages_present == KESTRIKE_PRESENT)\n\t\tstay_alive();\n",
+                "\tif (answer != KESTRIKE_OK || report.stages_present == KESTRIKE_PRESENT)\n\t\treturn failed;\n",
                 4,
                 0,
             ),
+            (" || report.stages_present == KESTRIKE_PRESENT", "", 17, 0),
             ("signal(SIGPIPE, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             ("signal(SIGXFSZ, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             ("signal(SIGTERM, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
