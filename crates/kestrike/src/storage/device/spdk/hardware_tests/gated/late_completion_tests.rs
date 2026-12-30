@@ -4937,6 +4937,12 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
         "a read that fails its integrity check behind late fails the cycle and is no missing result: {}",
         checked.1
     );
+    assert_eq!(
+        result["reason_code"],
+        json!("check:1"),
+        "the check's own first read of a damaged object fails the cycle with check:1: {}",
+        checked.1
+    );
     let (again, named) = again;
     assert_eq!(
         (again, &named.other, named.read, named.exact, named.acked),
