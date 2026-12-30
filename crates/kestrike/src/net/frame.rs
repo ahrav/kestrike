@@ -1840,6 +1840,95 @@ fn encode_header(
     out[HEADER_CRC_AT..HEADER_CRC_AT + 4].copy_from_slice(&crc.to_be_bytes());
 }
 
+/// What a DATA frame inside a body's run has of its own; every other field of its header is that of the run's [`Leader`].
+#[derive(Clone, Copy)]
+pub(super) struct InRun {
+    pub(super) sequence: u64,
+    pub(super) index: u32,
+    pub(super) offset: u64,
+    pub(super) datagram_len: u32,
+    pub(super) body_crc: u32,
+}
+
+/// The first frame of a body's run, encoded and untagged, from which the frames behind it are written.
+pub(super) struct Leader<'h> {
+    encoded: &'h [u8; HEADER_LEN],
+    own: InRun,
+}
+
+impl<'h> Leader<'h> {
+    pub(super) fn of(encoded: &'h [u8; HEADER_LEN]) -> Self {
+        Self {
+            encoded,
+            own: InRun {
+                sequence: be64(encoded, SEQUENCE_AT),
+                index: be32(encoded, INDEX_AT),
+                offset: be64(encoded, OFFSET_AT),
+                datagram_len: be32(encoded, DATAGRAM_AT),
+                body_crc: be32(encoded, BODY_CRC_AT),
+            },
+        }
+    }
+
+    /// Encodes the run's frame `own` into `out`, whose bytes are then those of [`encode_with_body_crc`] for its whole header.
+    #[inline]
+    pub(super) fn encode_behind(&self, crc: Crc32c, own: &InRun, out: &mut [u8; HEADER_LEN]) {
+        *out = *self.encoded;
+        let mut put = |at: usize, word: [u8; 8]| out[at..at + 8].copy_from_slice(&word);
+        put(SEQUENCE_AT, own.sequence.to_be_bytes());
+        put(
+            INDEX_AT,
+            pair(
+                own.index.to_be_bytes(),
+                be32(self.encoded, COUNT_AT).to_be_bytes(),
+            ),
+        );
+        put(OFFSET_AT, own.offset.to_be_bytes());
+        put(DATAGRAM_AT, pair(own.datagram_len.to_be_bytes(), [0; 4]));
+        put(HEADER_CRC_AT, pair([0; 4], own.body_crc.to_be_bytes()));
+        #[cfg(target_arch = "aarch64")]
+        let checksum = if crc.folds_lanes() {
+            // SAFETY: the mechanism folds lanes only after detection confirmed the CRC and AES extensions on this CPU.
+            unsafe { self.checksum_behind(own) }
+        } else {
+            crc.checksum_words(words::<{ AUTHENTICATED_LEN / 8 }>(
+                &out[..AUTHENTICATED_LEN],
+            ))
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let checksum = crc.checksum_words(words::<{ AUTHENTICATED_LEN / 8 }>(
+            &out[..AUTHENTICATED_LEN],
+        ));
+        out[HEADER_CRC_AT..HEADER_CRC_AT + 4].copy_from_slice(&checksum.to_be_bytes());
+    }
+
+    /// The header crc of the run's frame `own`, from the leader's and the fields in which the two differ, so that no word just written is read back.
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    #[target_feature(enable = "crc,aes")]
+    fn checksum_behind(&self, own: &InRun) -> u32 {
+        const LAST: usize = AUTHENTICATED_LEN / 16 - 1;
+        const { assert!(AUTHENTICATED_LEN.is_multiple_of(16) && HEADER_CRC_AT / 16 == LAST) };
+        const { assert!(SEQUENCE_AT.is_multiple_of(16) && INDEX_AT.is_multiple_of(16) && OFFSET_AT == INDEX_AT + 8) };
+        const { assert!(DATAGRAM_AT.is_multiple_of(16) && BODY_CRC_AT == HEADER_CRC_AT + 4) };
+        let first = &self.own;
+        // A field of four bytes at an even word's start fills the low half of the word as memory holds it.
+        let half = |a: u32, b: u32| u64::from((a ^ b).swap_bytes());
+        let sequence = (own.sequence ^ first.sequence).swap_bytes();
+        let offset = (own.offset ^ first.offset).swap_bytes();
+        let changes = [
+            (LAST - SEQUENCE_AT / 16, [sequence, 0]),
+            (LAST - INDEX_AT / 16, [half(own.index, first.index), offset]),
+            (
+                LAST - DATAGRAM_AT / 16,
+                [half(own.datagram_len, first.datagram_len), 0],
+            ),
+            (0, [half(own.body_crc, first.body_crc) << 32, 0]),
+        ];
+        Crc32c::checksum_changed(be32(self.encoded, HEADER_CRC_AT), changes)
+    }
+}
+
 /// The MAC input for the encoded header uses the `payload` slices passed to [`encode`] as its covered body.
 ///
 /// `None` when the version is not [`VERSION`], the kind is unlisted or is DATA or PUT DATA, whose covered body is the universal hash of the frame's body under its session's data key and whose input [`KeyRing`](super::KeyRing) builds, or when the payload's length differs from the header's datagram body length.

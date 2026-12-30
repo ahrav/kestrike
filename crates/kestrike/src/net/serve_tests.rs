@@ -7,9 +7,9 @@ use super::frame::{Header, Kind, Status};
 use super::pace::{Pacer, Shaper};
 use super::requests::{PeerCensus, RequestId, RequestTable};
 use super::serve::{
-    Chunk as Retaining, DATA_BURST, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US, Manifest, Out,
-    PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport, next_set_wrapping,
-    take_send_visits,
+    Chunk as Retaining, DATA_BURST, Frames, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US,
+    Manifest, Out, PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport,
+    next_set_wrapping, take_send_visits,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Caps};
@@ -205,12 +205,13 @@ impl<C: Retaining> Core<C> {
         &mut self,
         now_us: u64,
         budget: usize,
-        send: impl FnOnce(&mut dyn Iterator<Item = Out<'_, 'a>>) -> usize,
+        send: impl FnOnce(&mut dyn Frames<'_, 'a>) -> usize,
     ) -> usize
     where
         C: Retained<'a>,
     {
-        self.serve.poll(&mut self.requests, now_us, budget, send)
+        self.serve
+            .poll(&mut self.requests, now_us, budget, |frames| send(frames))
     }
 
     pub(super) fn check_indexes(&self) {
