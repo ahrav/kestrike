@@ -6208,7 +6208,7 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
         if let Some(record) = &record {
             record.write(&scratch.anchored());
         }
-        let lock = OwnerLock::acquire(scratch.path()).unwrap();
+        let lock = OwnerLock::acquire(&scratch.anchored().join(".")).unwrap();
         let arena = plan.shape.arena(TestPlatform::heap(4096));
         let env = crate::native::Environment::detached();
         let own = crate::storage::gate_fixture::own();
@@ -6293,18 +6293,15 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
     assert_eq!(QUEUE_SHORT, "queue-pairs");
 }
 
-/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory, with VFIO's no-IOMMU mode on and no guest IOMMU but in the last row. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row.
+/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor, with VFIO's no-IOMMU mode on and no guest IOMMU but in the last row. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row.
 #[test]
 fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page() {
     const AREA: &str = "CmaTotal";
     const SWITCH: &str = "vm.enable_soft_offline";
     let scratch = Scratch::new();
-    let state = scratch.path().join("state");
-    std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
-    let host = made_host(&scratch.path().join("now"), instance, boot);
+    let host = made_host(&scratch.anchored().join("now"), instance, boot);
     host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
     let (held, _) = mappings.standing(Check::Current).unwrap();
     let mode = host.sys().join("module/vfio/parameters");
