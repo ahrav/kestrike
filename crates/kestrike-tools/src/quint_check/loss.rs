@@ -451,7 +451,6 @@ const WITNESSES: &[(&str, &str)] = &[
     ("witnessSpareUnnamed", "init"),
     ("witnessDisplacedNamed", "spared"),
     ("witnessDisplacedFoundNamed", "fenced"),
-    ("witnessNamedFirstOwed", "named-spared"),
 ];
 
 fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
@@ -1189,11 +1188,8 @@ fn mutants() -> Vec<(&'static str, &'static str, &'static str, Mutations)> {
             "{...s.vrecs.get(p.vol), shard: 0, ver: p.vver + 1}",
         )]),
         ("flip-skips-named-first-volume", "displacedLeftActive", "named-spared", vec![pair(
-            concat!(
-                "    else if (p.op == \"flip\" and p.pc == \"displaced\" and displaced.shard == p.shard ",
-                "and displaced.state < ACTIVE)\n      go({...p, dver: displaced.ver}, \"fence\")\n"
-            ),
-            "",
+            "shard: if (stood.shard == p.shard and stood.state < ACTIVE) 0 else stood.shard",
+            "shard: stood.shard",
         )]),
         ("displace-keeps-state", "displacedLeftActive", "spared", vec![pair(
             "state: displacedState(s.vrecs.get(first(p.shard)).state)",
@@ -1364,9 +1360,27 @@ fn rooted(prefix: &[String], stand: Option<&str>) -> String {
     rooted_under(prefix, stand, FREE)
 }
 
+/// The action `named`, which a case that opens its history with it defines in its own frame: each first
+/// volume's record names its shard and stands provisioned, as the create of a shard's first records stores it.
+const NAMED_FIRST: &str = concat!(
+    "  action named = all { ev.act == \"init\", count,\n",
+    "    st' = {...st, vrecs: SHARDS.mapBy(s => {state: PROVISIONED, ver: 1, shard: s}), ",
+    "ev: envEvent(\"named\", 0)} }\n"
+);
+
+/// What the frame of a case defines ahead of its own definitions: [`NAMED_FIRST`] where `actions` open with
+/// `named`.
+fn opening(actions: &[String]) -> &'static str {
+    if actions.first().is_some_and(|first| first == "named") {
+        NAMED_FIRST
+    } else {
+        ""
+    }
+}
+
 fn rooted_under(prefix: &[String], stand: Option<&str>, moves: &str) -> String {
     let len = prefix.len();
-    let mut action = String::from("  action rooted = any {\n");
+    let mut action = format!("{}  action rooted = any {{\n", opening(prefix));
     for (at, step) in prefix.iter().enumerate() {
         writeln!(action, "    all {{ turn == {at}, {step} }},")
             .expect("a String takes every write");
@@ -1547,7 +1561,12 @@ fn generate(
         cases.extend(checked(name, recipe, &points, outcome)?);
     }
     for (name, recipe, outcome) in named_runs() {
-        cases.extend(checked(name, &recipe, &[], outcome)?);
+        for case in checked(name, &recipe, &[], outcome)? {
+            cases.push(Case::try_from(CaseFields {
+                extra: format!("{}{}", opening(&recipe), case.fields().extra),
+                ..case.fields().clone()
+            })?);
+        }
     }
     for (name, recipe, outcome) in withdrawn_runs() {
         let [run, reached] = checked(name, &recipe, &[], outcome)?;
@@ -1710,9 +1729,7 @@ pub(crate) fn replay_jobs() -> Result<Vec<Trace>, Refusal> {
             Vec::new(),
         ));
     }
-    let bound = |root: &Root| {
-        root.moves == FREE && root.prefix.first().is_none_or(|first| first != "named")
-    };
+    let bound = |root: &Root| root.moves == FREE && opening(&root.prefix).is_empty();
     for root in roots().into_iter().filter(bound) {
         let seeds = match root.name {
             "issued" | "released" | "failed" => [0x7900, 0x7901, 0x7902, 0x7904],

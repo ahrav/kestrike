@@ -79,7 +79,6 @@
 {"family": "loss", "name": "loss-reach-witnessSpareWithdrawn", "after": "loss-reach-witnessAbandonNamedSpare"},
 {"family": "loss", "name": "loss-reach-witnessHandRefusesSpare", "after": "loss-reach-witnessSpareWithdrawn"},
 {"family": "loss", "name": "loss-reach-witnessRetiredByHand", "after": "loss-reach-witnessHandRefusesSpare"},
-{"family": "loss", "name": "loss-reach-witnessNamedFirstOwed", "after": "loss-reach-witnessDisplacedFoundNamed"},
 {"family": "loss", "name": "loss-run-named-first-volume", "after": "loss-run-unused-first-volume-reached"},
 {"family": "loss", "name": "loss-run-named-first-volume-reached", "after": "loss-run-named-first-volume"},
 {"family": "loss", "name": "loss-run-withdrawn-spare", "after": "loss-run-named-first-volume-reached"},

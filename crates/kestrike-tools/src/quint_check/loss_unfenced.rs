@@ -606,12 +606,14 @@ pub(super) fn cases() -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
+/// The inputs of a case: the loss model without its doc comments, the model, and the frame. A case's string
+/// holds both modules, and the loss model's doc comments take about 126,000 of its characters.
 pub(super) fn inputs(
     case: &Case,
     source: &Path,
     read: impl Fn(&Path) -> Result<String, Refusal>,
 ) -> Result<InputTexts, Refusal> {
-    let loss = read(&forms::pure_joined(source, "loss.qnt"))?;
+    let loss = forms::undocumented(&read(&forms::pure_joined(source, "loss.qnt"))?);
     let model = forms::mutate(case, read(&forms::pure_joined(source, MODEL))?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();

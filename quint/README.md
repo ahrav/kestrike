@@ -9696,22 +9696,23 @@ Abstractions:
   acknowledged, so its flip record counts only a receipt read after the
   fence.
 
-A history that opens with `named` holds first volume records as the create
-of a shard's first records stores them: each names its shard and stands
-provisioned, short of active. The model's own start holds them as an
+A case can open its history with the action `named`, which its own frame
+defines (`NAMED_FIRST` in the Rust loss family): first volume records as
+the create of a shard's first records stores them, each naming its shard
+and provisioned, short of active. The model's own start holds them as an
 earlier build stored them, naming no shard. A flip writes the record it
 displaces where that record stands below active or names another shard
-(`Reconciler::flip_over`), so behind `named` its read of the displaced
-record owes the write as well, and the write leaves the record active.
+(`Reconciler::flip_over`). In the model the displaced record reads as
+naming no shard where it names the flip's shard short of active, so the
+flip owes it the same write, and the write leaves the record active.
 
 The root `named-spared` searches `safety` behind `named`, 7 free actions
 behind a flip parked at its spare naming: 1,240,093 distinct states at
-`BOUND` 25. `witnessNamedFirstOwed` reaches the flip's read that owes the
-write, and the run `loss-run-named-first-volume` carries a flip from
-`named` to its end, the displaced record active under its own shard's
-name. The control `flip-skips-named-first-volume` is the flip that owes a
-record that names its shard no write: its flip commits over a first
-volume left provisioned and breaks `displacedLeftActive`.
+`BOUND` 25. The run `loss-run-named-first-volume` carries a flip from
+`named` over that read to its end, the displaced record active under its
+own shard's name. The control `flip-skips-named-first-volume` is the flip
+that owes a record that names its shard no write: its flip commits over a
+first volume left provisioned and breaks `displacedLeftActive`.
 
 What the model does not say of such records: the fifteen roots of `step`
 and the three of `withdrawing` start from first volume records that name
@@ -9836,7 +9837,7 @@ it constrains and mutations that must violate it by name:
 | | `activatesOnce` | Every committed flip replaced a shard record of the first generation, so a shard flips at most once: one flip activates one replacement. | `witnessFlipped`, `witnessFlipRefused` | `flip-write-ignores-version` |
 | `ShardFromRecords` | `madeKeepsShard` | The record of a volume a token made names the shard of that token's receipt, from the write that stores it on: the create names it, and no later write names another shard or none. | `witnessRecorded`, `witnessSpareForeign` | `provision-names-no-shard`, `provision-names-other-shard`, `flip-renames-foreign-spare` |
 | | `flipNamesShard` | Once a shard's generation moved, the record of the volume it activated and the record of the volume it displaced both name that shard. | `witnessFlipped`, `witnessDisplacedNamed`, `witnessDisplacedFoundNamed` | `flip-skips-displaced-name`, `fence-unnames-spare` |
-| | `displacedLeftActive` | Once a shard's generation moved, the record of the volume it displaced reads active or retired: the flip's write that names the shard on it leaves it at or past active, whatever state it read. | `witnessFlipped`, `witnessDisplacedNamed`; behind `named` `witnessNamedFirstOwed` | `displace-keeps-state`; behind `named` `flip-skips-named-first-volume` |
+| | `displacedLeftActive` | Once a shard's generation moved, the record of the volume it displaced reads active or retired: the flip's write that names the shard on it leaves it at or past active, whatever state it read. | `witnessFlipped`, `witnessDisplacedNamed`; behind `named` the run `loss-run-named-first-volume` | `displace-keeps-state`; behind `named` `flip-skips-named-first-volume` |
 | `RetireUnderNamedShard` | `retireNamesShard` | Every committed retired-state write was made by a step given the shard the volume's record names. | `witnessRetired`, `witnessDisplacedRetired` | `belongs-admits-unnamed`, `belongs-admits-other-shard` |
 | | `namedActiveNotRetired` | No volume that a shard record names active is retired. | `witnessRetireNamed`, `witnessRetireForeignUnnamed`, `witnessAbandonNamedActive`; under `withdrawing` `witnessSpareWithdrawn` | `retire-ignores-shard`; under `withdrawing` `withdrawal-ignores-version` |
 | `NameUnderNamedShard` | | A volume that a shard record names spare has a record that names that shard. | `witnessSpareNamed`, `witnessSpareForeign`, `witnessSpareUnnamed` | `spare-ignores-shard`, `spare-admits-unnamed` |
@@ -10065,8 +10066,8 @@ directed runs, so the total overstates a run on a host at rest. On a
 32-vCPU Graviton4 host with nothing beside it, in one run at eight
 workers, the model's 169 checker cases took 4,252 case-seconds: 4,041 for
 the 158 that search `step`, whose graph the scheduler `withdrawing` leaves
-as it was, and 211 for the eleven under `withdrawing`. The five cases
-behind `named` took 68 case-seconds in a run of their own. These
+as it was, and 211 for the eleven under `withdrawing`. The four cases
+behind `named` took 61 case-seconds in a run of their own. These
 are finite checks at the stated bounds. The replay below ties the model to
 the reconciler for the schedules its committed traces record.
 
@@ -10683,10 +10684,13 @@ took 74 seconds of them. The whole loss family, 267 cases, ran once ahead
 of the statement `sealReadsSpare` and its mutation, in 6,230 case-seconds;
 the cases of its other two modules read no text of this one. The string
 Quint hands Apalache holds 19.9 million characters for the largest case,
-the run `loss-road-behind-a-fence` (19,909,507, the length of
+the run `loss-road-behind-a-fence` (19,881,905, the length of
 what `quint compile --target json` writes for the case), against the
 bound of 20,000,000 the loss model's section states,
-since each case carries both modules. An added expression of the type of
+since each case carries both modules. A case reads the loss model without
+its doc comments (`undocumented` in `quint_check/forms.rs`), which Quint
+repeats in that string: with them the same case holds 20,008,453
+characters, and the checker refuses it. An added expression of the type of
 either module's state costs about 10,000 characters in each case, so the
 flip's writes read the loss model's records through its named definitions.
 These are finite checks at the stated bounds. They check the order of the
