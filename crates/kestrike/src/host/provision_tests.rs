@@ -2392,13 +2392,15 @@ fn a_keys_path_whose_spelling_no_path_call_reads_is_refused_ahead_of_the_lock() 
         "the case needs a spelling that no path call takes"
     );
     let config = Config { keys, ..config };
-    let before = rig.entries();
+    // The rig's two directories and the key file's own, the one the walk judges.
+    let before = (rig.entries(), listed(&above));
     let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string();
     assert_eq!(
         Provision::admitted(&path, &config, &Host::system()).err(),
         Some(Unplaced::Unstaged(Place::Keys, too_long))
     );
-    assert_eq!(rig.entries(), before, "a refusal writes nothing");
+    let behind = (rig.entries(), listed(&above));
+    assert_eq!(behind, before, "a refusal writes nothing");
     assert!(!fs::exists(rig.state.path("bind.lock")).unwrap(), "no lock");
 }
 
