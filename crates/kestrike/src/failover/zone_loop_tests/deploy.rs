@@ -3353,11 +3353,11 @@ fn a_handoff_of_an_owner_that_its_standby_nominates_is_refused_owner_not_serving
         zone.fixture.zone.phased(zone.handoff(7)).unwrap();
         zone.step();
         let decisions = &zone.fixture.zone.deployed().unwrap().decisions;
-        let expected = match stands {
-            true => Decision::Refused(Reason::OwnerNotServing),
-            false => Decision::Accepted,
+        let decided = match stands {
+            true => *decisions == [Decision::Refused(Reason::OwnerNotServing)],
+            false => matches!(decisions[..], [Decision::Admitted(_)]),
         };
-        assert_eq!(*decisions, [expected], "stands {stands}");
+        assert!(decided, "stands {stands}: {decisions:?}");
     }
 }
 
