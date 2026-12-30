@@ -4478,7 +4478,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (ebs, (Some(16_000), Some(1_000_000_000)), 97_909),
         (ebs, (Some(3_000), Some(125_000_000)), 188_238),
         (ebs, (None, None), 1_566_915),
-        (ebs, (3_000), 1_915_122),
+        (ebs, (Some(3_000), None), 1_915_122),
         (nvme, (None, None), 16_384),
         (hdd, (None, None), 16_384),
     ];
