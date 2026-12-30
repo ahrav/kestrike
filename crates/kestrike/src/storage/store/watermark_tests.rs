@@ -1360,10 +1360,11 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
     );
 }
 
-/// A whole record reads no length of the file it publishes. A file that another writer lengthens by one free slot
-/// behind the publication, here at the record's directory open, leaves the record's answer as it is. A load refuses
-/// that file, whose length its header does not state, and the log that recorded it refuses its next raise in place
-/// ahead of the first slot. The slot is the one that a longer table holds at its place, so its own digest passes.
+/// A whole record and a seed read no length of the file they publish. A file that another writer lengthens by one
+/// free slot behind the publication, here at the call's directory open, leaves the call's answer as it is. A load
+/// refuses that file, whose length its header does not state, and the log that published it refuses its next raise
+/// in place ahead of the first slot. The slot is the one that a longer table holds at its place, so its own digest
+/// passes.
 #[test]
 fn a_file_lengthened_inside_a_whole_record_refuses_a_load_and_the_next_raise_in_place() {
     use std::io::ErrorKind::InvalidData;
@@ -1381,33 +1382,45 @@ fn a_file_lengthened_inside_a_whole_record_refuses_a_load_and_the_next_raise_in_
         assert_eq!(longer.observe(page(number), at), Ok(true));
     }
     let free = longer.encode().unwrap()[8_320..8_448].to_vec();
-    let lengthened = [marked(page(0), 1).encode().unwrap(), free.clone()].concat();
-    let published = path.clone();
-    let observe = move |step| {
-        if step == RecordStep::DirectoryOpen {
-            let file = std::fs::File::options().append(true).open(&published);
-            file.unwrap().write_all(&free).unwrap();
-        }
-    };
-    let mut log = FileLog::new(path.clone()).unwrap();
-    let (recorded, _) = scripted_run(&[], observe, || log.record(&marked(page(0), 1)));
-    let left = std::fs::read(&path).unwrap();
-    let loaded = log.load().map_err(|error| error.kind());
-    let raised = log.raise(&marked(page(0), 2), &[page(0)]);
-    let behind = std::fs::read(&path).unwrap();
+    let mut seen = Vec::new();
+    for call in ["record", "seed"] {
+        let marks = match call {
+            "record" => marked(page(0), 1),
+            _ => Watermark::default(),
+        };
+        let lengthened = [marks.encode().unwrap(), free.clone()].concat();
+        let (published, free) = (path.clone(), free.clone());
+        let observe = move |step| {
+            if step == RecordStep::DirectoryOpen {
+                let file = std::fs::File::options().append(true).open(&published);
+                file.unwrap().write_all(&free).unwrap();
+            }
+        };
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let (answer, _) = scripted_run(&[], observe, || match call {
+            "record" => log.record(&marks),
+            _ => log.seed(),
+        });
+        let left = std::fs::read(&path).unwrap() == lengthened;
+        let loaded = log.load().map_err(|error| error.kind());
+        let raised = log.raise(&marked(page(0), 2), &[page(0)]);
+        let behind = std::fs::read(&path).unwrap() == lengthened;
+        std::fs::remove_file(&path).unwrap();
+        let raised = raised.map_err(|error| (error.kind(), error.downcast::<Resized>().ok()));
+        let answer = answer.map_err(|error| error.kind());
+        seen.push((call, answer, left, loaded, raised, behind));
+    }
     std::fs::remove_dir_all(&directory).unwrap();
-    assert_eq!(recorded.map_err(|error| error.kind()), Ok(()), "the record");
-    assert!(
-        left == lengthened,
-        "the record's image of 64 slots and one slot more"
-    );
-    assert_eq!(loaded, Err(InvalidData), "a load of the lengthened file");
+    let row = |call| {
+        let ahead = Err((InvalidData, Some(Resized::Ahead)));
+        (call, Ok(()), true, Err(InvalidData), ahead, true)
+    };
     assert_eq!(
-        raised.map_err(|error| (error.kind(), error.downcast::<Resized>().ok())),
-        Err((InvalidData, Some(Resized::Ahead))),
-        "the next raise in place"
+        seen,
+        [row("record"), row("seed")],
+        "(the call, its answer, whether it left its image of 64 slots and one slot more, a load of that file, the \
+         next raise in place, whether that raise left the file as it was)"
     );
-    assert!(behind == lengthened, "the refused raise wrote no slot");
 }
 
 /// A `NotFound` that a metadata read of an open descriptor answers says nothing of the log's name. The reload reads
