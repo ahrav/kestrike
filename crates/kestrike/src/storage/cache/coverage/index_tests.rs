@@ -74,6 +74,10 @@ enum Step {
     Arm(Arm),
     RereadUnavailable,
     Limit(usize),
+    /// Empties the fencing's coverage and leaves the stored pages as they are. [`history`] draws no such step.
+    Emptied,
+    /// Commits the entries over page 0, saturated or not, as [`plant_page`] does. [`history`] draws no such step.
+    PlantPage(bool, Vec<Entry>),
 }
 
 #[derive(Debug, Clone)]
@@ -318,6 +322,12 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
             Step::Arm(arm) => replay.armed = Some(*arm),
             Step::RereadUnavailable => replay.reread_fault = true,
             Step::Limit(limit) => store.0.borrow_mut().limit = *limit,
+            Step::Emptied => {
+                (replay.fencing).replace_coverage(replay.fencing.partial().emptied());
+            }
+            Step::PlantPage(saturated, entries) => {
+                plant_page(&store, *saturated, entries);
+            }
         }
         if !matches!(step, Step::Arm(_) | Step::RereadUnavailable) {
             replay.armed = None;
@@ -720,15 +730,68 @@ fn an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entr
     );
 }
 
-fn stored(entries: &[Entry]) -> Read<CoveragePage> {
-    let store = seeded();
-    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+/// Commits `entries` and `saturated` over page 0 of `store` under the fence the page holds, through a client of its
+/// own.
+fn plant_page(store: &Shared, saturated: bool, entries: &[Entry]) -> Read<CoveragePage> {
+    let mut client = client(store);
     let read = client.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
     let next = CoveragePage {
+        saturated,
         entries: encode_entries(entries),
         ..read.value().clone()
     };
     client.replace(&read, next).unwrap()
+}
+
+/// The control of the five readings that every other case holds at 0 or leaves unasserted. Each state is built here,
+/// each count is worked from it by hand, and each reading has an assertion of its own.
+///
+/// - `lost_in_memory` is 2: one write acknowledges the entries of two keys, and the next step empties the fencing's
+///   coverage, which leaves both uncovered.
+/// - `past_bound` is 1: the one planted value holds the intervals 1 to 1 and 3 to 3 of one key under a bound of 1.
+/// - `past_cap` is 1: the one planted value holds two entries under a cap of the bytes of a page of one.
+/// - `saturated_beside_entries` is 1: the one planted value reads saturated and holds one entry.
+/// - `refused` is 1 over each of the three planted values: a successor's fence refuses each form as malformed.
+///
+/// A planted value is the last its page commits, since the fence that refuses it writes no page, and the values the
+/// page held before it are the created page and the tenure's fence, which hold no entry.
+#[test]
+fn the_judgment_counts_uncovered_entries_malformed_page_values_and_refused_successors() {
+    let mut rng = SplitMix64::new(0x1821_3000);
+    let [key, other] = [(); 2].map(|()| key_among(&mut rng, record().pages, 0));
+    let two_keys = [(key, interval(1, 1)), (other, interval(1, 1))];
+    let two_intervals = [(key, interval(1, 1)), (key, interval(3, 3))];
+    let judge = |entries: usize, steps: Vec<Step>| {
+        let history = History {
+            intervals: 1,
+            page_cap: page_len(entries) as u32,
+            steps,
+        };
+        let mut judgment = Judgment::default();
+        judgment.read(&history, replay(&history, IndexPlant::Used));
+        judgment
+    };
+    let uncovered = judge(2, vec![Step::Write(two_keys.to_vec()), Step::Emptied]);
+    let separate = judge(2, vec![Step::PlantPage(false, two_intervals.to_vec())]);
+    let oversized = judge(1, vec![Step::PlantPage(false, two_keys.to_vec())]);
+    let saturated = judge(1, vec![Step::PlantPage(true, vec![two_keys[0]])]);
+
+    assert_eq!(uncovered.lost_in_memory, 2, "lost_in_memory: {uncovered:?}");
+    assert_eq!(separate.past_bound, 1, "past_bound: {separate:?}");
+    assert_eq!(oversized.past_cap, 1, "past_cap: {oversized:?}");
+    assert_eq!(
+        saturated.saturated_beside_entries, 1,
+        "saturated_beside_entries: {saturated:?}"
+    );
+    assert_eq!(
+        [&separate, &oversized, &saturated].map(|judgment| judgment.refused),
+        [1; 3],
+        "refused: {separate:?}, {oversized:?}, {saturated:?}"
+    );
+}
+
+fn stored(entries: &[Entry]) -> Read<CoveragePage> {
+    plant_page(&seeded(), false, entries)
 }
 
 fn asked(
