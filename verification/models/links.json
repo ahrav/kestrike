@@ -1530,14 +1530,14 @@
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn seated(", "digest": "bb4b428ec8d3490c70631b9d6b2e0a980e7d67e57794de10bf0a8b2af9d3036d"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn turn(&mut self, now: u64) -> Turn", "digest": "0d449e60ca46d73c8235e50a70618424c01a474520ec09651659048d47c66856"}
       ],
-      "note": "`Drive::lend` refuses a drive that closes or whose controller is lost, and `Shared::lend` takes the range from `Free` to `Lent` and numbers its tenure. The holder's `Drive::turn` makes a range `Free` from `Drained` alone, or through `Drive::reap` for a dropped driver, which is the model's `drained`. `SpdkDisk::lent` makes the driver of the seat (`seated`). The code is the stricter one: behind one undrained range the drive lends no range again, where the model starts a drained sibling."
+      "note": "`Drive::lend` refuses a drive that closes or whose controller is lost, and `Shared::lend` takes the range from `Free` to `Lent` and numbers its tenure. The holder's `Drive::turn` makes a range `Free` from `Drained` alone, or through `Drive::reap` for a dropped driver, which is the model's `drained`. `SpdkDisk::lent` makes the driver of the seat (`seated`). The code is the stricter one: behind one undrained range the drive lends no range again, where the model starts a drained sibling. `Drive::waits` holds a later range back as well until the drive's first two root slots held roots at `Drive::over` or the first range's driver reported its format, unless the range held roots of its own. The model has no such wait."
     },
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "submit",
       "anchors": [
         {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "    unsafe fn submit(", "digest": "5a13c90d6fb48874134e88be591d1a4c5f87d9d72a7cf37bd51826f90529a20c"}
       ],
-      "note": "`SpdkDisk::submit` accepts a command of a driver in the state `Running` and places it inside its slice, so the write lands on the range of the owner that submitted it. It reads no phase word, as the model's `submit` reads the owner and not `word`. A refused submit is no step of the model."
+      "note": "`SpdkDisk::submit` accepts a command of a driver in the state `Running` and places it inside its slice, so the write lands on the range of the owner that submitted it. It reads no phase word, as the model's `submit` reads the owner and not `word`. A submit that finds the drive's shared loss flag set is refused and ends the driver, which is the model's `poll`; every other refused submit is no step of the model."
     },
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "land",
@@ -1552,7 +1552,7 @@
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub(super) unsafe fn poll_out<N: Native>(", "digest": "6781cc4c632cb12b0f9d6bf9f0bea3c8da3cbf76874ce55ad4a477c7a63e02a7"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn reap(&mut self, range: usize, now: u64)", "digest": "b346a09f433daf69aecaf17d514699b3f22fa4cb5f8ca6e97313fe0d290605e8"}
       ],
-      "note": "With \"success\" and \"error\" a healthy poll certifies the terminal: the driver's pick while it serves (`poll_pair`), `poll_out` of its stop while the range reads `Stopping`, and `poll_out` of the holder's `Drive::reap` while it reads `Ended`, which is the model's poll in the owner's place. A write with an error status sets the cell's `failed_write`, which leaves the range undrained, the model's `owed`. With \"madeup\" the library runs the callback at the holder's free of the pairs behind the proven disable, with no poll, so nothing certifies the terminal. The code's cell counts reads as well."
+      "note": "With \"success\" and \"error\" a healthy poll certifies the terminal: the driver's pick while it serves (`poll_pair`), `poll_out` of its stop while the range reads `Stopping`, and `poll_out` of the holder's `Drive::reap` while it reads `Ended`, which is the model's poll in the owner's place. A write with an error status sets the cell's `failed_write`, which leaves the range undrained, the model's `owed`. With \"madeup\" the library runs the callback at the holder's free of the pairs behind the proven disable, with no poll, so nothing certifies the terminal. A poll of a stopped or dropped range certifies nothing either once its cell counted a terminal of another pair, so the range stays undrained. The code's cell counts reads as well."
     },
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "hit",
@@ -1645,7 +1645,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn over(", "digest": "fe4e4188ba630b9a42437714bb1f21f8dbb78346edb079f289286a75ba3959ed"}
       ],
-      "note": "`Drive::over` makes each range's word `Free` with no tenure and an empty cell, on a controller that the holder's driver attached. The tenures of the model count on across the connect, where the code's count starts again. The disable inside the connect is the library's."
+      "note": "`Drive::over` makes each range's word `Free` with no tenure and an empty cell, on a controller that the holder's driver attached. The tenures of the model count on across the connect, where the code's count starts again. Ahead of that it reads root slots of the drive through the holder's driver, with no range lent; a read is no step of the model, and one past its bound ends the holder's driver and makes no drive. The disable inside the connect is the library's."
     }
   ]
 }
