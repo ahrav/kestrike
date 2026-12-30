@@ -22825,7 +22825,7 @@ fn misjudged(last: u64, laid: Option<Laid>) -> Vec<String> {
 /// ahead of its connection, prints nothing, and the report that stood under the final name keeps its bytes. The
 /// entry counts at the name of any start, one above the last among them, and by that name alone, whatever its type, and
 /// so does a name with no ordinal. A record of the recording disk with no form record beside it counts as well, for each
-/// of its four kinds: the cycle lost its form's record. A caller's publisher gets the name and the bytes over such a
+/// of its five kinds: the cycle lost its form's record. A caller's publisher gets the name and the bytes over such a
 /// cycle as over any other, and with no such entry the check writes its own report. The refusal names the lowest such
 /// start, and a listing that
 /// fails refuses as well. A start's ordinal can be any number, so the guard's cost follows the directory's entries: a
@@ -22836,7 +22836,7 @@ fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_
     let directory: Effect = |at| std::fs::create_dir(at).unwrap();
     let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
     let (first, last) = ("cell-takeover.1", "cell-takeover.18446744073709551615");
-    let rows: [(&str, u64, Option<Laid>); 14] = [
+    let rows: [(&str, u64, Option<Laid>); 15] = [
         ("one start and its entry", 1, Some((first, file))),
         ("two starts and the first one's", 2, Some((first, file))),
         ("one start and no entry", 1, None),
@@ -22859,6 +22859,7 @@ fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_
             1,
             Some(("cell-readback.1", file)),
         ),
+        ("a late record alone", 1, Some(("cell-late.1", file))),
     ];
     let mut failed = Vec::new();
     // Another case can hold the guard for long, so the wait for it stands ahead of each row's ten seconds.

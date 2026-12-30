@@ -413,7 +413,7 @@ owner refuses one that stands. The record names its start by the SHA-256 of that
 a start that entered a tenure under another form, or under none, exits 2 ahead of its launch, whatever became of
 that start's open, and an owner exits 2 ahead of its first custody step. A change of form takes a wipe. An entry
 at that name shows no entered tenure, so no reader of owner records counts it. The cell's own `check` exits 2 over
-a cycle in which a start left that record or one of the recording disk's four, with no `RESULT` and no report, and so
+a cycle in which a start left that record or one of the recording disk's five, with no `RESULT` and no report, and so
 does this module's `check`, which runs it: the crash exercise's `check` judges such a cycle. Four limits:
 
 - `start` reads the history that stands ahead of its launch. Where another start enters between that read and the
@@ -423,7 +423,7 @@ does this module's `check`, which runs it: the crash exercise's `check` judges s
   follows it, each later start of the cycle is refused, and the cycle counts for no result.
 - The rule compares the records of one state directory.
 - An absent form record reads as no form. The rule refuses that start where another start's record, or a record of
-  the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`), contradicts it. Where no
+  the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`, `cell-late`), contradicts it. Where no
   such record stands, a lost form record goes unseen, there and at both checks, the cell's own and the
   crash exercise's, which read the same records.
 
@@ -642,7 +642,7 @@ start of the cycle that entered a tenure must be one of no form: it exits 2 over
 start's own form record is lost and an earlier start's stands. In the arm `event` it exits 2 for `foreign`
 and `refused` as well. `gated::commands::check` exits 2 where the word is set and over a cycle of any form, which it
 looks for behind its choice of the open. None of these exits publishes a report. The cell's own `check`, outside this
-module, exits 2 over a cycle in which a start left the record of a form or one of the recording disk's four, and
+module, exits 2 over a cycle in which a start left the record of a form or one of the recording disk's five, and
 publishes nothing. So the report
 `cell-check.<start>` of an armed cycle is the crash exercise's, with its member `takeover`.
 
@@ -765,10 +765,10 @@ beside a tenure record there that does not read or is of another run or cycle. A
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
 under the name of one of these records that only its owner writes, each behind the tenure record:
 `cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
-`cell-overwrite`, `cell-readback`, `cell-instant`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
+`cell-overwrite`, `cell-readback`, `cell-late`, `cell-instant`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
 owner's record of its last status, `cell-status`, or the fixture owner's `cell-hold`. Such an
 entry counts by its presence alone, a cut or empty one as well, and its absence shows nothing. The cell's own
-list for its admission of an owner holds the same fifteen. The cell's own readers count each of the fifteen
+list for its admission of an owner holds the same sixteen. The cell's own readers count each of the sixteen
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
 the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
@@ -2906,7 +2906,7 @@ same names and bytes.
   `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
   open, and the shard record must still name that takeover's tenure. Each start between the two must look
   like a try whose bind was refused: its `cell-start.<n>` stands for this run and cycle, with no
-  `cell-tenure.<n>` and no entry at any of the fifteen names of an owner's records that
+  `cell-tenure.<n>` and no entry at any of the sixteen names of an owner's records that
   [The writes record](#the-writes-record) lists. With no tenure record of the start, an entry at one of those
   names, whatever it holds, shows that an owner entered, and the restart is refused. So a
   caller may ask a start whose bind was refused again, and a

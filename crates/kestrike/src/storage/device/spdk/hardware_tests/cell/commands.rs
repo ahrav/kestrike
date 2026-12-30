@@ -1040,8 +1040,8 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
 /// `unentered` is `Ok` where no owner of start `ordinal` has run: no entry stands at the name of the start's
 /// tenure record or of a record that only an owner writes behind it, which are the open, ready, took and end
 /// records, a gated owner's endings, instant, successor, returned and gated records and its record of its last
-/// status, the pending, fence, overwrite and readback records of its recording disk, and the fixture owner's hold
-/// record. An entry of any type at such a name counts by its presence, whatever it holds.
+/// status, the pending, fence, overwrite, readback and late records of its recording disk, and the fixture owner's
+/// hold record. An entry of any type at such a name counts by its presence, whatever it holds.
 ///
 /// # Errors
 ///
@@ -3656,8 +3656,8 @@ pub(crate) fn ledgered(
 }
 
 /// `formless` is `Ok` where the directory lists no record of a takeover's cycle: no `cell-takeover.<start>`, which a gated
-/// owner that enters a start under a takeover's form leaves, and no pending, fence, overwrite or readback record of that
-/// owner's recording disk ([`DISK`]). A disk's record with no form record beside it is of a takeover's cycle that lost
+/// owner that enters a start under a takeover's form leaves, and no pending, fence, overwrite, readback or late record of
+/// that owner's recording disk ([`DISK`]). A disk's record with no form record beside it is of a takeover's cycle that lost
 /// its form's record, since only a tenure that was given a form leaves one. The crash exercise's check judges such a
 /// cycle. A record counts by its name, whatever it holds, also above the last start. One listing of a kind answers for
 /// every start, whose ordinals can lie far apart.

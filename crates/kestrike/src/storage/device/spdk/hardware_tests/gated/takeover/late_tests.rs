@@ -201,11 +201,11 @@ fn a_disk_tries_nothing_in_another_form_or_ahead_of_a_report_with_no_registratio
     }
 }
 
-/// The record states what the driver did not take as null. A driver that was asked for its stop and one that still has a
-/// write of the stream get no late command, one that refuses takes none, a write with no terminal inside the limit leaves
-/// its extent unread and its buffer with the device, and a pick that unwinds keeps what it gave and ends the attempts. A
-/// submit that unwinds behind the driver's take ends them too: its command stands with no terminal, its buffer stays with
-/// the device, and the driver goes back.
+/// The record states what the driver did not take as null. A driver that was asked for its stop, one that still has a
+/// write of the stream and one whose disk could not confirm a record get no late command, one that refuses takes none, a
+/// write with no terminal inside the limit leaves its extent unread and its buffer with the device, and a pick that
+/// unwinds keeps what it gave and ends the attempts. A submit that unwinds behind the driver's take ends them too: its
+/// command stands with no terminal, its buffer stays with the device, and the driver goes back.
 #[test]
 fn the_late_record_states_each_command_that_the_driver_did_not_take_or_end() {
     let (null, conflict) = (
@@ -270,6 +270,11 @@ fn the_late_record_states_each_command_that_the_driver_did_not_take_or_end() {
         "an unwound submit"
     );
     assert_eq!((left.kept, left.unwound), (1, true));
+
+    let untold: Ends = |disk, _| disk.desk.borrow_mut().unconfirmed = true;
+    let left = handed_back(Form::Refused, (ended(), &[gone()], refused()), untold);
+    let sent = (left.taken.len(), terminals(&left));
+    assert_eq!(sent, (0, nothing()), "a record that was not confirmed");
 }
 
 /// A cycle whose start 1 was given the form `form`, filled and stopped.

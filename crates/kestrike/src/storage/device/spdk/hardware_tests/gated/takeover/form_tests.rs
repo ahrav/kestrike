@@ -240,7 +240,7 @@ fn a_history_whose_records_contradict_each_other_admits_no_start() {
     let (_setup, base) = laid(&[None, own]);
     assert_eq!(admitted(&base, 3, own), Err(differs(1, (None, own))));
 
-    for kind in ["pending", "fence", "overwrite", "readback"] {
+    for kind in ["pending", "fence", "overwrite", "readback", "late"] {
         let (_setup, base) = laid(&[None]);
         assert_eq!(admitted(&base, 2, None), Ok(()));
         lays(&base, kind, 1, "");

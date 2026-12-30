@@ -38,6 +38,7 @@ use super::desk::{Shared, TURNS};
 use super::disk_tests::{CONFLICT, OWN, own, roomy, unit};
 use super::fence_tests::{Run, ran, standing, without};
 use super::form::{EXTENTS, Form};
+use super::records::Pending;
 use super::store::unchanged;
 use crate::failover::fresh::tests::own as issued;
 use crate::storage::device::sim::{Fault, SimControl};
@@ -314,7 +315,8 @@ impl Step {
 /// Form by form: the second host opens warm on the copy, its fence record names the former's key in a Preempt-and-Abort
 /// that succeeded between a Report of the former's hold and one of its own alone, and its two checks read every extent
 /// equal behind the former's end. The former's four writes were out at the preempt and end with the scripted conflict,
-/// its tenure ends with a cause, and no store write of the takeover reaches its own directory: the three listings agree.
+/// so its record states none outstanding and still shows a stream that the takeover met ([`Pending::in_flight`]). Its
+/// tenure ends with a cause, and no store write of the takeover reaches its own directory: the three listings agree.
 #[test]
 fn the_second_host_takes_over_from_a_former_that_serves_on_a_copy_of_its_store() {
     for form in [Form::Foreign, Form::Refused] {
@@ -386,6 +388,8 @@ fn the_second_host_takes_over_from_a_former_that_serves_on_a_copy_of_its_store()
         let terminals = closing["ended"]["terminals"].as_array().unwrap();
         assert!(terminals.contains(&refused), "{closing}");
         assert_eq!(closing["ended"]["outstanding"], 0, "{closing}");
+        let stream: Pending = serde_json::from_value(closing).unwrap();
+        assert!(stream.together && stream.in_flight(), "{stream:?}");
         assert_eq!(step.unchanged(), Ok(()), "{form:?}");
     }
 }

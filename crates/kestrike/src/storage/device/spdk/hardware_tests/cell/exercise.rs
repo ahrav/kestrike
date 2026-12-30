@@ -190,7 +190,7 @@ or behind the record's ordinal left an accepted open at the successor generation
 open of that code, the first pattern stands whole in the ledger under the session of the last
 accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind it under the
 session of the successor's open. A start is passed over in these readings where its start record reads whole
-and it left no tenure, open, ready, took, end, endings, pending, fence, overwrite, readback, instant,
+and it left no tenure, open, ready, took, end, endings, pending, fence, overwrite, readback, late, instant,
 successor, returned or gated record, no gated owner's record of its last status and no hold record of the
 fixture owner's, as a start refused at its bind does. RESULT then
 reads order shown. Every other check of a return behind a generation change reads check:5, whatever rule
@@ -567,7 +567,7 @@ act (a cycle's pattern is written once, and a cut fill leaves its cycle to check
 refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
 record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
-open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned
+open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, successor, returned
 or gated record, a gated owner's record of its last status or a hold record of the fixture owner's above the
 last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
@@ -623,10 +623,10 @@ id of another boot, is removed ahead of an owner's install and ahead of the writ
 whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
-tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned and gated
+tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, successor, returned and gated
 records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure
 record, the open
-record of each ready, pending, fence, overwrite and readback record, and the last start's
+record of each ready, pending, fence, overwrite, readback and late record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
 end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
@@ -921,8 +921,9 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
 /// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
 /// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
 /// return; the endings record, which a gated owner whose start's words arm it creates behind its open
-/// record, at the first fill or invalidation it ends; the pending, fence, overwrite and readback records
-/// ([`DISK`]), which a gated owner's recording disk writes when a command asks, behind an accepted open; the
+/// record, at the first fill or invalidation it ends; the pending, fence, overwrite and readback records, which a
+/// gated owner's recording disk writes when a command asks, behind an accepted open, and the late record, which that
+/// disk writes with no ask of its own as the tenure hands its driver back ([`DISK`]); the
 /// instant record, which a serving gated owner writes at its hold or at a command's ask; the successor record,
 /// which an owner that takes a volume over or restarts behind that takeover writes ahead of its open record; the
 /// returned record of an owner whose volume another host took over, behind its tenure's return; the gated record,
@@ -932,8 +933,8 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
 /// too, so it shows an entered tenure and no more; and the hold record, which the fixture owner alone writes, at
 /// the state of a fill that its start's words name, behind an accepted open. An entry at such a name counts by its
 /// presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the
-/// same fifteen beside the tenure record.
-pub(crate) const OWNED: [&str; 15] = [
+/// same sixteen beside the tenure record.
+pub(crate) const OWNED: [&str; 16] = [
     "open",
     "ready",
     "took",
@@ -943,6 +944,7 @@ pub(crate) const OWNED: [&str; 15] = [
     "fence",
     "overwrite",
     "readback",
+    "late",
     "instant",
     "successor",
     "returned",
@@ -951,9 +953,11 @@ pub(crate) const OWNED: [&str; 15] = [
     "hold",
 ];
 
-/// The kinds of the recording disk's records, four of [`OWNED`]. Only a tenure that was given a takeover's form
-/// can leave one.
-pub(crate) const DISK: [&str; 4] = ["pending", "fence", "overwrite", "readback"];
+/// The kinds of the recording disk's records, five of [`OWNED`]. Only a tenure that was given a takeover's form
+/// can leave one, and only behind its start's accepted open record: the disk writes each for an ask that it took,
+/// or, the late record, at the driver's hand-back of a tenure in which it took one, and it takes an ask only where
+/// that open record stands.
+pub(crate) const DISK: [&str; 5] = ["pending", "fence", "overwrite", "readback", "late"];
 
 /// `ordinals` counts every directory entry toward `SCAN_ENTRIES`, including staging entries and entries with
 /// unrelated names.
@@ -1676,8 +1680,8 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 /// # Errors
 ///
 /// `clean` returns an error if a visited start has no start record of its ordinal, if an entry stands at the name
-/// of a visited start's open, ready, took, end, endings, pending, fence, overwrite, readback, instant, successor,
-/// returned or gated record, of a gated owner's record of its last status or of the fixture owner's hold record
+/// of a visited start's open, ready, took, end, endings, pending, fence, overwrite, readback, late, instant,
+/// successor, returned or gated record, of a gated owner's record of its last status or of the fixture owner's hold record
 /// while its tenure record does not, or if a visited end record reads status 0 while the open record of its
 /// ordinal is refused or missing.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
@@ -1692,7 +1696,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 /// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone. It visits each
 /// earlier start that a start record, a tenure record or a record that only an owner writes behind its tenure
 /// record names: the open, ready, took and end records, a gated owner's endings, instant, successor, returned and
-/// gated records and its record of its last status, the pending, fence, overwrite and readback records of its
+/// gated records and its record of its last status, the pending, fence, overwrite, readback and late records of its
 /// recording disk, and the fixture owner's hold record. Such a record with no tenure record of its start is what
 /// stands of a tenure whose own record is gone, so the search refuses it and passes no start it names, also where
 /// that record leaves its name behind the listing.
