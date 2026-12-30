@@ -1065,13 +1065,19 @@ fn a_disable_that_no_register_read_proves_within_its_bound_keeps_the_process() {
     let mut only = owner(&mut drive, 0);
     SCRIPT.with_borrow_mut(|script| {
         script.status.push_back(WRITE_FAULT);
-        script.registers.extend([(1, 1); 4]);
+        script.registers.extend([(1, 1); 31]);
     });
     assert_eq!(only.submit(true, 0, 0), Ok(()));
     assert_eq!(only.pick(4), [(0, WRITE_FAULT)]);
     assert_eq!(only.disk.quiesce(), QuiesceStatus::Failed(None));
     assert_eq!(drive.turn(0), Turn::Closing, "the disable starts");
-    assert_eq!(drive.turn(1), Turn::Closing, "the registers read enabled");
+    for second in 1..30 {
+        assert_eq!(
+            drive.turn(second * 1_000_000),
+            Turn::Closing,
+            "the registers read enabled at {second} s"
+        );
+    }
     assert_eq!(drive.turn(DRAIN_BOUND_US), Turn::Kept);
     assert_eq!(
         only.disk.quiesce(),
@@ -1080,6 +1086,26 @@ fn a_disable_that_no_register_read_proves_within_its_bound_keeps_the_process() {
     );
     assert_eq!(count(Call::Free), 0, "no pair is freed ahead of the proof");
     assert!(drive.detach(&Unregistered::scripted()).is_err());
+}
+
+#[test]
+fn a_loop_that_stood_past_the_disable_s_bound_polls_on_until_the_drive_reads_disabled() {
+    let mut drive = lender("stood");
+    let mut only = owner(&mut drive, 0);
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.push_back(WRITE_FAULT);
+        script.registers.extend([(1, 1); 3]);
+        script.registers.extend([(0, 1); 40]);
+    });
+    assert_eq!(only.submit(true, 0, 0), Ok(()));
+    assert_eq!(only.pick(4), [(0, WRITE_FAULT)]);
+    assert_eq!(only.disk.quiesce(), QuiesceStatus::Failed(None));
+    assert_eq!(drive.turn(0), Turn::Closing, "the disable starts");
+    let turns = |read: u64| DRAIN_BOUND_US + read * 200;
+    for read in 1..=43 {
+        assert_eq!(drive.turn(turns(read)), Turn::Closing, "reading {read}");
+    }
+    assert_eq!(drive.turn(turns(44)), Turn::Stopped);
 }
 
 /// What one owner sees of the drive: the library's failure flag behind a poll, a removal request, a submit
