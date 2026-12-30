@@ -207,7 +207,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/boundary.rs",
-   "sha256": "0f1e07c079a13c4a6fad1ed4c92d68d5c9f84b3628208cdc4e3b134637f1206c"
+   "sha256": "fb3ce86bcdd88411c0c75a2bf74f711dc7853f8353b523d8f703e448d04851fd"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/holds.rs",
