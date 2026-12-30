@@ -2930,11 +2930,12 @@ output, so the step reads the run's reports under `evidence/tsan/tsan-run/`
 and the control's under `evidence/tsan/tsan-control/`.
 
 Four things the runtime does at a process's start, at a thread's start and
-at a process's exit, and two calls it answers itself, change what a test
+at a process's exit, two calls it answers itself, and its locks in a copied
+process change what a test
 reads, and the tests carry their fit to it, with no skip added beside the
 filters. The entry of 2026-12-24 on
 the cases that ThreadSanitizer's runtime ended, failed or reported on, and
-the entry of 2026-12-30 on the two calls, under
+the entries of 2026-12-30 on the two calls and on the copied locks, under
 "Tests" in `docs/DECISIONS.md` give each reason.
 
 - At each thread's start the runtime reads the thread's attributes with
@@ -2976,6 +2977,12 @@ the entry of 2026-12-30 on the two calls, under
   `crates/kestrike/src/storage/os/program_tests.rs` requires that the
   program's own range reads unlocked, and leaves the count of locked bytes
   unread.
+- The launch of a one-case child creates it with `clone3`, which copies the
+  runtime's locks as other threads hold them, and the child can wait for
+  such a lock for good ahead of its `execve`. The launch kills it at 60 s and
+  returns `TimedOut`. Under that cfg `quiet` of
+  `crates/kestrike/src/exact_child.rs` launches once more behind such an end;
+  a second one fails the case.
 
 One case reads nothing in the step for a reason that is none of the four:
 the runtime's allocator stands in the C library's place, so `mallinfo2`

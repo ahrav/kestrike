@@ -536,7 +536,7 @@ fn read(text: &str) -> Vec<String> {
 
 /// The directory scan credits the spawner by path, so this test checks `exact_child.rs` directly.
 #[test]
-fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_guard() {
+fn the_spawner_the_scan_credits_by_its_path_makes_each_start_under_its_own_guard() {
     let spawner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/exact_child.rs");
     let text = fs::read_to_string(&spawner).unwrap_or_else(|error| panic!("{error}"));
     let expected = [
@@ -544,7 +544,8 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
         " kept_threads None",
         " kept_threads None",
         "quiet .spawn() Some(Guard(\"quiet\"))",
-        "quiet {letquiet=spawn_quiet();letchild=launch.spawn();drop(quiet);child}",
+        "quiet .spawn() Some(Guard(\"quiet\"))",
+        "quiet {letquiet=spawn_quiet();letmutchild=launch.spawn();letlate=|error:&io::Error|error.kind()==io::ErrorKind::TimedOut;ifcfg!(kestrike_tsan)&&child.as_ref().is_err_and(late){child=launch.spawn();}drop(quiet);child}",
         "use kept_threads::child",
         "pub use kept_threads::child::{DRAINS, Outcome, credited, entered, is_child, report, signals_sent}",
         "use kept_threads::child::{Launch, Launched}",

@@ -23,7 +23,11 @@ use crate::bind::fixture::spawn_quiet;
 /// Spawns `launch` while no fixture or test membership lives.
 fn quiet(launch: &mut Launch) -> io::Result<Launched> {
     let quiet = spawn_quiet();
-    let child = launch.spawn();
+    let mut child = launch.spawn();
+    let late = |error: &io::Error| error.kind() == io::ErrorKind::TimedOut;
+    if cfg!(kestrike_tsan) && child.as_ref().is_err_and(late) {
+        child = launch.spawn();
+    }
     drop(quiet);
     child
 }

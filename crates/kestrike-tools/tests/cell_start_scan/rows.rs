@@ -1344,7 +1344,7 @@ pub const SPAWNER: &str = concat!(
     "pub(crate) use kept_threads::child::{\n    DRAINS, Outcome, credited, entered, is_child, report, signals_sent,\n};\n",
     "use kept_threads::child::{Launch, Launched};\n",
     "use crate::bind::fixture::spawn_quiet;\n",
-    "fn quiet(launch: &mut Launch) -> io::Result<Launched> {\n    let quiet = spawn_quiet();\n    let child = launch.spawn();\n    drop(quiet);\n    child\n}\n",
+    "fn quiet(launch: &mut Launch) -> io::Result<Launched> {\n    let quiet = spawn_quiet();\n    let mut child = launch.spawn();\n    let late = |error: &io::Error| error.kind() == io::ErrorKind::TimedOut;\n    if cfg!(kestrike_tsan) && child.as_ref().is_err_and(late) {\n        child = launch.spawn();\n    }\n    drop(quiet);\n    child\n}\n",
     "pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {\n    fn inner() {}\n    child::run_through(quiet, id, deadline, || {\n        child_only();\n        body();\n        let _ = crate::soak::writers_joined(Duration::from_secs(2));\n    });\n}\n",
     "pub(crate) fn child_only() {\n    let marked = child::marked();\n    assert!(marked);\n}\n",
     "pub(crate) struct ExactChild(child::ExactChild);\n",
@@ -1402,8 +1402,10 @@ pub const SPAWNER_PLANTS: [(&str, &str, &str, &[&str]); 27] = [
     (
         "    drop(quiet);\n    child\n",
         "    child\n",
-        "quiet {letquiet=spawn_quiet();letchild=launch.spawn();child}",
-        &["quiet {letquiet=spawn_quiet();letchild=launch.spawn();drop(quiet);child}"],
+        "quiet {letquiet=spawn_quiet();letmutchild=launch.spawn();letlate=|error:&io::Error|error.kind()==io::ErrorKind::TimedOut;ifcfg!(kestrike_tsan)&&child.as_ref().is_err_and(late){child=launch.spawn();}child}",
+        &[
+            "quiet {letquiet=spawn_quiet();letmutchild=launch.spawn();letlate=|error:&io::Error|error.kind()==io::ErrorKind::TimedOut;ifcfg!(kestrike_tsan)&&child.as_ref().is_err_and(late){child=launch.spawn();}drop(quiet);child}",
+        ],
     ),
     (
         "    child::run_through(",
