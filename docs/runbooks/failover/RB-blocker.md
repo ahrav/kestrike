@@ -4609,6 +4609,10 @@ the page's name is wrong: neither is a defect of the shard record. Retain the
 volume and go to [a single-reach sequence that refused](#a-single-reach-sequence-that-refused). Where the reach
 cannot be read, escalate to `{escalation_owner}`. The rest of this section is a shard's of shared reach.
 
+The deploy gate restarts no host that owns a shard whose record has one of the two defects below, and admits no
+transfer of a shard of that host: it holds them `no-standby` under a `Start` and a `Rollback`, so an owner that serves
+over such a record serves on until the record is rewritten (`ShardFact::completable`).
+
 A shared-reach restart refuses a shard record on which no host
 can complete the sequence (`completable` in `failover/restart.rs`), ahead of its bump and its first device
 command where the defect stands at the restart's first read of the record. It has two grounds. The record names
