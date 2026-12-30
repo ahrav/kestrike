@@ -355,7 +355,7 @@ fn an_admission_holds_the_unreleased_rows_to_the_bound_a_successor_s_rebuild_tak
     assert_eq!(gate.rebuild(log, [], None, world.now_us), Ok(()));
     assert_eq!(gate.unreleased().count(), MAX_HOSTS);
     let command = handoff(&world, 2, 7);
-    let full = tick(&mut gate, &mut world, vec![command]);
+    let full = gate.tick(&world.observation(), vec![command]);
     assert_eq!(full.decisions, [Decision::Refused(Reason::HostCap)]);
     assert_eq!(gate.unreleased().count(), MAX_HOSTS);
     let mut taken = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());

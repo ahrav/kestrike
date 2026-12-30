@@ -1098,6 +1098,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     /// `again` set and a projected capture pass, the reach is the larger of that half and twice the half less the
     /// capture's `lets` (REQUEST-AGAIN).
     ///
+    /// An exit that encounters a slow, unpublished pass also uses the wider reach.
+    ///
     /// # Errors
     ///
     /// `stands_apart` propagates errors from `with_suffix_counted`.
@@ -1114,10 +1116,16 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         }
         let cut = record.cut;
         // A newly initialized capture has `lets == 0` and uses the same reach as an absent capture.
-        let lets = (self.capture.as_ref()).map_or(0, |capture| capture.lets);
+        let (lets, met) = (self.capture.as_ref()).map_or((0, false), |capture| {
+            let met = capture.apart || self.unpublished_pass();
+            match capture.slow {
+                true => (capture.paced_lets, met),
+                false => (capture.lets, false),
+            }
+        });
         (owner.storage()).with_suffix_counted(|log| {
             let half = log.exit_reach();
-            let reach = match again && lets > 0 {
+            let reach = match (again || met) && lets > 0 {
                 true => half.max(half.saturating_mul(2).saturating_sub(lets)),
                 false => half,
             };

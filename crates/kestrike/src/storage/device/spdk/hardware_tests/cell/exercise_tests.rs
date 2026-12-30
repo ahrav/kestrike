@@ -471,12 +471,13 @@ fn a_hit_with_no_owner_reading_is_judged_by_its_bytes_and_leaves_the_times_null(
 }
 
 #[test]
-fn check_judges_a_read_by_its_bytes_whether_the_owner_judged_it_a_hit_or_an_error() {
+fn check_judges_a_hit_by_its_bytes_and_by_the_owner_s_own_verdict_on_it() {
     let key = key_of(Fate::Once);
     for (owner_error, flipped, ok) in [
-        (true, false, true),
+        (true, false, false),
         (true, true, false),
         (false, true, false),
+        (false, false, true),
     ] {
         let (cycle, arena) = (Cycle::new(), arena());
         let mut rig = rig(&arena);
@@ -510,7 +511,7 @@ fn check_judges_a_read_by_its_bytes_whether_the_owner_judged_it_a_hit_or_an_erro
             (ok, reason),
             "{owner_error} {flipped}"
         );
-        assert!(value["first_hit_ms"].is_u64(), "{value}");
+        assert_eq!(value["first_hit_ms"].is_u64(), !owner_error, "{value}");
     }
 }
 
