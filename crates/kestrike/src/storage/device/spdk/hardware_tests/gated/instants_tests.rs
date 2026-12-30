@@ -778,7 +778,10 @@ fn unopened<T>(kind: &str, start: u64) -> Result<T, String> {
 /// With no open record of that start it refuses the lookup where the start lies above the one that would answer,
 /// and where no open answers at all. Beside the open record of its own start, and below the start that answers,
 /// it refuses nothing. A lookup that left one kind out would answer start 1 above that kind's entry, and one
-/// that refused every such entry would refuse the entry below the answering open.
+/// that refused every such entry would refuse the entry below the answering open. Of the entries of two kinds at
+/// two lost starts the lookup names the later start's, and of two at one lost start the kind that it lists first.
+/// A lookup that kept the first kind's start would answer the open between the two starts, and one that took the
+/// later kind on a tie would name the hold entry.
 #[test]
 fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start_that_would_answer_and_not_below_it()
  {
@@ -815,6 +818,28 @@ fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start
             leaves(&bare.state, &record_name(kind, 1));
         }
     }
+    let lays = |kind: &str, start: u64| {
+        std::fs::write(dir.join(record_name(kind, start)), b"").unwrap();
+    };
+    let leaves = |name: String| std::fs::remove_file(dir.join(name)).unwrap();
+    state::publish(&dir, "cell-open.3", accepted(3).as_bytes()).unwrap();
+    lays("endings", 2);
+    lays("fence", 4);
+    assert_eq!(
+        found(&dir, &base, 5),
+        unopened("fence", 4),
+        "opens at 1 and 3, an endings entry at 2 and a fence entry at 4"
+    );
+    leaves(record_name("fence", 4));
+    leaves(record_name("open", 3));
+    lays("hold", 2);
+    assert_eq!(
+        found(&dir, &base, 3),
+        unopened("endings", 2),
+        "an endings entry and a hold entry at the one lost start 2"
+    );
+    leaves(record_name("endings", 2));
+    leaves(record_name("hold", 2));
     assert_eq!(
         (found(&dir, &base, 4), found(&bare.state, &none, 2)),
         (Ok(Some(1)), Ok(None)),
