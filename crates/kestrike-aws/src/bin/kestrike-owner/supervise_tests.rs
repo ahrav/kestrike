@@ -19,7 +19,7 @@
 //! as its program. In two the test executable is the executable the supervisor starts as its
 //! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
 //! standard error and a status that is no end of `run`. The last two answer `launch` through the module's
-//! entry with files in the place of the process's two output streams. Beside those five, the exercise's two
+//! entry with files in the place of the process's two output streams. Beside those six, the exercise's two
 //! process cases run their word in a fresh process of this test executable.
 
 use std::cell::{Cell, RefCell};

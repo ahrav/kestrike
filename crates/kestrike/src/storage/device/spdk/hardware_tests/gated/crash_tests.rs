@@ -171,8 +171,8 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>, mut
 
 /// `tenure` runs the tenure of start `ordinal` on the calling thread under the watch of `given`'s instant, while
 /// `commands` runs on a thread of its own once the open record stands. A park or a raised `kill` ends the tenure
-/// as a kill does; the end of `commands` asks for its stop. It returns the tenure, what `commands` returned and
-/// how often the owner parked.
+/// as a kill does; the end of `commands` asks for its stop where no `kill` is raised. It returns the tenure, what
+/// `commands` returned and how often the owner parked.
 fn tenure<T: Send>(
     cycle: &Cycle,
     rigs: (&mut Sim<'_>, &mut Doubled),
@@ -219,12 +219,16 @@ pub(super) fn tenure_over<T: Send>(
     let open = cycle.dir().join(record_name("open", ordinal));
     let (tenured, done) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
-            let _requested = Raised(&requested);
+            let requested = Raised(&requested);
             let begun = Reading::now();
             while !open.exists() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            commands(&kill)
+            let done = commands(&kill);
+            if kill.load(Ordering::Acquire) {
+                std::mem::forget(requested);
+            }
+            done
         });
         let turns = PacedTicks::default();
         let run = Run {
@@ -234,6 +238,11 @@ pub(super) fn tenure_over<T: Send>(
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            ceiling_ns: super::commands::ceiling(
+                super::hold::Armed::Nothing,
+                given.ceiling_ns,
+                cycle.base().limit_s,
+            ),
             serving_clock: &Paced::open,
             ticks_ns: &|| turns.read(),
             shape: takeover::shortened(shape(), given.takeover).unwrap(),
@@ -14562,4 +14571,5 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
     );
 }
 
+mod ceiling;
 mod point;
