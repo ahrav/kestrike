@@ -1922,8 +1922,8 @@ the length of a read: a stretch of 16 GiB of what the drive wrote in order
 fell to 0.89 of its rate near 118 million blocks touched (five falls lay at
 107 to 130 million), and to 0.71 near 2.2 times that. That first count is 28
 touches for each page of 4,096 bytes. Pages at rest in the stretch fall with
-the pages that are read. With hits of one and two pages the drives also
-stopped for 0.4 to 4.5 s past the count, where one-page reads of the raw
+the pages that are read. With hits of one and two pages requests also
+waited 0.4 to 4.5 s past the count, where one-page reads of the raw
 drive kept their rate. A write of the bytes, at the same place or another,
 brought the full rate back for what was written and for nothing else, and a
 volume that lay idle kept its rate. These are readings of two drive types.
@@ -1976,16 +1976,24 @@ cache at 1,464 requests a second and eight days of a photo store.
 - **A load under some eight tenths of the drive's read rate loses no rate.**
   On the media cache's requests a volume reads at 0.94 of the drive's rate on
   the third day, 0.81 on the seventh and 0.78 on the twenty-first.
-- **A load under three tenths of that rate met no stop.** The stops of 0.4 to
-  4.5 s were read on one drive about once a minute, under paced reads of one
-  and two pages at three tenths to nine tenths of its rate. Other drives were
-  read at 4 and 8 KiB, half of the reads on a stretch driven past its count.
-  On two of them, at a twentieth of the rate, none of 96 million waited a
-  millisecond. On a third, at a tenth to a half, none waited 10 ms: a few
-  waited 1 to 8.3 ms in the first minute behind the moment that the drive
-  began to mend the stretch, and none over 0.7 ms after it. So a service that
-  can take no such stop keeps its reads under three tenths of the rate, and
-  one that reads above a half has to expect them.
+- **A stretch that is read evenly slows once, and for some seconds each read of
+  the drive then takes longer.** Bare programs read fresh and worn stretches on
+  three drives. Each stretch slowed as it came to 220 to 320 million blocks
+  touched, which reads of 4 KiB reach with about 1 TB read from 16 GiB. At four
+  tenths of the drive's rate for such reads and above, each read, wherever it
+  fell, then took 1 to 16 ms in the drive in place of a tenth of one, for 4 to
+  18 seconds. In the run that counted them the drive still ended 99 in 100 of
+  the reads that were asked, later; a program that held too few open for that
+  had its requests queue in front of the drive, for up to 8 s. At three tenths
+  of the rate and under no request waited over 5 ms, in three of three. On a
+  further drive, paced requests at three tenths to nine tenths of its rate
+  waited 0.4 to 4.5 s about once a minute, so no load is named here as safe.
+  One owner came to the count at the drive's full rate: its worst second gave
+  a ninth less, and no hit took over 15 ms. None was read through it at a
+  steady rate, and an owner refuses a hit that finds all its read places
+  taken. Behind the count the loss stays: two owners over 97.5 GB gave 12,440
+  MB/s ahead of it and 10,749 at 606 million blocks touched a stretch. The
+  last of these five keeps each stretch under its count.
 - **No rate of fills keeps a read stretch under its count.** By its code the
   eviction of `nvme` leaves an object that is read where its fill wrote it
   (`crates/kestrike/src/storage/evict.rs`), and its rule of age takes only
