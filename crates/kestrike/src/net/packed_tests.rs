@@ -1216,26 +1216,26 @@ fn get(scene: &mut Scene<'_, '_>, peer: usize, request: u64, name: u8) -> Item {
 }
 
 /// A peer whose share is full is refused `RequestPressure` for its next GET however the frames are cut into
-/// datagrams: of four hits under a share of three, the fourth is refused and three reads start. Admission charged
-/// once for a datagram would admit the fourth hit when it shares a datagram with an admitted one.
+/// datagrams.
 #[test]
 fn a_get_past_its_peers_share_is_refused_in_every_partition() {
     let share = OwnerConfig {
-        peer_requests: 3,
+        peer_requests: 2,
         ..config(8)
     };
     let (lone, count) = equal_in_every_partition(share, &|scene| {
-        (0..4)
+        [0, 1, 2, 2]
             .map(|slot| get(scene, 0, request(slot, 1), 1))
-            .collect()
+            .into()
     });
     assert_eq!(count, 8);
     assert_eq!(
         refusals(&lone, 0),
-        [(request(3, 1), Status::RequestPressure)]
+        [(request(2, 1), Status::RequestPressure)]
     );
     assert_eq!(lone.serve.refused_pressure.peer, 1);
-    assert_eq!((lone.get_frames, lone.lookups, lone.reads), (4, 3, 3));
+    assert_eq!((lone.serve.waited, lone.serve.woken), (1, 0));
+    assert_eq!((lone.get_frames, lone.lookups, lone.reads), (4, 2, 2));
     assert_eq!(lone.census.active, share.peer_requests);
 }
 
@@ -1263,20 +1263,21 @@ fn a_get_past_a_full_table_is_refused_in_every_partition() {
         }
         scene.polls(1);
         assert_eq!(scene.owner.census().live(), 2);
-        (1..4)
+        [1, 2, 3, 2]
             .map(|slot| get(scene, 0, request(slot, 3), 1))
-            .collect()
+            .into()
     });
-    assert_eq!(count, 4);
+    assert_eq!(count, 8);
     assert_eq!(
         refusals(&lone, 0),
         [
-            (request(2, 3), Status::RequestPressure),
-            (request(3, 3), Status::RequestPressure)
+            (request(3, 3), Status::RequestPressure),
+            (request(2, 3), Status::RequestPressure)
         ]
     );
+    assert_eq!((lone.serve.waited, lone.serve.woken), (1, 0));
     assert_eq!(lone.serve.refused_pressure.table, 2);
-    assert_eq!(lone.get_frames, 3);
+    assert_eq!(lone.get_frames, 4);
     assert_eq!(
         lone.census.live() + lone.census.retired,
         table.request_slots,
