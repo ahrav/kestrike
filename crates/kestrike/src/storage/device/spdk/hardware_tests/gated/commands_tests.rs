@@ -2838,9 +2838,135 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
             assert_eq!(standing.rounds, Some(3), "the entry that stood stays");
             // No accepted open stands without its armed record, so the next start takes the stream again.
             assert_eq!(
-                super::commands::ahead_of_launch(&exercise, &digest, &crash),
+                super::commands::ahead_of_launch(&exercise, &digest, &crash).map(drop),
                 Ok(())
             );
+        },
+    );
+}
+
+/// When the served shape cannot reach the segment state that arms the first tenure, `served` exits 2 before
+/// lodging its armed record.
+#[test]
+fn the_owner_of_a_first_tenure_refuses_a_segment_state_that_the_shape_it_serves_cannot_reach() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_of_a_first_tenure_refuses_a_segment_state_that_the_shape_it_serves_cannot_reach",
+        std::time::Duration::from_secs(120),
+        || {
+            use super::super::cell::binding::Binder;
+            use super::super::cell::exercise::Exercise;
+            use super::hold::Armed;
+            use super::instant::Instant;
+            use super::instants::Given;
+            const RATED: &str =
+                r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
+            custody::refuse_hugepages();
+            let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+            let longer = fixture.replace("[4096,", "[16201,");
+            assert_ne!(longer, fixture, "premise: the fixture's first object");
+            let serial = crate::bind::mappings_tests::sample(None)
+                .nvme
+                .unwrap()
+                .serial;
+            let served = |workload: &str, cut: bool, armed: Armed, crash: &Given| {
+                let mut cycle = custody::Cycle::new();
+                cycle.started(1);
+                std::fs::write(cycle.root.join("workload.json"), workload).unwrap();
+                let exercise = Exercise::read(&cycle.var()).unwrap();
+                let digest = super::super::cell::tools::sha256_of(workload.as_bytes());
+                let (_, shape) = exercise.loaded().unwrap();
+                if cut {
+                    let record = format!(
+                        r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{RATED}}}"#
+                    );
+                    std::fs::write(cycle.state.join(super::cut::ARMING), record).unwrap();
+                    let kinded = sizing::kinded(shape.clone()).unwrap();
+                    let (under, _) = super::cut::shaped(&cycle.state, kinded).unwrap();
+                    assert_eq!(
+                        under.values().buffer_bytes,
+                        262_144,
+                        "premise: the buffer of the shape under the cut record"
+                    );
+                }
+                let log = custody::Log::default();
+                let state = cycle.state.clone();
+                let made = cycle.kind(&log)(Binder::new(cycle.host.clone(), state.clone()), None);
+                let binder = made.unwrap();
+                let records = cycle.records(&cycle.host.0);
+                let loaded = (serial.as_str(), digest.as_str());
+                let (exit, told) = super::instant_tests::heard(|| {
+                    super::commands::served(
+                        &exercise,
+                        (1, loaded, &shape),
+                        &*binder,
+                        (&records, crash),
+                        armed,
+                        super::clock::Provider::Scripted,
+                    )
+                });
+                let lodged = super::instants::Armed::read(&state, &exercise.base, 1).unwrap();
+                let steps: Vec<String> = (log.borrow().iter())
+                    .map(|(step, _, _)| step.clone())
+                    .collect();
+                (exit, steps, lodged.is_some(), told)
+            };
+            let stream = Given {
+                instant: Some(super::instants::Instant::Streaming),
+                rounds: 2,
+                ..Given::default()
+            };
+            let unarmed = Given::default();
+            let refused = |row: &str,
+                           served: (Option<i32>, Vec<String>, bool, String),
+                           [payload, record, buffer]: [u32; 3]| {
+                let (exit, steps, lodged, told) = served;
+                assert_eq!(
+                    (exit, steps.len(), lodged),
+                    (Some(2), 0, false),
+                    "{row}: exit 2, no custody step and no armed record: {steps:?}: {told}"
+                );
+                let line = format!(
+                    "cell: KESTRIKE_CELL_INSTANT: a class of the workload gives a payload of {payload} bytes \
+                     and, with its header, a record of {record} bytes, and a segment state needs each \
+                     class's record above the buffer's {buffer} bytes and its payload at most 253952: a \
+                     fill of more than one write command in one extent\n"
+                );
+                assert!(told.starts_with(&line), "{row}: {told}");
+            };
+            for state in [Instant::SegmentWrite, Instant::SegmentLanded] {
+                let first = served(&fixture, false, Armed::First(state), &stream);
+                let row = format!("{state:?} over the fixture");
+                refused(&row, first, [4160, 4276, 16_384]);
+            }
+            let under_cut = served(&longer, true, Armed::First(Instant::SegmentWrite), &unarmed);
+            refused("a cut record", under_cut, [16_265, 16_385, 262_144]);
+            let custody = ["admitted", "bound", "release"].map(str::to_owned);
+            let passing = [
+                (
+                    "no cut record",
+                    &longer,
+                    Armed::First(Instant::SegmentWrite),
+                ),
+                ("no instant", &fixture, Armed::Nothing),
+                (
+                    "a later tenure",
+                    &fixture,
+                    Armed::Later(Instant::SegmentWrite, 1),
+                ),
+                (
+                    "a crash's point",
+                    &fixture,
+                    Armed::Pointed(Instant::SegmentWrite),
+                ),
+            ];
+            for (row, workload, armed) in passing {
+                let (exit, steps, _, told) = served(workload, false, armed, &unarmed);
+                assert_eq!(
+                    (exit, steps.as_slice()),
+                    (Some(1), custody.as_slice()),
+                    "{row}: the tenure reaches its custody steps and ends at the arena: {told}"
+                );
+            }
         },
     );
 }
@@ -5181,7 +5307,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (_, ahead) = source.split_once("pub(super) fn ahead_of_launch(").unwrap();
     let (ahead, _) = ahead.split_once("\n}\n").unwrap();
     let steps = [
-        "carried(exercise, workload_sha256, crash, None)?;",
+        "let (_, shape) = carrying(exercise, workload_sha256, crash, None)?;",
         "instants::same_stream(&exercise.base.state, &exercise.base, crash)",
     ];
     let places = steps.map(|step| ahead.find(step).unwrap_or_else(|| panic!("{step}")));
@@ -5217,9 +5343,9 @@ fn a_cycle_s_reaching_workload_passes_a_start_s_looks_under_a_segment_state_and_
         let exercise = Exercise::read(&var).unwrap();
         let workload = std::fs::read(cycle.root.join("workload.json")).unwrap();
         let digest = sha256_of(&workload);
-        let carried = super::commands::ahead_of_launch(&exercise, &digest, &Given::default());
-        assert_eq!(carried, Ok(()), "{word}, reaching {reaches}");
-        let reached = super::commands::reached(&var, &exercise, &digest);
+        let sized = super::commands::ahead_of_launch(&exercise, &digest, &Given::default());
+        let shape = sized.unwrap_or_else(|why| panic!("{word}, reaching {reaches}: {why}"));
+        let reached = super::commands::reached(&var, &shape);
         assert_eq!(reached.is_ok(), reaches, "{word}: {reached:?}");
     }
 }
@@ -5267,7 +5393,7 @@ fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
         std::fs::write(cycle.root.join("workload.json"), workload).unwrap();
         let var = cycle.var();
         let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
-        super::commands::reached(&var, &exercise, &sha256_of(workload.as_bytes()))
+        super::commands::reached(&var, &exercise.loaded().unwrap().1)
     };
     let rows = [
         (Some((4160, 4276)), fixture.clone()),
@@ -5314,24 +5440,10 @@ fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
             assert_eq!(reached, Ok(()), "{words:?}: {short:?}");
         }
     }
-    let words = [("INSTANT", "segment-write")];
-    std::fs::write(cycle.root.join("workload.json"), &rows[2].1).unwrap();
-    for (name, word) in words {
-        let name = format!("KESTRIKE_CELL_{name}");
-        cycle.vars.insert(name, word.to_owned());
-    }
-    let var = cycle.var();
-    let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
-    let changed = super::commands::reached(&var, &exercise, &sha256_of(b"another"));
-    let changed = changed.expect_err("a workload of other bytes");
-    assert!(
-        changed.contains("changed behind its first read"),
-        "{changed}"
-    );
     let source = include_str!("commands.rs");
     let (_, start) = source.split_once("pub(crate) fn start_kinded<").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
-    let refusal = "if let Err(why) = reached(var, exercise, workload_sha256) {\n                return usage(&why);";
+    let refusal = "if let Err(why) = reached(var, &shape) {\n                return usage(&why);";
     let steps = [
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         refusal,
@@ -5372,7 +5484,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
     };
     let exercise = |cycle: &custody::Cycle| Exercise::read(&cycle.var()).unwrap();
     let ahead = |cycle: &custody::Cycle, crash: &Given| {
-        super::commands::ahead_of_launch(&exercise(cycle), &digest, crash)
+        super::commands::ahead_of_launch(&exercise(cycle), &digest, crash).map(drop)
     };
     let stream = |rounds: u64| Given {
         instant: Some(Instant::Streaming),
@@ -5516,7 +5628,7 @@ fn ahead_of(cycle: &custody::Cycle) -> [Result<(), String>; 4] {
         ..Given::default()
     };
     [Given::default(), held, stream_of(2), stream_of(3)]
-        .map(|crash| super::commands::ahead_of_launch(&exercise, &digest, &crash))
+        .map(|crash| super::commands::ahead_of_launch(&exercise, &digest, &crash).map(drop))
 }
 
 /// `lost` removes from `cycle` the open record of start 1 and each record of [`BESIDE_AN_OPEN`].

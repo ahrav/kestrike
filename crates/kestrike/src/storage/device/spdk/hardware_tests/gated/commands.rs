@@ -698,6 +698,16 @@ pub(crate) fn carried(
     crash: &Given,
     cpus: Option<Cpus>,
 ) -> Result<(Pattern, u32), String> {
+    carrying(exercise, workload_sha256, crash, cpus).map(|(carried, _)| carried)
+}
+
+/// `carrying` returns the pattern and the PUT width of [`carried`], along with the shape used to size both.
+fn carrying(
+    exercise: &Exercise,
+    workload_sha256: &str,
+    crash: &Given,
+    cpus: Option<Cpus>,
+) -> Result<((Pattern, u32), Shape), String> {
     exercise.supported_under(Composition::Cache { named: None })?;
     let Shaped {
         workload,
@@ -736,7 +746,7 @@ pub(crate) fn carried(
             Reader::name("WORKLOAD")
         )
     })?;
-    Ok((pattern, width))
+    Ok(((pattern, width), shape))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -996,6 +1006,8 @@ pub(super) fn earlier(
 /// the start's armed record ahead of the tenure and exits 2 where that record is not confirmed, so no accepted
 /// open of a start with an instant stands without its armed record. `armed` is what the owner's words arm of
 /// the writes record, as [`admitted`] read it.
+/// For a first tenure armed at a segment state, `served` calls [`segmented`] on the shape the cut record
+/// determines. If `segmented` returns an error, `served` exits with status 2 before the watch and the armed record.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -1020,6 +1032,11 @@ pub(crate) fn served(
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
     };
+    if let hold::Armed::First(Instant::SegmentWrite | Instant::SegmentLanded) = armed
+        && let Err(why) = segmented(shape)
+    {
+        return usage(&why);
+    }
     let (base, of) = (&exercise.base, (ordinal, exercise.keys));
     let watch = instants::Watch::of(&base.state, base, of, crash.instant, instants::parked());
     let watch = match watch {
@@ -1854,10 +1871,11 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
         &kind,
         units,
         |exercise, held, manifest, units, binder, workload_sha256| {
-            if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
-                return usage(&why);
-            }
-            if let Err(why) = reached(var, exercise, workload_sha256) {
+            let shape = match ahead_of_launch(exercise, workload_sha256, &crash) {
+                Ok(shape) => shape,
+                Err(why) => return usage(&why),
+            };
+            if let Err(why) = reached(var, &shape) {
                 return usage(&why);
             }
             let base = &exercise.base;
@@ -1871,6 +1889,7 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
 }
 
 /// `ahead_of_launch` is the start's own refusal of its workload and of `crash` ahead of its launch.
+/// `ahead_of_launch` returns the shape that [`carried`] sized, which the start passes to [`reached`].
 ///
 /// # Errors
 ///
@@ -1883,9 +1902,10 @@ pub(super) fn ahead_of_launch(
     exercise: &Exercise,
     workload_sha256: &str,
     crash: &Given,
-) -> Result<(), String> {
-    carried(exercise, workload_sha256, crash, None)?;
-    instants::same_stream(&exercise.base.state, &exercise.base, crash)
+) -> Result<Shape, String> {
+    let (_, shape) = carrying(exercise, workload_sha256, crash, None)?;
+    instants::same_stream(&exercise.base.state, &exercise.base, crash)?;
+    Ok(shape)
 }
 
 /// `reached` refuses a start whose workload cannot reach the named segment state.
@@ -1896,22 +1916,29 @@ pub(super) fn ahead_of_launch(
 /// If one write command holds the entire record, the segment's name misidentifies that command as a later write.
 /// `reached` accepts all other starts: a differently named state, a crash's point, the control arm, or a start
 /// without an instant.
-/// `reached` uses the tenure's buffer size because [`carried`] sizes the same shape.
+/// `reached` uses the buffer size from the shape returned by [`ahead_of_launch`] as the tenure's write-command
+/// limit.
 ///
 /// # Errors
 ///
-/// `reached` propagates errors from [`named`] and [`shaped`].
+/// `reached` propagates errors from [`named`] and [`segmented`].
+pub(super) fn reached(var: Var<'_>, shape: &Shape) -> Result<(), String> {
+    match named(var)? {
+        Some(Instant::SegmentWrite | Instant::SegmentLanded) => segmented(shape),
+        _ => Ok(()),
+    }
+}
+
+/// `segmented` requires each class's encoded record to exceed the buffer size of `shape` and each class's
+/// payload to fit in one extent.
+/// The start calls `segmented` on the shape it sized. The first tenure's owner calls `segmented` on the shape it
+/// serves.
+///
+/// # Errors
+///
 /// For the first class outside the bound it returns [`instant::refused`] with that class's payload and record,
 /// the buffer size in bytes and the extent's payload capacity.
-pub(super) fn reached(
-    var: Var<'_>,
-    exercise: &Exercise,
-    workload_sha256: &str,
-) -> Result<(), String> {
-    let Some(Instant::SegmentWrite | Instant::SegmentLanded) = named(var)? else {
-        return Ok(());
-    };
-    let shape = shaped(exercise, workload_sha256, None)?.shape;
+pub(super) fn segmented(shape: &Shape) -> Result<(), String> {
     let (buffer, extent) = (
         shape.values().buffer_bytes as usize,
         crate::storage::EXTENT_PAYLOAD as usize,
