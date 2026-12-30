@@ -363,6 +363,33 @@ fn a_last_write_of_the_receipt_that_fails_leaves_an_end_event_of_the_status_2() 
     assert_eq!(ended.out.lines().count(), 1, "{}", ended.out);
 }
 
+/// An end that the lane could not record leaves no credited receipt where the receipt's second
+/// write fails as well. The observer's directory is the save's staging name in the run
+/// directory, which the first write leaves absent and the append then makes, and the log's name
+/// is longer than a file's name may be: the append fails at its open with no line, and the
+/// second write fails at the directory that stands at its staging name. The role exits 2, the
+/// lane says that the receipt could not be written, and no receipt stands in the run directory.
+/// A lane that leaves the first write's receipt there leaves one that reads credited behind a
+/// role it ended with the code 2, which a judgment of the receipt alone credits.
+#[test]
+fn an_end_that_is_not_recorded_leaves_no_credited_receipt_where_its_second_write_fails() {
+    let ended = ended("role-end-unsaved-twice", |_, execution, run| {
+        execution.prepared.observer = Observer::new(
+            run.join("receipt.json.new").as_os_str(),
+            OsStr::new(&"e".repeat(300)),
+            Text::from("host-pair"),
+            Text::from("owner"),
+            Duration::from_secs(5),
+        );
+        None
+    });
+    let none = [Value::Null, Value::Null];
+    assert_eq!(ended.left(), (2, Vec::new(), none), "{}", ended.out);
+    let opening = "rejected input: receipt.json could not be written (";
+    assert!(ended.out.starts_with(opening), "{}", ended.out);
+    assert_eq!(ended.out.lines().count(), 1, "{}", ended.out);
+}
+
 /// The save of a receipt opens nothing that stands at the receipt's name: it writes a new
 /// regular file under the run directory it holds and gives that file the name by a rename.
 /// With a link at `receipt.json` that names a file outside the run directory, the save leaves

@@ -474,10 +474,13 @@ impl<'a> Execution<'a> {
     /// [`ObserverError::Written`], leaves the role as that line says. Where the append fails
     /// otherwise under the code 0, no whole line stands: the role's failure is that it could
     /// not record its end, its code is 2, and the receipt is written again as uncredited.
+    /// Where that second write fails too, `finish` removes the receipt of the first write,
+    /// which reads credited, from the run directory, and passes over a removal that fails.
     ///
     /// A receipt that the first write saved under the code 0 reads credited on disk until a
-    /// second write succeeds. So a credited
-    /// receipt stands beside no `end` event where that second write fails too, where the lane
+    /// second write succeeds or that removal does. So a credited
+    /// receipt stands beside no `end` event where that second write and the removal both fail,
+    /// where the lane
     /// is killed behind the first write and ahead of the event's line, or behind a failed
     /// append and ahead of the second write's end, and where the role runs with no
     /// observer log, whose append writes nothing and fails nothing. The judge's reads
@@ -529,6 +532,13 @@ impl<'a> Execution<'a> {
                 code = REJECTED;
                 self.section().insert("credited", Value::Bool(false));
                 saved = self.save();
+                // The receipt that stands behind a failed second write is the first write's and
+                // reads credited, so it is removed.
+                if saved.is_err()
+                    && let Ok(Some(run)) = self.run_directory()
+                {
+                    let _ = fs::remove_file(run.join("receipt.json"));
+                }
             }
             Err(_) => {}
         }
