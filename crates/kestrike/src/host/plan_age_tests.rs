@@ -22,8 +22,6 @@ use crate::storage::{IO_UNIT, SuffixLog, SuffixRefusal};
 const INTERVAL_US: u64 = 2_000;
 const STALL_US: u64 = 3_000;
 const CUTS: u64 = 40;
-/// One cut holds 102 MiB.
-const AT_ONCE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beside {
@@ -266,19 +264,9 @@ fn cut(arm: Arm, at: u64) -> Lost {
     lost
 }
 
-/// The cuts of `arm`, [`AT_ONCE`] at a time.
+/// The cuts of `arm`, in the order of their places, over at most sixteen threads.
 fn arm_of(arm: Arm) -> Vec<Lost> {
-    let ats: Vec<_> = (0..CUTS).collect();
-    let mut lost = Vec::new();
-    for ats in ats.chunks(AT_ONCE) {
-        std::thread::scope(|scope| {
-            let cuts: Vec<_> = (ats.iter())
-                .map(|&at| scope.spawn(move || cut(arm, at)))
-                .collect();
-            lost.extend(cuts.into_iter().map(|cut| cut.join().expect("the cut")));
-        });
-    }
-    lost
+    crate::failover::sim::on_threads(CUTS as usize, |at| cut(arm, at as u64))
 }
 
 /// The claim of a volume's journal, an acknowledged fill is on the volume within 2 ms and two writes, at 40 cuts an
@@ -286,7 +274,8 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 /// judge finds a fill 7.9 ms old at 1.0 ms a write.
 #[test]
 fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
-    let _memory = holding_mib(1_160);
+    // Sixteen cuts hold 115 MiB each.
+    let _memory = holding_mib(1_850);
     let mut oldest = Vec::new();
     for write_us in [400, 1_000] {
         for beside in [Beside::Load, Beside::Pass, Beside::Stall, Beside::Wrap] {
