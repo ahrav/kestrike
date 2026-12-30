@@ -8315,7 +8315,15 @@ pull request that cites a mutation report, follow
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
 - A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
-  before the next merge that touches the same Cargo package. Start the tool
+  before the next merge that touches the same Cargo package. A run names the
+  package, the target, the case and a count: `--package`, `--target` or
+  `--bin`, `--test` with the ID as the harness lists it, and `--attempts`. For
+  a library case of the workspace lane's suite it reads, with `<STABLE>` the
+  pin, and on x86-64 with the `SPDK_PKG_CONFIG_PATH` of this rule set as
+  well,
+  `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only bash scripts/tool.sh reproduce-test --package <package> --target lib --test <ID> --attempts <count> --workspace --lane workspace`.
+  The tool prints nothing until its verdict, through the build of the
+  workspace's test targets too. Start the tool
   from the checkout's top: its working directory is the tree it records, and
   its record goes under `target/reproduce` of that directory unless
   `--artifacts` names another. A start in a directory below the top ends as
