@@ -262,7 +262,15 @@ fn a_roll_counts_once_its_tenure_has_shown_it_past_its_longest_time() {
             let read = gate.deliverable(action.id, &world.observation());
             assert_eq!(read, wanted, "{later_us}");
         }
-        for (mut anew, wanted) in [(gate.clone(), 0), (successor(&gate, &world), 1)] {
+        let mut over_the_log = super::gate();
+        let log = over_the_log.rebuild(gate.logged(), [], None, world.now_us);
+        assert_eq!(log, Ok(()));
+        let next = [
+            (gate.clone(), 0),
+            (successor(&gate, &world), 0),
+            (over_the_log, 1),
+        ];
+        for (mut anew, wanted) in next {
             anew.tick(&world.observation(), Vec::new());
             assert_eq!(anew.flight(&world.observation()).rolls.len(), wanted);
         }

@@ -2134,6 +2134,7 @@
             "failover::rollout::tests::ends_beside::an_end_between_a_restart_s_admission_and_its_request_counts_nothing",
             "failover::rollout::tests::ends_beside::an_owner_out_ahead_of_a_restart_s_request_counts_from_its_first_end_behind_its_return",
             "failover::rollout::tests::way_back::owners_that_a_fault_kept_out_come_back_behind_each_host_s_restart_and_halt_nothing",
+            "failover::rollout::tests::way_back::a_successor_goes_on_beside_the_owners_that_the_record_shows_out_ahead_and_one_over_the_log_holds",
             "failover::rollout::tests::ends_beside::an_unsent_restart_on_a_host_that_restarted_already_leaves_the_count_beside_that_host_running",
             "failover::rollout::tests::own_build::a_start_onto_a_target_whose_reports_this_build_cannot_read_is_refused_and_admits_nothing",
             "failover::rollout::tests::own_build::a_successor_whose_build_cannot_read_the_installed_target_holds_every_admission_and_send",
