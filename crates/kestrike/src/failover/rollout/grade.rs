@@ -518,15 +518,19 @@ pub(crate) fn in_progress<'r>(
     (!moved(entry, host, record(entry.shard))).then_some(exit)
 }
 
-/// The first entry of `report` that shows an exit in progress or an active roll.
+/// The first entry of `report` that shows an exit in progress or that `rolls` accepts.
 pub(crate) fn exiting_entry<'a, 'r>(
     report: &'a HostReport,
     host: Host,
     record: impl Fn(Shard) -> Option<&'r ShardRecord>,
+    rolls: impl Fn(&VolumeEntry) -> bool,
 ) -> Option<&'a VolumeEntry> {
-    (report.entries.iter()).find(|entry| {
-        in_progress(entry, host, &record).is_some() || entry.roll_active == Some(true)
-    })
+    (report.entries.iter())
+        .find(|entry| in_progress(entry, host, &record).is_some() || rolls(entry))
+}
+
+pub(crate) fn rolling(entry: &VolumeEntry) -> bool {
+    entry.roll_active == Some(true)
 }
 
 /// Whether `report` shows an exit in progress or an active roll on any entry.
@@ -535,7 +539,7 @@ pub(crate) fn exiting<'r>(
     host: Host,
     record: impl Fn(Shard) -> Option<&'r ShardRecord>,
 ) -> bool {
-    exiting_entry(report, host, record).is_some()
+    exiting_entry(report, host, record, rolling).is_some()
 }
 
 /// The lookup supplies [`in_progress`] with shard records from `observation`'s tick.

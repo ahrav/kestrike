@@ -5618,7 +5618,7 @@ fn a_reading_under_the_next_number_that_left_the_request_open_is_not_the_case_s_
 /// PAGE: the reason of a reading that did not return leaves out a failure that did not end the case's
 /// request. The first reading returns a page, and the driver's read of the Changed Namespace List stands
 /// outstanding behind it. The second reading's request waits behind that list read, which completes at the
-/// service call across the bound with the status of an invalid field: the driver turns gone with the request
+/// service call across the bound with the status of a requested abort: the driver turns gone with the request
 /// unanswered, since it publishes for a pending request at its next service call. At that stamp the driver's
 /// own publisher publishes one reading the case did not ask, an injected control, as number 2, the next: the
 /// loss of a device, in answer to a request that a second holder made ahead of the case's. The driver is
@@ -5651,7 +5651,7 @@ fn a_timeout_s_reason_leaves_out_a_failure_that_did_not_end_the_request() {
         first.starts_with("{\"page\":\"close\",\"asked_us\":7,\"returned_us\":9,\"sequence\":1,")
     );
     stray.set(Some(unasked(&other)));
-    SCRIPT.with_borrow_mut(|script| script.list_status.push_back(0x0002 << 1));
+    SCRIPT.with_borrow_mut(|script| script.list_status.push_back(0x0007 << 1));
     let line = "{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 2000000 did not return inside 1000000 microseconds\"}";
     assert_eq!(
         rig.reading(&mut pages, ("read", "open"), &clock),
