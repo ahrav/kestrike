@@ -423,6 +423,29 @@ fn a_rolling_host_counts_unless_each_owner_that_the_records_name_on_it_serves_or
 }
 
 #[test]
+fn a_host_in_its_own_roll_takes_a_place_against_a_move_and_none_against_a_restart() {
+    for (cap, wanted) in [
+        (1, Decision::Refused(Reason::HostCap)),
+        (2, Decision::Accepted),
+    ] {
+        let mut world = ownerless();
+        roll(&mut world, 3);
+        let answer = tick(&mut gate_with(cap, 1), &mut world, vec![host_move(4)]);
+        assert_eq!(answer.decisions, [wanted], "a cap of {cap}");
+    }
+}
+
+#[test]
+fn a_waiting_entry_of_no_recorded_role_leaves_a_rolling_host_out() {
+    let mut world = World::new();
+    roll(&mut world, 2);
+    let mut waiting = standby_entry(&shard_record(3, 3, Some(2)));
+    waiting.role = Some(RecordedRole::Unrecorded);
+    world.departed.push((host(2), waiting));
+    assert_eq!(started(&mut gate(), &mut world), FREE);
+}
+
+#[test]
 fn a_report_that_leaves_a_rolling_owner_out_gives_its_roll_no_second_time() {
     let (mut gate, mut world) = (patient(), World::new());
     roll(&mut world, 2);

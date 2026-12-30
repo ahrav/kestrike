@@ -580,6 +580,8 @@
             "failover::rollout::tests::cap_rolls::a_rolling_host_counts_beside_an_owner_entry_that_states_no_roll",
             "failover::rollout::tests::cap_rolls::a_rolling_host_counts_unless_each_owner_that_the_records_name_on_it_serves_or_rolls",
             "failover::rollout::tests::cap_rolls::a_report_that_leaves_a_rolling_owner_out_gives_its_roll_no_second_time",
+            "failover::rollout::tests::cap_rolls::a_host_in_its_own_roll_takes_a_place_against_a_move_and_none_against_a_restart",
+            "failover::rollout::tests::cap_rolls::a_waiting_entry_of_no_recorded_role_leaves_a_rolling_host_out",
             "failover::rollout::tests::cap_rolls::a_rollback_opens_an_owner_past_its_roll_to_its_own_restarts_and_to_no_handoff",
             "failover::rollout::tests::cap_rolls::behind_a_rollback_a_roll_past_its_time_takes_a_place_against_a_handoff_of_another_host",
             "failover::rollout::tests::cap_rolls::an_ended_exit_neither_counts_a_rolling_host_nor_leaves_it_out",
