@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::super::fixture::temp_base;
-use super::{DIRECTORY_NAME, Edge, Exchange, Request, Unanswered, asked};
+use super::{DIRECTORY_NAME, Edge, Exchange, Request, Unanswered, Withdrawn, asked};
 
 /// A reading's three lines, as an answer holds them.
 const PAGE: &str = "{\"page\":\"open\",\"asked_us\":1,\"returned_us\":2,\"sequence\":1}\n{\"page_read_latency\":[]}\n{\"page_write_latency\":[]}\n";
@@ -48,9 +48,14 @@ fn form(id: &str, run: &str, at: &str, deadline_us: u64) -> String {
 
 /// A word places one request, of the five lines of its form, at mode 0600 and under the `ID` of its
 /// deadline, five seconds ahead of its clock, and of its process; the owner's side takes it once, by a
-/// read and an unlink, and its answer comes back to the word whole, at mode 0600 until the word reads it.
-/// Behind the word the directory, of mode 0700, holds neither file. A word that left its request, an
-/// owner's side that handed a request on twice, and an answer written in place would each fail here.
+/// read and an unlink, and the word returns the bytes of the answer the owner's side placed, an entry of
+/// mode 0600 until the word reads it. Behind the word the directory, of mode 0700, holds neither file.
+/// The case reads each file's final bytes and its mode and sees no step of a write: that a file is
+/// installed whole, by one rename of a staged file of mode 0600, is the private record writer's property,
+/// which `a_private_write_holds_its_unnamed_staged_file_at_mode_0600_at_its_first_byte` of the mappings'
+/// cases and `a_write_with_no_file_read_reaches_no_exchange_and_takes_the_steps_it_took` of the record
+/// exchange's cases hold. A word that left its request, an owner's side that handed a request on twice,
+/// and a word that returned other bytes than the answer's would each fail here.
 #[test]
 fn a_word_s_request_is_taken_once_and_its_answer_comes_back_whole() {
     let state = state("page-exchange");
@@ -91,22 +96,29 @@ fn a_word_s_request_is_taken_once_and_its_answer_comes_back_whole() {
 }
 
 /// Two requests that stand at once are handed on one at a time, the earlier deadline first, and each
-/// answer stands under its own request's `ID`: the word reads its own lines and leaves the other's. An
-/// owner's side that took requests in the listing's order, or a word that read any answer it found, would
-/// fail here.
+/// answer stands under its own request's `ID`: the word reads its own lines and leaves the other's. The
+/// word's request, of the deadline 100,000,000, is created first, and the request of the deadline
+/// 99,999,999 is placed by hand behind it, inside the word's first pause: the later deadline stands first
+/// in the order of creation and, with its nine digits against eight, first in the order of the names'
+/// text. An owner's side that took requests in the listing's order or in the order of their names, or a
+/// word that read any answer it found, would fail here.
 #[test]
 fn two_requests_at_once_are_handed_on_by_their_deadlines_and_each_gets_its_own_answer() {
     let state = state("page-two");
     let owner = Exchange::begin(&state).expect("the owner's side begins");
     let exchange = state.join(DIRECTORY_NAME);
-    by_hand(
-        &exchange,
-        "request-44000000-7",
-        &form("44000000-7", "span-2", "close", 44_000_000),
-        0o600,
-    );
     let order = RefCell::new(Vec::new());
     let serve = |_: Duration| {
+        if order.borrow().is_empty() {
+            let own = format!("request-100000000-{}", std::process::id());
+            assert_eq!(names(&exchange), [own], "the word's request stands first");
+            by_hand(
+                &exchange,
+                "request-99999999-7",
+                &form("99999999-7", "span-2", "close", 99_999_999),
+                0o600,
+            );
+        }
         while let Some(request) = owner.take() {
             let lines = format!("{{\"answers\":\"{}\"}}\n", request.run);
             owner
@@ -117,15 +129,15 @@ fn two_requests_at_once_are_handed_on_by_their_deadlines_and_each_gets_its_own_a
                 .push((request.run, request.edge, request.deadline_us));
         }
     };
-    let answered = asked(&state, ("span-1", Edge::Open), || Some(40_000_000), serve);
+    let answered = asked(&state, ("span-1", Edge::Open), || Some(95_000_000), serve);
     assert_eq!(answered.expect("an answer"), b"{\"answers\":\"span-1\"}\n");
     let handed = [
-        ("span-2".to_owned(), Edge::Close, 44_000_000),
-        ("span-1".to_owned(), Edge::Open, 45_000_000),
+        ("span-2".to_owned(), Edge::Close, 99_999_999),
+        ("span-1".to_owned(), Edge::Open, 100_000_000),
     ];
     assert_eq!(order.take(), handed);
-    assert_eq!(names(&exchange), ["answer-44000000-7"]);
-    let other = fs::read_to_string(exchange.join("answer-44000000-7")).expect("the other answer");
+    assert_eq!(names(&exchange), ["answer-99999999-7"]);
+    let other = fs::read_to_string(exchange.join("answer-99999999-7")).expect("the other answer");
     assert_eq!(other, "{\"answers\":\"span-2\"}\n");
     fs::remove_dir_all(state).expect("the case's directory is removed");
 }
@@ -284,12 +296,16 @@ fn the_owner_s_side_removes_what_stood_at_its_start_and_a_directory_of_another_m
 }
 
 /// A word that no owner answers looks each 10 ms until its clock reads more than two seconds behind its
-/// deadline, returns no answer and leaves no request: where its own unlink removed the request no owner
-/// took it, and where an owner's side took it and answered nothing the word says so. A clock that gives no
-/// reading and a run of another form place nothing. A word that returned an answer it did not read, or
-/// left its request for a later owner, would fail here.
+/// deadline, returns no answer and withdraws its request, and says what the withdrawal saw of it: that the
+/// request still stood, where no owner's side read the directory; that it was gone, where an owner's side
+/// took it and answered nothing; and the unlink's error, where the entry under the request's name is a
+/// directory that the case put there. A clock that gives no reading at a look ends the wait there, with an
+/// outcome of its own and after no pause, and is no wait that ran to its end. A clock that gives no
+/// reading for the deadline and a run of another form place nothing. A word that returned an answer it did
+/// not read, left its request for a later owner, read a clock with no reading as a wait that passed, or
+/// said that an owner took a request whose withdrawal failed, would fail here.
 #[test]
-fn a_word_that_no_owner_answers_leaves_no_request_and_says_whether_an_owner_took_it() {
+fn a_word_that_no_owner_answers_withdraws_its_request_and_says_what_the_withdrawal_saw() {
     let state = state("page-silent");
     let owner = Exchange::begin(&state).expect("the owner's side begins");
     let exchange = state.join(DIRECTORY_NAME);
@@ -300,24 +316,48 @@ fn a_word_that_no_owner_answers_leaves_no_request_and_says_whether_an_owner_took
         move || Some(now_us.replace(now_us.get() + 1_000_000) + 1_000_000)
     };
     let looks = Cell::new(0);
+    let own = format!("request-45000000-{}", std::process::id());
     let counted = |look: Duration| {
         assert_eq!(look, Duration::from_millis(10));
-        let placed = names(&exchange);
-        assert_eq!(placed, [format!("request-45000000-{}", std::process::id())]);
+        assert_eq!(names(&exchange), std::slice::from_ref(&own));
         looks.set(looks.get() + 1);
     };
     let unserved = asked(&state, ("span-1", Edge::Open), stepped(), counted);
     assert!(
-        matches!(unserved, Err(Unanswered::Silent { taken: false })),
+        matches!(unserved, Err(Unanswered::Silent(Withdrawn::Stood))),
         "{unserved:?}"
     );
     assert_eq!((looks.get(), names(&exchange)), (7, Vec::new()));
     let took = |_: Duration| drop(owner.take());
     let unanswered = asked(&state, ("span-1", Edge::Close), stepped(), took);
     assert!(
-        matches!(unanswered, Err(Unanswered::Silent { taken: true })),
+        matches!(unanswered, Err(Unanswered::Silent(Withdrawn::Gone))),
         "{unanswered:?}"
     );
+    // The case removes the request and makes a directory under its name, which no unlink removes.
+    let exchanged = |_: Duration| {
+        if exchange.join(&own).is_file() {
+            fs::remove_file(exchange.join(&own)).expect("the request's removal");
+            fs::create_dir(exchange.join(&own)).expect("a directory under the request's name");
+        }
+    };
+    let unwithdrawn = asked(&state, ("span-1", Edge::Open), stepped(), exchanged);
+    let kept = |error: &io::Error| error.raw_os_error() == Some(libc::EISDIR);
+    assert!(
+        matches!(&unwithdrawn, Err(Unanswered::Silent(Withdrawn::Failed(error))) if kept(error)),
+        "{unwithdrawn:?}"
+    );
+    fs::remove_dir(exchange.join(&own)).expect("the directory's removal");
+    // A clock that reads once, for the deadline, and gives no reading at the first look.
+    let reads = Cell::new(0);
+    let blind = || (reads.replace(reads.get() + 1) == 0).then_some(40_000_000);
+    let unpaused = |_: Duration| panic!("a wait that the clock ended pauses");
+    let unread = asked(&state, ("span-1", Edge::Open), blind, unpaused);
+    assert!(
+        matches!(unread, Err(Unanswered::Unread(Withdrawn::Stood))),
+        "{unread:?}"
+    );
+    assert_eq!((reads.get(), names(&exchange)), (2, Vec::new()));
     let unread = asked(&state, ("span-1", Edge::Open), || None, |_| ());
     assert!(matches!(unread, Err(Unanswered::Refused(_))), "{unread:?}");
     let named = |error: &io::Error| error.kind() == io::ErrorKind::InvalidInput;

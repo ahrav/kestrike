@@ -1,7 +1,8 @@
 //! The cases of the reading's lines and of the ask. The writer's case holds each line the module writes
 //! to a literal worked by hand in the raw volume case's form. The ask's cases run it over the scripted
-//! driver, one service call a step, on a clock that reads one millisecond further at each read, and count
-//! the page commands, the list reads and the admin polls the driver took beside each answer.
+//! driver, one service call a step and two in a step that takes a request behind an ask that ended with no
+//! answer, on a clock that reads one millisecond further at each read, and count the page commands, the
+//! list reads and the admin polls the driver took beside each answer.
 
 use std::cell::Cell;
 
@@ -282,7 +283,7 @@ fn page_rows(stated_list: bool) -> Result<(), String> {
     let refused = stated(
         "close",
         "unasked",
-        "this owner answered no open reading of the request's run",
+        "the request's run is not the run of the last open reading this owner answered",
     );
     row(
         "a close of a run with no answered open is refused ahead of the driver",
@@ -327,19 +328,18 @@ fn control_a_driver_that_never_states_its_list_read_fails_the_list_read_row() {
 
 /// A request is refused as `unasked`, with no call of the driver, where its deadline has passed, where it
 /// stands more than five seconds ahead of the clock, where the clock gives no reading, and where it is a
-/// `close` of a run with no answered `open`. A request at its deadline and one exactly five seconds ahead
-/// are taken. An ask that served a request past its deadline would return a reading behind the span it was
-/// asked for.
+/// `close` whose run is not the run of the last `open` the ask answered: a run with no answered `open`,
+/// and the run of an earlier `open` behind the answered `open` of a second run, since the ask keeps one
+/// run. A request at its deadline and one exactly five seconds ahead are taken. An ask that served a
+/// request past its deadline would return a reading behind the span it was asked for, and one that took
+/// the close of an earlier run would pair that run's `open` with a reading behind another run's.
 #[test]
 fn a_request_past_its_deadline_too_far_ahead_or_with_no_clock_reading_is_refused_with_no_call_of_the_driver()
  {
     let mut rig = Rig::new("refused");
+    let unopened = "the request's run is not the run of the last open reading this owner answered";
     let rows = [
-        (
-            Edge::Close,
-            12_000_000,
-            "this owner answered no open reading of the request's run",
-        ),
+        (Edge::Close, 12_000_000, unopened),
         (
             Edge::Open,
             9_999_999,
@@ -369,6 +369,23 @@ fn a_request_past_its_deadline_too_far_ahead_or_with_no_clock_reading_is_refused
         let asked = rig.step(Some(&request(Edge::Open, deadline_us)));
         assert_eq!((asked, taken()), (Step::Open, [1, 0, 0]), "{case}");
     }
+    // The open of one run, the open of a second, and the close of the first.
+    let mut rig = Rig::new("an-earlier-run");
+    for run in ["span-1", "span-2"] {
+        let open = Request::new(run, Edge::Open, 5_000_000, 4242).expect("a request");
+        let steps = [rig.step(Some(&open)), rig.step(None), rig.step(None)];
+        assert!(
+            matches!(steps, [Step::Open, Step::Open, Step::Answered(_)]),
+            "{run}: {steps:?}"
+        );
+    }
+    let answered = taken();
+    let earlier = rig.step(Some(&request(Edge::Close, 5_000_000)));
+    assert_eq!(
+        (earlier, taken()),
+        (stated("close", "unasked", unopened), answered)
+    );
+    assert_eq!(answered, [2, 2, 4]);
 }
 
 /// The bound is judged at the clock's read behind each service call. A page that the driver publishes at
@@ -496,11 +513,16 @@ fn a_publication_of_the_number_0_is_none_and_one_of_another_number_than_the_next
 
 /// A failure the driver publishes for the ask's command is answered in its state: a refused submit, which
 /// leaves no list read, by the step that reads it; a command that completed with another status behind
-/// the poll of its list read; and a lost device as `lost`, at once, as is each request behind the loss. A
-/// step whose clock gives no reading behind the request is `failed`. An ask that answered a lost device
-/// as `failed` would let a run go on over a driver that serves nothing.
+/// the poll of its list read; and a lost device, at a `close` of a run whose `open` was answered, as
+/// `lost`, at once, as is each such `close` behind the loss. An `open` at a lost device gets no line: the
+/// ask ends in that step with no answer, and so does each `open` behind the loss. A step whose clock gives
+/// no reading behind the request is `failed`. An ask that answered a lost device as `failed` would let a
+/// run go on over a driver that serves nothing, and one that answered an `open` there, as `lost` or in any
+/// state, would hand its caller a span that the driver's teardown, which polls the admin queue the ask's
+/// command was left on, can still run that command inside.
 #[test]
-fn a_published_failure_is_answered_in_its_state_and_a_lost_device_as_lost() {
+fn a_published_failure_is_answered_in_its_state_a_lost_device_as_lost_at_a_close_and_not_at_all_at_an_open()
+ {
     let open = request(Edge::Open, 5_000_000);
     let mut rig = Rig::new("refused-submit");
     SCRIPT.with_borrow_mut(|script| script.log_page_rc.push_back(-libc::ENOMEM));
@@ -533,39 +555,88 @@ fn a_published_failure_is_answered_in_its_state_and_a_lost_device_as_lost() {
     );
     assert_eq!(rig.step(None), unstamped);
 
-    let mut rig = Rig::new("lost");
+    // The poll of the open's page command finds the device lost: the open gets no line, and neither does
+    // the open behind it, which the ask takes in the step that reads the earlier receipt ended.
+    let mut rig = Rig::new("lost-at-an-open");
     assert_eq!(rig.step(Some(&open)), Step::Open);
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    assert_eq!((rig.step(None), taken()), (Step::Unanswered, [1, 0, 1]));
+    assert_eq!(
+        (rig.step(Some(&open)), taken()),
+        (Step::Unanswered, [1, 0, 1])
+    );
+    assert_eq!((rig.step(None), taken()), (Step::Idle, [1, 0, 1]));
+
+    // The poll of a close's page command finds the device lost, behind the run's answered open.
+    let mut rig = Rig::new("lost-at-a-close");
+    let steps = [rig.step(Some(&open)), rig.step(None), rig.step(None)];
+    let page = Step::Answered(page_lines("open", (2_000, 4_000, 1)));
+    assert_eq!(steps, [Step::Open, Step::Open, page]);
+    let close = request(Edge::Close, 5_000_000);
+    assert_eq!(rig.step(Some(&close)), Step::Open);
     SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
     let lost = || {
         let reason = "the driver's device is gone with the code 6";
-        stated("open", "lost", reason)
+        stated("close", "lost", reason)
     };
-    assert_eq!((rig.step(None), taken()), (lost(), [1, 0, 1]));
-    assert_eq!((rig.step(Some(&open)), taken()), (lost(), [1, 0, 1]));
+    assert_eq!((rig.step(None), taken()), (lost(), [2, 1, 3]));
+    assert_eq!((rig.step(Some(&close)), taken()), (lost(), [2, 1, 3]));
+    assert_eq!(
+        (rig.step(Some(&open)), taken()),
+        (Step::Unanswered, [2, 1, 3])
+    );
 }
 
-/// A page whose list read stays out gets no answer. The driver abandons the read where the poll that
-/// would take it finds the device lost, and states it outstanding from then on, so the ask ends at a read
-/// more than two seconds behind the deadline. The request behind that end is answered `lost` from the
-/// driver's own publication, which waits for no list read. An ask that answered the page would return
-/// over a command the device still holds.
+/// A page's answer waits for its list read, and behind a list read whose outcome no service call took it
+/// never leaves. In the first row the scripted native layer holds the submitted list read back: each poll
+/// finds it not completed, the ask stays open while the driver states the read outstanding, and the answer
+/// leaves at the step whose poll took the read, under the stamps of the step that published the page. In
+/// the second row the scripted layer runs the list read's callback inside the poll that it answers with
+/// the device's loss: the read has completed there, and the driver, gone by that poll's answer, abandons
+/// it and states it outstanding from then on. That row drives an outcome that no service call took, and no
+/// read that the device still holds. The ask ends at a read more than two seconds behind the deadline;
+/// behind that end a `close` of the run reads `lost` from the driver's own publication of the loss, which
+/// waits for no list read, and an `open` gets no line. An ask that answered the page ahead of its list read
+/// would leave that read for a later turn's poll to take.
 #[test]
-fn a_page_whose_list_read_stays_out_gets_no_answer_and_the_request_behind_it_reads_lost() {
-    let mut rig = Rig::new("list-stays-out");
+fn a_page_waits_for_a_list_read_the_native_layer_holds_and_gets_no_answer_behind_one_no_service_call_took()
+ {
     let open = request(Edge::Open, 5_000_000);
+    let mut rig = Rig::new("list-held");
+    SCRIPT.with_borrow_mut(|script| script.lists_held = true);
     assert_eq!(rig.step(Some(&open)), Step::Open);
+    assert_eq!((rig.step(None), taken()), (Step::Open, [1, 1, 1]));
+    for polls in [2, 3] {
+        assert_eq!((rig.step(None), taken()), (Step::Open, [1, 1, polls]));
+        assert!(rig.handle.listing(), "the list read is not completed");
+    }
+    SCRIPT.with_borrow_mut(|script| script.lists_held = false);
+    let page = || Step::Answered(page_lines("open", (2_000, 4_000, 1)));
+    assert_eq!((rig.step(None), taken()), (page(), [1, 1, 4]));
+    assert!(!rig.handle.listing(), "the poll took the list read");
+
+    let mut rig = Rig::new("list-abandoned");
+    let steps = [rig.step(Some(&open)), rig.step(None), rig.step(None)];
+    assert_eq!(steps, [Step::Open, Step::Open, page()]);
+    let close = request(Edge::Close, 5_000_000);
+    assert_eq!(rig.step(Some(&close)), Step::Open);
     assert_eq!(rig.step(None), Step::Open);
     assert!(rig.handle.listing(), "the list read is submitted");
     SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
-    assert_eq!((rig.step(None), taken()), (Step::Open, [1, 1, 2]));
+    assert_eq!((rig.step(None), taken()), (Step::Open, [2, 2, 4]));
     rig.now_us.set(7_000_001);
-    assert_eq!((rig.step(None), taken()), (Step::Unanswered, [1, 1, 2]));
+    assert_eq!((rig.step(None), taken()), (Step::Unanswered, [2, 2, 4]));
     assert!(rig.handle.listing(), "the abandoned read stays stated");
-    let behind = request(Edge::Open, 9_000_000);
     let lost = stated(
-        "open",
+        "close",
         "lost",
         "the driver's device is gone with the code 6",
     );
-    assert_eq!((rig.step(Some(&behind)), taken()), (lost, [1, 1, 2]));
+    let behind = request(Edge::Close, 9_000_000);
+    assert_eq!((rig.step(Some(&behind)), taken()), (lost, [2, 2, 4]));
+    let behind = request(Edge::Open, 9_000_000);
+    assert_eq!(
+        (rig.step(Some(&behind)), taken()),
+        (Step::Unanswered, [2, 2, 4])
+    );
 }

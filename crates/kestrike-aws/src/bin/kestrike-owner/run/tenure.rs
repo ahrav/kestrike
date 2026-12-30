@@ -82,13 +82,19 @@
 //!   incarnation function runs behind the duties of each serving turn. The hook runs the page ask
 //!   (`kestrike::storage::device::page_reading`) ahead of its own early return, with the owner's service of
 //!   its driver as the ask's service call, at the one place of this file whose code names that call, and
-//!   with a boot clock of its own; the ask makes one such call a step and sends the driver nothing else. A
-//!   turn with no request open pays the test of one value of the hook's own and one relaxed load of a
-//!   flag, and reads no channel. The files of the page exchange (`kestrike::bind::supervise::page`) are a
-//!   helper thread's alone, which stands in the incarnation's scope as the status relay does and places
-//!   itself on the recovery CPUs ahead of its first look: it takes a request from the state directory,
-//!   hands it to the hook through a channel of one and sets the flag, hands on no other until the hook's
-//!   answer to it came, and writes each answer. The hook offers an answer without a wait and writes to no
+//!   with a boot clock of its own. The turn that takes a request makes one such call, or two behind an ask
+//!   that ended with no answer, and reads the clock twice ahead of its request and once behind its call;
+//!   every later turn of the request makes one call and reads the clock once behind it; and the ask sends
+//!   the driver nothing else. A turn with no request open and the helper's flag clear pays the test of
+//!   one value of the hook's own and one relaxed load of the flag, and reads no channel. A turn that finds
+//!   the flag set with no request open looks into the channel first and clears the flag only where it
+//!   received a request or the helper's end is gone: over an empty channel the flag stays set and the next
+//!   turn looks again, so no helper waits for an answer to a request that no turn took. The files of the
+//!   page exchange (`kestrike::bind::supervise::page`) are a helper thread's alone, which stands in the
+//!   incarnation's scope as the status relay does and places itself on the recovery CPUs ahead of its first
+//!   look: it takes a request from the state directory, hands it to the hook through a channel of one and
+//!   sets the flag, hands on no other until the hook's answer to it came, and writes each answer. The hook
+//!   offers an answer without a wait and writes to no
 //!   descriptor (LINES-NEVER-WAIT). The helper ends when the scope's body drops the hook's side, at the
 //!   incarnation's return and where it unwinds, behind every answer it was handed. A helper whose start,
 //!   placement or directory fails serves nothing: the body says so once, ahead of the incarnation, and
@@ -398,7 +404,7 @@ type Answer = (String, Option<String>);
 /// The hook's side of the page ask (PAGES-IN-TURN): the requests the helper hands on, the answers it takes,
 /// the request the ask holds open, and the ask with a boot clock of its own.
 pub(crate) struct Paging<'w> {
-    /// Set by the helper behind each request it handed on; a turn that takes the request clears it.
+    /// Set by the helper behind each request it handed on; a turn that receives the request clears it.
     waiting: &'w AtomicBool,
     requests: mpsc::Receiver<Request>,
     answers: mpsc::Sender<Answer>,
@@ -409,7 +415,24 @@ pub(crate) struct Paging<'w> {
     clock: BootClock,
 }
 
-impl Paging<'_> {
+impl<'w> Paging<'w> {
+    /// The hook's side over the helper's flag `waiting` and the two channels' ends: no request open, no
+    /// ask yet, and a boot clock of its own.
+    pub(crate) fn over(
+        waiting: &'w AtomicBool,
+        requests: mpsc::Receiver<Request>,
+        answers: mpsc::Sender<Answer>,
+    ) -> Self {
+        Self {
+            waiting,
+            requests,
+            answers,
+            asked: None,
+            ask: None,
+            clock: BootClock::default(),
+        }
+    }
+
     /// Whether the ask holds a request open: the hook's test of its own value.
     pub(crate) fn asked(&self) -> bool {
         self.asked.is_some()
@@ -417,16 +440,26 @@ impl Paging<'_> {
 
     /// One turn of the ask on the owner's thread: it takes a request the helper handed on where none is
     /// open, runs one step of the ask over `service`, the driver's service call, and offers the answer the
-    /// step left to the helper. The offer never waits: the channel holds each answer until the helper takes
-    /// it, and one that the helper's end left behind is dropped. `paged` holds the statistics handle of a
-    /// connect that held; a request with no such handle gets no answer.
+    /// step left to the helper. Where no request is open the turn looks into the channel first and clears
+    /// the helper's flag only where it received a request or the helper's end is gone: a turn that finds
+    /// the channel empty leaves the flag set, so the next turn looks again and the helper is never left
+    /// waiting for an answer to a request that no turn took. The offer never waits: the channel holds each
+    /// answer until the helper takes it, and one that the helper's end left behind is dropped. `paged`
+    /// holds the statistics handle of a connect that held; a request with no such handle gets no answer.
     pub(crate) fn turn(&mut self, paged: &Cell<Option<StatisticsHandle>>, service: impl FnMut()) {
         let request = match self.asked {
             Some(_) => None,
-            None => {
-                self.waiting.store(false, Ordering::Relaxed);
-                self.requests.try_recv().ok()
-            }
+            None => match self.requests.try_recv() {
+                Ok(request) => {
+                    self.waiting.store(false, Ordering::Relaxed);
+                    Some(request)
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.waiting.store(false, Ordering::Relaxed);
+                    None
+                }
+            },
         };
         if self.ask.is_none() {
             self.ask = paged.take().map(Ask::new);
@@ -518,14 +551,7 @@ fn paging<'scope, 'env>(
         ),
         Ok(_) => {}
     }
-    Paging {
-        waiting,
-        requests,
-        answers,
-        asked: None,
-        ask: None,
-        clock: BootClock::default(),
-    }
+    Paging::over(waiting, requests, answers)
 }
 
 /// Runs one incarnation over `dataplane` to its one exit and returns the port for the release beside the

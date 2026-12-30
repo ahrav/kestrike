@@ -271,6 +271,9 @@ pub(super) struct Script {
     /// Accepted reads of the Changed Namespace List by the driver, awaiting an admin poll: callback, argument and
     /// payload. A successful detach runs their callbacks with an abort status.
     lists: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    /// While set, admin polls leave the driver's accepted reads of the Changed Namespace List queued: the
+    /// controller has not completed them.
+    pub(super) lists_held: bool,
     /// Results for the driver's next submits of a Changed Namespace List read; an empty queue answers 0.
     pub(super) list_rc: VecDeque<i32>,
     /// Raw NVMe status words for the next completions of those reads; an empty queue answers success.
@@ -1350,7 +1353,10 @@ unsafe impl Native for Scripted {
             }
             run_admin(callback, arg, raw);
         }
-        let lists: Vec<_> = SCRIPT.with_borrow_mut(|script| script.lists.drain(..).collect());
+        let lists: Vec<_> = SCRIPT.with_borrow_mut(|script| match script.lists_held {
+            true => Vec::new(),
+            false => script.lists.drain(..).collect(),
+        });
         for &(callback, arg, payload) in &lists {
             let (list, raw) = SCRIPT.with_borrow_mut(|script| {
                 let raw = script.list_status.pop_front().unwrap_or(0);

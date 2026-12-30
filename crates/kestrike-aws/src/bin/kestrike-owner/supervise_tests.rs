@@ -37,7 +37,7 @@ use crate::run::tests::{
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{
-    CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, status,
+    CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, page_by, status,
 };
 
 /// The unit file of the supervisor, beside the binary's crate.
@@ -1331,7 +1331,7 @@ const PAGE_LINES: &str = concat!(
 
 /// A reading that gave no page, in the raw volume case's one line, written out by hand.
 const STATE_LINE: &str = concat!(
-    r#"{"page":"close","state":"unasked","failed":"this owner answered no open reading of the request's run"}"#,
+    r#"{"page":"close","state":"unasked","failed":"the request's run is not the run of the last open reading this owner answered"}"#,
     "\n",
 );
 
@@ -1354,20 +1354,28 @@ fn boot_us() -> u64 {
 /// standard library's file calls alone, with no code of the exchange: it waits for one request in the
 /// directory `page-requests`, an entry whose name opens with `request-` and does not end in the record
 /// writer's staging suffix, reads it and removes it, and, where `answer` holds lines, installs them as
-/// `answer-ID` at mode 0600 by a rename. The thread returns the request's `ID` and its text.
+/// `answer-ID` at mode 0600 by a rename. The thread returns the request's `ID` and its text. The call
+/// returns only behind the thread's first look at the directory, which it reads from a channel, so the
+/// word that the case starts next places its request beside an owner's side that already looks: no row
+/// rests on how soon the host runs a started thread.
 fn owner_by_hand(
     state: &Path,
     answer: Option<&'static str>,
 ) -> std::thread::JoinHandle<(String, String)> {
     let exchange = state.join("page-requests");
-    std::thread::spawn(move || {
+    let (looking, looked) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(60);
+        let mut looking = Some(looking);
         let name = loop {
             let placed = |name: &String| name.starts_with("request-") && !name.ends_with(".tmp");
             let names = entries(&exchange).into_iter();
             let found = names
                 .filter_map(|name| name.into_string().ok())
                 .find(placed);
+            if let Some(looking) = looking.take() {
+                looking.send(()).expect("the case waits for the first look");
+            }
             if let Some(name) = found {
                 break name;
             }
@@ -1386,7 +1394,9 @@ fn owner_by_hand(
             std::fs::rename(&staged, installed).expect("the answer's name");
         }
         (id, text)
-    })
+    });
+    looked.recv().expect("the owner's side made its first look");
+    owner
 }
 
 /// `page` through the module's entry, in a child that reads its own two streams, over a state directory in
@@ -1401,8 +1411,12 @@ fn owner_by_hand(
 /// - an answer of one line, a state, at a `close`: status 0 and that line alone;
 /// - an answer over a standard output opened for reading alone: status 1 and the line that names the stream;
 /// - an owner's side that takes the request and answers nothing, and no owner's side at all: status 1,
-///   nothing printed, and one line that says whether an owner took the request, each behind the seven
-///   seconds the word looks for;
+///   nothing printed, and one line that says what the word saw of its request when it withdrew it, that it
+///   was gone or that it still stood, each behind the seven seconds the word looks for;
+/// - the word over a clock of the case ([`page_by`]), with no owner's side: a clock that gives no reading
+///   at the first look ends the word with status 1, nothing printed and the line that says so, which is no
+///   line of a wait that passed; and behind a clock that reads past the wait's end at the first look, where
+///   the case has put a directory under the request's name, the line names the error of the withdrawal;
 /// - a command line of another form, a run name of another form among them: status 2 and the usage; and a
 ///   configuration that does not load: status 2 and the word's line.
 ///
@@ -1462,12 +1476,54 @@ fn paged() {
     owner.join().expect("the owner's side");
 
     let late = "no answer came by two seconds behind the request's deadline: ";
+    let stood = "the request still stood and the word withdrew it";
     let owner = owner_by_hand(&state, None);
-    let taken = silent(&format!("{late}an owner took the request"));
-    assert_eq!(answered_into_files(&files, &line("open")), taken);
+    let gone = silent(&format!(
+        "{late}the request was gone from the directory when the word withdrew it: an owner's side read \
+         it, refused it or removed it at its start"
+    ));
+    assert_eq!(answered_into_files(&files, &line("open")), gone);
     owner.join().expect("the owner's side");
-    let unserved = silent(&format!("{late}no owner took the request"));
+    let unserved = silent(&format!(
+        "{late}{stood}: no owner's side reads the directory"
+    ));
     assert_eq!(answered_into_files(&files, &line("open")), unserved);
+    assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());
+
+    // The word over a clock of the case, with a file in the place of its standard output.
+    let by_clock = |clock: &mut dyn FnMut() -> Option<u64>| {
+        let printed = files.join("printed");
+        let out = std::fs::File::create(&printed);
+        let mut said = Vec::new();
+        let status = page_by(&words(&line("open"))[1..], out, &mut said, clock);
+        let printed = std::fs::read_to_string(&printed).expect("lines of text");
+        let said = String::from_utf8(said).expect("a line of text");
+        (Some(status), printed, said)
+    };
+    let reads = std::cell::Cell::new(0);
+    let unread = by_clock(&mut || (reads.replace(reads.get() + 1) == 0).then(boot_us));
+    let blind =
+        format!("no answer: the boot clock gave no reading at a look for the answer: {stood}");
+    assert_eq!((unread, reads.get()), (silent(&blind), 2));
+    assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());
+    // At the first look the case, in an owner's place, removes the request and makes a directory under
+    // its name, and the clock reads more than two seconds behind the deadline.
+    let kept = std::cell::RefCell::new(None);
+    let unwithdrawn = by_clock(&mut || {
+        let now_us = boot_us();
+        let placed = entries(&exchange);
+        let Some(name) = placed.first() else {
+            return Some(now_us);
+        };
+        std::fs::remove_file(exchange.join(name)).expect("the request's removal");
+        std::fs::create_dir(exchange.join(name)).expect("a directory under the request's name");
+        kept.replace(Some(exchange.join(name)));
+        Some(now_us + 7_000_001)
+    });
+    let refused = io::Error::from_raw_os_error(libc::EISDIR);
+    let failed = silent(&format!("{late}the request's withdrawal failed: {refused}"));
+    assert_eq!(unwithdrawn, failed);
+    std::fs::remove_dir(kept.take().expect("the directory's path")).expect("its removal");
     assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());
 
     let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \

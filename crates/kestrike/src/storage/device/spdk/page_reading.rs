@@ -1,6 +1,10 @@
 //! The lines of one reading of a volume's statistics page, as the raw volume case writes them into its
 //! samples file: one writer for the case and for a lab owner's ask. The module compiles for tests and under
-//! the lab cfg alone, since outside the cases its one caller is a lab build of the owner binary.
+//! the lab cfg alone, since outside the cases its one caller is a lab build of the owner binary. What the
+//! ask reads of the driver compiles in every build, as the driver does: the member of the statistics
+//! handle's published state that states a list read, its two writes in the driver and its reader
+//! ([`StatisticsHandle::listing`]). The driver writes that member only on the path of a statistics page
+//! command, where a list read it took takes the handle's mutex once more.
 //!
 //! A reading that returned a page is three lines ([`paged`]): the counters with the clock at the request and
 //! at the return and the reading's sequence number, then the bins of the read histogram and of the write
@@ -113,8 +117,10 @@ const PASSED: &str = "the request's deadline had passed when the owner took it";
 /// The reason of a request whose deadline stood more than [`AHEAD_US`] ahead of that read.
 const AHEAD: &str =
     "the request's deadline stands more than five seconds ahead of the owner's clock";
-/// The reason of a `close` of a run whose `open` this ask did not answer.
-const UNOPENED: &str = "this owner answered no open reading of the request's run";
+/// The reason of a `close` whose run is not the one run the ask keeps, the run of the last `open` it
+/// answered: a run with no answered `open`, and the run of an earlier `open` behind a later one.
+const UNOPENED: &str =
+    "the request's run is not the run of the last open reading this owner answered";
 /// The reason of a request behind an ask that ended with no answer and whose receipt still reads open.
 const STANDING: &str = "the page command of an earlier request has not ended";
 /// The reason of a reading whose return the owner's clock gave no reading for.
@@ -148,30 +154,57 @@ struct Asked {
 }
 
 /// A lab owner's ask for readings of its volume's statistics page, one request at a time, across the
-/// turns of its serving loop. A step waits in no loop: it makes one service call of the driver, or two
-/// where it first looks at an earlier request's command, reads the clock and returns.
+/// turns of its serving loop. A step waits in no loop. Its one service call is the driver's own poll and
+/// can last as long as the device takes to answer the commands of a notice that is due, and the bound of
+/// one second and the end at two seconds are judged at the clock reading behind that call. The step that
+/// takes a request reads the clock twice ahead of its request, makes one service call of the driver and
+/// reads the clock once behind it; where it takes the request behind an ask that ended with no answer it
+/// makes two service calls, the first for its look at that ask's command. Every later step of the request
+/// makes one service call and reads the clock once behind it.
 ///
 /// Invariants the ask keeps:
 ///
 /// - IDLE-CALLS-NOTHING: a step with no request open and none handed over calls neither the driver nor the
 ///   clock.
-/// - REFUSED-AHEAD-OF-THE-DRIVER: a request for which the clock gives no reading, whose deadline has passed
-///   or stands more than [`AHEAD_US`] ahead, and a `close` of a run whose `open` this ask did not answer,
-///   are each answered `unasked` with no call of the driver. The rule on the close holds a run's two
-///   readings to one ask, so to one clock and one run of the driver.
+/// - REFUSED-AHEAD-OF-THE-DRIVER: a request whose deadline has passed or stands more than [`AHEAD_US`]
+///   ahead at the ask's first reading of the clock, one for which that reading gives none, and a `close`
+///   whose run is not the run of the last `open` this ask answered, are each answered `unasked` with no
+///   call of the driver. The ask keeps one run, the last `open` it answered, so the `close` of an earlier
+///   run is refused though its `open` was answered. The rule holds a run's two readings to one ask, so to
+///   one clock and one run of the driver. A request for which the clock's second reading, the stamp of
+///   the request, gives none is answered `unasked` as well: with no call where no earlier ask stands
+///   silent, and behind the one call of ONE-COMMAND where one does.
 /// - ONE-COMMAND: behind an ask that ended with no answer, the next request makes one service call and is
 ///   answered `unasked` while that ask's receipt reads open, so the ask never requests a page beside a
-///   page command of its own that has not ended.
-/// - RAW-ORDER: behind its request the ask judges each step's reading as the raw volume case does: the
-///   bound first, then its own receipt, then the next number. A reading that bears the number kept ahead
-///   of the request, or the number 0, which the driver gives no publication, is none.
+///   page command of its own that has not ended. Where the receipt reads ended the ask takes the request
+///   in the same step.
+/// - RAW-ORDER: behind its request the ask judges each step's reading in the order of the raw volume
+///   case's reading: the bound first, then the number of the driver's latest publication, and under the
+///   next number its own receipt. A reading at or past the bound is `unanswered`. A publication that bears
+///   another number than the next is `out-of-sequence`, whatever the receipt reads. One that bears the
+///   next number is the ask's own only where its receipt reads ended. One that bears the number kept ahead
+///   of the request, or the number 0, which the driver gives no publication, is none. The ask keeps the
+///   first judgment it reaches, and a step whose clock gives no reading is judged `failed` ahead of the
+///   bound. The raw case differs beside that order: it makes its service calls in one loop, inside one
+///   reading, and returns at its judgment, with its command possibly outstanding, and its `unanswered`
+///   line also states the failure the driver published where the call across the bound latched the
+///   device's loss. The ask judges one reading a step, writes the sentence of the bound alone, and holds
+///   its answer by ENDED-AND-TAKEN.
 /// - ENDED-AND-TAKEN: an answer leaves only once the request's own receipt reads ended and the driver
-///   states no read of the Changed Namespace List outstanding. The driver submits that read behind each
-///   page command that ended, whatever its outcome, and a later service call takes it, so an answered
-///   ask leaves no command of its own for a later turn to poll. A refused submit leaves no such read and
-///   is answered by the step that reads it. A driver whose latest publication is the loss of its device
-///   polls nothing more: behind such a publication the answer waits for no list read, one that the
-///   driver abandoned at the loss among them.
+///   states no read of the Changed Namespace List outstanding. The driver submits that read behind a page
+///   command that ended, whatever the command's outcome, and skips it where it left running by then, at
+///   a loss. The read's submit can be refused, which turns the driver gone with no read stated, and its
+///   completion can be taken inside the call that submitted it; otherwise a later service call takes it.
+///   So an answered ask leaves no command of its own for a later turn to poll. A page command whose own
+///   submit was refused leaves no such read and is answered by the step that reads it. Behind a
+///   publication of the driver's loss no service call polls the admin queue, so the answer of a `close`
+///   waits for no list read there, one that the driver abandoned at the loss among them.
+/// - NO-OPEN-AT-A-LOSS: an `open` is never answered from a driver whose latest publication is the loss of
+///   its device. The step that reads such a publication ends the ask with no answer and keeps its receipt
+///   as the silent one of ONE-COMMAND. Behind a loss the driver's teardown polls the admin queue that the
+///   ask's command was left on, so that command can still be run inside the span the `open` stands at,
+///   and the word's caller is owed another status than 0 where that cannot be excluded. A `close` there
+///   leaves with its judgment, `lost` where that is the driver's publication of the loss.
 /// - TWO-SECONDS: where ENDED-AND-TAKEN has not come at a clock reading more than [`BEHIND_US`] behind the
 ///   request's deadline, the ask ends with no answer and makes no further service call for the request.
 ///   A step whose clock gives no reading judges no such end.
@@ -181,7 +214,7 @@ pub struct Ask {
     open: Option<Asked>,
     /// The receipt of the last ask that ended with no answer (ONE-COMMAND).
     silent: Option<StatisticsReceipt>,
-    /// The run of the last `open` this ask answered (REFUSED-AHEAD-OF-THE-DRIVER).
+    /// The run of the last `open` this ask answered, the one run it keeps (REFUSED-AHEAD-OF-THE-DRIVER).
     opened: Option<String>,
 }
 
@@ -230,11 +263,17 @@ impl Ask {
         if asked.lines.is_none() {
             asked.lines = asked.judged(now_us, ended, latest);
         }
-        // A driver that published the loss of its device polls nothing more, so no list read holds an
-        // answer behind such a publication.
         let gone = latest.is_some_and(|reading| {
             matches!(reading.outcome, Err(StatisticsFailure::DeviceGone(_)))
         });
+        // An `open` is never answered from a driver whose latest publication is the loss of its device
+        // (NO-OPEN-AT-A-LOSS).
+        if gone && asked.edge == Edge::Open {
+            self.silent = Some(asked.own);
+            return Step::Unanswered;
+        }
+        // Behind a publication of the loss no service call polls the admin queue, so no list read holds
+        // the answer of a `close` there (ENDED-AND-TAKEN).
         if ended
             && (gone || !self.handle.listing())
             && let Some(lines) = asked.lines.take()

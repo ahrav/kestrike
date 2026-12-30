@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
+use kestrike::bind::supervise::page::{Edge, Request};
 use kestrike::bind::{
     Custody, DeviceKind, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
 };
@@ -63,7 +64,7 @@ use super::lines::{Lines, kept_panic, panicked, quiet_panics, tell};
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on, permits_format,
 };
-use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
+use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
     identity_host, lab_host, locking, mapping, record, snapshot, spawning, verified,
 };
@@ -2325,9 +2326,13 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
 /// of the turn clock against the check period, so a request is served on every turn and not once in ten
 /// milliseconds; that turn is the one place of the file whose code names the driver's service call, which
 /// it hands the ask as `owner.service_disk()`, so no turn with no request open polls the driver; and the
-/// turn stands behind one test of the hook's own value and one relaxed load of the flag. A hook that ran
-/// the ask behind the early return would serve a request once in a check period, and a second call of
-/// the service would poll the driver's admin queue on turns that no request asked for.
+/// turn stands behind one test of the hook's own value and one relaxed load of the flag. The turn reads
+/// the cell `paged`, and one line of the file's code, the arm of the connect's result for a connect that
+/// held, sets that cell to the driver's statistics handle: no case runs the connect, which installs a
+/// controller, so the text alone holds that the handle reaches the ask. A hook that ran
+/// the ask behind the early return would serve a request once in a check period, a second call of
+/// the service would poll the driver's admin queue on turns that no request asked for, and a connect that
+/// kept its handle from the cell would leave every request with no answer.
 #[test]
 fn the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_service_once() {
     let tenure = include_str!("tenure.rs");
@@ -2335,6 +2340,13 @@ fn the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_s
     let calls: Vec<&str> = tenure.lines().filter(code).collect();
     let named = calls.iter().filter(|line| line.contains("service_disk"));
     assert_eq!(named.count(), 1, "one line of code names the service call");
+    let capture = "Ok((disk, _)) => paged.set(Some(disk.statistics())),";
+    let captured = calls.iter().filter(|line| line.trim() == capture);
+    assert_eq!(
+        captured.count(),
+        1,
+        "a connect that held sets the hook's cell"
+    );
     let head =
         "|owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {\n";
     let hooks: Vec<&str> = tenure.split(head).collect();
@@ -2353,6 +2365,40 @@ fn the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_s
         ahead, turn,
         "the ask's turn alone stands ahead of the early return"
     );
+}
+
+/// The hook clears the helper's flag only where it received a request. A `Paging` over two channels and a
+/// flag, with no statistics handle: with the flag set and the channel empty a turn leaves the flag set,
+/// opens no request and offers nothing, so the next turn looks again; behind a send the next turn takes
+/// the request, clears the flag and, with no handle to ask through, offers the request's `ID` with no
+/// lines; and with the helper's end gone a turn clears the flag. No turn calls the driver's service, since
+/// no ask stands. A hook that cleared the flag ahead of its look into the channel would leave a helper
+/// that set it behind that look waiting for an answer that no later turn gives.
+#[test]
+fn the_hook_leaves_the_helper_s_flag_set_until_a_turn_received_the_request() {
+    let waiting = AtomicBool::new(true);
+    let (handing, requests) = std::sync::mpsc::sync_channel(1);
+    let (answers, handed) = std::sync::mpsc::channel();
+    let mut paging = Paging::over(&waiting, requests, answers);
+    let (paged, calls) = (Cell::new(None), Cell::new(0));
+    let mut turn = || paging.turn(&paged, || calls.set(calls.get() + 1));
+    turn();
+    let left = (waiting.load(Ordering::Relaxed), handed.try_recv().ok());
+    assert_eq!(left, (true, None), "a turn over an empty channel");
+    let request = Request::new("span-1", Edge::Open, 5_000_000, 4242).expect("a request");
+    handing
+        .send(request.clone())
+        .expect("the hook's end stands");
+    turn();
+    let taken = (waiting.load(Ordering::Relaxed), handed.try_recv().ok());
+    let unasked = Some((request.id, None));
+    assert_eq!(taken, (false, unasked), "the turn behind a send");
+    waiting.store(true, Ordering::Relaxed);
+    drop(handing);
+    turn();
+    let ended = (waiting.load(Ordering::Relaxed), handed.try_recv().ok());
+    assert_eq!(ended, (false, None), "a turn behind the helper's end");
+    assert_eq!((paging.asked(), calls.get()), (false, 0));
 }
 
 /// How long a case's end waits for each drain thread, and a waiting sink for its event: far beyond what a

@@ -12,8 +12,9 @@
 //!
 //! Invariants this module keeps:
 //!
-//! - WHOLE-FILES: each file is written by the private record writer, which installs it whole by a rename
-//!   at mode `0o600`, and is read under a bound, [`REQUEST_BYTES`] or [`ANSWER_BYTES`], from a regular
+//! - WHOLE-FILES: each file is written by the private record writer, which writes it under the lock of its
+//!   staging file and installs it whole by a rename at mode `0o600`, and is read under a bound,
+//!   [`REQUEST_BYTES`] or [`ANSWER_BYTES`], from a regular
 //!   file of that mode and of the directory's user. A reader therefore reads a whole file or none.
 //!   The writer looks at the installed name once behind its rename, and the other side may have taken the
 //!   file by then, so a write counts as placed once its rename ran ([`placed`]).
@@ -25,11 +26,16 @@
 //!   an earlier boot names a time of a clock that began again.
 //! - NO-ANSWER-TO-THE-UNREAD: a request that is cut, of another form, under another name than its `id`
 //!   or otherwise not the text [`Request`] writes is removed and handed to nobody.
-//! - OWN-REQUEST-GONE: the word's side leaves no request of its own behind. Where no answer came it
-//!   unlinks its request and says whether one stood: none stood where an owner took it.
+//! - OWN-REQUEST-GONE: the word's side withdraws its own request at its end, by an unlink. Where no answer
+//!   came it says what that unlink saw ([`Withdrawn`]) and nothing of what an owner did beyond it: a
+//!   request that was gone, which an owner's side read, refused or removed at its start; one that still
+//!   stood and is withdrawn; or the unlink's own error, behind which the request may stand. It tells the
+//!   wait that ran to its end from the one that a clock with no reading ended ([`Unanswered`]).
 //!
 //! What the module leaves open: an answer that the owner's side writes behind the word's last look stands
-//! until the owner's next start removes it. A user who can write the directory can place a request of any
+//! until the owner's next start removes it, and so does one whose removal by the word failed. A request's
+//! `ID` is its deadline's microsecond and the word's process ID, so words of two process-ID namespaces over
+//! one directory can bear one `ID`. A user who can write the directory can place a request of any
 //! deadline and remove any file; the directory is held to the state directory's user and to no group.
 
 use std::ffi::{OsStr, OsString};
@@ -253,27 +259,44 @@ impl Exchange {
     }
 }
 
+/// What a word saw of its own request when it withdrew it at its end (OWN-REQUEST-GONE).
+#[derive(Debug)]
+pub enum Withdrawn {
+    /// The request was gone from the directory: an owner's side read it, refused it or removed it at its
+    /// start, since no other party unlinks a request.
+    Gone,
+    /// The request still stood, and the word's unlink removed it.
+    Stood,
+    /// The unlink failed otherwise than by finding nothing, so the request may still stand.
+    Failed(io::Error),
+}
+
 /// Why a word holds no answer.
 #[derive(Debug)]
 pub enum Unanswered {
     /// No exchange directory stands in the state directory: no owner has served it.
     Absent,
-    /// The state directory or the exchange's directory was refused, the boot clock gave no reading, or
-    /// the request was not placed.
+    /// The state directory or the exchange's directory was refused, the boot clock gave no reading for the
+    /// deadline, or the request was not placed.
     Refused(io::Error),
-    /// No answer stood at a look up to [`BEHIND_US`] behind the deadline. `taken` says whether an owner
-    /// took the request: the word's unlink of its own request found none.
-    Silent { taken: bool },
+    /// No answer stood at a look up to [`BEHIND_US`] behind the deadline: the wait ran to its end.
+    Silent(Withdrawn),
+    /// The boot clock gave no reading at a look for the answer, behind a request that was placed. The wait
+    /// ended at that look and is no wait that ran to its end: it says nothing of the deadline.
+    Unread(Withdrawn),
 }
 
 /// The word's side: places one request of this process for `run` at `edge` in the state directory at
 /// `state`, under a deadline [`AHEAD_US`] ahead of `clock`, looks for its answer each [`WORD_LOOK`] of
-/// `pause` until `clock` reads more than [`BEHIND_US`] behind the deadline or gives no reading, and returns
-/// the answer's bytes, which it unlinks. At its end it unlinks its own request (OWN-REQUEST-GONE).
+/// `pause`, and returns the answer's bytes, which it unlinks. The wait ends with no answer at a look where
+/// `clock` reads more than [`BEHIND_US`] behind the deadline, and at a look where it gives no reading. At
+/// its end the word withdraws its own request by an unlink (OWN-REQUEST-GONE).
 ///
 /// # Errors
 ///
-/// [`Unanswered`], by its variants. A `run` that is no name of a request is `Refused` as `InvalidInput`.
+/// [`Unanswered`], by its variants: `Silent` for the wait that ran to its end and `Unread` for the one a
+/// clock with no reading ended, each with what the withdrawal saw. A `run` that is no name of a request is
+/// `Refused` as `InvalidInput`.
 pub fn asked(
     state: &Path,
     (run, edge): (&str, Edge),
@@ -294,23 +317,27 @@ pub fn asked(
         format!("{ANSWER}{}", request.id),
     );
     placed(&directory, &asking, request.text().as_bytes())?;
-    let answered = loop {
+    let answered: Result<Vec<u8>, fn(Withdrawn) -> Unanswered> = loop {
         let accept = |meta: &std::fs::Metadata| private(meta, user);
         let read = Mappings::read_bytes_in(&directory, OsStr::new(&answer), ANSWER_BYTES, accept);
         if let Ok(lines) = read {
             let _ = directory.unlink(OsStr::new(&answer));
-            break Some(lines);
+            break Ok(lines);
         }
-        if clock().is_none_or(|now_us| now_us.saturating_sub(deadline_us) > BEHIND_US) {
-            break None;
+        match clock() {
+            None => break Err(Unanswered::Unread),
+            Some(now_us) if now_us.saturating_sub(deadline_us) > BEHIND_US => {
+                break Err(Unanswered::Silent);
+            }
+            Some(_) => pause(WORD_LOOK),
         }
-        pause(WORD_LOOK);
     };
-    let taken = match directory.unlink(OsStr::new(&asking)) {
-        Err(error) => error.kind() == io::ErrorKind::NotFound,
-        Ok(()) => false,
+    let withdrawn = match directory.unlink(OsStr::new(&asking)) {
+        Ok(()) => Withdrawn::Stood,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Withdrawn::Gone,
+        Err(error) => Withdrawn::Failed(error),
     };
-    answered.ok_or(Unanswered::Silent { taken })
+    answered.map_err(|unanswered| unanswered(withdrawn))
 }
 
 impl From<io::Error> for Unanswered {

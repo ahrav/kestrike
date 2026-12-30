@@ -4,10 +4,11 @@
 //! supervisor's shell and of its reader (`kestrike::bind::supervise`), and `page` of the page exchange in
 //! that module's tree (`kestrike::bind::supervise::page`).
 //! `supervise` opens no device and starts `run` as its child; `status` and `launch` read the supervisor's
-//! record and open no device; `page` opens no device and reads no record. `status`, `launch` and `page` take
-//! no lock. `supervise` takes the owner lock through
-//! the shell alone, once and ahead of its first child, for the shell's one read of the host key and the
-//! assignment.
+//! record and open no device; `page` opens no device and reads no record. `status` and `launch` take no
+//! lock. `page` takes no owner lock; the writer of its request takes the lock of the request's staging
+//! file, as the private record writer does for each file it installs. `supervise` takes the owner lock
+//! through the shell alone, once and ahead of its first child, for the shell's one read of the host key and
+//! the assignment.
 //!
 //! - `supervise --config FILE`, the command of one unit a volume (`kestrike-owner@.service`): it loads the
 //!   configuration through the admission the lab's other words pass (`lab_provision`), which holds the
@@ -102,15 +103,18 @@
 //!   clock. The owner that serves that state directory takes the request on its own thread, asks its
 //!   driver for one reading of the volume's statistics page and writes its answer beside the request.
 //!   The word looks for the answer each 10 ms until two seconds behind the deadline, prints it on standard
-//!   output and removes it, and removes its own request at its end. An answer is the raw volume case's
+//!   output and removes it, and withdraws its own request at its end. An answer is the raw volume case's
 //!   lines of one reading and nothing else: the three lines of a page, or the one line
 //!   `{"page":AT,"state":WORD,"failed":REASON}` of a reading that gave none, whose state is `failed` (a
 //!   refused or failed page command, or a page that does not parse, or no clock reading behind the
-//!   request), `lost` (the driver's device is gone), `unanswered` (no reading inside one second),
-//!   `out-of-sequence` (a publication that bears another number than the next) or `unasked`
-//!   (a deadline that had passed or stood more than five seconds ahead, a `close` of a run whose `open`
-//!   that owner's incarnation did not answer, an earlier request's page command that has not ended, or
-//!   no clock reading for the request). A command that a measuring program starts with the arguments
+//!   request), `lost` (the driver's device is gone, at a `close`), `unanswered` (no reading inside one
+//!   second), `out-of-sequence` (a publication that bears another number than the next) or `unasked`
+//!   (a deadline that had passed or stood more than five seconds ahead, a `close` whose run is not the
+//!   run of the last `open` that owner's incarnation answered, an earlier request's page command that has
+//!   not ended, or no clock reading for the request). An `open` gets no answer from an owner whose driver
+//!   published the loss of its device: the word then ends with status 1. Where a write of the answer
+//!   fails, standard output can hold a prefix of the answer and the status is 1, so a caller uses standard
+//!   output behind status 0 alone. A command that a measuring program starts with the arguments
 //!   `EDGE` and `RUN` calls the word as `kestrike-owner page --config FILE --run "$2" --at "$1"`. The
 //!   word takes no gate, no owner lock and no device, so it answers beside the supervisor and the owner
 //!   it asks.
@@ -128,10 +132,15 @@
 //! and with [`REFUSED`] as `supervise` does. `page` ends with [`STOPPED`] only where an answer came and its
 //! standard output took the lines, the answer and nothing else; with [`FAILED`] where no answer came, the
 //! exchange's directory being absent or refused among the causes, and where the time namespace is refused,
-//! each with an empty standard output and one line on standard error, which behind a request that was
-//! placed says whether an owner took it, and also where its standard output refused the lines; and with
-//! [`REFUSED`] for a command line of another form, a run of another form among them, and as `supervise`
-//! does for a configuration.
+//! each with an empty standard output and one line on standard error; and also with [`FAILED`] where its
+//! standard output refused the lines, behind which that stream can hold a prefix of the answer. Behind a
+//! request that was placed the line says what the word saw of that request when it withdrew it, and
+//! nothing of what an owner did beyond that: the request was gone from the directory, so an owner's side
+//! read it, refused it or removed it at its start; it still stood and was withdrawn, so, behind a wait
+//! that ran to its end, no owner's side reads the directory; or the withdrawal failed otherwise, with its
+//! error. Where the boot clock gave no reading at a look for the answer the line says that, and not that
+//! the wait passed. `page` ends with [`REFUSED`] for a command line of another form, a run of another form
+//! among them, and as `supervise` does for a configuration.
 //!
 //! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
 //! each:
@@ -188,7 +197,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use kestrike::bind::supervise::page::{Edge, Request, Unanswered, asked};
+use kestrike::bind::supervise::page::{Edge, Request, Unanswered, Withdrawn, asked};
 use kestrike::bind::supervise::{
     Failed, POLICY, Program, Stopped, Supervision, file_sha256, newest, supervise,
 };
@@ -543,18 +552,31 @@ pub(crate) fn launch(
 /// edge its command line names, to the owner that serves the configuration's state directory on this host,
 /// through the page exchange of that directory (`kestrike::bind::supervise::page`), and writes the
 /// owner's answer, the lines of the reading and nothing else, to `out`, the standard output's duplicate.
-/// The word takes no gate, no owner lock and no device. It holds its process to the initial time
-/// namespace ahead of its first clock reading, as the owner does, so its deadline is a reading of the
-/// owner's boot clock.
+/// The word takes no gate, no owner lock and no device; the writer of its request takes the lock of the
+/// request's staging file. It holds its process to the initial time namespace ahead of its first clock
+/// reading, as the owner does, so its deadline is a reading of the owner's boot clock.
 ///
 /// The status is [`STOPPED`] only where an answer came and `out` took its lines; [`FAILED`] where the time
 /// namespace is refused, where no answer came, the exchange's directory being absent or refused among the
 /// causes, with `out` left empty and one line on `err` that says which and, behind a request that was
-/// placed, whether an owner took it, and also where `out` refused the lines, with the line on `err` that
-/// names the stream; and [`REFUSED`] for a command line of another form than
+/// placed, what the word saw of that request when it withdrew it (`seen`), and also where `out` refused
+/// the lines, with the line on `err` that names the stream and with whatever prefix of the answer `out`
+/// took; and [`REFUSED`] for a command line of another form than
 /// `--config FILE --run NAME --at open|close`, a run that is no name of a request among them, and for a
-/// configuration that is refused.
+/// configuration that is refused. A clock that gives no reading at a look for the answer ends the word
+/// with [`FAILED`] and a line of its own, which is no line of a wait that passed.
 pub(crate) fn page(words: &[OsString], out: io::Result<File>, err: &mut dyn Write) -> u8 {
+    let clock = BootClock::default();
+    page_by(words, out, err, || clock.now_us())
+}
+
+/// [`page`] over `clock`, which gives one reading of the boot clock in microseconds, or none.
+pub(crate) fn page_by(
+    words: &[OsString],
+    out: io::Result<File>,
+    err: &mut dyn Write,
+    clock: impl FnMut() -> Option<u64>,
+) -> u8 {
     let named = match words {
         [_, _, run, name, at, edge] if run == "--run" && at == "--at" => name
             .to_str()
@@ -574,8 +596,7 @@ pub(crate) fn page(words: &[OsString], out: io::Result<File>, err: &mut dyn Writ
         said(err, format_args!("page: {refused}"));
         return FAILED;
     }
-    let clock = BootClock::default();
-    let answer = asked(&config.state, named, || clock.now_us(), std::thread::sleep);
+    let answer = asked(&config.state, named, clock, std::thread::sleep);
     let unanswered = match answer {
         Ok(lines) => match out.and_then(|mut out| out.write_all(&lines)) {
             Ok(()) => return STOPPED,
@@ -587,13 +608,32 @@ pub(crate) fn page(words: &[OsString], out: io::Result<File>, err: &mut dyn Writ
                 .to_owned()
         }
         Err(Unanswered::Refused(error)) => format!("no answer: {error}"),
-        Err(Unanswered::Silent { taken }) => {
-            let owner = if taken { "an owner" } else { "no owner" };
-            format!(
-                "no answer came by two seconds behind the request's deadline: {owner} took the request"
-            )
-        }
+        Err(Unanswered::Silent(withdrawn)) => format!(
+            "no answer came by two seconds behind the request's deadline: {}",
+            seen(&withdrawn, true)
+        ),
+        Err(Unanswered::Unread(withdrawn)) => format!(
+            "no answer: the boot clock gave no reading at a look for the answer: {}",
+            seen(&withdrawn, false)
+        ),
     };
     said(err, format_args!("page: {unanswered}"));
     FAILED
+}
+
+/// What the word saw of its own request when it withdrew it, in words, and nothing of what an owner did
+/// beyond what that shows. A request that was gone was read, refused or removed at its start by an owner's
+/// side, since no other party unlinks it. One that still stood behind a wait that ran to its end, `waited`,
+/// was read by no owner's side, which looks each 50 ms; behind a wait that the clock cut short it shows
+/// nothing more. A withdrawal that failed otherwise names its error.
+fn seen(withdrawn: &Withdrawn, waited: bool) -> String {
+    let stood = "the request still stood and the word withdrew it";
+    match withdrawn {
+        Withdrawn::Gone => "the request was gone from the directory when the word withdrew it: an \
+                            owner's side read it, refused it or removed it at its start"
+            .to_owned(),
+        Withdrawn::Stood if waited => format!("{stood}: no owner's side reads the directory"),
+        Withdrawn::Stood => stood.to_owned(),
+        Withdrawn::Failed(error) => format!("the request's withdrawal failed: {error}"),
+    }
 }
