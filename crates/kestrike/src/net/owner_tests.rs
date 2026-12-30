@@ -1451,12 +1451,12 @@ fn premature_returns_fail_the_byte_oracle() {
         duplicate: 30,
         ..Faults::default()
     };
-    let premature = afresh(|| transfer_twice(44, None, faults, &objects));
+    let premature = afresh(|| transfer_twice(52, None, faults, &objects));
     assert!(
         premature.altered > 0,
         "a reused buffer changed a datagram in flight"
     );
-    let counted = afresh(|| transfer_twice(44, Some(TxRelease::AtDelivery), faults, &objects));
+    let counted = afresh(|| transfer_twice(52, Some(TxRelease::AtDelivery), faults, &objects));
     assert_eq!(
         (counted.altered, counted.done),
         (0, [true, true]),
