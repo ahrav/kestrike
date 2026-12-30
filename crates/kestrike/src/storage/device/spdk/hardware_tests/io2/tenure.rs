@@ -455,6 +455,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let Some(mut ops) = Local::new(rig, tenure, seed, classes) else {
             return Err(Cut::new("reader"));
         };
+        super::cell_form::held_to_version(&mut ops);
         let bounds = Bounds {
             concurrency: self.slots,
             cut_us: plan.limit_us,

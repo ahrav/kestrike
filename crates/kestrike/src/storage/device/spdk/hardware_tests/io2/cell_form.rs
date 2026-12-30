@@ -1,4 +1,4 @@
-//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`), and for the answer of a rig's `device_dir`, which is a type (`AdmittedDevice`). It holds these functions: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, of which this tree's cell holds two and the start commit's cell one, `rig`, `bench`, `plan` and `refused_open`, which build the cell's rig and its bench of what the stand hands them, a plan of the cell's five phases and the open record of a refused open, each with members in this tree's cell that the start commit's cell lacks, `planned_in_flight`, the count of gets in flight that a run of the five phases took from its plan and states, which the start commit's cell states nowhere, and `refused`, `unresolved`, `path_of` and `fitted`, the refusals of an input by its variable, whose words this tree's cell holds and the start form states itself, `device`, the cell's probe of a run's volume held to the serial that the caller admitted, which the start commit's cell takes nowhere, and beside them the forward of `located`, which is that macro, with the case of that forward and the case of a get that ended mismatched, which this form alone can state. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, the macro and a type of the name `AdmittedDevice` for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module makes these calls through this one, but for two calls that both trees take in one text: `judged.rs` asks the cell's `Reader` for its path of the state directory itself and prints the variable's name where that is refused, and a rig of the module's cases hands on the cell's `device_dir`. The rig and the bench built here are the measured run's, so a member that both cells hold is set alike in both forms.
+//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`), and for the answer of a rig's `device_dir`, which is a type (`AdmittedDevice`). It holds these functions: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, `removed_as_read`, the removal of an entry as the file whose bytes were read, which this tree's cell holds whole and the start commit's cell makes with one read, `serial_shown`, the serial the kernel shows at a sysfs attribute, which this tree's cell reads and the start commit's cell has no item for, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, of which this tree's cell holds two and the start commit's cell one, `held_to_version`, the hold of a get's hit to the version that the get asks for, which this tree's cell keeps in a member of its `Local`, `rig`, `bench`, `plan` and `refused_open`, which build the cell's rig and its bench of what the stand hands them, a plan of the cell's five phases and the open record of a refused open, each with members in this tree's cell that the start commit's cell lacks, `planned_in_flight`, the count of gets in flight that a run of the five phases took from its plan and states, which the start commit's cell states nowhere, and `refused`, `unresolved`, `path_of` and `fitted`, the refusals of an input by its variable, whose words this tree's cell holds and the start form states itself, `device`, the cell's probe of a run's volume held to the serial that the caller admitted, which the start commit's cell takes nowhere, and beside them the forward of `located`, which is that macro, with the case of that forward and the case of a get that ended mismatched, which this form alone can state. Two more functions call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, call this tree's crate, which the two trees differ in as they do in the cell. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the pool's method of this tree, which the two trees name differently; the module's cases alone call it. This file is the form for this tree's cell and crate, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, the macro and a type of the name `AdmittedDevice` for the cell and the crate of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module makes these calls through this one, but for two calls that both trees take in one text: `judged.rs` asks the cell's `Reader` for its path of the state directory itself and prints the variable's name where that is refused, and a rig of the module's cases hands on the cell's `device_dir`. The rig and the bench built here are the measured run's, so a member that both cells hold is set alike in both forms.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -9,7 +9,7 @@ use super::super::cell::binding::{Host, OwnerLock, Recorded};
 use super::super::cell::device::{Bound, Queued, Sessions, Spdk};
 use super::super::cell::inputs::{Inputs, Reader};
 use super::super::cell::measure::{self, Device, Reads, Steps, Tenures};
-use super::super::cell::ops::Outcome;
+use super::super::cell::ops::{Local, Outcome};
 use super::super::cell::owner::{ENGINE_BUDGET, Opened, Refused, Shape};
 use super::super::cell::phases::{Plan, Ran};
 use super::super::cell::record::Unjudged;
@@ -18,6 +18,7 @@ use super::super::cell::state;
 use super::stand::Taken;
 use crate::storage::Storage;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle::Rig;
 
 /// The refusal of a judge run whose samples file was not published, in the words the start commit's cell states for it.
 const UNPUBLISHED: &str = "the samples file was not published";
@@ -90,6 +91,10 @@ pub(super) fn membership(
 /// The outcomes of a get that the module counts with a span's failed gets: an error, and a get that ended `Mismatched`, whose read handed off other bytes than the pattern's or completed under another key, version, split or length. The start commit's cell ends that read as an error and holds no outcome of its own for it, so its form lists the error alone.
 pub(super) fn failed_gets() -> &'static [Outcome] {
     &[Outcome::Error, Outcome::Mismatched]
+}
+
+pub(super) fn held_to_version<'a, R: Rig<'a>>(ops: &mut Local<'_, '_, 'a, R>) {
+    ops.holds_version = true;
 }
 
 /// A fresh rig of the cell over what the stand hands it: `lock`, which the rig's drivers borrow shared, the values `taken` and `authorities`, the sessions drawn and not taken. It holds no registration, record, figure or stop state of an earlier rig, and it reads no stop state: `Volume::rigged` refuses a stand that an unproven stop left ahead of it. The tick and the engine budget are the constants that the start commit's `Spdk` attaches with, and the rig holds its volume to no bound on open writes, which that `Spdk` has no word for: this tree's `Spdk` takes the three in members.
@@ -269,6 +274,50 @@ mod failed_tests {
             fills_failed: 1,
         };
         assert_eq!(rows, counted);
+    }
+}
+
+mod version_tests {
+    use std::cell::Cell;
+
+    use super::super::super::cell::sim::Sim;
+    use super::super::super::cell::tape::Tape;
+    use super::super::tenure::captured;
+    use super::super::tenure_tests::{Dir, FIRST_US, STEP_US, TAPE, plan};
+    use crate::storage::owner_fixture::TestPlatform;
+
+    /// In both `steady` and `saturation`, the span counts each version mismatch as `failed`, and the sample records it as `mismatched`.
+    #[test]
+    fn a_capture_span_s_get_of_an_object_loaded_at_another_version_reads_mismatched() {
+        let (plan, dir) = (plan(), Dir::new());
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let tape = Tape::parse(TAPE).unwrap().loaded_at(2);
+        let now = Cell::new(FIRST_US);
+        let ran = captured(&mut sim, dir.path(), &plan, &tape, || {
+            now.set(now.get() + STEP_US);
+            Some(now.get())
+        });
+        assert_eq!(ran.cut, None);
+        let phases: Vec<&str> = ran.spans.iter().map(|span| span.phase).collect();
+        assert_eq!(phases, ["steady", "saturation"]);
+        let mut gets = 0;
+        for span in &ran.spans {
+            let (phase, rows) = (span.phase, span.rows);
+            assert!(
+                rows.completed > 0,
+                "{phase}: premise: the span sampled a get"
+            );
+            assert_eq!((rows.hits, rows.failed), (0, rows.completed), "{phase}");
+            gets += rows.completed;
+        }
+        let text = ran.samples.text();
+        let rows = |outcome: &str| text.matches(outcome).count() as u64;
+        assert_eq!(
+            (rows("\"hit\""), rows("\"mismatched\"")),
+            (0, gets),
+            "{text}"
+        );
     }
 }
 

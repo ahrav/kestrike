@@ -29,7 +29,11 @@ where `head`'s method of that name returns an `Unsettled`, which yields the guar
 Another, `failed_gets`, lists
 the outcomes of a get that the module counts with a span's failed gets: `head`'s form answers the cell's
 `Error` and `Mismatched`, the outcome of a get whose read handed off other bytes, and the start form answers
-`Error` alone, since the start commit's cell ends that read as an error. No `mod` line names
+`Error` alone, since the start commit's cell ends that read as an error. A third, `held_to_version`, is called
+by the capture tenure's timed loop: `head`'s form sets the member of the cell's `Local` under which a hit at
+another version than its get asks for ends `Mismatched`, and the start form leaves the `Local` as it stands,
+since the start commit's cell holds a read to the version of its first chunk. So the baseline's executor counts
+such a get with its span's hits, where a candidate's counts it with the span's failed gets. No `mod` line names
 `cell_form.start.rs`, so in the start tree it stays as text beside its copy. No `cfg`, feature, environment
 variable or compiler flag selects a form, so both executors are built with one set of flags.
 
