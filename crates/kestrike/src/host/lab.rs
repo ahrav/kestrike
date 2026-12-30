@@ -15,12 +15,10 @@
 //!   the host number it is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
 //!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock.
 //! - [`lab_nominate`]: the nomination of a standby on a lab pair's second owner host, beside that host's
-//!   waiting owner: the reconciler's three standby writes and the takeover fence of the owner the shard's
-//!   record names, through the reconciler's own functions, under the standby gate its caller passes, over
-//!   the store its caller built and hands in, and the witness of the nomination as a file of the standby's
-//!   state directory. The fence's two listings are the configured listing, stated a settle time apart, so its
-//!   mark is a lab command's and no evidence of a control plane's detach. It takes no owner lock and works
-//!   under a watermark log of its own, which it records empty at its start.
+//!   waiting owner: the reconciler's three standby writes through the reconciler's own functions, under the
+//!   standby gate its caller passes, over the store its caller built and hands in, and the witness of the
+//!   nomination as a file of the standby's state directory. It takes no owner lock and works under a
+//!   watermark log of its own, which it records empty at its start.
 //! - [`lab_unlocked_assignment`]: the verified assignment of a state directory, read under no owner lock
 //!   through the function the lock's own read calls, so the directory's check, the private reads of the host
 //!   key and of the assignment and the tag's verification are the lock's. It is the read of a nomination,
