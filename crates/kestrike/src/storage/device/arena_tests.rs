@@ -1147,11 +1147,11 @@ fn an_arena_over_a_held_start_maps_the_file_named_arena_and_refuses_another_page
     let arena = BufferArena::initialize_held(&validated, &paged, platform, &mut charged).unwrap();
     let held = paged.made().unwrap();
     assert_ne!(held.path(), unpaged.made().unwrap().path());
-    assert_eq!(log.calls(Op::MapHuge(HugepageSize::TwoMiB)).len(), 1);
     assert_eq!(
-        log.calls(Op::AdviseDontFork),
-        [call(Op::AdviseDontFork, mapped_base(&log), BACKING)],
-        "one fork advice, over the range the held mapping returned"
+        log.all(),
+        bring_up_log(mapped_base(&log), BACKING, BASE_PAGE),
+        "the held road's calls in the bring-up's order: one fork advice over the range the held \
+         mapping returned, ahead of the bind"
     );
     assert_eq!(entries(held), (1, BACKING as u64));
     assert!(held.path().join(super::arena::ARENA).is_file());
