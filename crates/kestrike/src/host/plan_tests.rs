@@ -3118,7 +3118,8 @@ impl Drop for AskedTwice {
 /// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
 struct Slow {
     store: Arc<Mutex<SimStore>>,
-    hold: Duration,
+    clock: Arc<refill::Clock>,
+    hold: u64,
     held: Arc<AtomicBool>,
     lost: Option<(u64, bool)>,
     /// The shard-record writes received while `held` is true.
@@ -3129,9 +3130,8 @@ struct Slow {
 impl Slow {
     fn request(&self) -> std::sync::MutexGuard<'_, SimStore> {
         STORE_CALLS.set(STORE_CALLS.get() + 1);
-        if self.held.load(Ordering::Acquire) {
-            std::thread::sleep(self.hold);
-        }
+        let held = u64::from(self.held.load(Ordering::Acquire));
+        self.clock.pass(held * self.hold);
         self.store.lock().unwrap()
     }
 }
@@ -3173,20 +3173,6 @@ impl Store for Slow {
     }
 }
 
-/// Waits until [`ROUND_US`] of real time have passed since `last`, the start of the previous round. Returns the
-/// start of this round: that deadline, or the current time when the deadline has already passed.
-fn paced(last: Instant) -> Instant {
-    let due = last + Duration::from_micros(ROUND_US);
-    let now = Instant::now();
-    if now >= due {
-        return now;
-    }
-    while Instant::now() < due {
-        std::hint::spin_loop();
-    }
-    due
-}
-
 fn tenure_under(
     plan: &Plan,
     bytes: u64,
@@ -3209,6 +3195,7 @@ fn tenure_under(
         );
     };
     let held = Arc::new(AtomicBool::new(false));
+    let clock = Arc::new(refill::Clock::default());
     let fired = Arc::new(AtomicBool::new(false));
     let mut copied = None;
     let ended = tenure_over(
@@ -3216,13 +3203,19 @@ fn tenure_under(
         bytes,
         (role, volume),
         (peers, serving),
-        script,
+        &mut |round| {
+            clock.settle();
+            script(round);
+            let stopped = round.stop.load(Ordering::Relaxed);
+            clock.set(if stopped { u64::MAX } else { round.now });
+        },
         |gate, scope, storage| {
             let store = Arc::new(Mutex::new(volume.store.0.borrow().clone()));
             copied = Some(Arc::clone(&store));
             let slow = Slow {
                 store,
-                hold: Duration::from_micros(stepping.store_us),
+                clock: Arc::clone(&clock),
+                hold: stepping.store_us,
                 held: Arc::clone(&held),
                 lost: stepping.lost,
                 writes: 0,
@@ -3793,7 +3786,6 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         let mut free_at = 0_u64;
         let mut landing = None::<u64>;
         let mut listing = None::<u64>;
-        let mut started = None::<Instant>;
         let pace = Cell::new(1_u64);
         let once = Cell::new(false);
         let served = inline(|| {
@@ -3802,16 +3794,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 owner,
                 &stop,
                 || {
-                    if let Some(held) = held {
-                        let open = || storage.with_suffix(|log| log.is_open()) == Ok(true);
-                        match started {
-                            Some(last) => started = Some(paced(last)),
-                            None if open() => {
-                                held.store(true, Ordering::Release);
-                                started = Some(Instant::now());
-                            }
-                            None => {}
-                        }
+                    if let Some(held) = held
+                        && storage.with_suffix(|log| log.is_open()) == Ok(true)
+                    {
+                        held.store(true, Ordering::Release);
                     }
                     let now = round();
                     assert!(turn.get() < live + ROUNDS, "the tenure never ended");
