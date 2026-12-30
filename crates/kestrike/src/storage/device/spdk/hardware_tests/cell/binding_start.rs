@@ -3003,10 +3003,11 @@ pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {
     super::device::asked_of(depth, None)
 }
 
-/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, so [`queue_granted`] makes no value of it.
+/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, and no value of this type can be made: its second member is of a type that has no value.
 #[derive(Clone, Copy)]
 pub(crate) struct Ungranted {
     pub(crate) part: u32,
+    _never: std::convert::Infallible,
 }
 
 /// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant.

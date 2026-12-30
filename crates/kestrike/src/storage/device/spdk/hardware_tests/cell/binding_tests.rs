@@ -5152,10 +5152,11 @@ const REPLACEMENTS: [(&str, &str, &str); 100] = [
             "}\n",
         ),
         concat!(
-            "/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, so [`queue_granted`] makes no value of it.\n",
+            "/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, and no value of this type can be made: its second member is of a type that has no value.\n",
             "#[derive(Clone, Copy)]\n",
             "pub(crate) struct Ungranted {\n",
             "    pub(crate) part: u32,\n",
+            "    _never: std::convert::Infallible,\n",
             "}\n",
             "\n",
             "/// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant.\n",

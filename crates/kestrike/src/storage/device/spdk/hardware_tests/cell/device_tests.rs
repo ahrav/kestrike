@@ -6282,9 +6282,11 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
         unstated_short.get(),
     );
     assert_eq!(queued(json!({"table_depth": 8}), None), unstated);
+    // The fixture's facts state no grant, and neither form answers one for them. The start form answers none for all facts, and no value of its grant can be made.
+    let facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
+    assert!(granted(Some(&facts)).is_none(), "facts that state no grant");
     super::binding::head_form! {
-        let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
-        assert_eq!(granted(Some(&facts)), None, "facts that state no grant");
+        let mut facts = facts;
         facts.identify.grant(grant(1));
         let of_ebs = Some((1, grant(1)));
         assert_eq!(granted(Some(&facts)), of_ebs, "the fixture's kind is ebs");
@@ -6293,7 +6295,7 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
     assert_eq!(QUEUE_SHORT, "queue-pairs");
 }
 
-/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The start form leaves the roads unread under a guest IOMMU alone, which rules out a physical address; the head form's admission rules as the crate does. Ten rows the two forms answer apart, and such a row states that the crate's rule does not admit its posture: the head form refuses it in words that open `registration: Mode:` and calls the start zero times. With no guest IOMMU the start form reads the roads whatever VFIO's mode reads, off, absent or unread, since the start commit's registration reads the posture again and holds no check of the roads; under a guest IOMMU it leaves the roads unread and calls the start once. Under a clear allowance the start form reads and refuses nothing, and the head form refuses a posture that the rule does not admit. Both forms refuse a link at a file's name and at the name of `vm`. A row whose setup cannot remove an entry fails ahead of its start.
+/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The start form leaves the roads unread under a guest IOMMU alone, which rules out a physical address; the head form's admission rules as the crate does. Ten rows the two forms answer apart, and such a row states that the crate's rule does not admit its posture: the head form refuses it in words that open `registration: Mode:` and calls the start zero times. With no guest IOMMU the start form reads the roads whatever VFIO's mode reads, off, absent or unread, since the start commit's registration reads the posture again and holds no check of the roads; under a guest IOMMU it leaves the roads unread and calls the start once. Under a clear allowance the start form reads and refuses nothing, and the head form refuses a posture that the rule does not admit. Both forms refuse a link at a file's name, and a link at the name of `vm` that leads to a directory of another mount; one that leads to a directory of the host's own mount the start form refuses and the head form's reader follows. A row whose setup cannot remove an entry fails ahead of its start.
 #[test]
 fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page() {
     use std::io::ErrorKind::NotFound;
@@ -6647,7 +6649,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
     }
     std::fs::remove_file(&module).unwrap();
     std::fs::create_dir_all(&parameters).unwrap();
-    // The two rows of `vm` ask the check itself: through `pooled` the count of the pool refuses first, since it reads its own setting under `vm`. The host stands as the closed row left it, so a road named is the switch's alone. Neither switch file stands under `/sys/kernel`, a directory of another mount. Both forms refuse a link at the name of `vm`. Where no `vm` stands the forms answer apart: the start form holds `vm` itself and takes its absence for no reading, and the head form's standing rule ends both lookups at no entry and reads the road closed.
+    // The rows of `vm` ask the check itself: through `pooled` the count of the pool refuses first, since it reads its own setting under `vm`. The host stands as the closed row left it, so a road named is the switch's alone. Neither switch file stands under `/sys/kernel`, a directory of another mount. Both forms refuse a link at the name of `vm` to that directory. The forms answer apart in the other two states. Where `vm` is a link to a directory of the host's own mount that holds the closed row's switch, the start form refuses, since it follows no link at a directory's name, and the head form's standing reader follows the link and reads the road closed, as a lookup that follows the link does. Where no `vm` stands, the start form holds `vm` itself and takes its absence for no reading, and the head form's standing rule ends both lookups at no entry and reads the road closed.
     let closed_files = [
         (&*meminfo, closed.meminfo),
         (&*switch, closed.switch),
@@ -6667,15 +6669,30 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
     let kept = host.proc().join("sys/vm-kept");
     std::fs::rename(&vm, &kept).unwrap();
     let unread = "vm.enable_soft_offline gives no reading";
-    for (stood, linked) in [
-        ("no `vm` at all", false),
-        ("`vm` a link to a directory of another mount", true),
+    // What stands at the name of `vm`, the link's target where it is one, and whether the head form refuses there.
+    for (stood, target, head_refuses) in [
+        ("no `vm` at all", None, false),
+        (
+            "`vm` a link to a directory of another mount",
+            Some(kernel),
+            true,
+        ),
+        (
+            "`vm` a link to a directory of its own mount that holds a closed switch",
+            Some(kept.as_path()),
+            false,
+        ),
     ] {
-        if linked {
-            symlink(kernel, &vm).unwrap();
+        if let Some(target) = target {
+            let removed = std::fs::remove_file(&vm).map_err(|error| error.kind());
+            assert!(
+                matches!(removed, Ok(()) | Err(NotFound)),
+                "{stood}: {removed:?}"
+            );
+            symlink(target, &vm).unwrap();
         }
         let words = super::binding::posture_refused(&host, true);
-        if head_form && !linked {
+        if head_form && !head_refuses {
             assert_eq!(words, None, "{stood}");
             continue;
         }
@@ -6793,7 +6810,7 @@ fn a_start_with_no_iommu_tells_an_entry_under_its_held_directory_from_an_absent_
 const FRAMES_CHILD: std::time::Duration = std::time::Duration::from_secs(60);
 const FRAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A start under the no-IOMMU allowance waits on no FIFO at a file of its roads, in both forms of the binding file. Each row puts a FIFO with no writer at one file's name and starts on a thread of its own. The refusal arrives inside the bound, with no call of the environment's start, and names the road of that file. Behind the bound the case opens the FIFO for writing with no wait, which succeeds only where a reader waits in an open and then lets that reader end; the open answers that no reader waits. A form that opens the name for reading and asks its type behind that open waits there. The row of VFIO's parameter runs in the start form alone: the head form reads that parameter through the crate's standing reader, outside the cell. The case runs alone in a child.
+/// A start under the no-IOMMU allowance waits on no FIFO at a file of its roads, in both forms of the binding file. Each row puts a FIFO with no writer at one file's name and starts on a thread of its own. The refusal arrives inside the bound, with no call of the environment's start, and names the road of that file. Behind the bound the case opens the FIFO for writing with no wait, which succeeds only where a reader waits in an open and then lets that reader end; the open answers that no reader waits. A form that opens the name for reading and asks its type behind that open waits there. The row of a FIFO at the switch stands with no entry of the handling of memory failures, so a form that takes the switch's failed read for an absent switch reads the road closed there and starts. The row of VFIO's parameter runs in the start form alone, which reads no parameter of VFIO's and names both open roads with the FIFO unopened; the head form reads that parameter through the crate's standing reader, outside the cell. The case runs alone in a child.
 #[test]
 fn a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads() {
     let id = concat!(
@@ -6841,9 +6858,9 @@ fn a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads() {
                 true,
             ),
             (
-                "a FIFO at the switch",
+                "a FIFO at the switch, with no entry of the handling of memory failures",
                 &switch,
-                [Some(none), None, Some("1\n"), Some("Y\n")],
+                [Some(none), None, None, Some("Y\n")],
                 &[SWITCH],
                 true,
             ),
