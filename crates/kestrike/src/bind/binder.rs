@@ -371,6 +371,15 @@ pub enum BindError {
     Wc(WcError),
     Identity(IdentityError),
     Eni(EniError),
+    /// A bind that names an ENI could not hold the host's `ip` to the
+    /// closed form's floor ([`Binder::admit_ip`]): the run of `ip -V`
+    /// failed, or its line stands outside the form or names a version
+    /// below the floor. The refusal comes ahead of every other `ip`
+    /// process, every device lock and every driver write. It prints under
+    /// the refusal's name, `Eni(Unverifiable("version"))`, with the error
+    /// behind it: the run's own for a failed run, and the form's
+    /// [`listing::Refusal`] for a line it refuses.
+    IpVersion(io::Error),
     /// A bind returns `Changed` when the request resolves to another
     /// controller after either in-use check grants its claim; when the
     /// device is off its kernel driver; when the controller, its driver or
@@ -516,6 +525,10 @@ impl fmt::Display for BindError {
             Self::Request => f.write_str("Request"),
             Self::Wc(error) => write!(f, "Wc({error})"),
             Self::Eni(error) => write!(f, "Eni({error:?})"),
+            Self::IpVersion(error) => {
+                let named = EniError::Unverifiable("version");
+                write!(f, "Eni({named:?}): {error}")
+            }
             Self::Changed => f.write_str("Changed"),
             Self::Posture => f.write_str("Posture"),
             Self::Group => f.write_str("Group"),
@@ -1625,7 +1638,8 @@ impl<K: Kernel> Binder<K> {
     /// # Errors
     ///
     /// `Names` for names files outside their closed form;
-    /// `Unverifiable("version")` for a host whose `ip` is below the closed
+    /// `IpVersion`, with the error of the read, for a host whose `ip` is
+    /// below the closed
     /// form's floor or whose version cannot be read, ahead of every other
     /// `ip` process ([`Self::admit_ip`]). The resolution's, VFIO and
     /// network-state refusals,
@@ -1639,8 +1653,7 @@ impl<K: Kernel> Binder<K> {
         read: &Cell<Listings>,
     ) -> Result<EniChecked, BindError> {
         names::check(&self.host).map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
-        self.admit_ip()
-            .map_err(|_| BindError::Eni(EniError::Unverifiable("version")))?;
+        self.admit_ip().map_err(BindError::IpVersion)?;
         let ip = self.start_ip();
         let (found, net, seen) = self.eni_preflight(eni, posture, None, ip, read)?;
         let function = self

@@ -1444,6 +1444,7 @@ fn bind_slip(
             record,
         } => other_owner_slip(bdf, state_dir, record, arguments),
         BindError::Eni(error) => eni_slip(error, arguments, classes),
+        BindError::IpVersion(_) => eni_slip(&EniError::Unverifiable("version"), arguments, classes),
         BindError::Wc(
             WcError::Manifest(_)
             | WcError::ManifestFile { .. }
@@ -6749,6 +6750,17 @@ mod tests {
             bind_lines(&unknown, &eni, None),
             ["kestrike-bind: Eni(Unverifiable(\"other\"))"]
         );
+        // A bind's failed read of the tool's version prints under the same name, with the read's
+        // error behind it, and takes the cause and the remedy of `version`.
+        let unread = BindError::IpVersion(io::Error::other("the run of ip -V failed"));
+        let lines = bind_lines(&unread, &eni, None);
+        assert_slip(
+            &lines,
+            "kestrike-bind: Eni(Unverifiable(\"version\")): the run of ip -V failed",
+            &["its run failed or wrote to its standard error"],
+            &[],
+        );
+        assert_eq!(lines[2], escalate, "a failed read of the version");
         let mut words = std::collections::BTreeSet::new();
         let mut checks = std::collections::BTreeSet::new();
         for file in ["eni.rs", "binder.rs", "listing.rs"] {
@@ -7312,6 +7324,7 @@ mod tests {
             BindError::Eni(EniError::Neighbor(_)) => Ok(30),
             BindError::Eni(EniError::Limit(_)) => Ok(31),
             BindError::Eni(EniError::Names(_)) => Ok(51),
+            BindError::IpVersion(_) => Ok(29),
             BindError::Changed => Ok(32),
             BindError::Posture => Ok(33),
             BindError::Group => Ok(34),
@@ -7472,6 +7485,7 @@ mod tests {
         .chain(wc.map(BindError::Wc))
         .chain(mappings.map(BindError::Mappings))
         .chain([
+            BindError::IpVersion(io::ErrorKind::NotFound.into()),
             BindError::EarlierBoot(EarlierBoot::BootId),
             BindError::EarlierRecord(EarlierRecord::Devices),
             BindError::EarlierKept {
