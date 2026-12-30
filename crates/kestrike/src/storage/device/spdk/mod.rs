@@ -11,7 +11,8 @@
 //!   I/O boundary that is no power of two, forms the
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
 //! - A submit is refused before SPDK sees it at the admission depth, for a
-//!   range past the capacity or the transfer limit, once the driver is
+//!   range past the capacity, a read past the transfer limit or a write
+//!   larger than both the driver's `long_write()` and the transfer limit, once the driver is
 //!   gone or stopping, and `NotVerified` while no verified arena range is
 //!   installed or a failed check left the registration unverified, while an attach authority withholds reads and writes until
 //!   a gate pass for the own pair, and for a reservation command naming a key or
@@ -50,7 +51,8 @@
 //!   terminal. The driver keeps the raw CC and CSTS words of the latest
 //!   disable read, so the proving read is the stop's certificate. A
 //!   `Stopped` quiesce publishes `DeviceGone` for the statistics command and
-//!   requests. The timeout callback counts reports and records the last
+//!   requests. A configuration that names a report threshold registers the
+//!   timeout callback, which counts reports and records the last
 //!   `(qpair, command ID)`. The disable a quiesce starts is the driver's one
 //!   controller reset: the driver binds no other reset and no reconnect. A
 //!   controller keeps a host identifier until its reset, and SPDK sends none
@@ -105,6 +107,8 @@ mod inline_refusal_tests;
 mod limits;
 #[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod long_write_tests;
 #[cfg(any(test, kestrike_lab))]
 mod marked_start;
 mod native;
@@ -119,6 +123,8 @@ mod pairs_tests;
 mod place;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 mod quiet;
+#[cfg(any(test, kestrike_lab))]
+mod quiet_port;
 #[cfg(test)]
 mod reach_tests;
 #[cfg(test)]
@@ -163,18 +169,29 @@ pub use disk::BoundClaim;
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
-pub use disk::drive::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, Turn};
+pub use disk::drive::{
+    DRAIN_BOUND_US, Drive, HeadRead, LendRefusal, Lent, PROOF_BOUND_US, Seat, Turn,
+};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use disk::held;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
-pub(crate) use disk_tests::{Call, Scripted, calls, pause};
-#[cfg(test)]
-pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
+pub(crate) use disk_tests::{
+    Call, Scripted, calls, pause, refuse_submit_as_gone, scripted_answers, scripted_freed,
+    scripted_medium, scripted_registrants, scripted_reservations, scripted_writes,
+};
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use hardware_tests::measure;
+#[cfg(test)]
+pub(crate) use hardware_tests::{AbortOnUnwind, cpus_of as cell_cpus_of};
 pub use holder::SeatPhase;
 pub(crate) use limits::MAX_COMMAND;
 pub use limits::{LimitsError, Slice};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use marked_start::Proven as QuietProven;
+#[cfg(test)]
+pub(crate) use marked_start::tests::NextOwner;
 #[cfg(any(test, kestrike_lab))]
 pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};
@@ -184,8 +201,6 @@ pub(crate) use outstanding_tests::{
     scripted_qpair_requests, scripted_registers, scripted_silent, scripted_silent_over,
     scripted_table,
 };
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use quiet::Certificate as QuietCertificate;
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
 pub use statistics::{

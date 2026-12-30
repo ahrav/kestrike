@@ -2,9 +2,9 @@
 //!
 //! The cohort has two sets, each a bitmap of one bit per slot under a
 //! summary of one bit per bitmap word. The retired set marks the slots
-//! whose state is `Retired`; the gate holder writes both of its levels in
-//! the hold that moves the state, so its summary bit is set exactly while
-//! its bitmap word is nonzero. The parked set marks the slots a park
+//! whose state is `Retired`, and its summary marks the bitmap words that
+//! hold a retired slot outside the waiting set; the gate holder writes both
+//! levels in the same hold as the state or waiting-mark change. The parked set marks the slots a park
 //! flagged without the gate. A park sets its slot's bit and then the bit's
 //! summary bit, each with `Release`; only the gate holder clears either.
 //! A clear can leave a summary bit beside a zero bitmap word, so the

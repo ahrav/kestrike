@@ -22,8 +22,8 @@ use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::eni::NetState;
 use super::fake_links;
-use super::fixture::{FakeKernel, FakeMetadata, Fixture, make_fifo, release};
-use super::host::{Kernel, Started, run_once_finished};
+use super::fixture::{FakeKernel, FakeMetadata, Fixture, make_fifo, one_answer, release};
+use super::host::{Census, Kernel, Started, run_once_finished};
 
 /// What batch commands set on the device, whatever its name was.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -163,13 +163,14 @@ impl Kernel for Reuse<'_> {
     /// This kernel answers each listing itself, in [`run`](Self::run), from
     /// its own devices and the fake kernel's one scripted table, which
     /// nothing writes between two answers, so one answer is whole: a
-    /// settled listing run is its plain listing run.
+    /// settled listing run is its plain listing run, held to `census`.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.start_listing(program, args, None)
+        Ok(one_answer(self.start_listing(program, args, None)?, census))
     }
 
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {

@@ -295,8 +295,11 @@ pub(crate) enum Scenario {
     /// [`ZONE_DOWN_ROUNDS`] rounds and returns.
     ZonePaused,
     /// The warm earlier-format volume of [`Scenario::EarlierFormat`] under a shard seeded with no standby. s3's boot
-    /// restart parks with its retirement request, which reaches no status row of the zone loop, so the loop reserves
-    /// a standby for s3 and plans its attach record on the refused volume. At loop 0's first `RecordAttach` step of
+    /// restart parks with its retirement request. `host::incarnation::settle` returns that request's parked status
+    /// with its entry, which a driver's park publishes; the stepped fleet publishes no parked status of a request,
+    /// so the request reaches no status row of the zone loop, and the scenario holds only under that silence: the
+    /// loop reserves a standby for s3 and plans its attach record on the refused volume. At loop 0's first
+    /// `RecordAttach` step of
     /// s3 the operator serves the request through RB-retirement exit B, with the spare on the host that step
     /// records, and the flip's shard write is delayed: the store parks it, its reply is unknown, and it applies
     /// behind the step's shard read and page-0 read and ahead of the step's volume write
@@ -4634,6 +4637,8 @@ impl<'c> Fleet<'c> {
             clock: Clock::Trusted { sampled_at: t },
             wall_us: t,
             host: sample,
+            unread: None,
+            attempts: None,
         };
         // A case's watch reads the slice this turn hands the agent, at the hand itself: each status of the
         // watched volume, in the slice's order, with the round. A status a case builds through
@@ -5046,7 +5051,9 @@ impl<'c> Fleet<'c> {
     /// status its successor built, behind the successor's `Starting` status where its `begin` published one.
     ///
     /// Beside the statuses the fleet makes, the agent receives each status the incarnations of the host's
-    /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]): a `Starting`
+    /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]), but one that still
+    /// waits in its cell where the fleet made a status of the volume this turn under a newer run, a deposed
+    /// tenure's sample apart: a `Starting`
     /// status the link side took inside its incarnation's `begin`, the held status of a restart held behind its
     /// bump, and the held final status of a bring-up that ended short of `Live`. A turn can so hold several
     /// statuses of one volume, in the order the volume published them: the incarnation's ahead of the first
@@ -5059,6 +5066,9 @@ impl<'c> Fleet<'c> {
         let flat = self.config.planted_at(Plant::FlatProgress, member);
         let cells = self.cells.len();
         let mut statuses: Vec<LinkStatus> = Vec::new();
+        // The shard and tenure of each sample of a deposed tenure: the take of the incarnations' statuses reads
+        // such a sample as no later publication of its volume.
+        let mut deposed = Vec::new();
         for (slot, serving) in live.iter().enumerate() {
             let (at, runs_on) = match slot.checked_sub(cells) {
                 None => (slot, self.cells[slot].holder),
@@ -5071,7 +5081,11 @@ impl<'c> Fleet<'c> {
             if serving.rising.is_some() || short {
                 continue;
             }
-            statuses.push(self.serving_status(serving, (at, member), t, flat));
+            let status = self.serving_status(serving, (at, member), t, flat);
+            if slot >= cells {
+                deposed.push((status.shard, status.tenure));
+            }
+            statuses.push(status);
             self.planted |= flat;
         }
         let holds: Vec<(usize, super::volumes::Held)> = self.holds(live, member).collect();
@@ -5239,7 +5253,14 @@ impl<'c> Fleet<'c> {
             statuses.retain(|built| built.volume != status.volume);
             statuses.push(status);
         }
-        let announced = self.announced(member);
+        // A deposed tenure's sample carries the run its supervisor holds at the sampling, which that run did not
+        // publish: the take of the incarnations' statuses reads the turn's other statuses alone as later
+        // publications. The hand-over's take above still reads the sample as one.
+        let later: Vec<LinkStatus> = (statuses.iter())
+            .filter(|built| !deposed.contains(&(built.shard, built.tenure)))
+            .copied()
+            .collect();
+        let announced = self.announced(member, &later);
         let stopped = statuses.len();
         let since = self.round - self.host_start;
         let restarts =
@@ -5807,7 +5828,7 @@ impl<'c> Fleet<'c> {
                 let up = self.hosts[holder].up == Up::Running;
                 serving && !rising && up && !lost.contains(&at) && !holding
             })
-            .map(|at| self.sample(at))
+            .map(|at| self.sample(live, at))
             .collect();
         let mut draws = self.draws.take().expect("the run's decisions");
         let due = self.draw_gets(&before, &mut draws);
@@ -7267,8 +7288,8 @@ impl<'c> Fleet<'c> {
                     }
                 }
             }
-            let (short, cell) = (self.swept < eligible, &mut self.cells[at]);
-            cut |= short && cell.fenced_tenure(tenure, &cell.record_read());
+            let cell = &mut self.cells[at];
+            cut |= cell.fenced_tenure(tenure, &cell.record_read());
             if cut {
                 cell.unserved.retain(|(of, _)| *of != tenure);
             }

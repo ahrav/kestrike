@@ -1802,7 +1802,12 @@ fn the_table_s_rows_are_the_cell_as_its_recipe_states_it_and_the_kind_io2_itself
 }
 
 /// The start forms under the hardware tests that no row builds, each with the reason.
-const EXCEPTED: [(&str, &str); 2] = [
+const EXCEPTED: [(&str, &str); 3] = [
+    (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2_ceiling/cell_form.start.rs",
+        "its lay over the start commit of the kind io2 is stated in the decision record and made \
+         by no tool",
+    ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2_duties/host_form.start.rs",
         "its lay over the start commit of the kind io2 is stated in the decision record and made \

@@ -7,6 +7,8 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
+use super::binder::{BindError, mappings_path};
+use super::binder_tests::{bind_eni, new_binder, untouched};
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
 use super::eni_classes_tests::{ROOT6, set};
 use super::fake_links::{self, Address};
@@ -14,10 +16,10 @@ use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE, READ};
 use super::fake_routes::{self, Hop, READ6, Route, Rule};
 use super::fixture::{
     ENI, ENI_BDF, ENI_MAC, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
-    NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line, rename_listed,
-    tmpfs_or_temp_dir,
+    NET_DEV_HEADER, OpenWatch, hold_readers, make_fifo, mountinfo, neighbor_entry, net_dev_line,
+    rename_listed, tmpfs_or_temp_dir,
 };
-use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
+use super::host::{Census, Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
 use super::tool::{self, Act, By, Found, Running};
 use super::tool_tests::spawn_sh;
@@ -1537,15 +1539,17 @@ impl Kernel for Ordered<'_> {
         }))
     }
 
-    /// A settled listing run goes to the fake kernel's same start, and its
-    /// feed and its finish are noted as a plain start's are.
+    /// A settled listing run goes to the fake kernel's same start, with its
+    /// census, and its feed and its finish are noted as a plain start's
+    /// are.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> std::io::Result<Box<dyn Started + 'k>> {
         Ok(Box::new(Noted {
-            tool: self.kernel.start_settled_listing(program, args)?,
+            tool: (self.kernel).start_settled_listing(program, args, census)?,
             family: args[0].to_owned(),
             events: &self.events,
         }))
@@ -1691,15 +1695,16 @@ impl Kernel for Relayed<'_> {
         args: &[&str],
         _: Option<usize>,
     ) -> std::io::Result<Box<dyn Started + 'k>> {
-        self.start_settled_listing(program, args)
+        self.start_settled_listing(program, args, None)
     }
 
     /// A settled listing run is the fake kernel's same start, which prints
-    /// the listing, with one live tool that relays it.
+    /// the listing under its census, with one live tool that relays it.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> std::io::Result<Box<dyn Started + 'k>> {
         let script = if self.failing == Some(args[0]) {
             "cat >/dev/null; exit 1"
@@ -1707,7 +1712,7 @@ impl Kernel for Relayed<'_> {
             "exec cat"
         };
         Ok(Box::new(Relay {
-            listed: self.kernel.start_settled_listing(program, args)?,
+            listed: (self.kernel).start_settled_listing(program, args, census)?,
             tool: Box::new(Running::new(spawn_sh(script))),
         }))
     }
@@ -1756,7 +1761,8 @@ impl Kernel for Relayed<'_> {
 /// A capture finishes each program it fed ahead of its first judgment of
 /// any listing, so a capture that refuses returns with no program
 /// left to its drop, which signals the tool and reaps it in a wait with no
-/// bound. Each row runs the capture over three live tools and counts, in the
+/// bound, but the fed first run of its IPv6 program where the route
+/// census's reading at that run's feed failed, which no row scripts. Each row runs the capture over three live tools and counts, in the
 /// runner's record of its waits and signals, the exits a wait that does
 /// not block returned, which a finished run makes, and the signals and
 /// blocking waits, which the drop of an unfinished runner makes. The rows:
@@ -2103,13 +2109,19 @@ fn an_unconfirmed_next_hop_is_removed_once_and_refused() {
 
 /// The rounds wait by elapsed time on the kernel's clock: reads that take
 /// time shorten the waits after them, and a read slower than the next
-/// read's target skips that wait.
+/// read's target skips that wait. A read waits for its target and then
+/// lists the proxy entries and the ordinary entries, one right behind
+/// the other, so neither listing's time counts toward the read's own
+/// wait: a round of four reads ends 40 ms behind its last target at
+/// 40 ms a read, and at 1,500 ms a read the first read of a round alone
+/// waits.
 #[test]
 fn the_rounds_wait_by_elapsed_time() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
     for (cost, total) in [(40, 5240), (1500, 31505)] {
         let (fixture, kernel, eni) = resolving("");
-        // A read is two command lines, and the fake charges each its cost.
+        // A read is two command lines, one of each of its listings, and the fake charges each
+        // its cost.
         kernel.run_cost.set(Duration::from_millis(cost) / 2);
         let started = kernel.now();
         assert_eq!(
@@ -2124,13 +2136,285 @@ fn the_rounds_wait_by_elapsed_time() {
     }
 }
 
+/// A read lists the proxy entries no earlier than its instant, as it lists the ordinary entries: a proxy entry
+/// of a hop that arrives during a read's wait, beside the hop's reachable entry, refuses the hop as `Neighbor`
+/// at that read. The entry leaves again ahead of the read's lookup, so the listing alone shows it, and a read that
+/// listed the proxy entries ahead of its wait would take the hop's MAC from the reachable entry. Without the proxy
+/// entry the same read resolves the hop.
+#[test]
+fn a_proxy_entry_that_arrives_during_a_read_s_wait_refuses_its_hop() {
+    let hop = Ipv4Addr::new(10, 0, 1, 9);
+    for (proxied, answer) in [
+        (true, Err(EniError::Neighbor(hop))),
+        (false, Ok(vec![(hop, [0x0a, 0, 0, 0, 1, 9])])),
+    ] {
+        let (fixture, kernel, eni) = resolving("");
+        kernel.show_absent(1, 4);
+        let root = fixture.root.clone();
+        let arrive: Box<dyn FnOnce()> = Box::new(move || {
+            let reachable = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
+            fs::write(root.join("neigh/ens6"), reachable).unwrap();
+            if proxied {
+                fs::create_dir_all(root.join("proxy")).unwrap();
+                let entry = Entry::at("10.0.1.9").flag("proxy").line();
+                fs::write(root.join("proxy/ens6"), entry).unwrap();
+            }
+        });
+        // The waits of the round's first two reads pass with no change, and the entries arrive in
+        // the third's.
+        let idle = || -> Box<dyn FnOnce()> { Box::new(|| ()) };
+        (kernel.on_settle.borrow_mut()).extend([idle(), idle(), arrive]);
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            answer,
+            "with a proxy entry: {proxied}"
+        );
+        assert!(
+            kernel.on_settle.borrow().is_empty(),
+            "premise: the entries arrived in the third read's wait"
+        );
+        assert_eq!(
+            *kernel.solicits.borrow(),
+            ["10.0.1.9 dev ens6"],
+            "with a proxy entry: {proxied}"
+        );
+        assert_eq!(
+            kernel.lookups.borrow().len(),
+            if proxied { 3 } else { 4 },
+            "a read looks its hop up, but for the one that a listed entry refuses: {proxied}"
+        );
+    }
+}
+
+/// A kernel whose settled listing run holds its runs to the deadline the tool runner gives them: the runner's
+/// total (`LIMITS` in `tool.rs`) behind the run's start, on the fake kernel's clock. The run is the fake kernel's
+/// one answer, taken behind two runs that each last `run` on that clock, and it fails as `TimedOut` where one of
+/// the two ends past the deadline. `started` counts the settled listing runs started. Every other call a
+/// neighbor resolution makes is the fake kernel's own.
+struct Deadlined<'k> {
+    kernel: &'k FakeKernel,
+    run: std::rc::Rc<std::cell::Cell<Duration>>,
+    started: std::cell::Cell<usize>,
+}
+
+/// A settled listing run of [`Deadlined`]: the fake kernel's run, started or fed, with the deadline its start
+/// gave it.
+struct Bounded<'k, T: ?Sized> {
+    clock: &'k std::cell::Cell<std::time::Instant>,
+    run: &'k std::cell::Cell<Duration>,
+    deadline: std::time::Instant,
+    listed: Box<T>,
+}
+
+impl<'k> Started for Bounded<'k, dyn Started + 'k> {
+    fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        let Bounded {
+            clock,
+            run,
+            deadline,
+            listed,
+        } = *self;
+        Box::new(Bounded {
+            clock,
+            run,
+            deadline,
+            listed: listed.feed(input),
+        })
+    }
+}
+
+impl<'k> Fed for Bounded<'k, dyn Fed + 'k> {
+    fn finish(self: Box<Self>) -> std::io::Result<String> {
+        for _ in 0..2 {
+            self.clock.set(self.clock.get() + self.run.get());
+            if self.clock.get() > self.deadline {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+        }
+        self.listed.finish()
+    }
+}
+
+impl Kernel for Deadlined<'_> {
+    fn write(&self, _: &std::path::Path, _: &str) -> std::io::Result<()> {
+        unreachable!("a neighbor resolution of fresh hops writes nothing")
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start(program, args)
+    }
+
+    /// A settled listing run takes its deadline here, at its start.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        census: Option<Box<Census<'k>>>,
+    ) -> std::io::Result<Box<dyn Started + 'k>> {
+        self.started.set(self.started.get() + 1);
+        Ok(Box::new(Bounded {
+            clock: &self.kernel.clock,
+            run: &self.run,
+            deadline: self.kernel.now() + tool::LIMITS.total,
+            listed: (self.kernel).start_settled_listing(program, args, census)?,
+        }))
+    }
+
+    fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> std::io::Result<()> {
+        self.kernel.solicit(netdev, hop)
+    }
+
+    fn settle(&self, interval: Duration) {
+        self.kernel.settle(interval);
+    }
+
+    fn now(&self) -> std::time::Instant {
+        self.kernel.now()
+    }
+
+    fn open_group(&self, _: &std::path::Path) -> std::io::Result<fs::File> {
+        unreachable!("a neighbor resolution opens no group")
+    }
+
+    fn group_status(&self, _: &fs::File) -> std::io::Result<u32> {
+        unreachable!("a neighbor resolution queries no group")
+    }
+
+    fn open_device(&self, _: &std::path::Path, _: bool) -> std::io::Result<fs::File> {
+        unreachable!("a neighbor resolution opens no block device")
+    }
+
+    fn device_geometry(&self, _: &fs::File) -> std::io::Result<(u32, u64)> {
+        unreachable!("a neighbor resolution reads no block device")
+    }
+
+    fn block_size(&self, _: &fs::File) -> std::io::Result<u32> {
+        unreachable!("a neighbor resolution reads no block device")
+    }
+
+    fn set_block_size(&self, _: &fs::File, _: u32) -> std::io::Result<()> {
+        unreachable!("a neighbor resolution sets no block size")
+    }
+
+    fn sync_device(&self, _: &fs::File) -> std::io::Result<()> {
+        unreachable!("a neighbor resolution syncs no block device")
+    }
+}
+
+/// A read's wait for its instant ends ahead of its proxy listing's start, so the listing's runs keep the whole
+/// deadline they share. The hop's reachable entry arrives in the wait of a round's fourth read, which lasts
+/// 900 ms, and the two runs of that read's proxy listing then last 14.6 s each: 29.2 s, which lie inside the 30 s
+/// of a run's deadline where it is counted from a start behind the wait and 100 ms past it where it is counted
+/// from a start ahead of the wait. The read takes the listing and resolves the hop from its ordinary entry; a
+/// read that started its proxy listing ahead of its wait would be refused with `neighbors`. The second row is the
+/// kernel's control: runs of 15.1 s each pass the deadline wherever it is counted from, and the read is refused.
+/// Each resolution starts five settled listing runs: one for the read ahead of the solicitation, whose instant
+/// has come when it is asked, and one for each of the round's four reads.
+#[test]
+fn a_read_s_wait_ends_ahead_of_its_proxy_listing_s_start_so_its_runs_keep_their_whole_deadline() {
+    let hop = Ipv4Addr::new(10, 0, 1, 9);
+    for (run, answer) in [
+        (14_600, Ok(vec![(hop, [0x0a, 0, 0, 0, 1, 9])])),
+        (15_100, Err(EniError::Unverifiable("neighbors"))),
+    ] {
+        let (fixture, fake, eni) = resolving("");
+        let kernel = Deadlined {
+            kernel: &fake,
+            run: std::rc::Rc::default(),
+            started: std::cell::Cell::new(0),
+        };
+        let (root, lasting) = (fixture.root.clone(), std::rc::Rc::clone(&kernel.run));
+        let arrive: Box<dyn FnOnce()> = Box::new(move || {
+            let reachable = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
+            fs::write(root.join("neigh/ens6"), reachable).unwrap();
+            lasting.set(Duration::from_millis(run));
+        });
+        // The waits of the round's first three reads pass with no change, and the fourth's brings the
+        // hop's entry and the length of that read's proxy runs.
+        let idle = || -> Box<dyn FnOnce()> { Box::new(|| ()) };
+        (fake.on_settle.borrow_mut()).extend([idle(), idle(), idle(), arrive]);
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            answer,
+            "proxy runs of {run} ms each behind a wait of 900 ms"
+        );
+        assert!(
+            fake.on_settle.borrow().is_empty(),
+            "premise: the entry arrived in the fourth read's wait"
+        );
+        assert_eq!(
+            kernel.started.get(),
+            5,
+            "the settled listing runs started, one a read: {run} ms"
+        );
+    }
+}
+
+/// A wait that ends ahead of a read's instant refuses the read with `neighbors` ahead of its proxy listing's
+/// start: the read starts no program and so feeds no listing. The read ahead of the solicitation, whose instant
+/// has come when it is asked, starts the programs of its two listings and makes its lookup, and the round's first
+/// read, whose wait ends early, does none of it. That wait asks for 1 ms. In the first row it ends with the clock
+/// where it stood, and in the second with
+/// the clock 999 microseconds on, one microsecond ahead of the instant: a read that asked only whether its wait
+/// moved the clock, or that counted what the wait left of its interval in whole milliseconds, would take the
+/// second wait as run out. The hop's entry stands reachable from its solicitation on, so a read that went on
+/// behind such a wait would resolve the hop ahead of its instant, and one that started its proxy listing ahead of
+/// the wait would leave a third program started.
+#[test]
+fn a_wait_that_ends_ahead_of_a_read_s_instant_refuses_the_read_with_no_listing_started() {
+    // The interval of the wait ahead of a round's first read of the neighbor table.
+    const WAIT: Duration = Duration::from_millis(1);
+    let hop = Ipv4Addr::new(10, 0, 1, 9);
+    for progress in [Duration::ZERO, Duration::from_micros(999)] {
+        let (fixture, kernel, eni) = resolving("");
+        let kernel = std::rc::Rc::new(kernel);
+        kernel.answers.borrow_mut().insert(hop, "0a:00:00:00:01:09");
+        if progress.is_zero() {
+            kernel.settle_ends_early.set(true);
+        } else {
+            // The fake's wait moves its clock by the whole interval and then runs the next of these
+            // steps, which takes the clock back by what the row's wait falls short.
+            let (fake, short) = (std::rc::Rc::clone(&kernel), WAIT - progress);
+            let fall_short = move || fake.clock.set(fake.clock.get() - short);
+            kernel.on_settle.borrow_mut().push(Box::new(fall_short));
+        }
+        let from = kernel.now();
+        assert_eq!(
+            fixture.host.next_hops(&*kernel, &eni, &[hop]),
+            Err(EniError::Unverifiable("neighbors")),
+            "a wait of {WAIT:?} that ends {progress:?} on"
+        );
+        assert_eq!(
+            kernel.now() - from,
+            progress,
+            "premise: the clock's progress across the resolution is that of its one wait"
+        );
+        assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
+        assert_eq!(
+            *kernel.starts.borrow(),
+            ["ip -4 -json -N -batch -"; 2],
+            "the programs the resolution started beside a wait that ends {progress:?} on"
+        );
+        assert_eq!(kernel.lookups.borrow().len(), 1, "{progress:?}");
+        assert_eq!(
+            *kernel.lookup_starts.borrow(),
+            ["ip -4 -json -N -force -batch -"],
+            "the first read's run of lookups alone: the read whose wait ends {progress:?} on starts none"
+        );
+    }
+}
+
 /// A proxy entry for a hop refuses it as `Neighbor`, alone or beside an
 /// ordinary entry in any state, with both tables left in place and nothing
 /// flushed or solicited. The kernel keeps proxy entries apart from the
 /// neighbor table, and `ip` lists them only for `neigh show proxy`, so a read
 /// of the `nud all` listing alone would resolve the hop from its `REACHABLE`
-/// entry, or solicit it as absent. A proxy entry inside its row for an
-/// address no peer routes through refuses nothing.
+/// entry, or solicit it as absent: the lookup of the read shows the hop absent
+/// in each row and takes no listed entry back. A proxy entry inside its row for
+/// an address no peer routes through refuses nothing.
 #[test]
 fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
@@ -2146,6 +2430,7 @@ fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
         neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "STALE"),
     ] {
         let (fixture, kernel, eni) = resolving(&beside);
+        kernel.show_absent(1, 21);
         proxy(&fixture, &listed("10.0.1.9"));
         assert_eq!(
             fixture.host.next_hops(&kernel, &eni, &[hop]),
@@ -2153,6 +2438,10 @@ fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
             "{beside:?}"
         );
         assert!(kernel.solicits.borrow().is_empty(), "{beside:?}");
+        assert!(
+            kernel.lookups.borrow().is_empty(),
+            "a listed entry refuses ahead of the lookup: {beside:?}"
+        );
         assert_eq!(
             fs::read_to_string(fixture.root.join("neigh/ens6")).unwrap(),
             beside,
@@ -2177,7 +2466,8 @@ fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
 /// the listing by no device: a proxy entry of no device refuses its hop
 /// beside the hop's reachable entry, with nothing flushed or solicited,
 /// as an entry of the ENI's device does, and an entry of another device
-/// leaves the hop its MAC.
+/// leaves the hop its MAC. The lookup shows the hop absent beside each
+/// listed entry, so the listing alone can refuse it.
 #[test]
 fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
@@ -2188,6 +2478,7 @@ fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not
         fs::create_dir_all(fixture.root.join("proxy")).unwrap();
         fs::write(fixture.root.join("proxy/ens7"), &proxied).unwrap();
         fs::write(fixture.root.join(table), &proxied).unwrap();
+        kernel.show_absent(1, 1);
         let runs = kernel.runs.borrow().len();
         assert_eq!(
             fixture.host.next_hops(&kernel, &eni, &[hop]),
@@ -2196,6 +2487,10 @@ fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not
         );
         assert!(kernel.solicits.borrow().is_empty(), "{table}");
         assert_eq!(kernel.runs.borrow()[runs..], READ, "{table}");
+        assert!(
+            kernel.lookups.borrow().is_empty(),
+            "a listed entry refuses ahead of the lookup: {table}"
+        );
     }
     let (fixture, kernel, eni) = resolving(&entries);
     fs::create_dir_all(fixture.root.join("proxy")).unwrap();
@@ -2203,6 +2498,11 @@ fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not
     assert_eq!(
         fixture.host.next_hops(&kernel, &eni, &[hop]),
         Ok(vec![(hop, [0x0a, 0, 0, 0, 1, 9])])
+    );
+    assert_eq!(
+        kernel.lookups.borrow().len(),
+        1,
+        "an entry of another device alone goes on to the lookup"
     );
 }
 
@@ -2546,6 +2846,7 @@ impl Kernel for SharedClock {
         &'k self,
         _: &str,
         _: &[&str],
+        _: Option<Box<Census<'k>>>,
     ) -> std::io::Result<Box<dyn super::host::Started + 'k>> {
         unreachable!(
             "Kernel::start_settled_listing: resolution starts no tool, so it reads no listing"
@@ -3248,9 +3549,16 @@ const EVERY_LISTING_MOVED: [(u32, u32); 6] = [(0, 1), (1, 2), (2, 3), (3, 4), (4
 /// Makes `relative` hand each open for reading the next of `reads`, whole, then end of file: the file as the
 /// kernel returned it to successive listings. Each read is its own pipe, renamed over the path once the reader
 /// holds the pipe before it, so no read sees another's bytes. A read past the last finds a file of one unparsable
-/// line.
-fn table_reads(fixture: &Fixture, relative: &str, reads: &[&str]) -> TableReads {
+/// line. `reads` holds one read at the least: with none the pipe at the path would have no writer, and a reader
+/// of it would wait with no end. No read is the text that stands behind the last ([`PAST_THE_LAST`]):
+/// [`TableReads::left`] tells the end of a script by that text, and would count a script that held it short.
+pub(super) fn table_reads(fixture: &Fixture, relative: &str, reads: &[&str]) -> TableReads {
     use std::io::Write as _;
+    assert!(!reads.is_empty(), "premise: a script of one read or more");
+    assert!(
+        !reads.contains(&PAST_THE_LAST),
+        "premise: no read of a script is the text that stands behind its last read"
+    );
     let path = fixture.root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let staged = path.with_extension("next");
@@ -3281,20 +3589,26 @@ fn table_reads(fixture: &Fixture, relative: &str, reads: &[&str]) -> TableReads 
 }
 
 /// The reads [`table_reads`] hands out.
-struct TableReads {
+pub(super) struct TableReads {
     feeder: std::thread::JoinHandle<()>,
     table: std::path::PathBuf,
 }
 
 impl TableReads {
-    /// Ends the reads and asserts the code under test took each of them and none past the last.
-    fn all_taken(self) {
+    /// Ends the reads and returns how many of them the code under test left untaken.
+    pub(super) fn left(self) -> usize {
         let mut left = 0;
         while fs::read_to_string(&self.table).unwrap() != PAST_THE_LAST {
             left += 1;
         }
         self.feeder.join().unwrap();
-        assert_eq!(left, 0, "reads the code left untaken");
+        left
+    }
+
+    /// Ends the reads and asserts the code under test took each of them. A read past the last finds the file that
+    /// stands behind them and is not counted, so this shows no upper bound of the reads.
+    fn all_taken(self) {
+        assert_eq!(self.left(), 0, "reads the code left untaken");
     }
 }
 
@@ -3308,8 +3622,11 @@ fn rt6_stats(entries: u32, discarded: u32) -> String {
 
 /// Reads of the IPv6 route table that lack the ENI's default route, as the kernel lists the table when another
 /// route leaves between two `read` calls of it, are not believed once `rt6_stats` counts a deletion across the
-/// listing, even when two consecutive listings agree, nor when only the tables' node count moved, nor alone under a
-/// still census, as the kernel has given one; two agreeing listings under a still census refuse `Management`. A
+/// listing, even when two consecutive listings agree, nor when only the tables' node count moved, nor when only
+/// the third count moved, nor when only the sixth, as traffic moves each with no route deleted, nor alone under a
+/// still census, as the kernel has given one; two agreeing listings under a still census refuse `Management`. The
+/// third and the sixth count have a row each, in which that count alone moves, across the first listing: a compare
+/// that left either one out would count that listing and take the two short listings, which agree. A
 /// deletion across every listing refuses as unverifiable, and so does a table without its census.
 #[test]
 fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
@@ -3368,6 +3685,24 @@ fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
     );
     table.all_taken();
     stats.all_taken();
+    for (census, count) in [
+        (&ALLOCATIONS_MOVED, "the third count"),
+        (&LIVE_MOVED, "the sixth count"),
+    ] {
+        let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", census);
+        let table = table_reads(
+            &fixture,
+            "proc/thread-self/net/ipv6_route",
+            &[&other, &other, &whole, &whole],
+        );
+        assert_eq!(
+            fixture.host.resolve_eni(&metadata, ENI),
+            Err(EniError::Management),
+            "a listing across a change to {count} alone"
+        );
+        table.all_taken();
+        stats.all_taken();
+    }
     fixture.file("proc/thread-self/net/ipv6_route", &whole);
     fs::remove_file(fixture.root.join("proc/thread-self/net/rt6_stats")).unwrap();
     assert_eq!(
@@ -3387,7 +3722,9 @@ fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
 /// a census that moved are not believed even when two agree. A healthy device whose one address a listing shows
 /// twice, as an address that arrives in its bucket makes it, passes once two listings agree, and so does a table
 /// that two listings under a still census agree lacks the second address. A change across every listing refuses as
-/// unverifiable, and so does a table without its census.
+/// unverifiable, and so does a table without its census. A capture that passes the address table reads the census
+/// twice more, around the one answer the fake kernel gives for the IPv6 program, and the rows that pass script
+/// those two reads still.
 #[test]
 fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_capture() {
     let fixture = Fixture::new(512);
@@ -3401,8 +3738,9 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
     let twice = format!("{other}{own}{own}");
     const IPV6: Result<(), EniError> = Err(EniError::Unverifiable("ipv6"));
     const ADDRESSES: Result<(), EniError> = Err(EniError::Unverifiable("addresses"));
-    // A capture in a namespace that holds an IPv6 address takes its IPv6 routes from `ip`, so one that
-    // passes the address table reads no further census.
+    // A capture in a namespace that holds an IPv6 address takes its IPv6 routes from `ip`, whose listings
+    // it holds to the census: one that passes the address table reads the census ahead of the IPv6
+    // program's answer and behind it.
     let cases: [Listings<'_, Result<(), EniError>>; 6] = [
         (&[&lost, &whole, &whole], &[(0, 0), (0, 0), (0, 0)], IPV6),
         (
@@ -3411,8 +3749,12 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
             IPV6,
         ),
         (&[&lost, &whole, &whole], &[(0, 1), (1, 1), (1, 1)], IPV6),
-        (&[&twice, &lost, &lost], &[(0, 1), (1, 1), (1, 1)], Ok(())),
-        (&[&lost, &lost], &[(0, 0), (0, 0)], Ok(())),
+        (
+            &[&twice, &lost, &lost],
+            &[(0, 1), (1, 1), (1, 1), (1, 1)],
+            Ok(()),
+        ),
+        (&[&lost, &lost], &[(0, 0), (0, 0), (0, 0)], Ok(())),
         (&[lost.as_str(); 6], &EVERY_LISTING_MOVED, ADDRESSES),
     ];
     for (at, (tables, listings, answer)) in cases.into_iter().enumerate() {
@@ -3446,6 +3788,166 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
     assert_eq!(fixture.host.net_state(&kernel, "ens6").map(drop), ADDRESSES);
 }
 
+/// A capture counts the listings of its IPv6 program only under a still route census, as it counts a listing of
+/// the address table: the kernel resumes a listing of the IPv6 routes that spans several replies at the root once
+/// the tree changed, and passes over a route that stood throughout where another left meanwhile, so two listings
+/// that agree can both lack it. The address table settles in two listings under a still census. The fake kernel
+/// then gives the IPv6 program's listings in one answer, and the capture reads the census ahead of that answer
+/// and behind it. Across a deletion the census counts, which leaves the count of routes as it was, the answer
+/// does not count and the fake has no second one: the capture refuses with `ip`. So it does where the census
+/// cannot be read around the answer, here as a file of one line that holds no seven counts. Under a still census
+/// the same answer passes, and the capture takes those two reads. A capture that gave its IPv6
+/// program no census would pass the first two rows. The compare is the fake kernel's here; the case of
+/// `interrupted_listing_tests.rs` that scripts the census holds the tool runner's own to each of the four counts
+/// the census of the runs holds and to the three it leaves out, and a case of `tests/kernel_tools.rs` holds it to
+/// each of the seven places of a reading.
+#[test]
+fn a_capture_counts_its_ipv6_listings_only_under_a_still_route_census() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    let addresses = format!(
+        "00000000000000000000000000000001 01 80 10 80       lo\n\
+         fe80{}5 03 40 20 80     ens6\n",
+        "0".repeat(27)
+    );
+    const IP: Result<(), EniError> = Err(EniError::Unverifiable("ip"));
+    // The census reads of a row, each pair around one listing or one answer, the capture's answer and
+    // the row's name.
+    type Row = (&'static [(u32, u32)], Result<(), EniError>, &'static str);
+    let rows: [Row; 3] = [
+        (
+            &[(0, 0), (0, 0), (0, 1)],
+            IP,
+            "across a deletion the census counts",
+        ),
+        (&[(0, 0), (0, 0)], IP, "beside a census that cannot be read"),
+        (&[(0, 0), (0, 0), (0, 0)], Ok(()), "under a still census"),
+    ];
+    for (listings, answer, row) in rows {
+        let censuses = censuses(listings);
+        let census: Vec<&str> = censuses.iter().map(String::as_str).collect();
+        let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
+        let table = table_reads(
+            &fixture,
+            "proc/thread-self/net/if_inet6",
+            &[&addresses, &addresses],
+        );
+        assert_eq!(
+            fixture.host.net_state(&kernel, "ens6").map(drop),
+            answer,
+            "the IPv6 program's one answer {row}"
+        );
+        table.all_taken();
+        stats.all_taken();
+    }
+}
+
+/// A capture judges the mounts over the route census ahead of each reading's open. A mount that covers
+/// `rt6_stats` from the IPv6 program's run on, behind the reading its feed took, refuses the capture with `ip`:
+/// the file behind such a mount holds counts that are not the kernel's, here the same still counts, which a
+/// capture that judged the mounts at its first reading alone would take. The census is the fixture's file of
+/// still counts, under a watch of its opens. The readings ahead of the mount open it, the four around the two
+/// listings of the address table and the one the IPv6 program's feed takes, and the step that places the mount
+/// reads those opens off the watch. Behind the mount the covered census stays unopened: the watch shows no open,
+/// where a capture that opened the census ahead of its judgment of the mounts would show one, whether or not it
+/// read the file, and refuse with the same word. The same change with the mount at another path passes, and the
+/// watch shows the open of the reading behind the run.
+#[test]
+fn a_mount_over_the_route_census_behind_its_first_reading_refuses_the_capture() {
+    const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let addresses = format!(
+        "00000000000000000000000000000001 01 80 10 80       lo\n\
+         fe80{}5 03 40 20 80     ens6\n",
+        "0".repeat(27)
+    );
+    for (over, answer, opened) in [
+        (
+            "/proc/self/net/rt6_stats",
+            Err(EniError::Unverifiable("ip")),
+            false,
+        ),
+        ("/proc/self/net/other", Ok(()), true),
+    ] {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fixture.mounts(MOUNTS);
+        fixture.file("proc/thread-self/net/if_inet6", &addresses);
+        let census = fixture.root.join("proc/thread-self/net/rt6_stats");
+        let watch = std::rc::Rc::new(OpenWatch::on(&census));
+        let ahead = std::rc::Rc::clone(&watch);
+        let table = fixture.root.join("proc/thread-self/mountinfo");
+        let mounted = mountinfo(&format!("{MOUNTS}tmpfs {over} tmpfs rw 0 0\n"), "/");
+        let mount = Box::new(move || {
+            assert!(
+                ahead.opened(),
+                "premise: the readings ahead of the mount open the census"
+            );
+            fs::write(table, mounted).unwrap();
+        });
+        kernel.during_run.replace(Some((READ6[1].into(), mount)));
+        assert_eq!(
+            fixture.host.net_state(&kernel, "ens6").map(drop),
+            answer,
+            "a mount at {over} placed while the IPv6 program runs"
+        );
+        assert!(
+            kernel.during_run.borrow().is_none(),
+            "premise: the mount at {over} was placed"
+        );
+        assert_eq!(
+            watch.opened(),
+            opened,
+            "an open of the census behind a mount at {over}"
+        );
+    }
+}
+
+/// A mount that comes to cover the route census during a bind's capture and stays refuses the bind with
+/// `ipv6_route`. The mount is placed as in the case above, while the capture's IPv6 program runs, so the capture
+/// fails with `ip`. Behind its capture the bind checks the device's IPv6 routes, whose listings the same census
+/// settles, finds the census covered, and reports that check ahead of the capture's answer: a bind that reported
+/// its capture first would refuse with `ip`. The refused bind makes no driver write and leaves no record. With the
+/// mount at another path the same bind succeeds, so the refusal is that of the covered census.
+#[test]
+fn a_mount_over_the_route_census_that_stays_refuses_the_bind_with_ipv6_route() {
+    const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let addresses = format!(
+        "00000000000000000000000000000001 01 80 10 80       lo\n\
+         fe80{}5 03 40 20 80     ens6\n",
+        "0".repeat(27)
+    );
+    let refusal = format!("{:?}", BindError::Eni(EniError::Unverifiable("ipv6_route")));
+    for (over, answer) in [
+        ("/proc/self/net/rt6_stats", Err(refusal)),
+        ("/proc/self/net/other", Ok(())),
+    ] {
+        let fixture = Fixture::new(4096);
+        fixture.mounts(MOUNTS);
+        fixture.file("proc/thread-self/net/if_inet6", &addresses);
+        let binder = new_binder(&fixture);
+        let table = fixture.root.join("proc/thread-self/mountinfo");
+        let mounted = mountinfo(&format!("{MOUNTS}tmpfs {over} tmpfs rw 0 0\n"), "/");
+        let mount = Box::new(move || fs::write(table, mounted).unwrap());
+        (binder.kernel.during_run).replace(Some((READ6[1].into(), mount)));
+        let bound = bind_eni(&binder, None, &FakeMetadata::new());
+        let bound = bound.map(drop).map_err(|error| format!("{error:?}"));
+        assert!(
+            binder.kernel.during_run.borrow().is_none(),
+            "premise: the mount at {over} was placed"
+        );
+        let refused = answer.is_err();
+        assert_eq!(
+            (
+                bound,
+                untouched(&binder),
+                mappings_path(&fixture.state_dir()).exists()
+            ),
+            (answer, refused, !refused),
+            "(the bind's answer, no driver write, a record) beside a mount at {over} that stays"
+        );
+    }
+}
+
 /// Census reads around four listings, as the kernel gave them around a listing that lost a route: the first moved
 /// only `fib_nodes`, the route and deletion counts held, and the others moved nothing.
 const NODES_MOVED: [&str; 8] = [
@@ -3457,6 +3959,32 @@ const NODES_MOVED: [&str; 8] = [
     "0036 001c 0001 001d 0000 0000 0319\n",
     "0036 001c 0001 001d 0000 0000 0319\n",
     "0036 001c 0001 001d 0000 0000 0319\n",
+];
+
+/// Census reads around four listings, the first across a count that traffic moves with no route deleted: the
+/// third count alone moves across it, the kernel's allocations of destination entries. The others move nothing.
+const ALLOCATIONS_MOVED: [&str; 8] = [
+    "0036 001c 0001 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+];
+
+/// Census reads around four listings, the first across the other count that traffic moves with no route deleted:
+/// the sixth count alone moves across it, the destination entries that live. The others move nothing.
+const LIVE_MOVED: [&str; 8] = [
+    "0036 001c 0001 001d 0000 0002 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
 ];
 
 /// `ena_function` returns a pass over the device only when `proc/net/dev` lists its name after the route tables, so a host whose listing cannot be read refuses the resolution as `Unverifiable("route")`. The sibling is the same tree with its listing in place.
@@ -6075,11 +6603,12 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     );
     listings.all_taken();
     let (fixture, kernel) = namespace();
-    // The address table settles in two listings under a still census. Each of the six listings of the
+    // The address table settles in two listings under a still census, and the IPv6 program's one answer
+    // stands under a still census of its own two reads. Each of the six listings of the
     // routes then stands across a deletion the census counts. A seventh listing stands ready behind them
     // under a still census of its own, so a capture that took it would read it whole.
     let listings = table_reads(&fixture, LISTING, &[roots.as_str(); 7]);
-    let mut moved = vec![(0, 0), (0, 0)];
+    let mut moved = vec![(0, 0), (0, 0), (0, 0)];
     moved.extend(EVERY_LISTING_MOVED);
     moved.push((6, 6));
     let moved = censuses(&moved);
@@ -6105,11 +6634,12 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     listings.all_taken();
     stats.all_taken();
     let (fixture, kernel) = namespace();
-    // The address table settles in two listings under a still census. The first listing of the routes
+    // The address table settles in two listings under a still census, and the IPv6 program's one answer
+    // stands under a still census of its own two reads. The first listing of the routes
     // stands under a still census, the second across a deletion the census counts, and the third and
     // the fourth under a still census again.
     let listings = table_reads(&fixture, LISTING, &[&roots, &roots, &closing, &closing]);
-    let agreed = censuses(&[(0, 0), (0, 0), (0, 0), (0, 1), (1, 1), (1, 1)]);
+    let agreed = censuses(&[(0, 0), (0, 0), (0, 0), (0, 0), (0, 1), (1, 1), (1, 1)]);
     let census: Vec<&str> = agreed.iter().map(String::as_str).collect();
     let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
     assert_eq!(

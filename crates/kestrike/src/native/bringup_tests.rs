@@ -25,14 +25,15 @@ use super::bringup::{
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, controls, current,
-    stations, stop_functions, stop_port,
+    DataplaneError, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim, controls,
+    current, owners_devices, stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
+use super::ena_reset::tests::Card;
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
-use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::env::{EnvConfig, EnvError, Environment, PciAddress, Reservation, Unfinished};
 use super::frame_held_tests;
 use super::handoff::Handoff;
 use super::handoff::tests::{DEADLINE, Kept, tally};
@@ -65,9 +66,11 @@ use crate::storage::{
 };
 
 mod boot_mark;
+mod card;
 mod frame_held;
 mod pin_order;
 mod runner;
+mod several;
 
 /// The bytes of one page the made library takes.
 const LIBRARY_PAGE: usize = 2 << 20;
@@ -160,6 +163,8 @@ pub(super) enum Plant {
     NoRecoveryWorker,
     /// The calling thread's core is unreadable.
     Coreless,
+    /// The scratch host's boot ID is unreadable where the inventory is checked against the host.
+    Unidentified,
     /// The header pool's release returns its proof and leaves its kind served.
     KeptPool,
     /// The receive pool's release takes effect behind the arena's release.
@@ -239,6 +244,8 @@ pub(super) enum Seen {
     /// A reading that failed: it shows nothing either way.
     Failed,
 }
+
+const ENI: &str = "0000:00:06.0";
 
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
@@ -361,10 +368,21 @@ pub(super) struct Script {
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
     volume: Cell<bool>,
-    /// What the release handed the stop of the allowed functions as the caller's stage's hold of the recorded controller, where the release called that stop.
-    handed: Cell<Option<bool>>,
+    /// Whether the release called the stop of the allowed functions.
+    allowed: Cell<bool>,
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
+    pub(super) card: Rc<Card>,
+    unported: Cell<bool>,
+    listed: RefCell<Vec<Listed>>,
+    listing: RefCell<Option<Vec<PciAddress>>>,
+    asked: RefCell<Vec<String>>,
+}
+
+struct Listed {
+    bdf: String,
+    dir: Dir,
+    card: Rc<Card>,
 }
 
 impl Script {
@@ -377,6 +395,10 @@ impl Script {
 
     /// Records the release `stage` and tells whether the script refuses it.
     fn down(&self, stage: ReleaseStage) -> bool {
+        self.card.released(stage);
+        for listed in self.listed.borrow().iter() {
+            listed.card.released(stage);
+        }
         self.log.borrow_mut().push(Step::Down(stage));
         self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
@@ -491,6 +513,23 @@ impl Scripted {
     }
 }
 
+impl Scripted {
+    fn stop_listed(&self, record: &Mappings) -> Result<(), Unstopped> {
+        let interface = record
+            .eni
+            .as_ref()
+            .expect("an owner's record names its function");
+        let bdf = &interface.eni.bdf;
+        self.script.asked.borrow_mut().push(bdf.clone());
+        let listed = self.script.listed.borrow();
+        let listed = listed.iter().find(|listed| listed.bdf == *bdf);
+        let Listed { dir, card, .. } = listed.expect("the start lists the device");
+        let stop = Stop::Reset(Rc::clone(card));
+        let command = Command::file_backed(&dir.0).unwrap();
+        stop_functions([(bdf.as_str(), Ok((command, stop)))]).map_err(Unstopped::Unproven)
+    }
+}
+
 impl Drop for Scripted {
     fn drop(&mut self) {
         // The function's directory stands until this value's fields drop, behind this body.
@@ -569,7 +608,21 @@ fn occupy(state: &OpsState, refused: u64, out: u32) {
 
 impl Stages<TestPlatform> for Scripted {
     fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        if self.script.plants(Plant::Unidentified) {
+            let identity = self.host.1.join("proc/sys/kernel/random/boot_id");
+            std::fs::remove_file(identity).expect("the scratch host's boot ID");
+        }
         current(&self.host.0, mappings)
+    }
+
+    fn several(
+        &mut self,
+        drive: &Mappings,
+        owners: &[Mappings],
+    ) -> Result<Vec<PciAddress>, DataplaneError> {
+        let listed = owners_devices(&self.host.0, drive, owners)?;
+        *self.script.listing.borrow_mut() = Some(listed.clone());
+        Ok(listed)
     }
 
     fn reserve(&mut self) -> Option<Reservation<'static>> {
@@ -651,8 +704,9 @@ impl Stages<TestPlatform> for Scripted {
     ) -> Result<Environment, EnvError> {
         assert_eq!(config.core, CORE, "the environment's core is the caller's");
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
-        let inventory = mappings(self.script.volume.get());
-        assert_eq!(config.allowed, allowed_devices(&inventory));
+        let allowed = self.script.listing.borrow().clone();
+        let inventory = || allowed_devices(&mappings(self.script.volume.get()));
+        assert_eq!(config.allowed, allowed.unwrap_or_else(inventory));
         let refused = self.script.up(Stage::Environment);
         if let Some(command) = self.script.function.get() {
             self.pci.set_command(command);
@@ -691,6 +745,10 @@ impl Stages<TestPlatform> for Scripted {
         }
         if refused {
             return Err(EnvError::Init(-libc::ENOMEM));
+        }
+        self.script.card.probed();
+        for listed in self.script.listed.borrow().iter() {
+            listed.card.probed();
         }
         Ok(Environment::detached())
     }
@@ -763,10 +821,13 @@ impl Stages<TestPlatform> for Scripted {
             false => 0,
         };
         let mut at_refused = self.script.at_refused_stop.take();
+        let card = Rc::clone(&self.script.card);
         let port = port
             .leased(registration.device_attached())
+            .device(Rc::clone(&card))
             .driver_stop(move |_| {
                 if !unproven {
+                    card.driver_stopped();
                     return 0;
                 }
                 if let Some(act) = at_refused.as_mut() {
@@ -897,6 +958,7 @@ impl Stages<TestPlatform> for Scripted {
         }
         let role = receive.ops().role();
         assert_eq!(role, Role::Receive, "the port starts over its receive pool");
+        self.script.card.started();
         let eni = &mappings.eni.as_ref().unwrap().eni;
         Ok(StartupReport {
             dma: registration.report(),
@@ -987,15 +1049,13 @@ impl Stages<TestPlatform> for Scripted {
         stop_port(port)
     }
 
-    fn stop_allowed(
-        &mut self,
-        _: &Environment,
-        mappings: &Mappings,
-        controller: bool,
-    ) -> Result<(), Unproven> {
+    fn stop_allowed(&mut self, _: &Environment, mappings: &Mappings) -> Result<(), Unstopped> {
+        if self.script.listing.borrow().is_some() {
+            return self.stop_listed(mappings);
+        }
         // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
         let refused = self.script.down(ReleaseStage::PortStop);
-        self.script.handed.set(Some(controller));
+        self.script.allowed.set(true);
         let inventory = self::mappings(self.script.volume.get());
         assert_eq!(
             allowed_devices(mappings),
@@ -1017,7 +1077,14 @@ impl Stages<TestPlatform> for Scripted {
                 config.write_all_at(&PROBED.to_le_bytes(), 4).unwrap();
             });
         }
-        stop_functions([Ok((function, held))])
+        let stop = match held {
+            true => Stop::Reset(Rc::clone(&self.script.card)),
+            false => Stop::Read,
+        };
+        if self.script.unported.get() {
+            return Err(Unstopped::Unported(ENI.to_owned()));
+        }
+        stop_functions([(ENI, Ok((function, stop)))]).map_err(Unstopped::Unproven)
     }
 
     fn claims(&self) -> bool {
@@ -1279,11 +1346,6 @@ impl CallerStage<TestPlatform> for Caller {
         Ok(())
     }
 
-    fn holds(&self, bdf: &str) -> bool {
-        let claimed = self.claiming.as_ref().filter(|_| self.claimed.is_some());
-        claimed.is_some_and(|(_, nvme)| nvme.bdf == bdf)
-    }
-
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Refused> {
         if self.script.up(Stage::CallerAttach) {
             if self.script.plants(Plant::KeptAttach) {
@@ -1376,7 +1438,7 @@ const POOLS: [PoolSpec; 3] = [
     },
     PoolSpec {
         kind: PoolKind::PacketReceive,
-        count: 18,
+        count: 34,
         buffer_len: 16384,
     },
     PoolSpec {
@@ -1396,7 +1458,7 @@ pub(super) fn config() -> DataplaneConfig<'static> {
             nodes: NodeMask::from_nodes(&[0]).unwrap(),
             pools: &POOLS,
         },
-        receive: 18,
+        receive: 34,
         reserve: 2,
         descriptors: 6,
         batch: 4,
@@ -2133,8 +2195,8 @@ fn a_refused_registration_stops_the_function_the_probe_enabled() {
 /// caller's stop where the caller attached. The script's log holds the ask
 /// at that place, the release names the port's stop there and runs to its
 /// end with the arena's one unmap, and the function's bus mastering reads
-/// off. The script's stop of the allowed functions is not called, so it is
-/// handed no hold: under a claim the stage speaks of the network function
+/// off. The script's stop of the allowed functions is not called:
+/// under a claim the stage speaks of the network function
 /// alone.
 ///
 /// The case rejects a release that makes no stop under a claim, which
@@ -2201,8 +2263,8 @@ fn a_refused_start_that_claimed_its_function_stops_it_ahead_of_what_its_release_
         assert_eq!(left, stopped, "{stage:?}");
         let asks = process.script.counted.clears();
         assert_eq!(asks, 1, "{stage:?}: the function is asked once");
-        let handed = process.script.handed.get();
-        assert_eq!(handed, None, "{stage:?}: no stop of the allowed functions");
+        let allowed = process.script.allowed.get();
+        assert!(!allowed, "{stage:?}: no stop of the allowed functions");
         assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
     }
@@ -2385,101 +2447,6 @@ fn a_claimed_function_whose_stop_is_not_shown_holds_the_release_at_the_port_s_st
         claimed(process);
     };
     held_at_the_port_s_stop(unheld, None, Step::Ask);
-}
-
-/// The release hands the stop of the allowed functions the word of the
-/// caller's own stage on the recorded controller, over an inventory that
-/// records the volume, on the arm of a refused caller's attach. A stage
-/// that claimed nothing holds none, so the stop is handed no hold and writes
-/// no controller. The scripted caller's stage that took its controller's
-/// device claim ahead of the environment, as an owner's stage does, holds
-/// it at the stop, and the stop is handed that hold. A release that takes
-/// every recorded controller for the start's own hands a hold for the
-/// stage that claimed nothing and fails here. A third start, refused at
-/// its registration over the same inventory, runs with a stage that
-/// brings its device and does not say what it holds: the trait's own
-/// answer holds nothing, so the stop is handed no hold. A trait whose own
-/// answer is a hold hands that start one and fails here. The client's `()`
-/// stage brings no device, so its start over this inventory ends ahead of
-/// every stage and reaches no stop.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn the_release_hands_the_stop_the_caller_s_hold_of_the_recorded_controller() {
-    for claims in [false, true] {
-        let mut process = Process::new();
-        let inventory = mappings(true);
-        let nvme = inventory
-            .nvme
-            .clone()
-            .expect("the inventory records the volume");
-        process.script.volume.set(true);
-        process.inventory = inventory;
-        // The stage reads its controller on a host of its own, which shows the recorded pair at the recorded address.
-        let owner = crate::bind::authority_tests::Setup::new();
-        let function = owner.host().pci(&nvme.bdf);
-        std::fs::write(function.join("vendor"), format!("{:#06x}\n", nvme.pci.0)).unwrap();
-        std::fs::write(function.join("device"), format!("{:#06x}\n", nvme.pci.1)).unwrap();
-        if claims {
-            process.caller.claiming = Some((owner.host().clone(), nvme));
-        }
-        let (ended, _) = process.served(Some(Stage::CallerAttach), None);
-        assert_eq!(ended.body.err(), Some(planted(Stage::CallerAttach)));
-        assert_eq!(process.caller.claimed.is_some(), claims, "premise");
-        let handed = process.script.handed.get();
-        assert_eq!(handed, Some(claims), "the stage claimed: {claims}");
-    }
-
-    // A stage that brings its device and does not say what it holds: the trait's own answer holds nothing.
-    struct Unsaid;
-    impl CallerStage<TestPlatform> for Unsaid {
-        type Error = std::convert::Infallible;
-
-        fn brings_device(&self) -> bool {
-            true
-        }
-
-        fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
-            Ok(())
-        }
-
-        fn check(
-            &mut self,
-            _: &ArenaRegistration<'_>,
-            _: &BufferArena<TestPlatform>,
-        ) -> Result<(), Self::Error> {
-            Ok(())
-        }
-
-        fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
-            Ok(None)
-        }
-
-        fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
-            Ok(())
-        }
-    }
-    let mut process = Process::new();
-    process.script.volume.set(true);
-    process.script.fail.set(Some(Stage::Registration));
-    let ended = run(
-        &mut process.stages,
-        &config(),
-        &mappings(true),
-        None,
-        None,
-        process.supervisor.clone(),
-        None,
-        TestPlatform::heap(4096),
-        &mut EngineBudget::unlimited(),
-        &mut Unsaid,
-        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
-    );
-    assert!(matches!(ended.body, Err(StartError::Registration(_))));
-    let handed = process.script.handed.get();
-    assert_eq!(handed, Some(false), "a stage that does not say");
 }
 
 /// The control of record `b-refused-start-stops-its-probed-functions`: over
@@ -4797,12 +4764,20 @@ fn a_short_pool_s_words_come_for_a_held_start_whose_arena_s_mapping_ended_for_wa
         super::short_pool(&config, &ended(libc::EINVAL), Some(&start), &free),
         None
     );
-    let served = Ended::<(), ()> {
-        body: Ok(()),
+    let ended = |body| Ended::<(), ()> {
+        body,
         release: Ok(super::ReleaseReport::default()),
     };
-    assert_eq!(
-        super::short_pool(&config, &served, Some(&start), &free),
-        None
-    );
+    let words = |ended| super::short_pool(&config, &ended, Some(&start), &free);
+    assert_eq!(words(ended(Ok(()))), None);
+    let code = -libc::EACCES;
+    let library = |refused| words(ended(Err(StartError::Environment(refused))));
+    assert_eq!(library(EnvError::Init(code)), None);
+    let count = library(EnvError::Unprobed {
+        code,
+        words: String::new(),
+    });
+    let count = count.expect("the pool's count");
+    let named = " pages of 2097152 bytes are free in the hugepage pool ";
+    assert!(count.contains(named), "{count}");
 }

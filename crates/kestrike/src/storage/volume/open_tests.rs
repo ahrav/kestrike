@@ -364,6 +364,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AttachError::VolumeExceedsDevice", "attach_refuses_a_volume_larger_than_the_device"),
     ("AttachError::Envelope", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::WriteJoin", "attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason"),
+    ("AttachError::WriteCut", "attach_refuses_a_write_cut_off_the_unit_or_above_write_max"),
     ("AttachError::AlreadyAttached", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::RecoveryLimits", "a_zero_recovery_limit_refuses_at_attach"),
     ("AttachError::NamedSlot", "attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold"),
@@ -798,6 +799,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         attach(AttachError::VolumeExceedsDevice { raw_bytes: 8192, capacity: 4096 }, "AttachError::VolumeExceedsDevice raw_bytes=8192 capacity=4096"),
         attach(AttachError::Envelope(budget), "AttachError::Envelope error=EngineBudgetExceeded { limit: 1, used: 2, requested: 3 }"),
         attach(AttachError::WriteJoin { write_join: 6144, write_max: 16384 }, "AttachError::WriteJoin write_join=6144 write_max=16384"),
+        attach(AttachError::WriteCut { write_cut: 6144, write_max: 16384 }, "AttachError::WriteCut write_cut=6144 write_max=16384"),
         attach(AttachError::RecoveryLimits { unit: 0 }, "AttachError::RecoveryLimits unit=0"),
         attach(AttachError::NamedSlot { units: 5, metadata_units: 16 }, "AttachError::NamedSlot units=5 metadata_units=16"),
         (OpenReason::Area(AreaRefusal::Unqualified { block: 3 }), "AreaRefusal::Unqualified block=3"),
@@ -837,8 +839,8 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         single(Check::Confirm(StoreError::Unknown), "SingleReachCheck::Confirm error=Unknown"),
         single(Check::Reread(StoreError::Unavailable), "SingleReachCheck::Reread error=Unavailable"),
         single(Check::Coverage(FenceRefused::Unresolved { page: 1 }), "SingleReachCheck::Coverage refused=Unresolved { page: 1 }"),
-        single(Check::Hold(AdmissionError::DurableWrite), "SingleReachCheck::Hold error=DurableWrite"),
-        single(Check::Release(AdmissionError::DurableWrite), "SingleReachCheck::Release error=DurableWrite"),
+        single(Check::Hold(AdmissionError::UNWRITTEN), "SingleReachCheck::Hold error=DurableWrite(authority: write: Input/output error (os error 5))"),
+        single(Check::Release(AdmissionError::UNWRITTEN), "SingleReachCheck::Release error=DurableWrite(authority: write: Input/output error (os error 5))"),
         (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
     ];
     printed

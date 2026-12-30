@@ -16,6 +16,12 @@ mod local_fs;
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
+#[path = "support/format_set_word.rs"]
+mod format_set_word;
+
+#[path = "support/format_set_refusal.rs"]
+mod format_set_refusal;
+
 #[path = "support/written.rs"]
 mod written;
 
@@ -130,7 +136,7 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
          event: seq 2 ended host 12 era 2 instance i-0a1b2c3d\n"
     );
     assert_prints("volume#vol-0a", &volume_record().encode(), &volume_lines);
-    let page_lines = "key: page#7#1\nformat: 1\nfence: 9\nsaturated: false\nentries: 40 bytes\n\
+    let page_lines = "key: page#7#1\nformat: 1\nfence: 9 generation 0 epoch 9\nsaturated: false\nentries: 40 bytes\n\
          bytes: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n\
          bytes: 2021222324252627\n";
     assert_prints("page#7#1", &page().encode(), page_lines);
@@ -172,9 +178,9 @@ fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
     );
     let three = shard_lines(
         3,
-        "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 capture 2 units 5\ncut: 100\n",
-        "ancestry: 2\nsuffix: session 12884901894 start 100 certified 150 end 200\n\
-         suffix: session 12884901896 start 200 certified 250 end 300\nstandby: 13\n\
+        "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 generation 3 epoch 6 capture 2 units 5\ncut: 100\n",
+        "ancestry: 2\nsuffix: session 12884901894 generation 3 epoch 6 start 100 certified 150 end 200\n\
+         suffix: session 12884901896 generation 3 epoch 8 start 200 certified 250 end 300\nstandby: 13\n\
          reach: shared\nlabel: none\nbinding: none\n",
     );
     assert_prints("shard#7", &standby_record().encode(), &three);
@@ -205,8 +211,8 @@ fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_6_and_the_who
     let lines = |format: u16| {
         shard_lines(
             format,
-            "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 capture 2 units 5\ncut: 100\n",
-            "ancestry: 1\nsuffix: session 12884901894 start 100 certified 150 end 4294967296\nstandby: 13\n\
+            "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 generation 3 epoch 6 capture 2 units 5\ncut: 100\n",
+            "ancestry: 1\nsuffix: session 12884901894 generation 3 epoch 6 start 100 certified 150 end 4294967296\nstandby: 13\n\
              reach: shared\nlabel: none\nbinding: none\n",
         )
     };
@@ -561,6 +567,44 @@ fn a_failed_write_of_the_fields_exits_2_with_the_usage() {
     assert!(text(&output.stderr).contains("writing standard output: "));
 }
 
+/// `format-set` through the binary. The case stands in a module of its own, so the test inventory names it as
+/// a case the target must hold.
+mod format_set {
+    use super::*;
+
+    /// `kestrike-record format-set` prints the set the decoder's build declares, under the SHA-256 of the
+    /// decoder's own file as the host's `sha256sum` gives it, and exits 0 with an empty environment and no
+    /// standard input: it reads no key and no value, and the inspector's `format-compare` reads the set. A
+    /// copy that may not read its own file prints no set and ends 2. A word behind `format-set` other than
+    /// `--version` and `-V`, which answer the version, is a usage fault: status 2, no set, the line that
+    /// says so and the usage, and status 2 also where that line cannot be written, on a device that takes
+    /// no byte and at the process's file size limit. The word `build` is neither a word nor a key: status
+    /// 2, the usage and no set, where a decoder that answered it with its set would print one.
+    #[test]
+    fn format_set_prints_the_decoder_s_own_digest_and_declared_set_and_takes_no_word_behind_it() {
+        let record: &Path = env!("CARGO_BIN_EXE_kestrike-record").as_ref();
+        let set = format_set_word::printed_set(record, "kestrike-record");
+        format_set_word::read_by_format_compare(
+            env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
+            &set,
+        );
+        format_set_word::an_unread_executable_prints_no_set(record, "kestrike-record");
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(record);
+        let behind = command(&["format-set", "shard#7"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_usage("a word behind format-set", &behind);
+        let refusal = text(&behind.stderr);
+        assert!(
+            refusal.starts_with("kestrike-record: format-set takes no argument\n"),
+            "{refusal}"
+        );
+        let unknown = command(&["build"]).stdin(Stdio::null()).output().unwrap();
+        assert_usage("the word build", &unknown);
+    }
+}
+
 #[test]
 fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     let volume = |format: u16, next: u32, pairs: &str, events: &str| {
@@ -568,7 +612,7 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
             "key: volume#vol-0b\nformat: {format}\nvolume: vol-0b\nstate: active\nsource: provisioned\n\
              lineage: none\nmodification: none\n\
              layout: units 2455207 slots 3 slot_units 818402 entries 33554432\nnext: {next}\nforced: true\n\
-             fence: 12884901898\nshard: none\n{pairs}{events}"
+             fence: 12884901898 generation 3 epoch 10\nshard: none\n{pairs}{events}"
         )
     };
     let first =
@@ -621,6 +665,35 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     }
     let census_lines = "key: standbys#3\nformat: 1\nzone: 3\nslots: 0\n";
     assert_prints("standbys#3", &census, census_lines);
+}
+
+/// A page's fence prints its number and, behind it, the quotient and the remainder of the number by 2^32, the
+/// generation and the epoch that a reader of the line otherwise divides out by hand; a fence of zero prints alone.
+/// Each expected line is worked by hand: 4 * 4294967296 is 17179869184, and 2^64 - 1 is 4294967295 * 4294967296
+/// + 4294967295. A split at another bit than the thirty-second, or one that drops a remainder of zero, fails here.
+#[test]
+fn a_page_s_fence_prints_its_generation_and_its_epoch_behind_its_number() {
+    for (fence, shown) in [
+        (0, "0"),
+        (4_294_967_295, "4294967295 generation 0 epoch 4294967295"),
+        (4_294_967_296, "4294967296 generation 1 epoch 0"),
+        (12_884_901_896, "12884901896 generation 3 epoch 8"),
+        (17_179_869_184, "17179869184 generation 4 epoch 0"),
+        (
+            u64::MAX,
+            "18446744073709551615 generation 4294967295 epoch 4294967295",
+        ),
+    ] {
+        let page = CoveragePage {
+            fence,
+            saturated: false,
+            entries: Vec::new(),
+        };
+        let lines = format!(
+            "key: page#7#0\nformat: 1\nfence: {shown}\nsaturated: false\nentries: 0 bytes\n"
+        );
+        assert_prints("page#7#0", &page.encode(), &lines);
+    }
 }
 
 #[path = "support/version.rs"]
@@ -695,6 +768,8 @@ fn version_answers_with_the_build_s_revision_and_the_record_formats_ahead_of_the
         &["-V", "shard#7"],
         &["--help", "--version"],
         &["bogus#7", "shard#7", "-V"],
+        &["format-set", "--version"],
+        &["format-set", "-V"],
     ] {
         let output = decode(words, &record);
         version::assert_answer("kestrike-record", &formats, &output, &words);
@@ -969,6 +1044,11 @@ fn request(pk: &str) -> String {
 }
 
 const WID: &str = "\\tAAAAAAAAAAAAAAAAAAAAAA==";
+
+/// The two lines the store read prints behind its `pk:` line for the table `t` and the Region `r`, the values
+/// the cases write into the example and into README's block and that [`request`] expects the store to be asked
+/// under.
+const STORE: &str = "table: t\nregion: r\n";
 
 const VALID: &str = "printf 't\\tshard#7\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
 
@@ -1292,7 +1372,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         let payload_runs = usize::from(outcome.starts_with("ver: "));
         let (printed, read) = match unasked {
             true => (outcome, String::new()),
-            false => (format!("pk: {pk}\n{outcome}"), request(pk)),
+            false => (format!("pk: {pk}\n{STORE}{outcome}"), request(pk)),
         };
         assert_eq!(text(&output.stdout), printed, "{case}");
         assert!(
@@ -1335,7 +1415,7 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
     let dir = example_dir("entered");
     let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
     let ver = "18446744073709551615";
-    let decoded = format!("pk: shard#7\nver: {ver}\n{fields}");
+    let decoded = format!("pk: shard#7\n{STORE}ver: {ver}\n{fields}");
     let aliased = "declare -n pk=other; readonly other='shard#9'";
     for (prefix, entered, runs) in [
         ("readonly pk='shard#9'", "shard#7\n", 0),
@@ -1354,6 +1434,9 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         (aliased, "shard#7\n", 2),
         ("pk=('shard#9' 'shard#8')", "shard#7\n", 2),
         ("declare -u val; declare -i ver=9", "shard#7\n", 2),
+        ("declare -u table; declare -i region", "shard#7\n", 2),
+        ("readonly table=x", "shard#7\n", 0),
+        ("readonly region=x", "shard#7\n", 0),
         ("", "shard#7\nshard#9\n", 2),
     ] {
         let output = run_entered(&dir, prefix, entered.as_bytes(), &versioned(ver));
@@ -1373,6 +1456,93 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         let said = [no_key(entered.trim_end_matches('\n'))];
         let wanted: &[String] = if runs == 1 { &said } else { &[] };
         assert_eq!(refusals, wanted, "{case}");
+    }
+}
+
+#[test]
+fn the_help_s_example_reads_a_further_key_by_its_name() {
+    let dir = example_dir("further");
+    let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
+    let decoded = format!("pk: shard#7\n{STORE}ver: 5\n{fields}");
+    let body = format!("{}\nstore_read", example());
+    for (first, printed, asks) in [
+        ("shard#7", decoded.as_str(), 2),
+        ("shard#07", "key refused\n", 1),
+    ] {
+        let entered = format!("{first}\nshard#7\nshard#9\n");
+        let output = run_script(&dir, "", &body, entered.as_bytes(), VALID);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{first}: {stderr}");
+        assert_eq!(
+            text(&output.stdout),
+            format!("{printed}{decoded}"),
+            "{first}"
+        );
+        assert_eq!(asked(&stderr), request("shard#7").repeat(asks), "{first}");
+    }
+}
+
+/// An operator who replaces each of the operator file's three names where it first stands has replaced it
+/// everywhere: the example then asks the store under those values and decodes the reply. An example that names
+/// the table in its request and once more in its check of the reply prints `item unreadable` for this reply,
+/// the word of a reply that is not the table's.
+#[test]
+fn the_help_s_example_decodes_with_each_operator_value_replaced_in_one_place() {
+    let dir = example_dir("once");
+    let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
+    let once = example_text()
+        .replacen("<profile>", "read", 1)
+        .replacen("<region>", "r", 1)
+        .replacen("<table>", "t", 1);
+    let output = run_script(&dir, "", &once, b"shard#7\n", VALID);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        text(&output.stdout),
+        format!("pk: shard#7\n{STORE}ver: 5\n{fields}")
+    );
+    assert_eq!(asked(&stderr), request("shard#7"));
+}
+
+/// A Region or a table that the operator's line leaves empty ends the example under its two lines with `read
+/// failed` and with no request: an AWS CLI that is given an empty Region can ask its profile's own, and the lines
+/// would then name no Region over a reply. A value that holds a space reaches the request as one argument and
+/// prints whole; the stand-in's reply opens with `t`, so a table of another name reads `item unreadable`. An
+/// example that passes a value unquoted asks under two arguments there.
+#[test]
+fn the_help_s_example_asks_nothing_under_an_empty_value_and_passes_each_value_as_one_argument() {
+    let dir = example_dir("values");
+    for (region, table, outcome, asks) in [
+        ("", "t", "read failed", false),
+        ("r", "", "read failed", false),
+        ("r", "t u", "item unreadable", true),
+        ("r s", "t", "read failed", true),
+    ] {
+        let script = example_text()
+            .replace("<profile>", "read")
+            .replace("<region>", region)
+            .replace("<table>", table);
+        let reply = match region {
+            "r" => VALID,
+            _ => "exit 255",
+        };
+        let output = run_script(&dir, "", &script, b"shard#7\n", reply);
+        let case = format!("{region:?} {table:?}");
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
+        assert_eq!(
+            text(&output.stdout),
+            format!("pk: shard#7\ntable: {table}\nregion: {region}\n{outcome}\n"),
+            "{case}"
+        );
+        let read = match asks {
+            true => request("shard#7")
+                .replace("arg r\n", &format!("arg {region}\n"))
+                .replace("arg t\n", &format!("arg {table}\n")),
+            false => String::new(),
+        };
+        assert_eq!(asked(&stderr), read, "{case}");
+        assert_eq!(decodes(&dir), 1, "{case}");
     }
 }
 
@@ -1500,7 +1670,7 @@ fn readme_s_store_read_prints_no_item_for_a_reply_of_the_table_alone() {
         );
         let wanted = (
             Some(status),
-            format!("pk: shard#7\n{outcome}"),
+            format!("pk: shard#7\n{STORE}{outcome}"),
             request("shard#7"),
             1 + usize::from(status == 0),
         );

@@ -187,6 +187,7 @@ pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
     SpdkConfig {
         queue_depth: queue_depth(depth),
         queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
+        timeout_io_us: None,
         ..CONFIG
     }
 }
@@ -238,7 +239,7 @@ pub(crate) fn io_shape(
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": reservation_commands,
-        "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
+        "buffer_bytes": arena.config().pool(PoolKind::ReceiveWrite).buffer_len,
     })
 }
 
@@ -369,18 +370,30 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds, and a count it refuses is the start's refusal by its line, with no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
+/// The closure holds the binding claim through `start`. With `early` set, it also requires [`hugepages_pooled`] to succeed and allows no-IOMMU mode during DMA admission. A failed admission reports `Frames` with the open roads when `early` is set and `observed.movable` is `Some`; otherwise it reports `Mode` with `movable` set to `None`. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,
     start: impl FnOnce(&Recorded) -> Result<E, Refused>,
 ) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
     move |nvme| {
+        let _claim = super::binding::claimed(host, nvme)?;
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
-            if let Some(roads) = DmaObserved::read(&host.0).movable {
-                return Err(Refused::new(format!("registration: Frames: {roads}")));
-            }
+        }
+        let observed = DmaObserved::read(&host.0);
+        let policy = DmaPolicy {
+            allow_no_iommu: early,
+        };
+        if !DmaObserved::admitted(observed, policy) {
+            let posture = DmaObserved {
+                movable: None,
+                ..observed
+            };
+            return Err(Refused::new(match observed.movable.filter(|_| early) {
+                Some(roads) => format!("registration: Frames: {roads}"),
+                None => format!("registration: Mode: {posture:?}"),
+            }));
         }
         start(nvme)
     }
@@ -747,6 +760,17 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         self.stopped()?;
         self.sessions.draw(opens)
     }
+
+    super::binding::head_form! {
+        fn product(
+            &mut self,
+            plan: &super::phases::Plan,
+            tape: &super::tape::Tape,
+            step: Option<&mut super::phases::Step>,
+        ) -> Option<super::phases::Ran> {
+            super::counted::ran(self, (plan, tape, step), &|name| std::env::var_os(name))
+        }
+    }
 }
 
 /// Ends the environment, then releases the arena.
@@ -1078,7 +1102,10 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
         let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
-        let (io, short) = queued(io, granted(disk.attach_facts()));
+        let granted = granted(disk.attach_facts());
+        let part = granted.map(|(_, queue)| queue.part);
+        let (mut io, short) = queued(io, granted);
+        io["part_bytes"] = serde_json::json!(part);
         self.io = Some(io);
         if short {
             let _ = self.stop_driver(disk);
