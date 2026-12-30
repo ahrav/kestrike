@@ -148,6 +148,13 @@ impl Touches {
             && self.slots.get(slot).is_some_and(at_bar)
     }
 
+    pub(super) fn overdue(&self, (slot, units): (usize, u32), session: u64) -> bool {
+        self.slots.get(slot).is_some_and(|word| {
+            let bound = first_bar(*word, slot, units, session) + bar(units) / 8;
+            word & COUNT >= bound.min(MOST)
+        })
+    }
+
     pub(super) fn hint(&self, slot: usize) {
         hint_read(self.slots.as_ptr().wrapping_add(slot).cast());
     }

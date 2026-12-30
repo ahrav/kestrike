@@ -21,6 +21,8 @@ pub(super) const REWRITES: usize = 2;
 
 pub(super) const REWRITE_WAIT: u64 = 2_000;
 
+const FEW_READS: u32 = 8;
+
 pub(super) const PARTS: usize = 2;
 
 const LAST: usize = PARTS - 1;
@@ -222,8 +224,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let object = (id.slot().0, record.expected.len_units);
         let two = record.first_of_two();
         let whole = (two || record.whole()) && record.command.tail != Tail::Kept;
-        (touches.due_now(object, self.session, whole, record.command.len))
-            .then_some(1 + u32::from(two))
+        let due = touches.due_now(object, self.session, whole, record.command.len);
+        (due && self.rewrite_turn(touches, object)).then_some(1 + u32::from(two))
+    }
+
+    fn rewrite_turn(&self, touches: &Touches, object: (usize, u32)) -> bool {
+        let few = (self.read_commands / FEW_READS).max(1);
+        self.read_commands - self.read_free <= few || touches.overdue(object, self.session)
     }
 
     pub(super) fn rewrite_admits(
@@ -261,7 +268,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         let units = record.expected.len_units;
         let ahead = units.saturating_sub(1).saturating_mul(IO_UNIT as u32);
-        touches.due_now((id.slot().0, units), self.session, true, ahead)
+        let object = (id.slot().0, units);
+        touches.due_now(object, self.session, true, ahead)
+            && self.rewrite_turn(touches, object)
             && self.rewrite_admits(slot, id, 1) == Some(true)
     }
 

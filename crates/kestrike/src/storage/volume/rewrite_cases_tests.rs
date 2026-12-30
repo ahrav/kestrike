@@ -1040,3 +1040,37 @@ fn an_idle_owner_wakes_at_the_deadline_of_a_standing_rewrite_though_a_sweep_pass
     drop((lease, other));
     settle(&mut dev.volume, &dev.control);
 }
+
+#[test]
+fn a_hit_at_its_bar_begins_no_rewrite_beside_two_reads_out_and_one_an_eighth_of_a_bar_later_does() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let other = publish_beside(&storage, &mut dev, 2);
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    for _ in 0..2 {
+        dev.volume.read(other.duplicate(), u64::MAX).unwrap();
+    }
+    let out = tokens(&dev, Operation::Read);
+    assert_eq!(out.len(), 2, "premise: two of the three read commands");
+    for token in &out {
+        dev.control.hold(*token);
+    }
+    for at in BAR..BAR + BAR / 8 {
+        read_times(&mut dev, &lease, 1);
+        assert_eq!(writes(&dev), sent, "at {at} blocks of a bar of {BAR}");
+    }
+    let found = report(&dev);
+    assert_eq!((found.begun, found.refused), (1, 0), "nothing was tried");
+    read_times(&mut dev, &lease, 1);
+    assert_eq!((report(&dev).rewrites, writes(&dev)), (2, sent + 1));
+    for token in out {
+        dev.control.release(token);
+    }
+    drop((lease, other));
+    settle(&mut dev.volume, &dev.control);
+}
