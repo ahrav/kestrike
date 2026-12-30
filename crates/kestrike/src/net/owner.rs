@@ -7004,6 +7004,39 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
+    /// Starts a read of coverage page `page` and returns its request. [`Owner::cover_end`] takes the reply: a read
+    /// value becomes the page's next write basis ([`Cover::Rebased`]), and the page's held entries stay held.
+    ///
+    /// `Ok(None)` when [`Owner::cover_open`] is `false`, no fencing is installed, `page` holds no entry, or `page`
+    /// has a request in flight.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Owner::cover_begin`].
+    pub fn cover_reread(
+        &mut self,
+        page: u16,
+        now_us: u64,
+    ) -> Result<Option<PageRequest>, Withdraw> {
+        if !self.cover_open() {
+            return Ok(None);
+        }
+        let Some(fencing) = self.coverage.as_mut() else {
+            return Ok(None);
+        };
+        if self.held.next_page(page.checked_sub(1), &[]) != Some(page) {
+            return Ok(None);
+        }
+        match fencing.cover_reread(page) {
+            Ok(Some(request)) => {
+                self.held.fly(page, 0);
+                Ok(Some(request))
+            }
+            Ok(None) => Ok(None),
+            Err(withdraw) => Err(self.withdraw_coverage(withdraw, now_us)),
+        }
+    }
+
     /// Applies `reply`, the store's reply to the last request of the write [`Owner::cover_begin`] started, and returns the fencing's decision. `Cover::Next` continues the same write with its next request, returned only while the write is in flight and [`Owner::cover_open`] holds; otherwise the write ends as `Cover::Unresolved` and the continuation is dropped, so no store request leaves the owner after its authority ended. A caller that defers a returned request issues it only while [`Owner::cover_continues`] holds. `Cover::Unresolved`, `Cover::Throttled` and `Cover::Rebased` end the write with its entries still held for a later write, discarded instead when [`Owner::cover_open`] is then `false` under a terminal state. `Cover::Done` reports the write's acknowledged commit, which the fencing adopts: if [`Owner::cover_open`] is then `true`, every held entry the write carried, and every entry held on the write's page behind its removal when the committed value is saturated, is ended, once per write however many sessions held it. The call then answers up to 256 ended entries in the order they ended, appended to `acknowledged` with INVALIDATED queued for each wire asker, a later asker of such an entry included, and later calls answer the rest; otherwise nothing is acknowledged. So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment. An INVALIDATED its asker's full reply ring refuses is kept while the asker's session is its peer's active one, in the order offered, and each poll offers it again behind its send until a ring takes it or its peer is retired; a refused INVALIDATED of a session that ended while its pair was held is not kept.
     ///
     /// # Errors

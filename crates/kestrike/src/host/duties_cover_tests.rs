@@ -978,6 +978,110 @@ fn an_unknown_outcome_beside_a_throttled_write_holds_every_page_for_a_view_perio
     });
 }
 
+/// One page job carries a write of page 0 that commits and whose outcome is unknown, and a write of the last page
+/// that commits. The owner keeps writing the last page inside page 0's hold and acknowledges those entries. Page
+/// 0's next request is a read, between THROTTLE_WAIT_US and THROTTLE_WAIT_US + 10 * ROUND_US after the job, and
+/// the write on the read value follows within five rounds. The owner acknowledges page 0's entry only after that
+/// write commits: the page then holds two commits more than before the job.
+fn unknown_beside_a_commit() {
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties_at(&stage, None, throttle_periods());
+        let store = stage.store.clone();
+        let mut lost: Option<(Entry, usize)> = None;
+        let mut other: Option<Entry> = None;
+        let mut next = 0;
+        let mut issued: Vec<(u64, bool, u16)> = Vec::new();
+        let mut acknowledged_at: Option<usize> = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let pages = pages(owner);
+                let last = pages.get() - 1;
+                if lost.is_none() {
+                    let held = entry(key_on(0, pages, 0));
+                    probe.fault(On::PageWrite, Arm::Timeout { commit: true });
+                    hold(owner, held);
+                    lost = Some((held, commits(&store, 0)));
+                }
+                if other.is_none() {
+                    let held = entry(key_on(last, pages, next));
+                    next += 1;
+                    hold(owner, held);
+                    other = Some(held);
+                }
+                let before = probe.requests();
+                let exit = duties.turn(owner, now);
+                let sent = probe.log.borrow()[before..].to_vec();
+                issued.extend(sent.iter().map(|&(write, page)| (now, write, page)));
+                let (lost_entry, was) = lost.expect("held above");
+                for acknowledged in duties.acknowledged() {
+                    if Some(*acknowledged) == other {
+                        other = None;
+                    } else if *acknowledged == lost_entry {
+                        acknowledged_at = Some(commits(&store, 0) - was);
+                        return Some(Exit::Stopped);
+                    }
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            acknowledged_at,
+            Some(2),
+            "page 0's entry is acknowledged by the commit behind the read alone"
+        );
+        let [(job, true, 0), (beside, true, last), ..] = issued[..] else {
+            panic!("both pages' writes first: {issued:?}");
+        };
+        assert_eq!(job, beside, "both writes leave in one turn");
+        let zero: Vec<(u64, bool)> = (issued.iter())
+            .filter(|(_, _, page)| *page == 0)
+            .map(|&(at, write, _)| (at, write))
+            .collect();
+        let again = zero.get(1).map_or(u64::MAX, |&(at, _)| at);
+        let inside = (issued.iter())
+            .filter(|&&(at, write, page)| write && page == last && at > job && at < again)
+            .count();
+        assert!(
+            inside >= 1,
+            "the last page is written inside page 0's hold: {issued:?}"
+        );
+        let bounds = THROTTLE_WAIT_US..=THROTTLE_WAIT_US + 10 * ROUND_US;
+        assert!(
+            bounds.contains(&(again - job)),
+            "page 0 is asked again a thirty-second of the view period behind the job: {issued:?}"
+        );
+        assert_eq!(
+            probe.on(0),
+            [true, false, true],
+            "the unknown write, the read, the write on the read value"
+        );
+        assert!(
+            zero[2].0 - again < 5 * ROUND_US,
+            "an answered read adds no wait"
+        );
+    });
+}
+
+#[test]
+fn an_unknown_outcome_beside_a_commit_holds_its_own_page_alone_and_the_page_is_read_before_its_next_write()
+ {
+    unknown_beside_a_commit();
+}
+
+/// Control: with `ACK_ON_UNKNOWN` planted, the fencing answers page 0's unknown outcome as a commit, and the scene
+/// fails at its assertion on the acknowledgment.
+#[test]
+#[should_panic(expected = "page 0's entry is acknowledged by the commit behind the read alone")]
+fn a_planted_acknowledgment_of_an_unknown_outcome_fails_the_scene_at_its_acknowledgment() {
+    crate::storage::page_coverage::ACK_ON_UNKNOWN.with(|plant| plant.set(true));
+    unknown_beside_a_commit();
+}
+
 /// A withdrawal or a close that lands while a page write is in flight: the committed write is adopted as the page's
 /// known value, nothing is acknowledged, and every held entry, the one on another page included, drops at once.
 #[test]
@@ -1705,6 +1809,11 @@ enum Answers {
         units: u64,
         page: u64,
     },
+    /// `Unknown` forwards every page write to the inner store and returns an unknown outcome for `share` in
+    /// 1,000 of them, drawn.
+    Unknown {
+        share: u64,
+    },
     /// `Below` throttles writes to pages numbered below `page` and permits writes to pages numbered `page` or higher.
     Below {
         page: u16,
@@ -1785,6 +1894,11 @@ impl Timed {
                 cost <= held
             }
             (Answers::Below { page }, Key::Page(_, on)) => *on >= page,
+            (Answers::Unknown { share }, Key::Page(..)) => {
+                let lost = self.draw() % 1_000 < share;
+                let outcome = self.inner.write(key, write);
+                return if lost { Outcome::Unknown } else { outcome };
+            }
             _ => true,
         };
         if !admitted {
@@ -2076,6 +2190,25 @@ fn a_hundred_invalidates_a_second_with_one_page_write_in_ten_throttled_wait_unde
         most: 3_000,
     };
     let mut paced = paced(64, Answers::Throttled { share: 100 }, every, 40_000_000);
+    assert_eq!(paced.arrivals, 3_000);
+    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
+    paced.waits.sort_unstable();
+    let median = paced.waits[paced.waits.len() / 2];
+    assert!(
+        median < 100_000,
+        "the median wait is {median} us, and the largest {} us",
+        paced.waits[paced.waits.len() - 1]
+    );
+}
+
+#[test]
+fn a_hundred_invalidates_a_second_with_one_page_write_in_a_hundred_of_unknown_outcome_wait_under_100_ms_at_the_median()
+ {
+    let every = Load::Every {
+        us: 10_000,
+        most: 3_000,
+    };
+    let mut paced = paced(64, Answers::Unknown { share: 10 }, every, 40_000_000);
     assert_eq!(paced.arrivals, 3_000);
     assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
     paced.waits.sort_unstable();
