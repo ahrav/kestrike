@@ -1383,7 +1383,8 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   `suffix_closed`, apart from `suffix_tails`, where that end is the suffix's first hole; a suffix with an earlier
   hole counts by that one. The host report's `entries.retention` carries `suffix_tails`, the
   owner's recovery line carries the same count under its label `suffix-tails`, and neither carries a count of
-  closed suffixes. Where the REMOVE of a covered entry stands at or above such an end, each later load of a build
+  closed suffixes. Behind that count the line names under `suffix-ends` what the block at each tail held:
+  `blank`, or the check that a block of bytes failed. A closed suffix has no word there. Where the REMOVE of a covered entry stands at or above such an end, each later load of a build
   that holds its unit total to the entries it restores omits that entry again by its coverage and counts no unit
   for it ([RB-rollback](RB-rollback.md#what-the-code-does) states what a build without that rule does over such a
   history). An evicted or replaced entry whose removal stands there and that no coverage excludes is omitted by
