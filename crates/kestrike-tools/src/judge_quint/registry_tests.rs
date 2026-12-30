@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 357] = [
+static CITED: [(&str, &str, &str); 358] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2365,6 +2365,11 @@ static CITED: [(&str, &str, &str); 357] = [
         "loss-idempotent-provisioning-model",
         "loss-mutant-withdrawal-ignores-version",
         "violation namedActiveNotRetired",
+    ),
+    (
+        "loss-shard-naming-model",
+        "loss-mutant-flip-skips-named-first-volume",
+        "violation displacedLeftActive",
     ),
 ];
 

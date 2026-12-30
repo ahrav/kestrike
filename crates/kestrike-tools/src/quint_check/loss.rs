@@ -133,6 +133,12 @@ fn flipped() -> Vec<String> {
     [created(), acts(&["lose(3)"]), flip()].concat()
 }
 
+/// The prefix of `spared` behind `named`: first volume records that name their shard, and a flip parked behind
+/// its spare naming.
+fn named_spared() -> Vec<String> {
+    [acts(&["named"]), spared()].concat()
+}
+
 fn returned() -> Vec<String> {
     [created(), acts(&["relent(1)"])].concat()
 }
@@ -246,6 +252,7 @@ fn roots() -> Vec<Root> {
         root("flipped", flipped(), 9),
         root("dueling", dueling(), 9),
         root("stale", stale(), 9),
+        root("named-spared", named_spared(), 7),
         withdrawing("withdrawing-created", returned(), 6),
         withdrawing("withdrawing-spared", spared(), 6),
         withdrawing("withdrawing-fenced", withdrawing_fenced(), 6),
@@ -348,6 +355,14 @@ const STANDS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "named-spared",
+        concat!(
+            r#"shardRecs.get(1).spare == 3 and processes.get(1).op == "flip" "#,
+            r#"and processes.get(1).pc == "reread" "#,
+            "and SHARDS.forall(s => volRecs.get(s) == {state: PROVISIONED, ver: 1, shard: s})"
+        ),
+    ),
+    (
         "withdrawing-created",
         concat!(
             r#"receipts.get(1).phase == "created" and receipts.get(1).vol == 3 "#,
@@ -436,6 +451,7 @@ const WITNESSES: &[(&str, &str)] = &[
     ("witnessSpareUnnamed", "init"),
     ("witnessDisplacedNamed", "spared"),
     ("witnessDisplacedFoundNamed", "fenced"),
+    ("witnessNamedFirstOwed", "named-spared"),
 ];
 
 fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
@@ -551,6 +567,19 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
             ),
         ),
     ]
+}
+
+/// The directed runs that open with `named`. The replay binds no trace of them.
+fn named_runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
+    vec![(
+        "loss-run-named-first-volume",
+        [acts(&["named"]), created(), flip()].concat(),
+        concat!(
+            "volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1} ",
+            "and shardRecs.get(1) == {g: 2, active: 3, spare: 0, ver: 3} ",
+            "and volRecs.get(2) == {state: PROVISIONED, ver: 1, shard: 2}"
+        ),
+    )]
 }
 
 /// The directed runs that take a turn of [`WITHDRAWING`]. The replay binds no trace of them.
@@ -1159,6 +1188,13 @@ fn mutants() -> Vec<(&'static str, &'static str, &'static str, Mutations)> {
             FENCE_WRITE,
             "{...s.vrecs.get(p.vol), shard: 0, ver: p.vver + 1}",
         )]),
+        ("flip-skips-named-first-volume", "displacedLeftActive", "named-spared", vec![pair(
+            concat!(
+                "    else if (p.op == \"flip\" and p.pc == \"displaced\" and displaced.shard == p.shard ",
+                "and displaced.state < ACTIVE)\n      go({...p, dver: displaced.ver}, \"fence\")\n"
+            ),
+            "",
+        )]),
         ("displace-keeps-state", "displacedLeftActive", "spared", vec![pair(
             "state: displacedState(s.vrecs.get(first(p.shard)).state)",
             "state: s.vrecs.get(first(p.shard)).state",
@@ -1510,6 +1546,9 @@ fn generate(
             .collect();
         cases.extend(checked(name, recipe, &points, outcome)?);
     }
+    for (name, recipe, outcome) in named_runs() {
+        cases.extend(checked(name, &recipe, &[], outcome)?);
+    }
     for (name, recipe, outcome) in withdrawn_runs() {
         let [run, reached] = checked(name, &recipe, &[], outcome)?;
         let len = recipe.len();
@@ -1671,7 +1710,10 @@ pub(crate) fn replay_jobs() -> Result<Vec<Trace>, Refusal> {
             Vec::new(),
         ));
     }
-    for root in roots().into_iter().filter(|root| root.moves == FREE) {
+    let bound = |root: &Root| {
+        root.moves == FREE && root.prefix.first().is_none_or(|first| first != "named")
+    };
+    for root in roots().into_iter().filter(bound) {
         let seeds = match root.name {
             "issued" | "released" | "failed" => [0x7900, 0x7901, 0x7902, 0x7904],
             "racing" => [0x7900, 0x7902, 0x7903, 0x7904],
