@@ -622,6 +622,7 @@ enum End {
     Deposed,
     Evicted(u64),
     Busy,
+    Page(u64),
     /// The power is cut behind an acknowledged INVALIDATE that the tenure took while a pass was in flight, where
     /// the store's record names the cut of the pass before.
     AheadOfThePublish,
@@ -703,6 +704,10 @@ fn restarted(end: End) -> Restarted {
     roll_tests::reset();
     let (config, mut plan, volume) = single_reach(64);
     let mut stepping = LAB;
+    if let End::Page(_) = end {
+        plan.configured.volume.shared_tails = true;
+        plan.storage = (plan.configured.validate()).expect("the plan's storage with shared tails");
+    }
     if end == End::Resting {
         (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (300_000_000, 150_000_000);
         stepping.pass_run = Some(1);
@@ -723,9 +728,10 @@ fn restarted(end: End) -> Restarted {
             | End::Deposed
             | End::Evicted(_)
             | End::Busy
+            | End::Page(_)
     );
     let flush_ns = match end {
-        End::Put(flush_ns) | End::Replace(flush_ns) => Some(flush_ns),
+        End::Put(flush_ns) | End::Replace(flush_ns) | End::Page(flush_ns) => Some(flush_ns),
         End::Unanswered(_, flush_ns)
         | End::Late(_, flush_ns, _)
         | End::Removal(_, flush_ns, _)
@@ -973,6 +979,7 @@ fn restarted(end: End) -> Restarted {
         }
         let (n, version) = match end {
             End::Put(_)
+            | End::Page(_)
             | End::Away(_)
             | End::Refused(_)
             | End::Closing(_)
@@ -994,7 +1001,10 @@ fn restarted(end: End) -> Restarted {
             sent += 1;
             return;
         }
-        let object = ring_object(n, version);
+        let mut object = ring_object(n, version);
+        if matches!(end, End::Page(_)) && n == KEYS {
+            object.resize(IO_UNIT, 0xA5);
+        }
         match put(
             client,
             &mut upload,
@@ -1091,7 +1101,9 @@ fn restarted(end: End) -> Restarted {
     let (mut fetch, mut read, mut installed) = (None, Vec::new(), 0);
     let script = &mut |round: &mut Round<'_, '_>| {
         installed = round.installed;
-        let Some(&(n, _)) = wanted.get(read.len()) else {
+        let read_back = wanted.get(read.len());
+        let read_back = read_back.filter(|(n, _)| !matches!(end, End::Page(_)) || *n < KEYS);
+        let Some(&(n, _)) = read_back else {
             round.stop.store(true, Ordering::Relaxed);
             return;
         };
@@ -1208,6 +1220,20 @@ fn a_put_acknowledged_in_the_turn_of_a_stop_is_served_by_the_next_start_at_each_
                 "{end:?}: a published version is not served"
             );
         }
+    }
+}
+
+#[test]
+fn a_stop_in_the_turn_of_an_upload_answered_ahead_of_its_shared_page_leaves_it_for_the_restart() {
+    for flush_ns in [1, 250_000, 215_000_000] {
+        let left = restarted(End::Page(flush_ns));
+        assert_eq!(
+            (left.rolls, &left.exits),
+            (0, &(Exit::Stopped, Exit::Stopped)),
+            "{left:?}"
+        );
+        assert_eq!((left.wanted.len(), left.installed), (9, 9), "{flush_ns}");
+        assert!(left.read == served_as_wanted(&left.wanted[..8]));
     }
 }
 

@@ -854,6 +854,48 @@ const PLACED_BODY: &str = "03000000000000000000000000000000000000000000000000000
     00000000581001001800000000010000\
     8403000000000000";
 
+fn written(
+    removed: Option<(&Identity, Cause)>,
+    entry: &CaptureEntry,
+    place: Option<u64>,
+) -> Option<(u8, String)> {
+    let change = Change {
+        removed,
+        inserted: Some(entry),
+        place,
+    };
+    let (kind, len) = change.frame(&mut Vec::new())?.parts();
+    let mut body = Vec::new();
+    change.write(&mut body);
+    assert_eq!(body.len(), len, "the frame's length is the body's");
+    Some((
+        kind,
+        body.iter().map(|byte| format!("{byte:02x}")).collect(),
+    ))
+}
+
+#[test]
+fn a_change_with_a_place_writes_the_body_laid_out_by_hand_and_needs_its_place() {
+    let entry = placed(3, 24);
+    let insert = written(None, &entry, Some(TAIL_UNIT));
+    assert_eq!(insert, Some((4, PLACED_BODY.to_owned())));
+    let old = identity_of(&wide(0, 0, 1));
+    let replace = written(Some((&old, Cause::Evict)), &entry, Some(TAIL_UNIT));
+    let (kind, removal) = Record::Remove {
+        identity: old,
+        cause: Cause::Evict,
+    }
+    .body()
+    .unwrap();
+    assert_eq!((kind, removal.len()), (2, 57), "premise: a REMOVE's body");
+    let removal: String = removal.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(replace, Some((5, removal + PLACED_BODY)));
+    for place in [None, Some(0), Some(24), Some(1 << 37)] {
+        assert_eq!(written(None, &entry, place), None, "{place:?}");
+    }
+    assert_eq!(written(None, &wide(3, 24, 1), Some(TAIL_UNIT)), None);
+}
+
 #[test]
 fn an_insert_and_a_replace_with_a_place_decode_from_bodies_laid_out_by_hand() {
     let entry = placed(3, 24);

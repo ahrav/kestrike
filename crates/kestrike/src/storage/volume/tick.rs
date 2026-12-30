@@ -106,6 +106,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         self.authority_deadlines();
         self.recovery.tick_at(now);
+        self.tails_at(now);
         self.observe_transition();
         if self.lost {
             self.halt_metadata();
@@ -163,6 +164,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         self.authority_ready();
         self.recovery.tick_at(now);
+        self.tails_at(now);
         self.observe_transition();
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
         if armed || self.lost_at_turn(out) {
@@ -279,6 +281,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     ) -> TickReport {
         self.parts_due = false;
         self.return_ended_lent();
+        self.turn_of_tails();
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;

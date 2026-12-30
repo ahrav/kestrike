@@ -1593,7 +1593,8 @@ impl Plan {
             body_cap: body,
             metadata_cap: Some(METADATA_CAP),
             lease_limit: 2 * requests.slots() as usize + 16,
-            object_rights: (requests.slots() as usize + 1).max(8),
+            object_rights: (requests.slots() as usize + 1 + usize::from(volume.shared_tails))
+                .max(8),
             reader_limit: 2,
             volume,
         };

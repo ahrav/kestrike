@@ -84,7 +84,7 @@ use super::probe::{self, Primitive};
 use super::tables::{
     EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, release_extent,
 };
-use super::tail_page::leave_tail_unit;
+use super::tail_page::{TailPromise, leave_tail_unit};
 use super::word::{
     self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,
     WRITE_MARKS,
@@ -282,7 +282,7 @@ impl<P: Platform> Storage<P> {
         if self.is_closed() {
             return Err(ReserveError::Closed);
         }
-        let reservation = self.reserve_layout(live, layout, None, budget)?;
+        let (reservation, _) = self.reserve_layout(live, layout, None, budget)?;
         // The caller completes into the slot's record next, which has usually
         // stayed untouched since the previous object left; asking for its line
         // for writing now lets those stores land as local hits, so the
@@ -306,7 +306,7 @@ impl<P: Platform> Storage<P> {
         layout: AllocationLayout,
         fingerprint: Option<u64>,
         budget: &mut WorkBudget,
-    ) -> Result<ExtentReservation<'_, P>, ReserveError> {
+    ) -> Result<(ExtentReservation<'_, P>, Option<TailPromise<'_>>), ReserveError> {
         #[cfg(test)]
         if let Ok(Some(interpose)) = INTERPOSE_AFTER_OPEN_READ.try_with(|hook| hook.take()) {
             interpose(self.closed());
@@ -346,6 +346,8 @@ impl<P: Platform> Storage<P> {
         // claim, and that drop poisons the gate also in a reservation made by
         // a thread that was already unwinding.
         let claimed = claim(&mut access, live, &layout, window, budget);
+        let promises = claimed.is_ok() && layout.is_member();
+        let promise = promises.then(|| TailPromise::taken(&mut access.tables(), self.pool()));
         if claimed.is_ok() {
             let kept = live.telemetry().kept_run();
             self.maintain.take_runs(kept, layout.units() as u64, 1);
@@ -367,13 +369,8 @@ impl<P: Platform> Storage<P> {
         access.release();
         let claim = claimed?;
         let id = AllocationId::new(SlotIndex(claim.slot), claim.incarnation);
-        Ok(ExtentReservation::new(
-            self,
-            id,
-            claim.locator,
-            layout,
-            lineage,
-        ))
+        let reservation = ExtentReservation::new(self, id, claim.locator, layout, lineage);
+        Ok((reservation, promise))
     }
 }
 
@@ -436,11 +433,12 @@ fn claim(
     // the free units read under the gate are the actual ones, so concurrent
     // claims serialize on this check and none spends the reserve or a
     // promise.
-    if let Some(refusal) = claim_refusal(tables, live, u64::from(units)) {
+    let page = u64::from(layout.is_member());
+    if let Some(refusal) = claim_refusal(tables, live, u64::from(units) + page) {
         return Err(refusal);
     }
     let (slot, incarnation) = take_slot(tables, live, window, budget)?;
-    let payload = layout.payload();
+    let payload = layout.held_payload();
     // The search and the restoring give-back together, so a search that
     // finds no fit still leaves the give-back its step.
     let limit = live.image.extent_bound;
@@ -478,15 +476,11 @@ fn claim(
         }
     };
     // The locator records where the record ends, so a read stops at its last sector.
-    let locator = locator.ending_at(layout.record().record_len());
-    install_filling(
-        tables,
-        live,
-        slot,
-        incarnation,
-        locator,
-        layout.record().record_len(),
-    );
+    let locator = locator.ending_at(layout.held_len());
+    install_filling(tables, live, slot, incarnation, locator, layout.tail());
+    if layout.is_member() {
+        live.tail_places().begin(slot);
+    }
     Ok(Claim {
         slot,
         incarnation,
@@ -553,7 +547,7 @@ pub(super) fn install_filling(
     slot: usize,
     incarnation: u32,
     locator: ExtentLocator,
-    record_len: u64,
+    tail: u16,
 ) {
     // Installs the next incarnation and the `Filling` state over the `Free`
     // word the take read. The
@@ -591,7 +585,7 @@ pub(super) fn install_filling(
     }
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
-    tables.tails[slot] = (record_len % IO_UNIT as u64) as u16;
+    tables.tails[slot] = tail;
     tables.state.ledger.free -= 1;
     tables.state.ledger.filling += 1;
 }
@@ -1975,6 +1969,7 @@ mod tests {
         let before = WRITE_HINTS.with(std::cell::Cell::get);
         let allocation = storage
             .reserve_layout(live, layout, Some(fingerprint), &mut budget())
+            .map(|(reservation, _)| reservation)
             .unwrap();
         let hinted = WRITE_HINTS.with(std::cell::Cell::get) - before;
         assert_eq!(hinted, CLAIM_HINTS + BUCKET_HINTS);

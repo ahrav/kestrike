@@ -1326,7 +1326,7 @@ impl Walk<'_, '_> {
         }
         match Held::decode(self.tables.held_locator(slot)) {
             Some(Held::Sequence { .. }) => self.bound + SEQUENCE_VISIT,
-            _ => self.bound,
+            _ => self.bound + self.pool.tail_work(),
         }
     }
 

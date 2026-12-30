@@ -325,6 +325,8 @@ mod owner_start_maintenance_tests;
 #[cfg(test)]
 mod owner_start_refusal_budget_tests;
 #[cfg(test)]
+mod owner_tail_page_tests;
+#[cfg(test)]
 pub(crate) mod owner_tests;
 mod owner_view;
 #[cfg(test)]

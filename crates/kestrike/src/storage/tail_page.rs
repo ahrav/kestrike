@@ -4,13 +4,13 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use super::allocation::AllocationId;
 use super::budget::{WorkBudget, WorkKind};
 use super::extent::{ExtentLocator, ExtentRefusal, HeldPhase, LOCATOR_START_LIMIT};
-use super::kept::KEPT_MAX;
+use super::kept::{KEPT_MAX, KeptBytes};
 use super::layout::IO_UNIT;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
-    ValidRecordConfig, verify_header,
+    RecordLayout, ValidRecordConfig, put_chunk_crc, seal_header, verify_header,
 };
 use super::recovery::delta::Identity;
 use super::recovery::held::Live;
@@ -19,10 +19,25 @@ use super::tables::{Tables, release_extent};
 use super::word::WRITE_FAILED;
 
 pub(crate) const TAIL_ROWS: u8 = 64;
+
+/// A member's extent holds up to 15 full record units; its row on the shared tail page holds the remaining bytes.
 pub(crate) const MEMBER_UNITS: u32 = 15;
 
+pub(crate) const ROW_BYTES: KeptBytes = KeptBytes::of(KEPT_MAX);
+
+pub(crate) fn shares_tail(
+    record: &ValidRecordConfig,
+    (metadata_len, body_len): (u32, u32),
+) -> Option<(RecordLayout, u32)> {
+    let layout = record.compact_layout(metadata_len, body_len)?;
+    let units = u32::try_from(layout.record_units()).ok()?;
+    super::kept::kept_len(layout.record_len(), units, ROW_BYTES)?;
+    let chunk_units = layout.chunk_len() / IO_UNIT as u32;
+    let fits = units - 1 <= MEMBER_UNITS && chunk_units <= u32::from(u16::MAX);
+    fits.then_some((layout, units - 1))
+}
+
 /// A member's tail field is [`IO_UNIT`] above the `len` bytes its row holds.
-#[cfg(test)]
 pub(crate) fn member_tail(len: u8) -> u16 {
     IO_UNIT as u16 + u16::from(len)
 }
@@ -55,6 +70,9 @@ impl TailPlace {
 
 const SET: u64 = 1 << 40;
 const MEMBER: u64 = 1 << 41;
+const PENDING: u64 = 1 << 42;
+const ANSWERS: u64 = 1 << 43;
+const LOST: u64 = 1 << 44;
 const _: () = assert!(LOCATOR_START_LIMIT <= SET);
 
 /// One word a slot, which names the tail unit the slot's object joined.
@@ -92,6 +110,39 @@ impl TailPlaces<'_> {
         let begun = word.load(Ordering::Relaxed);
         assert_eq!(begun & !MEMBER, 0, "a slot joins one tail page");
         word.store(begun | SET | place.0, Ordering::Relaxed);
+    }
+
+    pub(super) fn answer(&self, slot: usize) {
+        self.0[slot].fetch_or(ANSWERS, Ordering::Relaxed);
+    }
+
+    pub(super) fn end_row(&self, slot: usize, place: TailPlace, landed: bool) {
+        let word = self.0[slot].load(Ordering::Relaxed);
+        if word & !MEMBER == SET | ANSWERS | place.0 {
+            let lost = if landed { 0 } else { LOST };
+            self.0[slot].store(word & !ANSWERS | lost, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn is_lost(&self, slot: usize) -> bool {
+        (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & LOST != 0)
+    }
+
+    pub(super) fn is_answering(&self, slot: usize) -> bool {
+        (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & ANSWERS != 0)
+    }
+
+    pub(super) fn pend(&self, slot: usize) {
+        let word = self.0[slot].load(Ordering::Relaxed);
+        self.0[slot].store(word & !ANSWERS | PENDING, Ordering::Relaxed);
+    }
+
+    pub(super) fn pends(&self, slot: usize) -> bool {
+        (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & PENDING != 0)
+    }
+
+    pub(super) fn unpend(&self, slot: usize) -> bool {
+        self.pends(slot) && self.0[slot].fetch_and(!PENDING, Ordering::Relaxed) != 0
     }
 
     /// The caller holds the pool gate and returns the slot's extent in the same hold.
@@ -510,6 +561,13 @@ pub(super) fn sweep_tail_units(tables: &mut Tables<'_>, pool: &Pool, room: usize
 #[derive(Debug)]
 pub(crate) struct TailPromise<'s>(&'s Pool);
 
+impl<'s> TailPromise<'s> {
+    pub(super) fn taken(tables: &mut Tables<'_>, pool: &'s Pool) -> Self {
+        pool.telemetry().promise(tables, 1);
+        Self(pool)
+    }
+}
+
 impl Drop for TailPromise<'_> {
     fn drop(&mut self) {
         self.0.telemetry().refund(1);
@@ -625,6 +683,9 @@ fn claim_unit(
 }
 
 const PAGE_KEY: [u8; 32] = *b"IMGCTAIL\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+const COUNT: usize = 2;
+const WORD: usize = 8;
+const LEN: usize = 2;
 
 fn page_record() -> ValidRecordConfig {
     let config = RecordConfig {
@@ -639,6 +700,55 @@ pub(crate) fn page_identity(place: TailPlace, session: u64) -> RecordIdentity {
         allocation: place.unit(),
         session,
         version: place.unit(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct OpenPage {
+    rows: u8,
+    filled: u16,
+}
+
+impl OpenPage {
+    pub(crate) fn rows(&self) -> u8 {
+        self.rows
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        let row = usize::from(self.filled) / usize::from(self.rows.max(1));
+        let end = self.layout().record_len() as usize;
+        self.rows == TAIL_ROWS || (self.rows > 0 && end + row > IO_UNIT)
+    }
+
+    fn layout(self) -> RecordLayout {
+        page_record().layout(0, (COUNT + usize::from(self.filled)) as u32)
+    }
+
+    pub(crate) fn push(&mut self, page: &mut [u8], word: u64, tail: &[u8]) -> bool {
+        debug_assert!((1..=KEPT_MAX).contains(&tail.len()));
+        let end = self.layout().record_len() as usize;
+        let row = WORD + LEN + tail.len();
+        if self.rows == TAIL_ROWS || end + row > IO_UNIT {
+            return false;
+        }
+        let (words, rest) = page[end..end + row].split_at_mut(WORD);
+        let (len, bytes) = rest.split_at_mut(LEN);
+        words.copy_from_slice(&word.to_le_bytes());
+        len.copy_from_slice(&(tail.len() as u16).to_le_bytes());
+        bytes.copy_from_slice(tail);
+        self.rows += 1;
+        self.filled += row as u16;
+        true
+    }
+
+    pub(crate) fn seal(self, crc: Crc32c, identity: &RecordIdentity, page: &mut [u8]) {
+        let layout = self.layout();
+        let (start, end) = (layout.header_bytes(), layout.record_len() as usize);
+        page[start..start + COUNT].copy_from_slice(&u16::from(self.rows).to_le_bytes());
+        page[end..IO_UNIT].fill(0);
+        let sum = crc.checksum(&page[start..end]);
+        put_chunk_crc(page, &layout, 0, sum);
+        seal_header(crc, &layout, identity, ExtentPosition::FIRST, page);
     }
 }
 
@@ -658,6 +768,34 @@ pub(crate) fn open_row(
     session: u64,
     len: u8,
 ) -> Result<&[u8], RowMismatch> {
+    row_of(
+        page_payload(crc, page, place, session)?,
+        word,
+        usize::from(len),
+    )
+}
+
+/// `stated_rows` uses `stated.allocation` and `stated.session` to check the page and passes each row's slot word and bytes to `each`.
+pub(crate) fn stated_rows(
+    crc: Crc32c,
+    page: &[u8],
+    stated: &RecordIdentity,
+    each: impl FnMut(u64, &[u8]),
+) -> Result<(), RowMismatch> {
+    let place = TailPlace::new(stated.allocation).ok_or(RowMismatch::Rows)?;
+    rows(page_payload(crc, page, place, stated.session)?, each)
+}
+
+pub(crate) fn names_page(key: &[u8]) -> bool {
+    key == PAGE_KEY
+}
+
+fn page_payload(
+    crc: Crc32c,
+    page: &[u8],
+    place: TailPlace,
+    session: u64,
+) -> Result<&[u8], RowMismatch> {
     let config = page_record();
     let expected = ExpectedHeader {
         identity: page_identity(place, session),
@@ -675,16 +813,25 @@ pub(crate) fn open_row(
     if crc.checksum(payload) != header.chunk_crc(0) {
         return Err(RowMismatch::Chunk);
     }
-    row_of(payload, word, usize::from(len))
+    Ok(payload)
 }
 
 fn row_of(payload: &[u8], word: u64, len: usize) -> Result<&[u8], RowMismatch> {
+    let mut found = None;
+    rows(payload, |named, tail| {
+        if named == word && tail.len() == len {
+            found = Some(tail);
+        }
+    })?;
+    found.ok_or(RowMismatch::Member)
+}
+
+fn rows<'a>(payload: &'a [u8], mut each: impl FnMut(u64, &'a [u8])) -> Result<(), RowMismatch> {
     let (count, mut rows) = payload.split_first_chunk::<2>().ok_or(RowMismatch::Rows)?;
     let count = u16::from_le_bytes(*count);
     if count > u16::from(TAIL_ROWS) {
         return Err(RowMismatch::Rows);
     }
-    let mut found = None;
     for _ in 0..count {
         let (named, rest) = rows.split_first_chunk::<8>().ok_or(RowMismatch::Rows)?;
         let (held, rest) = rest.split_first_chunk::<2>().ok_or(RowMismatch::Rows)?;
@@ -692,13 +839,11 @@ fn row_of(payload: &[u8], word: u64, len: usize) -> Result<&[u8], RowMismatch> {
         let (tail, rest) = (rest.split_at_checked(held))
             .filter(|_| (1..=KEPT_MAX).contains(&held))
             .ok_or(RowMismatch::Rows)?;
-        if u64::from_le_bytes(*named) == word && held == len {
-            found = Some(tail);
-        }
+        each(u64::from_le_bytes(*named), tail);
         rows = rest;
     }
     match rows {
-        [] => found.ok_or(RowMismatch::Member),
+        [] => Ok(()),
         _ => Err(RowMismatch::Rows),
     }
 }

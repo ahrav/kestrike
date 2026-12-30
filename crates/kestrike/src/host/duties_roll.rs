@@ -34,7 +34,8 @@
 //! - ATTEMPT-BOUND: the machine reads the Publish of the pass the roll started and the certify the current attempt
 //!   submitted; a completion of an earlier pass or attempt only reconciles the duties' read and set.
 //! - RESULT-BEFORE-WITHDRAWAL: every planned exit, the roll, a requested restart and a transfer alike, leaves its
-//!   stage 1 only while no published fill's first PUT RESULT waits in the reply rings ([`Owner::put_results_queued`]).
+//!   stage 1 only while no published fill's first PUT RESULT waits in the reply rings ([`Owner::put_results_queued`])
+//!   and [`Owner::fills_unrecorded`] returns false.
 //!   While one waits, the duties hold back a capture's Publish outcome that stops mutations, and for a roll with no
 //!   capture they hold the clock reading that stops mutations; the duties can deliver a Publish outcome that resumes
 //!   the tenure while the result waits. The stop of fills ends every unpublished upload, so
@@ -1842,7 +1843,7 @@ fn results_owed<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             return false;
         }
     }
-    owner.put_results_queued()
+    owner.put_results_queued() || owner.fills_unrecorded()
 }
 
 fn holds(record: &ShardRecord, session: u64) -> bool {

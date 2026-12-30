@@ -141,6 +141,8 @@ pub struct StorageConfig {
     /// right a joined fill's row retains for its followers, which a
     /// publication installs together beside the anchor, and `C + 1` must be
     /// representable, since the anchor shares the object's counter.
+    /// With `volume.shared_tails` set the least is three: a publication ahead
+    /// of its tail page's write also installs the volume's right.
     pub object_rights: usize,
     /// Reader registration limit `R`: the number of registration records laid
     /// out in the root control mapping, each on its own cache line. Zero is
@@ -383,7 +385,8 @@ impl StorageConfig {
             return Err(ConfigError::InvalidPageSize { page_size });
         }
         let metadata_cap = self.metadata_cap.ok_or(ConfigError::MissingMetadataCap)?;
-        if self.object_rights < 2 || self.object_rights >= REFS_MAX {
+        let least = 2 + usize::from(self.volume.shared_tails);
+        if self.object_rights < least || self.object_rights >= REFS_MAX {
             return Err(ConfigError::InvalidObjectRights {
                 object_rights: self.object_rights,
             });

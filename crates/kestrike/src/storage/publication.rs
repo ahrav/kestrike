@@ -21,7 +21,7 @@ use super::device::Disk;
 use super::fill;
 use super::gate::{GateError, GateGuard};
 use super::image::{FillCustody, NO_RECORD};
-use super::lease::{Credit, ExtentLease, Preowned};
+use super::lease::{Credit, ExtentLease, Preowned, ReadRight};
 use super::os::Platform;
 use super::owner::Storage;
 use super::place_claim::{self, Claimed, FILL_CREDITS, return_credits};
@@ -46,7 +46,6 @@ pub enum FillPublishError {
     ForeignVolume,
     /// The volume is lost; no record was bound and no shard gate taken.
     Lost,
-    /// A write of the record is outstanding or failed, or the record was never wholly submitted; no record was bound and no shard gate taken.
     Incomplete,
     /// The in-bracket sample was at or past the deadline.
     Expired,
@@ -302,7 +301,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// An `IndexFull` refusal whose commit would have exhausted the shard's sequence also makes the shard terminal, where every lookup refuses `Contended`, so that incumbent stays stored and stops being readable.
     /// Publication visibility is scoped to the live process; a new storage starts with an empty index.
     ///
-    /// The record must be ready on `volume`: every unit reached a successful terminal and none failed ([`is_ready`](Self::is_ready)).
     /// The last write terminal released the write set's right before readiness, so a right still counted refuses at the anchor's install.
     ///
     /// # Errors
@@ -459,12 +457,27 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             record: self.record(),
         };
         let mut busy = 0;
-        let installed = install(storage, candidate, owed, tries, budget, &mut busy, || {
-            volume
-                .admit_authority(crate::failover::serving::Operation::Fill, authority)
-                .is_ok()
-                && !volume.is_lost()
-        });
+        let paged = storage.pool().tail_places().is_answering(id.slot_index());
+        let page = (paged, volume.answered());
+        let installed = install(
+            storage,
+            candidate,
+            owed,
+            tries,
+            budget,
+            &mut busy,
+            page,
+            || {
+                volume
+                    .admit_authority(crate::failover::serving::Operation::Fill, authority)
+                    .is_ok()
+                    && !volume.is_lost()
+            },
+        );
+        if paged && installed.is_ok() {
+            let right = ReadRight::new(storage, id);
+            volume.hold_answered(right, self.record().fingerprint);
+        }
         match busy {
             0 => {}
             FOLLOWED => *kept = Kept::Followed,
@@ -488,6 +501,7 @@ pub enum Kept {
 }
 
 #[inline(always)]
+#[expect(clippy::too_many_arguments)]
 fn install<'s, P: Platform>(
     storage: &'s Storage<P>,
     candidate: Candidate<'_, 's, P>,
@@ -495,6 +509,7 @@ fn install<'s, P: Platform>(
     tries: usize,
     budget: &mut WorkBudget,
     busy: &mut u8,
+    (paged, answered): (bool, usize),
     authorized: impl Fn() -> bool,
 ) -> Result<ExtentLease<'s, P>, FillPublishError> {
     let record = candidate.record;
@@ -575,7 +590,7 @@ fn install<'s, P: Platform>(
         *busy = FOLLOWED;
         return Err(refuse(released(guard, FillPublishError::Contended)));
     }
-    let mode = Mode::Lease { retained };
+    let mode = Mode::Lease { retained, paged };
     // Custody names the candidate before the first step under the gate, so an unwind at any later cut leaves the claims discoverable rather than guessed.
     let custody = Custody {
         record: fills.view.custody,
@@ -637,8 +652,10 @@ fn install<'s, P: Platform>(
         let incumbent = placement.incumbent;
         let saving = (incumbent.map(|id| id.slot_index()))
             .filter(|&slot| capture.needs_save(pool.capture_step(&capture, slot), slot));
-        let recording = capture.suffix.required();
-        if saving.is_none() && !recording {
+        let removes = |old: AllocationId| !pool.tail_places().pends(old.slot_index());
+        let required = capture.suffix.required();
+        let recording = required && (!paged || incumbent.is_some_and(removes));
+        if saving.is_none() && !required {
             return Ok((capture, None, None));
         }
         // A recorded publication adds the candidate's extent rows and removes its incumbent's when the incumbent
@@ -650,19 +667,23 @@ fn install<'s, P: Platform>(
         let member = |id: AllocationId| pool.capture_step(&capture, id.slot_index()) != 0;
         let rows = || {
             let leaving = incumbent
-                .filter(|&old| member(old))
+                .filter(|&old| member(old) || !removes(old))
                 .map_or(0, |old| pool.capture_rows(old.slot_index()));
             #[cfg(test)]
             if MEMBER_COUNT.with(std::cell::Cell::get) {
                 return (pool.eligible.load(Ordering::Relaxed) + usize::from(leaving == 0)) as u64;
             }
-            let joined =
-                pool.member_rows.load(Ordering::Relaxed) + pool.capture_rows(id.slot_index());
+            let joined = pool.member_rows.load(Ordering::Relaxed)
+                + pool.capture_rows(id.slot_index())
+                + answered as u64;
             joined.saturating_sub(leaving)
         };
         let slots = pool.descriptor().slot_count;
-        if recording && capture.suffix.past_entry_cap(rows(), slots) {
+        if required && capture.suffix.past_entry_cap(rows(), slots) {
             return Err(Some(unrecorded(&capture.suffix)));
+        }
+        if saving.is_none() && !recording {
+            return Ok((capture, None, None));
         }
         // The copies and the record's refusal end the pool hold through `release`, so its drop is a panic of either copy. That drop poisons the gate, and the walk guard the capture, also when a thread that was already unwinding took them.
         let mut access = (attempts(|| pool.try_lock_quiet(), tries, budget).0)
@@ -680,7 +701,9 @@ fn install<'s, P: Platform>(
         let replaced = if recording {
             let mut tables = access.tables();
             let copied = pool.capture_entry_into(&mut tables, id.slot_index(), &mut walk.0.scratch);
-            copied.map(|_| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
+            let old = incumbent.filter(|&old| removes(old));
+            let old = old.map(|old| pool.capture_identity(&tables, old));
+            copied.map(|captured| Some((captured, old)))
         } else {
             Ok(None)
         };
@@ -690,8 +713,10 @@ fn install<'s, P: Platform>(
         // under every state.
         let replaced = replaced.map_err(|_| Some(FillPublishError::History(SuffixShort::Room)))?;
         let change = match replaced {
-            Some(replaced) => {
-                let frame = (pool.capture_frame(&mut capture, evicting(&replaced)))
+            Some((captured, replaced)) => {
+                let frame = (!paged)
+                    .then(|| pool.capture_frame(&mut capture, evicting(&replaced), captured))
+                    .transpose()
                     .map_err(|_| Some(unrecorded(&capture.suffix)))?;
                 Some((replaced, frame))
             }
@@ -724,6 +749,8 @@ fn install<'s, P: Platform>(
     let expires_at_s = candidate.completed.expires_at_s();
     let verdict = if closed {
         Err(FillPublishError::Closed)
+    } else if pool.tail_places().is_lost(id.slot_index()) {
+        Err(FillPublishError::Incomplete)
     } else {
         match sample {
             None => Err(FillPublishError::ClockUnavailable),
@@ -743,7 +770,7 @@ fn install<'s, P: Platform>(
             let recorded = change.is_some();
             if let Some((replaced, frame)) = change {
                 let now = sample.ok_or(FillPublishError::ClockUnavailable)?;
-                (pool.capture_record(&mut capture, now, evicting(&replaced), Some(frame)))
+                (pool.capture_record(&mut capture, now, evicting(&replaced), frame))
                     .map_err(|_| unrecorded(&capture.suffix))?;
             }
             Ok((capture, saved, recorded))
@@ -756,10 +783,15 @@ fn install<'s, P: Platform>(
                 None => {}
             }
             if let Some(incumbent) = placement.incumbent {
-                pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded);
+                let left = pool.tail_places().unpend(incumbent.slot_index());
+                pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded || left);
             }
-            pool.capture_insert(&capture, id.slot_index());
-            capture.joined(recorded);
+            if paged {
+                pool.tail_places().pend(id.slot_index());
+            } else {
+                pool.capture_insert(&capture, id.slot_index());
+                capture.joined(recorded);
+            }
             store(&tables.hold, &route, id, &placement);
             custody.advance(phase::STORED);
             cut(Cut::MidStores);

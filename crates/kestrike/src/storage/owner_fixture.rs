@@ -529,6 +529,14 @@ pub(crate) fn storage_joining(write_join: u32) -> Storage<TestPlatform> {
     indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
 }
 
+pub(crate) fn storage_sharing_tails(object_rights: usize) -> Storage<TestPlatform> {
+    let mut config = prefixed(sized_config((object_rights, CHUNK_LEN, 0, 64), 4, FIXTURE));
+    config.lease_limit = config.lease_limit.max(2 * PUTS as usize);
+    config.volume.shared_tails = true;
+    config.volume.kept_tails = FIXTURE.slots;
+    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+}
+
 fn indexed(config: &StorageConfig, batch_max: usize, slots: usize) -> Storage<TestPlatform> {
     sharded(config, batch_max, &[slots], &[PUTS as usize])
 }
