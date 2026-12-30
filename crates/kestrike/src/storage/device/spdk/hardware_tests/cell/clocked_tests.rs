@@ -427,7 +427,7 @@ fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_1
     assert_eq!(table, (192, 128, 128));
     let read = (values.read_ahead, values.read_buffers, values.read_buffer_bytes);
     assert_eq!(read, (3, Some(1_024), Some(65_536)));
-    assert_eq!(values.write_buffers, Some(96));
+    assert_eq!(values.write_buffers, Some(109));
     let unrated = Record::selected("ebs", None).unwrap().unwrap().values();
     assert_eq!(unrated.table_depth, 16, "premise: the table of no rate");
 

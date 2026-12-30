@@ -420,6 +420,25 @@ impl HostGrant {
         }
     }
 
+    /// An `ebs` grant with an operations rate of at least [`FAST_OPERATIONS`] supports [`FAST_WRITES`] write commands
+    /// alongside [`PUTS_MAX`] PUTs.
+    pub(crate) fn stated(kind: DeviceKind, operations: Option<u64>, bytes: Option<u64>) -> Self {
+        let planned = Self::planned(kind);
+        let fast = AttachShape::takes_rate(kind)
+            && operations.is_some_and(|operations| operations >= FAST_OPERATIONS);
+        Self {
+            operations,
+            bytes,
+            write_bytes: match fast {
+                true => {
+                    u64::from(PUTS_MAX + FAST_WRITES) * u64::from(AttachShape::expected_grant(kind))
+                }
+                false => planned.write_bytes,
+            },
+            ..planned
+        }
+    }
+
     /// Whether both rates of the owner's volume are stated.
     pub(crate) const fn states_rates(&self) -> bool {
         self.operations.is_some() && self.bytes.is_some()
@@ -540,6 +559,10 @@ fn report_bound(deadline_us: u64, rate: u64) -> u32 {
 }
 
 pub const RATE_NEED_US: u64 = 6_000;
+
+pub(crate) const FAST_OPERATIONS: u64 = 172_856;
+
+const FAST_WRITES: u32 = 61;
 
 fn rate_need(operations: u64) -> u32 {
     let commands = u128::from(operations) * u128::from(RATE_NEED_US) / 1_000_000;
