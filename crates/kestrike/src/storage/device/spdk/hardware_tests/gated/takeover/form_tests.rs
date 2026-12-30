@@ -20,7 +20,7 @@ use super::super::commands_tests::{FIRST_BOOT, Lingering, based, custody};
 use super::super::instants::{Armed, Given, Instant};
 use super::super::owner_tests::shape;
 use super::super::{check, crash, hold, successor};
-use super::form::{Form, UNIT, lodged, next, same, shortened};
+use super::form::{Form, UNIT, lodged, matched, next, same, shortened};
 use crate::bind::authority_tests::{Placement, owner_setup};
 
 /// The words of the three forms are the ticks of the gate command's variable: an unset and an empty variable arm
@@ -77,7 +77,7 @@ fn an_armed_shape_ends_four_units_below_the_owner_s_bytes() {
 }
 
 /// The open record of an accepted start 1.
-fn accepted(base: &Base) -> String {
+pub(super) fn accepted(base: &Base) -> String {
     let opened = OpenRecord {
         open: Opened::Cold,
         reason_code: "opened fresh".to_owned(),
@@ -98,7 +98,7 @@ fn accepted(base: &Base) -> String {
 
 /// Lays the start `ordinal` as an owner that enters it with the form `given` leaves it: the start record, the
 /// record of the form and the tenure record.
-fn enters(base: &Base, ordinal: u64, given: Option<Form>) {
+pub(super) fn enters(base: &Base, ordinal: u64, given: Option<Form>) {
     started(base, ordinal, 1_000_000);
     lodged(base, ordinal, given).unwrap();
     lays(base, "tenure", ordinal, &tenure_record(base, ordinal));
@@ -248,6 +248,32 @@ fn a_history_whose_records_contradict_each_other_admits_no_start() {
         for given in [None, own] {
             assert_eq!(admitted(&base, 2, given), Err(why.clone()));
         }
+    }
+}
+
+/// A command takes the form of the start it asks, by that start's ordinal: a start of another form that opens behind
+/// the command's choice changes nothing of it. A start with no form record and a record of the recording disk is
+/// refused for either word.
+#[test]
+fn a_command_takes_the_form_of_the_start_it_asks_and_not_of_the_last_one() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let (own, foreign) = (Some(Form::Own), Some(Form::Foreign));
+    enters(&base, 1, own);
+    enters(&base, 2, foreign);
+    let other = |start: u64, (first, second)| {
+        let why = differs(start, (first, second));
+        Err(why.replace("a start behind it", "a command of it"))
+    };
+    assert_eq!(matched(&base, 1, own), Ok(()));
+    assert_eq!(matched(&base, 1, foreign), other(1, (own, foreign)));
+    assert_eq!(matched(&base, 2, foreign), Ok(()));
+    assert_eq!(matched(&base, 2, own), other(2, (foreign, own)));
+    gone(&base, "takeover", 2);
+    lays(&base, "pending", 2, "");
+    let why = "cell-pending.2 stands with no cell-takeover.2 of its start";
+    for given in [None, own, foreign] {
+        assert_eq!(matched(&base, 2, given), Err(why.to_owned()));
     }
 }
 
@@ -789,14 +815,25 @@ fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
     let kinded = "letkinded=sizing::kinded(shape.clone())\
                   .and_then(|kinded|takeover::shortened(kinded,crash.takeover))\
                   .and_then(|kinded|super::cut::shaped(state,kinded));";
+    let lent = "letlent=crash.takeover.map_or(0,|_|takeover::EXTENTSasu32);\
+                letbuffers=planned.pool(PoolKind::ReceiveWrite).count;\
+                fills_held(buffers.saturating_sub(lent),&storage)";
+    assert_eq!(body("pub(crate) fn carried(").matches(lent).count(), 1);
     let handed = ["letshape=&kinded;", "(shape,pattern),"];
     assert_eq!(served.matches(kinded).count(), 1);
     assert_eq!(handed.map(|held| served.matches(held).count()), [1; 2]);
     let tenure = body("\nfn tenure(");
-    let bounds = [",bytes:base.bytes,", "bytes:shape.bytes"];
+    let spare = "letspare=crash.takeover.map_or(0,|_|takeover::EXTENTSasu16);\
+                 arming.map(|arming|(Direct::sparing(limits,spare),limits,arming))";
+    let bounds = [
+        spare,
+        "ends:shape.bytes,",
+        ",bytes:base.bytes,",
+        ",bytes:shape.bytes",
+    ];
     assert_eq!(
         bounds.map(|held| tenure.matches(held).count()),
-        [1, 0],
+        [1, 1, 1, 0],
         "the rig's cap"
     );
 }

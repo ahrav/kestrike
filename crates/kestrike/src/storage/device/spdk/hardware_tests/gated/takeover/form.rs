@@ -136,21 +136,9 @@ fn stated(base: &Base, ordinal: u64) -> Result<Option<Form>, String> {
 /// The failure of the owner records' listing, the refusal of an earlier start's tenure or form record, a record of the
 /// recording disk beside no form record, and the variable with both forms where they differ.
 pub(crate) fn same(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(), String> {
-    let worded = |form: Option<Form>| form.map_or("no form", Form::word);
     for before in tenures(&base.state, ordinal)? {
         entered(&base.state, before, base)?;
-        let armed = stated(base, before)?;
-        if armed.is_none() {
-            undisked(base, before)?;
-        }
-        if armed != given {
-            return Err(format!(
-                "{}: start {before} of the cycle was given {}, and a start behind it takes the same: it is given {}",
-                Reader::name(TAKEOVER),
-                worded(armed),
-                worded(given)
-            ));
-        }
+        held("a start behind it", base, before, given)?;
     }
     match stated(base, ordinal)? {
         Some(own) if Some(own) != given => Err(format!(
@@ -162,6 +150,40 @@ pub(crate) fn same(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(),
         )),
         _ => Ok(()),
     }
+}
+
+fn worded(form: Option<Form>) -> &'static str {
+    form.map_or("no form", Form::word)
+}
+
+fn held(by: &str, base: &Base, start: u64, given: Option<Form>) -> Result<(), String> {
+    let armed = stated(base, start)?;
+    if armed.is_none() {
+        undisked(base, start)?;
+    }
+    if armed == given {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: start {start} of the cycle was given {}, and {by} takes the same: it is given {}",
+        Reader::name(TAKEOVER),
+        worded(armed),
+        worded(given)
+    ))
+}
+
+/// `matched` holds the word of a command to the form of the start `ordinal`, the one that the command asks.
+///
+/// # Errors
+///
+/// The refusal of that start's form record, a record of the recording disk beside no form record, and the variable
+/// with both forms where they differ.
+pub(crate) fn matched(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(), String> {
+    held("a command of it", base, ordinal, given)
+}
+
+fn last(base: &Base) -> Result<u64, String> {
+    last_start(&base.state).map_err(|error| format!("the start history: {:?}", error.kind()))
 }
 
 /// `undisked` refuses a record of the recording disk that stands for a start with no form record.
@@ -186,9 +208,7 @@ fn undisked(base: &Base, ordinal: u64) -> Result<(), String> {
 ///
 /// As [`same`], for a start history that does not list, and where no ordinal is left.
 pub(crate) fn next(base: &Base, given: Option<Form>) -> Result<(), String> {
-    let last = last_start(&base.state);
-    let last = last.map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    let next = last
+    let next = last(base)?
         .checked_add(1)
         .ok_or("the cycle's starts are past u64")?;
     same(base, next, given)
@@ -197,7 +217,7 @@ pub(crate) fn next(base: &Base, given: Option<Form>) -> Result<(), String> {
 /// The count of the named extents, the units directly below the owner's byte bound. Each is one [`UNIT`] long.
 pub(crate) const EXTENTS: usize = 4;
 pub(super) const UNIT: usize = IO_UNIT;
-const NAMED_BYTES: u64 = (EXTENTS * UNIT) as u64;
+pub(super) const NAMED_BYTES: u64 = (EXTENTS * UNIT) as u64;
 
 /// `shortened` is the shape a start of the form `given` runs over: `shape` with the named extents cut off its
 /// end, or `shape` itself for a start that was given no form.
