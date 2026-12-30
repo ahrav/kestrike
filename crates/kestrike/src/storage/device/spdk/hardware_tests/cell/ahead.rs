@@ -6,7 +6,8 @@ use super::loads::{self, Answer, End, Planned};
 use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
-    BATCH, Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL, Shared, Wire, seat,
+    ASK_AGAIN_US, BATCH, Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL,
+    Shared, Wire, seat, short,
 };
 use crate::net::{
     Bootstrap, Caps, Direction, FLOWS, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN,
@@ -1833,7 +1834,7 @@ pub(super) fn run(
                     }
                     (0..count).any(|turn| {
                         let session = &mut sessions[(send + turn) % count];
-                        session.held.iter().sum::<u32>() < slots
+                        let started = session.held.iter().sum::<u32>() < slots
                             && session.held[kind] < bounds[kind]
                             && session.start(
                                 (send, planned),
