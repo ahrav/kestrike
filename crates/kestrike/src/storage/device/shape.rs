@@ -1027,12 +1027,17 @@ impl AttachShape {
     /// three quarters of it. An `st1` volume carries 40 MiB a second for each TiB, and 500 MiB at the most.
     pub(crate) const fn near_full_rate(kind: DeviceKind, capacity: u64) -> Option<u64> {
         match kind {
-            DeviceKind::Hdd => {
-                let steady = ((capacity as u128 * (40 << 20)) >> 40) as u64;
-                let most = 500 << 20;
-                Some(if steady < most { steady } else { most } / 4 * 3)
-            }
+            DeviceKind::Hdd => Some(Self::steady_rate(capacity) / 4 * 3),
             DeviceKind::Nvme | DeviceKind::Ebs => None,
+        }
+    }
+
+    const fn steady_rate(capacity: u64) -> u64 {
+        let steady = ((capacity as u128 * (40 << 20)) >> 40) as u64;
+        if steady < Self::ROTATING_MOST {
+            steady
+        } else {
+            Self::ROTATING_MOST
         }
     }
 
@@ -1222,7 +1227,8 @@ impl AttachShape {
     ) -> u64 {
         let blocks = Self::journal_blocks(kind, operations, bytes);
         let lets = 2 * pass_ns as u128 * blocks as u128 / 1_000_000_000;
-        let read = 2 * Self::HALF_READ_S as u128 * Self::start_bytes(kind, bytes) as u128;
+        let start_bytes = Self::start_bytes(kind, bytes, volume_bytes);
+        let read = 2 * Self::HALF_READ_S as u128 * start_bytes as u128;
         let share = (volume_bytes / Self::REGION_SHARE) as u128;
         let room = if read < share { read } else { share };
         let (mut region, mut at) = (Self::least_region(kind), 0);
@@ -1230,7 +1236,7 @@ impl AttachShape {
             let next = Self::REGIONS[at];
             let fits = next as u128 * super::super::IO_UNIT as u128 <= room;
             let writes = 2 * pass_units as u128 * Self::PASS_WRITES as u128;
-            let costs = matches!(kind, DeviceKind::Nvme) && writes > region as u128;
+            let costs = !matches!(kind, DeviceKind::Ebs) && writes > region as u128;
             if next > region && (lets > region as u128 || costs) && fits {
                 region = next;
             }
@@ -1248,7 +1254,9 @@ impl AttachShape {
         }
         match kind {
             DeviceKind::Nvme => Self::DRIVE_BLOCKS,
-            DeviceKind::Hdd => Self::suffix_run(kind) * 1_000_000_000 / Self::suffix_wait_ns(kind),
+            DeviceKind::Hdd => {
+                Self::ROTATING_MOST / super::super::IO_UNIT as u64 / Self::FILLS_A_BLOCK
+            }
             DeviceKind::Ebs => {
                 let run = Self::suffix_run_of(kind, operations.is_some() && bytes.is_some());
                 let commands = tenths(operations);
@@ -1280,11 +1288,12 @@ impl AttachShape {
         }
     }
 
-    const fn start_bytes(kind: DeviceKind, bytes: Option<u64>) -> u64 {
+    const fn start_bytes(kind: DeviceKind, bytes: Option<u64>, volume_bytes: u64) -> u64 {
         match (kind, bytes) {
             (DeviceKind::Ebs, Some(bytes)) => bytes,
             (DeviceKind::Ebs, None) => Rest::LEAST_BYTES,
-            (DeviceKind::Nvme | DeviceKind::Hdd, _) => Self::pass_share(kind).1,
+            (DeviceKind::Nvme, _) => Self::pass_share(kind).1,
+            (DeviceKind::Hdd, _) => Self::steady_rate(volume_bytes),
         }
     }
 
@@ -1345,6 +1354,12 @@ impl AttachShape {
     pub(crate) const JOURNAL_COMMANDS: u64 = 3_300;
 
     pub(crate) const DRIVE_BLOCKS: u64 = 4_800;
+
+    /// `ROTATING_MOST` is the most bytes an `st1` volume carries in a second.
+    const ROTATING_MOST: u64 = 500 << 20;
+
+    /// One journal block holds the records of 22 fills that each evict an object.
+    const FILLS_A_BLOCK: u64 = 22;
 
     /// One owner can seal at most `OWNER_BLOCKS` journal blocks per second.
     pub(crate) const OWNER_BLOCKS: u64 = 7_300;
@@ -1886,6 +1901,15 @@ mod tests {
             let found = [pass_ns - 1, pass_ns].map(|pass_ns| region(kind, rates, pass_ns));
             assert_eq!(found, [held.0, held.1], "{kind} {rates:?} {pass_ns}");
         }
+        let rotating = |pass_ns| {
+            let volume = 12_800 << 30;
+            AttachShape::new_delta_region(DeviceKind::Hdd, (None, None), (pass_ns, 0), volume)
+        };
+        assert_eq!(
+            [5_632_261_945, 5_632_261_946].map(rotating),
+            [65_536, 262_144],
+            "by hand: 128,000 units a second are 5,818 blocks at 22 fills each"
+        );
         let ends = [
             (EBS, (None, None), (16_384, 65_536)),
             (EBS, (Some(0), None), (16_384, 16_384)),
@@ -1912,6 +1936,12 @@ mod tests {
             (DeviceKind::Nvme, 64 * GIB, 8_193, 262_144),
             (DeviceKind::Nvme, 64 * GIB, u64::MAX, 262_144),
             (DeviceKind::Nvme, 64 * GIB - 1, u64::MAX, 65_536),
+            (DeviceKind::Hdd, 12_800 * GIB, 8_192, 65_536),
+            (DeviceKind::Hdd, 12_800 * GIB, 8_193, 262_144),
+            // Reading half of 262,144 blocks in 3 s requires at least 178,956,971 bytes/s. `steady_rate` first reaches
+            // that rate at 4,691,249,620,583 bytes of capacity.
+            (DeviceKind::Hdd, 4_691_249_620_583, u64::MAX, 262_144),
+            (DeviceKind::Hdd, 4_691_249_620_582, u64::MAX, 65_536),
             (DeviceKind::Hdd, 64 * GIB, u64::MAX, 65_536),
             (DeviceKind::Ebs, 64 * GIB, u64::MAX, 16_384),
         ];

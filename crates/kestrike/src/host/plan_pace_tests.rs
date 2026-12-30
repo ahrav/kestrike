@@ -690,7 +690,7 @@ fn a_plan_s_region_line_names_its_region_and_the_blocks_a_second_that_two_passes
     }
     let fits = [
         (crate::bind::DeviceKind::Nvme, 1_437_355),
-        (crate::bind::DeviceKind::Hdd, 1_566_915),
+        (crate::bind::DeviceKind::Hdd, 1_475_426),
     ];
     for (kind, keys_max) in fits {
         let local = super::planned_on(&config(keys_max, 16 << 30), kind).expect("the sizing plans");
@@ -730,7 +730,7 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
     // A region of 262,144 blocks asks 64 GiB, so a volume of 60 GiB takes 65,536 at every count of keys.
     // By hand, one pass: 292,684 units at 15,625 ns and 12,000,000 objects at 840 ns are 14.653 s, and 3,676,157
     // objects 4.489 s. With no rate stated a unit takes 30,518 ns, 19.012 s. On `nvme` 3,000,000 objects take
-    // 73,172 units at 20,480 ns and 4,250 ns each, 14.249 s.
+    // 73,172 units at 20,480 ns and 4,250 ns each, 14.249 s, and on `hdd` as many at 122,071 ns and 840, 11.452 s.
     let rows = [
         (
             DeviceKind::Ebs,
@@ -781,6 +781,23 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
             (65_539, 2_299),
             past(4_800, longest),
         ),
+        (
+            DeviceKind::Hdd,
+            3_000_000,
+            4_369,
+            UNSTATED,
+            (65_539, 2_861),
+            past(5_818, longest),
+        ),
+        (
+            DeviceKind::Hdd,
+            3_000_000,
+            12_800,
+            UNSTATED,
+            (262_147, 11_445),
+            "the volume's block rate asks a region of 262144 blocks, and it holds that region"
+                .to_owned(),
+        ),
     ];
     for (kind, keys, gib, rates, (blocks, carried), rest) in rows {
         let plan = super::planned_on(&config(keys, gib, rates), kind).expect("the sizing plans");
@@ -795,6 +812,21 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
         let plan = super::recorded_on(&config, None, &super::topped(keys, most));
         plan.expect("the record plans").region_line()
     };
+    let standing = {
+        let config = config(3_000_000, 12_800, UNSTATED);
+        let recorded = super::topped(3_000_000, 65_536);
+        let plan = super::recorded_on(&config, Some(DeviceKind::Hdd), &recorded);
+        let plan = plan.expect("the record plans");
+        assert_eq!(
+            plan.layout(),
+            recorded,
+            "a rotating volume keeps its region"
+        );
+        plan.region_line()
+    };
+    let kept = "the volume's block rate asks a region of 262144 blocks, and it holds the shorter one, by its volume \
+                record";
+    assert_eq!(standing, line(65_539, 3_000_000, 2_861, &past(5_818, kept)));
     let shorter = format!("{asks} the shorter one, by its volume record");
     let longer = format!("{asks} a longer one, by its volume record");
     for (keys, most, (blocks, carried), rest) in [
