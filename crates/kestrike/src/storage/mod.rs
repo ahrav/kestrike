@@ -1077,6 +1077,19 @@ mod superseded_session_tests;
 mod tables;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tables_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the library writes no tail page, and the tests open and settle them"
+    )
+)]
+mod tail_page;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod tail_page_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod tail_read_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_era_pin_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1328,8 +1341,8 @@ pub(crate) use recovery::SEALED_BLOCK_VERSION as RECOVERY_SEALED_VERSION;
 pub(crate) use recovery::capture_tests::{
     ORACLES as CAPTURE_ORACLES, Standing as CaptureStanding, Stood as CaptureStood,
     finish as finish_test_capture, mutate as capture_mutate, pass_removed as capture_pass_removed,
-    pass_standing as capture_pass_standing, recorded as capture_recorded,
-    side_room as capture_side_room,
+    pass_sharing as capture_pass_sharing, pass_standing as capture_pass_standing,
+    recorded as capture_recorded, side_room as capture_side_room,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_trace::{CaptureOracle, CaptureTrace, TraceEvent};
@@ -1387,9 +1400,9 @@ pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
-    EvictCause, FormatId, GuardedLoad, HostShare, LoadCause, LoadEvent, LoadLimits, LoadRefusal,
-    MetadataOutcome, Session, SessionRefusal, SideList, SideMark, Slot, TileRefusal, Unvisited,
-    guarded_load, load_guard,
+    Captured, EvictCause, FormatId, GuardedLoad, HostShare, LoadCause, LoadEvent, LoadLimits,
+    LoadRefusal, MetadataOutcome, Session, SessionRefusal, SideList, SideMark, Slot, TileRefusal,
+    Unvisited, guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::{Head, HeadSlots};

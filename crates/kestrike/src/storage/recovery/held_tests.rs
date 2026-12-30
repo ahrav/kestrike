@@ -408,6 +408,7 @@ fn bound(blocks: u64, levels: usize, slots: usize, extents: usize) -> usize {
         slots,
         entries: slots,
         extents,
+        tails: false,
     };
     bound.bytes(READ_LEN).expect("the bound fits")
 }
@@ -435,6 +436,7 @@ fn the_charge_is_at_most_the_region_s_and_rises_with_the_blocks_the_levels_and_t
         slots: 1,
         entries: 1,
         extents: 1,
+        tails: false,
     };
     assert_eq!(none.bytes(READ_LEN), Some(0));
     let past = Bound {
@@ -516,7 +518,7 @@ fn an_owner_s_log_of_four_tenures_that_each_fill_every_slot_stays_below_the_boun
         let folded = super::delta_replay::patch(
             BlockWrite::Atomic,
             reader,
-            (&layout, &limits),
+            (&layout, &limits, None),
             0,
             &ancestry,
             read,
@@ -591,7 +593,7 @@ fn an_identity_inserted_again_behind_its_remove_stands_again_unless_the_remove_n
             let folded = super::delta_replay::patch(
                 BlockWrite::Atomic,
                 reader,
-                (&layout, &limits()),
+                (&layout, &limits(), None),
                 0,
                 &[suffix],
                 |lsn, into| {
@@ -812,7 +814,7 @@ impl Replay {
         for (_, short) in &mut self.short {
             let fits = short.as_mut().is_none_or(|table| {
                 removed.is_none_or(|(gone, _)| table.exclude(&gone, &mut 0))
-                    && inserted.is_none_or(|new| table.insert(&new) != Placed::Past)
+                    && inserted.is_none_or(|new| table.insert(&new, None) != Placed::Past)
             });
             if !fits {
                 *short = None;

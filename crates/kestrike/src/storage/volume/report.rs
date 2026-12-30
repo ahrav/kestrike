@@ -126,6 +126,7 @@ pub struct WarmReport {
     /// Entries the conversion omitted with an absent pair, with a covered `(key, version)`, or at version 0 with a
     /// key the coverage touches.
     pub omitted: u64,
+    pub omitted_places: u64,
     /// The conversion counts each entry it skips for permanent expiry.
     pub expired: u64,
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
@@ -269,6 +270,7 @@ struct WarmRecord {
     slot_withheld: u64,
     slot_version: Option<u32>,
     omitted: u64,
+    omitted_places: u64,
     expired: u64,
     installed: u64,
 }
@@ -390,6 +392,11 @@ impl Recorder {
         (self.report.warm.omitted, self.report.warm.expired) = (omitted, expired);
     }
 
+    pub(super) fn warm_omits_places(&mut self, members: u32) {
+        let count = &mut self.report.warm.omitted_places;
+        *count = count.saturating_add(u64::from(members));
+    }
+
     /// A commit decides the warm load even when it installs zero entries.
     pub(super) fn warm_installed(&mut self, installed: u64) {
         self.report.warm.installed = installed;
@@ -464,6 +471,7 @@ impl Recorder {
                 slot_withheld: warm.slot_withheld,
                 slot_version: warm.slot_version,
                 omitted: warm.omitted,
+                omitted_places: warm.omitted_places,
                 expired: warm.expired,
                 installed: warm.installed,
                 cause,

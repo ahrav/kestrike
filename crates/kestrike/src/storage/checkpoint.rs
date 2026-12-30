@@ -63,7 +63,9 @@ use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::LoadLimits;
-use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted, stated_version};
+use super::recovery::checkpoint::{
+    Alone, Counted, Members, encode_counted, placed_rows_decode, stated_version,
+};
 pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, ReadEnd, Reread,
     SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
@@ -77,6 +79,7 @@ use super::recovery::suffix::widest_span;
 use super::recovery::{CaptureEntry, CaptureError};
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
+use super::tail_page::ReadPlaces;
 pub use super::volume::PlacementRefusal;
 use super::volume::place;
 
@@ -499,6 +502,7 @@ pub struct StagedCheckpoint {
     slot: u32,
     units: Vec<Box<[u8; UNIT_LEN]>>,
     write: BlockWrite,
+    places: Option<u64>,
     verified: Vec<bool>,
     /// A unit write was staged, so an attempt may land on the slot.
     exposed: bool,
@@ -593,6 +597,7 @@ impl StagedCheckpoint {
                 slot,
                 write: seal.1,
                 version: version_of(&units),
+                places: cut.places(),
                 verified,
                 units,
                 exposed: false,
@@ -664,6 +669,7 @@ impl StagedCheckpoint {
             slot,
             write: seal.1,
             version: version_of(&units),
+            places: members.places(),
             verified,
             units,
             exposed: false,
@@ -702,6 +708,7 @@ impl StagedCheckpoint {
             slot,
             write: first.unwrap_or(BlockWrite::Atomic),
             version: version_of(&units),
+            places: None,
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -753,13 +760,12 @@ impl StagedCheckpoint {
         self.out = false;
     }
 
-    /// Takes the read-back of unit `unit` of slot `slot`, which returned `read`: a unit of this stage's slot is
-    /// verified when `read` equals its staged bytes and unverified otherwise.
     pub(crate) fn read_back(&mut self, (slot, unit): (u32, u32), read: &[u8; UNIT_LEN]) {
         if slot == self.slot
             && let Some(staged) = self.units.get(unit as usize)
         {
-            self.verified[unit as usize] = **staged == *read;
+            let decodes = |payload| unit == 0 || placed_rows_decode(self.write, read, payload);
+            self.verified[unit as usize] = **staged == *read && self.places.is_none_or(decodes);
         }
     }
 
@@ -913,6 +919,11 @@ pub fn publish<S: Store, L: WatermarkLog>(
         .copied()
         .skip_while(|suffix| suffix.end <= cut.cut())
         .collect();
+    debug_assert!(
+        kept.iter().all(|suffix| suffix.session == session),
+        "a Publish keeps an earlier tenure's suffix: cut {} of {kept:?}",
+        cut.cut()
+    );
     if raises
         && let Some(last) = kept.last_mut()
         && last.session == session
@@ -2113,6 +2124,10 @@ impl SlotReader {
         self.budget = (data_units > 1).then(|| retries.saturating_add(1));
         self.until = until;
         self
+    }
+
+    pub(in crate::storage) fn reading_places(&mut self, places: std::sync::Arc<ReadPlaces>) {
+        self.decode.reading_places(places);
     }
 
     pub(in crate::storage) fn expire(&mut self, now: u64) {

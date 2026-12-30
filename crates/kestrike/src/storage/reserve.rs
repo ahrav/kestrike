@@ -84,6 +84,7 @@ use super::probe::{self, Primitive};
 use super::tables::{
     EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, release_extent,
 };
+use super::tail_page::leave_tail_unit;
 use super::word::{
     self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,
     WRITE_MARKS,
@@ -435,14 +436,8 @@ fn claim(
     // the free units read under the gate are the actual ones, so concurrent
     // claims serialize on this check and none spends the reserve or a
     // promise.
-    let pressure = retired_pressure(tables, live);
-    let short = u64::from(units) > claimable_units(tables, live);
-    if pressure | short {
-        return Err(if pressure {
-            ReserveError::RetiredPressure
-        } else {
-            ReserveError::CleanReserve
-        });
+    if let Some(refusal) = claim_refusal(tables, live, u64::from(units)) {
+        return Err(refusal);
     }
     let (slot, incarnation) = take_slot(tables, live, window, budget)?;
     let payload = layout.payload();
@@ -496,6 +491,22 @@ fn claim(
         slot,
         incarnation,
         locator,
+    })
+}
+
+/// `RetiredPressure` takes precedence over `CleanReserve` when both conditions hold.
+#[inline(always)]
+pub(super) fn claim_refusal(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    units: u64,
+) -> Option<ReserveError> {
+    let pressure = retired_pressure(tables, live);
+    let short = units > claimable_units(tables, live);
+    (pressure | short).then_some(if pressure {
+        ReserveError::RetiredPressure
+    } else {
+        ReserveError::CleanReserve
     })
 }
 
@@ -615,6 +626,7 @@ pub(crate) enum RestoreRefusal {
     NotFree,
     /// The read predicate refuses the record session for the attaching writer's session.
     Session,
+    TailRows,
 }
 
 /// Steps one slot take needs affordable before it runs: the take and the give-back that restores the slot when its extent is refused.
@@ -768,8 +780,11 @@ pub(crate) fn return_extent(
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
     // panic poisons the gate the caller holds.
-    let returned = return_held(tables, pool, slot, phase, previous & WRITE_MARKS);
+    let mut returned = return_held(tables, pool, slot, phase, previous & WRITE_MARKS);
     let units = returned.units;
+    if let Some(place) = pool.tail_places().take(slot) {
+        returned.visits += leave_tail_unit(tables, pool, place, 1);
+    }
     #[cfg(test)]
     RETURN_VISITS.with(|total| total.set(total.get() + returned.visits));
     // The extent's return ends membership: a still-linked slot leaves its
@@ -1013,13 +1028,13 @@ pub(crate) fn return_last(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failed {
+pub(super) enum Failed {
     Read(ReadFault),
     Write,
 }
 
 #[inline(always)]
-fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> Option<Failed> {
+pub(super) fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> Option<Failed> {
     if failed & WRITE_FAILED == 0 {
         return pool.failed_writes.take_read(locator).map(Failed::Read);
     }
@@ -1029,7 +1044,7 @@ fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> Option<Faile
 
 /// Returns the units freed and the visits counted.
 #[inline(always)]
-fn give_back(
+pub(super) fn give_back(
     extents: &mut ExtentAllocator<'_>,
     pool: &Pool,
     locator: ExtentLocator,

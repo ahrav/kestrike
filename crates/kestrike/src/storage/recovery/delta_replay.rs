@@ -39,13 +39,15 @@ use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, RecordPricer, admits};
 #[cfg(any(test, fuzzing))]
+use super::super::tail_page::ReadPlaces;
+#[cfg(any(test, fuzzing))]
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, Decoded, Identity, Inserted, Part, UNIT_LEN, blocks, command,
     halves, identities, open, span, verifies,
 };
 use super::held::{Bound, Live, Placed, Table};
-use super::load_guard::{LoadCause, LoadLimits, LoadRefusal, checked, extent_range, last_fits};
+use super::load_guard::{LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range};
 use super::suffix::BOUND_VERSION;
 
 /// A hole in a suffix: the first block that failed and why.
@@ -701,8 +703,13 @@ impl Fold {
         let last = new.extents().fold(0, |_, bits| bits);
         let fits = allocation.slot_index() < self.limits.slot_count
             && new.extents().all(inside)
-            && last_fits(&self.pricer, last, new.tail);
+            && end_fits(&self.pricer, last, new.tail)
+            && new.place.is_none_or(|place| self.holds(place));
         fits.then_some(()).ok_or(LoadCause::Limit)
+    }
+
+    fn holds(&self, unit: u64) -> bool {
+        (self.limits.payload_start..self.limits.payload_end).contains(&unit)
     }
 
     fn exclude(&mut self, lsn: u64, gone: &Identity) {
@@ -723,7 +730,7 @@ impl Fold {
         if planted(Plant::DropEarlier) {
             table.drop_key(&new.identity.key);
         }
-        match table.insert(new) {
+        match table.insert(new, new.place.filter(|_| self.limits.tails)) {
             Placed::Held => {}
             Placed::Excluded => {
                 let pair = (new.deadline_ns, new.lifetime_ms);
@@ -905,18 +912,26 @@ impl Fold {
 pub fn patch(
     write: BlockWrite,
     (crc, shard, reader): (Crc32c, Shard, u64),
-    bounds: (&Layout, &LoadLimits),
+    (layout, limits, places): (&Layout, &LoadLimits, Option<&ReadPlaces>),
     cut: u64,
     ancestry: &[Suffix],
     mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch, Checked), LoadRefusal> {
-    let mut fold = Fold::new((crc, write), (shard, reader), bounds, (cut, ancestry))?;
+    let mut fold = Fold::new(
+        (crc, write),
+        (shard, reader),
+        (layout, limits),
+        (cut, ancestry),
+    )?;
     let mut unit = Box::new([0; UNIT_LEN]);
     while let Some(lsn) = fold.expects() {
         let arrived = read(lsn, &mut unit);
         fold.take(lsn, 1, if arrived { &mut unit[..] } else { &mut [] });
     }
     let (live, report, patch, checked) = fold.finish();
+    if let Some(places) = places {
+        places.replayed(&live);
+    }
     Ok((
         live.iter().map(|member| member.entry()).collect(),
         report,

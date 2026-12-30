@@ -56,7 +56,7 @@ use super::warm_sim::{
 const CHUNK: usize = 8192;
 
 /// Opens `storage`'s suffix log under the tenure's session over `[0, 16)`, and returns whether admission opened.
-fn open(storage: &Storage<TestPlatform>) -> bool {
+pub(super) fn open(storage: &Storage<TestPlatform>) -> bool {
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
@@ -69,7 +69,7 @@ fn open(storage: &Storage<TestPlatform>) -> bool {
 }
 
 /// The allocator's free units.
-fn free(storage: &Storage<TestPlatform>) -> u64 {
+pub(super) fn free(storage: &Storage<TestPlatform>) -> u64 {
     let pool = storage.live_pool().unwrap();
     let mut access = pool.lock().unwrap();
     let free = access.tables().free_units();
@@ -83,12 +83,12 @@ fn prefix(dev: &Device<'_, '_>) -> u64 {
 }
 
 /// The LSN of the suffix log's open block, read under the capture mutex.
-fn head(storage: &Storage<TestPlatform>) -> u64 {
+pub(super) fn head(storage: &Storage<TestPlatform>) -> u64 {
     storage.pool().capture_lock().unwrap().suffix.head()
 }
 
 /// Ticks until the suffix holds no record and the volume holds no delta write, and returns whether that came.
-fn settle(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>) -> bool {
+pub(super) fn settle(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>) -> bool {
     for _ in 0..256 {
         let idle = storage.pool().capture_lock().unwrap().suffix.idle();
         if idle && dev.volume.metadata.delta.is_none() {
@@ -124,7 +124,7 @@ fn publish<'s, 'a>(
 }
 
 /// Invalidates `key(n)`, and returns whether the invalidation removed an entry.
-fn invalidate(storage: &Storage<TestPlatform>, n: u8) -> bool {
+pub(super) fn invalidate(storage: &Storage<TestPlatform>, n: u8) -> bool {
     let mut budget = WorkBudget::new(1 << 20);
     storage
         .invalidate(&key(n), 4, &mut budget)

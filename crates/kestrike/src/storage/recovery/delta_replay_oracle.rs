@@ -10,17 +10,18 @@ use super::super::geometry::DIRECT_UNITS;
 use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
+use super::super::tail_page::ReadPlaces;
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    command, identity_of, open, room, span, verifies,
+    command, identity_of, open, place_of, room, span, verifies,
 };
 use super::delta_replay::{
     Bucketed, Checked, Fate, Hole, PLANT, PROBES, Patch, Plant, Seek, SuffixReport, closed, fields,
     lsns, patch, planted, region_end, replayed,
 };
 use super::load_guard::{
-    LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
+    LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range, fingerprint, sort_high,
 };
 
 #[must_use]
@@ -143,15 +144,17 @@ fn kept(
 pub fn alike(
     write: BlockWrite,
     reader: Reader,
-    bounds: (&Layout, &LoadLimits),
+    (layout, limits, places): (&Layout, &LoadLimits, Option<&ReadPlaces>),
     cut: u64,
     ancestry: &[Suffix],
     mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<Patched, LoadRefusal> {
-    let units = units(cut, (bounds.0, ancestry), &mut read);
+    let bounds = (layout, limits);
+    let units = units(cut, (layout, ancestry), &mut read);
     let probes = PROBES.with(std::cell::Cell::get);
     let today = oracle_patch(write, reader, bounds, cut, ancestry, kept(&units));
     PROBES.with(|count| count.set(probes));
+    let bounds = (layout, limits, places);
     let fold = patch(write, reader, bounds, cut, ancestry, kept(&units));
     let ((today, listed, whole, ranges), (live, report, folded, checked)) = match (today, fold) {
         (Ok(today), Ok(fold)) => (today, fold),
@@ -182,7 +185,7 @@ pub fn replay(
     let fold = alike(
         BlockWrite::Atomic,
         reader,
-        bounds,
+        (bounds.0, bounds.1, None),
         cut,
         ancestry,
         kept(&units),
@@ -192,7 +195,8 @@ pub fn replay(
     let (load, (live, _, patch, _)) = (load?, fold?);
     let ranged = ranged(bounds.1, reader.2)?;
     let base: Vec<_> = (base.into_iter())
-        .filter(|entry| super::delta::shaped(entry) && ranged(entry).is_ok())
+        .filter(|entry| super::delta::shaped(entry) || super::delta::apart(entry))
+        .filter(|entry| ranged(entry).is_ok())
         .collect();
     let blind = planted(Plant::SpanBlind);
     if apart(&base) && !blind {
@@ -243,7 +247,7 @@ fn ranged(
         let last = extents.last().copied().unwrap_or_default();
         let fits = entry.slot() < limits.slot_count
             && extents.iter().all(inside)
-            && last_fits(&pricer, last, entry.tail);
+            && end_fits(&pricer, last, entry.tail);
         fits.then_some(()).ok_or(LoadCause::Limit)
     })
 }
@@ -277,7 +281,8 @@ pub fn oracle_replay(
     let mut entries = entries;
     let ranged = ranged(limits, reader.2)?;
     let unfit = entries.extract_if(.., |entry| {
-        !(super::delta::shaped(entry) && ranged(entry).is_ok())
+        let shaped = super::delta::shaped(entry) || super::delta::apart(entry);
+        !(shaped && ranged(entry).is_ok())
     });
     let unfit: Vec<Identity> = unfit.map(|entry| identity_of(&entry)).collect();
     let (entries, levels, mut report, _, wide) = records(
@@ -508,15 +513,17 @@ fn records(
             for (at, &part) in decoded.iter().flatten().enumerate() {
                 let start = began.filter(|_| at == 0).unwrap_or(lsn);
                 let record = match assembler.feed(part) {
-                    Ok(Some(body)) => Record::decode(part.0.kind, &body),
+                    Ok(Some(body)) => Record::decode(part.0.kind, &body)
+                        .map(|record| (record, place_of(part.0.kind, &body))),
                     Ok(None) => continue,
                     Err(_) => None,
                 };
-                let Some(record) = record else {
+                let Some((record, place)) = record else {
                     failed.get_or_insert((BlockHole::Content, false, Some(start)));
                     assembler.reset();
                     continue;
                 };
+                let payload = limits.payload_start..limits.payload_end;
                 let (removed, inserted) = match record {
                     Record::Insert(entry) => (None, Some(entry)),
                     Record::Remove { identity, .. } => (Some(identity), None),
@@ -529,7 +536,9 @@ fn records(
                 load.excluded.extend(removed);
                 #[cfg(test)]
                 let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
-                if let Some(cause) = (inserted.as_ref()).and_then(|entry| ranged(entry).err()) {
+                let outside = place.is_some_and(|place| !payload.contains(&place));
+                let refused = (inserted.as_ref()).and_then(|entry| ranged(entry).err());
+                if let Some(cause) = refused.or(outside.then_some(LoadCause::Limit)) {
                     let limited = cause == LoadCause::Limit;
                     failed.get_or_insert((BlockHole::Content, limited, Some(start)));
                     continue;

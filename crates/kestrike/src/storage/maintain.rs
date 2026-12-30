@@ -1053,6 +1053,7 @@ impl<P: Platform> Storage<P> {
         if self.closed().load(Ordering::Relaxed)
             || !seen.settled.load(Ordering::Relaxed)
             || pool.failed_writes.asks()
+            || pool.tail_units().owed() != 0
         {
             return MaintainDue::Now;
         }
@@ -1249,13 +1250,17 @@ impl<P: Platform> Storage<P> {
                 // metadata halts.
                 let unfinished = (served.budget_exhausted && served.pending)
                     || served.partial != 0
-                    || served.awaiting_journal != 0;
+                    || served.awaiting_journal != 0
+                    || served.tail_units_left != 0;
                 report.reclaim.done = !unfinished;
                 report.reclaimed_bytes = served.reclaimed_bytes;
                 report.more_work |= unfinished;
                 let cut = served.budget_exhausted && served.pending;
                 let waits = served.awaiting_journal == 0 || served.visited == 0;
-                !cut && served.partial == 0 && served.held == 0 && waits
+                !cut && served.partial == 0
+                    && served.held == 0
+                    && served.tail_units_left == 0
+                    && waits
             }
             Err(ServiceError::Gate(error)) => {
                 report.contended += 1;
