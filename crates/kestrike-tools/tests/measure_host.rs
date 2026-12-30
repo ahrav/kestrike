@@ -185,6 +185,7 @@ impl Unit {
             ("concurrency", "2".to_owned()),
             ("fills_in_flight", "2".to_owned()),
             ("journal", quoted("closed")),
+            ("bodies", "{\"word\":\"whole\"}".to_owned()),
             ("phases", FIVE.to_owned()),
             ("shape_selected", "null".to_owned()),
         ];
@@ -1345,6 +1346,7 @@ fn a_unit_that_lacks_a_member_that_every_record_states_is_refused_as_missing_by_
         "concurrency",
         "fills_in_flight",
         "journal",
+        "bodies",
         "phases",
         "shape_selected",
         "serving",
@@ -1452,6 +1454,14 @@ fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_val
     let alike = "premise: units of one pair of rates";
     assert_eq!((code, err.as_str()), (Some(0), ""), "{alike}");
     let [(_, other), _] = rates(16_000);
+    let shared = [
+        ("bounds", "{\"gets\":2,\"fills\":2}"),
+        (
+            "recovery_share",
+            "{\"bytes\":4096,\"interval\":8,\"owners\":2}",
+        ),
+    ];
+    let shared = shared.map(|(key, value)| (key, value.to_owned()));
     let sets = [false, true].into_iter();
     for (rated, key) in sets.flat_map(|rated| keys.iter().map(move |key| (rated, *key))) {
         let (word, value) = match key {
@@ -1469,8 +1479,10 @@ fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_val
             "pool_bytes" => ("unlike", "64"),
             "concurrency" => ("unlike", "1"),
             "fills_in_flight" => ("unlike", "3"),
-            "bodies" | "bounds" | "recovery_share" => continue,
             "journal" => ("unlike", "\"open\""),
+            "bodies" => ("unlike", "{\"word\":\"fragments\"}"),
+            "bounds" => ("unlike", "{\"gets\":4,\"fills\":2}"),
+            "recovery_share" => ("unlike", "{\"bytes\":4096,\"interval\":9,\"owners\":2}"),
             _ => ("unlike", digest.as_str()),
         };
         refused(word, SECOND, key, |case| {
@@ -1480,11 +1492,13 @@ fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_val
                 }
                 if rated {
                     unit.record.extend(rates(256_000));
+                    unit.record.extend(shared.clone());
                 }
             }
             let record = &mut case.units[1].record;
             match key {
                 "volume_rates" if !rated => record.extend(rates(16_000)),
+                "bounds" | "recovery_share" if !rated => record.push((key, value.to_owned())),
                 _ => set(record, key, value),
             }
         });
@@ -1530,7 +1544,8 @@ fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_un
     let keys = ["compare", "phases", "clock", "fills_in_flight", "journal"];
     let mut case = Case::new();
     for unit in &mut case.units {
-        unit.record.retain(|(key, _)| !keys.contains(key));
+        unit.record
+            .retain(|(key, _)| !keys.contains(key) && *key != "bodies");
     }
     case.write();
     let (code, _, err, record) = case.run();
@@ -1547,11 +1562,11 @@ fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_un
             });
         }
     }
-    refused("unlike", SECOND, "in concurrency", |case| {
-        case.units[1]
-            .record
-            .retain(|(name, _)| *name != "concurrency");
-    });
+    for key in ["concurrency", "bodies"] {
+        refused("unlike", SECOND, &format!("in {key}"), |case| {
+            case.units[1].record.retain(|(name, _)| *name != key);
+        });
+    }
     let mut case = Case::new();
     case.units[1]
         .record
