@@ -155,6 +155,8 @@
   partition that holds a page and, as the default quota of a table in on-demand mode, at 40,000 a second for
   the table's pages together; a write above either is throttled: the owner writes that page again a
   thirty-second of the view period later, and its other pages' writes go on (`Done::Page` in `host/duties.rs`).
+  A table in that mode that is new or has seen little traffic admits 4,000 a second at first
+  ([the reconciler guide](../../agents/reconciler.md#store-reads)).
   A start costs every page's size again, whatever changed: the starting owner reads and then writes each
   coverage page of its shard whole (`Fencing::fenced` in `storage/cache/coverage.rs`), a page write at one
   write unit for each started kilobyte and a page read at one read unit for each started 4 KB. An owner's
@@ -578,8 +580,9 @@
   inside 600 s, and it ends inside 30 s at two
   capacities, each by the full page of `page_cap`. The write capacity is at or above the shard record's
   `pages` times the KB of a page, divided by 30, with a tenth more. The read capacity is at or above six
-  tenths of that write capacity, beside the views' reads: a pass reads each page it carries at a read unit
-  for each 4 KB, 100 for a page of 400 KB, and a page whose write was throttled is read again in the next
+  tenths of that write capacity, beside the views' reads. A table in on-demand mode has its warm throughput for
+  both, `Table.WarmThroughput` in its `DescribeTable` reply, and `UpdateTable` raises it. A pass reads each page
+  it carries at a read unit for each 4 KB, 100 for a page of 400 KB, and a page whose write was throttled is read again in the next
   pass. A read the table throttles is a read that returned no value, behind which the fence waits as behind a
   throttled write, so a table raised in write capacity alone can still hold a start back: its reads then
   pace the fence. A shard of fewer than 256 pages takes the read capacity of 256
@@ -593,7 +596,7 @@
   the capacity of one start, as that guide states it. No
   check refuses such a start ahead of its first write, and the row names no cause: unavailable reads and
   writes of unknown outcome end a fence the same way. Name the entry, the record's `pages` and `page_cap`
-  and both capacities in the escalation.
+  and both capacities in the escalation, and the table's billing mode.
   Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no acknowledgment
   for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted. The read that shows
   it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No
