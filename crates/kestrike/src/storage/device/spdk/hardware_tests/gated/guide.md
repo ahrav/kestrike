@@ -2083,7 +2083,9 @@ new checkpoint and the duties never adopt it.
 acknowledged act as owed, as it does with no instant. Under `KESTRIKE_CELL_LEAVE=mutation` it sends the acts
 ahead of the fill of the last key, and leaves that fill and every act behind it unsent; its line `FILLED` counts
 the acts it sent. An unset or empty variable has it send the whole pattern, and another word exits 2, as
-`mutation` does beside `streaming`. No other case reads the variable. The pattern that a `fill` sends is one
+`mutation` does beside `streaming`, `late` or `loss`, with one line that names the three: a fill that stops short
+of the pattern's end behind `late` or `loss` is a cycle that no exercise rules. No other case reads the variable.
+The pattern that a `fill` sends is one
 round, also where the ledger holds a former round's rows.
 
 **The check.** `gated::crash::check` gives no result for a start that stands behind an interruption where one of

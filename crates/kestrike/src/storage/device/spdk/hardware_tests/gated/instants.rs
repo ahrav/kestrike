@@ -384,13 +384,17 @@ impl Given {
     ///
     /// # Errors
     ///
-    /// For another nonempty word `leaving` returns the variable's name with the word it admits, and so it does for
-    /// `mutation` beside `streaming`, whose stream follows the pattern's last act.
+    /// For another nonempty word `leaving` returns the variable's name with the word it admits. For `mutation`
+    /// beside `streaming`, `late` or `loss` it returns one line that names the three: a stream follows the
+    /// pattern's last act, and behind `late` and behind `loss` no exercise rules a cycle whose fill stops short of
+    /// the pattern's end, where the rule on a ledger short of what a loss owed reads a fill that ended whole.
     pub(crate) fn leaving(self, var: Var<'_>) -> Result<Self, String> {
+        let whole = [Instant::Streaming, Instant::Late, Instant::Loss];
         let leaves = match Reader(var).set(LEAVE)?.as_deref() {
             None | Some("") => false,
-            Some(MUTATION) if self.instant == Some(Instant::Streaming) => {
-                let beside = format!("no word beside {}", Instant::Streaming.word());
+            Some(MUTATION) if self.instant.is_some_and(|instant| whole.contains(&instant)) => {
+                let [streaming, late, loss] = whole.map(Instant::word);
+                let beside = format!("no word beside {streaming}, {late} or {loss}");
                 return Err(admits(LEAVE, &beside));
             }
             Some(MUTATION) => true,

@@ -115,15 +115,80 @@ fn the_leave_word_is_mutation_and_no_start_hands_it_to_its_unit() {
     assert!(leaving.leaves && leaving.passed().is_empty());
     let refused = left(Some("mutations")).unwrap_err();
     assert_eq!(refused, "KESTRIKE_CELL_LEAVE: it admits mutation");
-    let streaming = given(&[("INSTANT", "streaming")]).unwrap();
-    let refused = streaming.leaving(&|_| Some("mutation".into()));
-    let text = "KESTRIKE_CELL_LEAVE: it admits no word beside streaming";
-    assert_eq!(refused, Err(text.to_owned()));
+    // A fill that stops short of the pattern's end stands beside no stream and behind neither `late` nor `loss`:
+    // each of the three words refuses `mutation` with the one line that names the three.
+    let text = "KESTRIKE_CELL_LEAVE: it admits no word beside streaming, late or loss";
+    for word in ["streaming", "late", "loss"] {
+        let beside = given(&[("INSTANT", word)]).unwrap();
+        let refused = beside.leaving(&|_| Some("mutation".into()));
+        assert_eq!(refused, Err(text.to_owned()), "{word}");
+    }
+    // A held instant, an instant of the pass, a point and no instant each leave the pattern's end.
+    let admitted = [
+        given(&[("INSTANT", "payload-write-outstanding")]),
+        given(&[("INSTANT", "walk-done")]),
+        given(&[("POINT", "segment-write")]),
+        given(&[]),
+    ];
+    for beside in admitted.map(Result::unwrap) {
+        let left = beside.leaving(&|_| Some("mutation".into()));
+        let leaving = Given {
+            leaves: true,
+            ..beside
+        };
+        assert_eq!(left, Ok(leaving), "{beside:?}");
+    }
     // The command reads the host, so its source holds that it takes the word.
     let source = include_str!("crash.rs");
     let from = source.find("\npub(crate) fn fill_command(").unwrap();
     let body = &source[from..source.find("\nfn stopping_short(").unwrap()];
     assert_eq!(body.matches(".leaving(var)").count(), 1);
+}
+
+/// `fill` ends with 2 at `mutation` beside `streaming`, `late` and `loss`, with the reader's one line, ahead of
+/// its first read of the state directory. The seam is `fill_in`, which each command `fill` hands the exercise it
+/// read and which reads the crash's words ahead of everything else. The case's state path names no directory, so
+/// a fill that went on is refused there with another line, as the control row is: `mutation` beside a held
+/// instant passes the reader.
+#[test]
+fn a_fill_ends_with_2_at_mutation_beside_streaming_late_or_loss_ahead_of_its_read_of_the_state_directory()
+ {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instants_tests::a_fill_ends_with_2_at_mutation_beside_streaming_late_or_loss_ahead_of_its_read_of_the_state_directory",
+        Duration::from_secs(120),
+        || {
+            let cycle = super::crash_tests::Cycle::new();
+            let filled = |word: &'static str| {
+                let mut exercise = cycle.exercise.clone();
+                exercise.base.state = cycle.dir().join("absent");
+                let var = move |name: &str| match name {
+                    "KESTRIKE_CELL_INSTANT" => Some(std::ffi::OsString::from(word)),
+                    "KESTRIKE_CELL_LEAVE" => Some("mutation".into()),
+                    _ => None,
+                };
+                let state = super::crash::StateDir::Of(super::super::cell::commands::own_euid());
+                super::instant_tests::heard(|| super::crash::fill_in(&var, exercise, state))
+            };
+            let line = "KESTRIKE_CELL_LEAVE: it admits no word beside streaming, late or loss";
+            for word in ["streaming", "late", "loss"] {
+                let (exit, told) = filled(word);
+                let last = told.lines().last().unwrap_or_default();
+                assert_eq!(exit, Some(2), "{word}: {told}");
+                assert!(
+                    told.starts_with(&format!("cell: {line}\n"))
+                        && last == format!("cell: refused with 2: {line}"),
+                    "{word}: the refusal is the reader's line: {told}"
+                );
+            }
+            let (exit, told) = filled("payload-write-outstanding");
+            assert!(
+                exit == Some(2) && !told.contains("KESTRIKE_CELL_LEAVE"),
+                "control: beside a held instant the fill goes on to the state directory, which the path does \
+                 not name: {told}"
+            );
+        },
+    );
 }
 
 /// The session of [`named_first`] and of a [`still`] turn.
