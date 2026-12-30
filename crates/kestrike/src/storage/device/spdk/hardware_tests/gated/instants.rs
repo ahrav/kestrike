@@ -22,9 +22,8 @@
 //!   so its asker ends at its limit. A hold parks no owner whose stop the hold's own read has seen: it reads the
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner. This is the hold of a write instant. A hold at an instant of the pass
-//!   ([`super::pass`]) is of a second kind: it parks no thread of the owner, counts no device operation, stands
-//!   from the turn on which the pass or its Publish reached the instant, and its record is published on that turn
-//!   or on the first one behind it whose try of the capture mutex succeeds, while the owner serves on.
+//!   ([`super::pass`]) parks no thread of the owner and counts no device operation, and its record is published on
+//!   the first turn from that instant on whose try of the capture mutex succeeds, while the owner serves on.
 //! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, for a record the
 //!   counts of failed tries in the pool's telemetry record and in the shards' reports, each with no lock, and a
 //!   hold reads, at
@@ -313,8 +312,7 @@ impl Given {
     }
 
     /// `leaving` is `self` with what `var` says of the pattern's end: `mutation` has the crash exercise's `fill`
-    /// leave it unsent, and an unset or empty variable has it send the whole pattern. That `fill` alone reads the
-    /// word.
+    /// leave it unsent, and an unset or empty variable has it send the whole pattern.
     ///
     /// # Errors
     ///
@@ -745,9 +743,9 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
 /// `ordering` is [`ask`] with `order` for the pass of the tenure. The order goes with its ask's entry: an ask that
 /// replaces the entry ahead of the owner's look at it takes the order away with it, so an asker waits for its own
 /// answer, or for the record of the hold it ordered, ahead of its next ask. The hold's record can replace an
-/// answer to its order ahead of every read of that answer. A release goes behind the hold's record: one that was
-/// given ahead of that record is answered and changes nothing. One command at a time orders, and it reads the
-/// effect of its order from the record's member `pass`: an answered number shows that an ask of that number was read.
+/// answer to its order ahead of every read of that answer. A release goes behind the hold's record: one that stood
+/// as the owner began that record is answered and changes nothing. One command at a time orders, and it reads the
+/// effect of its order from a later record's member `pass`: the answer shows that an ask of its number was read.
 ///
 /// # Errors
 ///
@@ -1228,22 +1226,20 @@ impl Watch {
     }
 
     /// `pass_held` publishes the hold's record on the first turn on which the pass holds at its armed instant and
-    /// the journal's words are read, and parks nothing. It publishes none on a turn that saw the tenure ending, nor on
-    /// one whose read of the standing ask failed. It
-    /// tries that one publication: behind one that failed, a command that waits for the record ends at its limit.
+    /// the journal's words and the standing ask are read, and parks nothing. It publishes none on a turn that saw the
+    /// tenure ending. It tries that one publication: behind one that failed, a command that waits for the record ends
+    /// at its limit.
     fn pass_held(&mut self, turn: &Turn<'_>) -> bool {
         let Some(stage) = self.pass.as_ref().and_then(Pass::unrecorded) else {
             return false;
         };
-        let Some((journal, _)) = self.sampled(turn) else {
+        let standing = Ask::read(turn.dir, &self.base, self.ordinal);
+        let (Some((journal, _)), Ok(standing)) = (self.sampled(turn), standing) else {
             return false;
         };
         if turn.ending || (turn.stopped)() {
             return false;
         }
-        let Ok(standing) = Ask::read(turn.dir, &self.base, self.ordinal) else {
-            return false;
-        };
         let standing = standing.map_or(0, |ask| ask.ask);
         let published = self.published(turn, Cause::Held(Instant::Pass(stage)), journal);
         if let Some(pass) = &mut self.pass {

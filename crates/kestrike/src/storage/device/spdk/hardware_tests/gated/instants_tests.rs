@@ -52,15 +52,11 @@ fn an_instant_is_one_of_eight_words_an_empty_word_is_none_and_another_word_is_re
         ("publish-submitted", pass(PassStage::PublishSubmitted)),
         ("publish-committed", pass(PassStage::PublishCommitted)),
     ];
+    let text = |stage: PassStage| serde_json::to_string(&stage).unwrap();
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
-        let stage = instant
-            .pass()
-            .map(|stage| serde_json::to_string(&stage).unwrap());
-        assert!(
-            stage.is_none_or(|stage| stage == format!("{word:?}")),
-            "{word}"
-        );
+        let stated = instant.pass().map(text);
+        assert!(stated.is_none_or(|stated| stated == format!("{word:?}")));
         assert_eq!(instant.held(), instant != Instant::Streaming);
         let read = given(&[("INSTANT", word)]).unwrap();
         assert_eq!(
@@ -75,13 +71,8 @@ fn an_instant_is_one_of_eight_words_an_empty_word_is_none_and_another_word_is_re
         ("STREAM_PACE_MS", ""),
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
-    for word in [
-        "Streaming",
-        "payload",
-        "suffix-write-outstanding ",
-        "idle",
-        ASKED,
-    ] {
+    let others = ["Streaming", "payload", "suffix-write-outstanding "];
+    for word in others.into_iter().chain(["idle", ASKED]) {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
         let words = words.map(|(word, _)| word).join(", ");
         assert_eq!(
@@ -108,10 +99,9 @@ fn the_leave_word_is_mutation_and_no_start_hands_it_to_its_unit() {
     let refused = left(Some("mutations")).unwrap_err();
     assert_eq!(refused, "KESTRIKE_CELL_LEAVE: it admits mutation");
     let streaming = given(&[("INSTANT", "streaming")]).unwrap();
-    assert_eq!(
-        streaming.leaving(&|_| Some("mutation".into())),
-        Err("KESTRIKE_CELL_LEAVE: it admits no word beside streaming".to_owned())
-    );
+    let refused = streaming.leaving(&|_| Some("mutation".into()));
+    let text = "KESTRIKE_CELL_LEAVE: it admits no word beside streaming";
+    assert_eq!(refused, Err(text.to_owned()));
     // The command reads the host, so its source holds that it takes the word.
     let source = include_str!("crash.rs");
     let from = source.find("\npub(crate) fn fill_command(").unwrap();
@@ -180,10 +170,11 @@ fn an_ordered_pass_that_ends_short_of_its_instant_is_the_last_of_its_tenure() {
     Pass::uproot();
 }
 
-/// The lane's hook unwinds where the end came ahead of it, and where the pass is dropped while it waits.
+/// The lane's hook unwinds where the end came ahead of it, where the pass is dropped while it waits, and where the
+/// end came ahead of a release's answer.
 #[test]
 fn a_lane_at_its_instant_unwinds_at_an_earlier_end_and_at_the_drop_of_the_pass_it_waits_for() {
-    for ended_ahead in [true, false] {
+    for way in ["an earlier end", "a drop", "an end ahead of an answer"] {
         let mut pass = Pass::new(PassStage::PublishSubmitted);
         pass.plant();
         let (hook, lane) = (PASS_HOOK.get().unwrap(), LANE_HOOK.get().unwrap());
@@ -191,7 +182,7 @@ fn a_lane_at_its_instant_unwinds_at_an_earlier_end_and_at_the_drop_of_the_pass_i
         assert!(pass.ordered(Order::Start, 1));
         pass.answered(true);
         assert!(!hook(None, named_first()), "the ordered pass runs");
-        if ended_ahead {
+        if way == "an earlier end" {
             pass.end();
         }
         let (tell, told) = std::sync::mpsc::channel();
@@ -199,18 +190,24 @@ fn a_lane_at_its_instant_unwinds_at_an_earlier_end_and_at_the_drop_of_the_pass_i
             let reached = std::panic::AssertUnwindSafe(|| lane(Point::PublishSubmitted));
             tell.send(std::panic::catch_unwind(reached).is_err())
         });
-        if !ended_ahead {
+        if way != "an earlier end" {
+            let begun = Reading::now();
             while pass.unrecorded().is_none() {
+                assert!(begun.elapsed() < SPAN, "the lane holds");
                 std::thread::yield_now();
             }
-            assert_eq!(pass.stated(0).stage, Some(PassStage::PublishSubmitted));
-            let other = named_first().map(|named| NamedCheckpoint { slot: 0, ..named });
-            assert!(!hook(None, other), "the duties adopted another one");
-            assert_eq!(pass.stated(0).stage, None, "no hold beside an adoption");
+            pass.record(true, 0);
+            assert!(pass.ordered(Order::Release, 1));
         }
-        drop(pass);
+        if way == "a drop" {
+            drop(pass);
+        } else {
+            pass.end();
+            pass.answered(true);
+            assert!(pass.stated(0).stage.is_some() || way == "an earlier end");
+        }
         let unwound = told.recv_timeout(SPAN);
-        assert_eq!(unwound, Ok(true), "ended ahead {ended_ahead}");
+        assert_eq!(unwound, Ok(true), "{way}");
         Pass::uproot();
     }
 }
@@ -271,6 +268,10 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         ending.set(true);
         assert_eq!(look().ask, Some(start), "no record of a hold");
         ending.set(false);
+        let asked = dir.join("cell-ask.1");
+        std::fs::write(&asked, b"cut").unwrap();
+        assert_eq!(look().ask, Some(start), "no reading of the ask");
+        std::fs::remove_file(asked).unwrap();
         let early = order(Order::Release);
         assert_eq!(look().ask, None, "the hold's record");
         assert_eq!(look().ask, Some(early));
@@ -2226,7 +2227,7 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
         ],
         vec![
             (removes, 0, 0, false, [None; 3], "the act is sent"),
-            (removes, 0, 1, false, bare, "a take that finds no resident"),
+            (removes, 0, 1, false, bare, "unread: a take of no resident"),
             (removes, 0, 1, true, bare, "a later record of another act"),
         ],
     ];
@@ -2249,7 +2250,11 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
                 acked,
                 flight,
             };
-            pass.note_removal(&still(&storage, acts, held));
+            let mut note = || pass.note_removal(&still(&storage, acts, held));
+            match what.starts_with("unread") {
+                true => storage.with_suffix(|_| note()).unwrap(),
+                false => note(),
+            }
             let stated = [0, 1, 2].map(|persisted| pass.stated(persisted).removal);
             assert_eq!(stated, removal, "{what}");
         }

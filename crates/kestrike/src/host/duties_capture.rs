@@ -2144,11 +2144,11 @@ mod held_tests {
                     point == Some(at) && HOLDS.get()
                 },
             ))));
-            LANE_HOOK.set(Some(&|point| {
-                panic!("an inline lane told its hook {point:?}")
-            }));
             let turns = staged_over(warm_volume_certified(0), |mut stage| {
                 let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
+                LANE_HOOK.set(Some(&|point| {
+                    panic!("an inline lane told its hook {point:?}")
+                }));
                 let (held, ended, published) = (Cell::new(0), Cell::new(None), Cell::new(false));
                 let (served, _) = stage.serve_until(
                     |_, _, stop| {

@@ -2763,11 +2763,11 @@ fn judged(
         }
         _ => 0,
     };
-    // A record that states a pass shows an armed start, also where its armed record is gone.
+    // A pass that the judged start states needs its armed word, and a start behind an interruption arms none.
     let armed = Armed::read(dir, base, last).and_then(|armed| {
         let passed = Record::read(dir, base, last)?.is_some_and(|record| record.pass.is_some());
-        match armed.is_none() && passed {
-            true => Err(format!("start {last} states a pass and no armed record")),
+        match passed && (armed.is_none() || !lone) {
+            true => Err(format!("start {last} states a pass that no word armed")),
             false => Ok(armed),
         }
     });
@@ -2791,7 +2791,7 @@ fn judged(
             )),
             (Err(why), _) => Err(why),
         },
-        history => history,
+        history => history.and_then(|all| armed.map(|_| all)),
     };
     let name = record_name("check", last);
     // The standing verdict of the attributed start: the printed `RESULT` and `CLOCK`, and the start's own report.

@@ -585,8 +585,7 @@ fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_p
  {
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
-    let instant = Instant::Pass(Stage::WalkDone);
-    let reasons = behind_two_kills(&cycle, || {
+    let [stray, armed, other, lost] = behind_two_kills(&cycle, || {
         // Start 1's record answers its fill's ask, start 2 left no word, and the check runs behind both.
         let mut answer = Record::read(dir, base, 1).unwrap().unwrap();
         let pass = Passing {
@@ -603,17 +602,24 @@ fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_p
             let report: Value = serde_json::from_str(report.trim_end()).unwrap();
             report["no_result"].as_str().unwrap().to_owned()
         };
-        arm(dir, base, 1, instant);
-        let armed = judged();
         answer.pass = Some(pass);
+        let third = dir.join(record_name("instant", 3));
+        let stray = line(&answer).replacen("\"ordinal\":1,", "\"ordinal\":3,", 1);
+        std::fs::write(&third, "cut").unwrap();
+        judged();
+        std::fs::write(&third, stray).unwrap();
+        let stray = judged();
+        std::fs::remove_file(third).unwrap();
+        arm(dir, base, 1, Instant::Pass(Stage::WalkDone));
+        let armed = judged();
         let name = record_name("instant", 1);
         state::publish(dir, &name, line(&answer).as_bytes()).unwrap();
         arm(dir, base, 1, Instant::Streaming);
         let other = judged();
         std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
-        [armed, other, judged()]
+        [stray, armed, other, judged()]
     });
-    let [armed, other, lost] = reasons;
+    assert_eq!(stray, "start 3 states a pass that no word armed");
     let rule = "start 1 was armed with walk-done, an instant of the capture pass";
     assert!(armed.starts_with(rule), "{armed}");
     let refusal =
@@ -673,10 +679,7 @@ fn a_hold_of_the_pass_reads_only_with_the_pass_at_its_word_and_a_write_s_hold_st
         }
         let pass = stated(stage);
         let bare = |unit: Option<u32>| Passing { unit, ..pass };
-        let ahead = |named: Named| Passing {
-            ahead: Some(named),
-            ..pass
-        };
+        let ahead = |ahead: Option<Named>| Passing { ahead, ..pass };
         let published = |published: Option<Named>| Passing { published, ..pass };
         let at = |stage: Option<Stage>| Passing {
             stage,
@@ -687,8 +690,8 @@ fn a_hold_of_the_pass_reads_only_with_the_pass_at_its_word_and_a_write_s_hold_st
         let torn = [
             bare(Some(0)),
             bare((stage != Stage::UnitWritten).then_some(1)),
-            ahead(named(1, 9, 1, 2)),
-            ahead(named(1, SESSION, 1, 0)),
+            ahead(Some(named(1, 9, 1, 2))),
+            ahead(Some(named(1, SESSION, 1, 0))),
             published(Some(named(1, SESSION, 1, 2))),
             published(Some(named(2, 9, 2, 2))),
             published(Some(named(2, SESSION, 2, 0))),

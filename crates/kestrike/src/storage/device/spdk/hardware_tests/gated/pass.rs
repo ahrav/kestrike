@@ -129,8 +129,8 @@ pub(crate) struct Passing {
 /// The wire can end its flight with no answer while the owner still holds it, as it does beside a held lane, so the
 /// key and the version stand here and not in the record's `in_flight` alone. They also stay where the owner
 /// acknowledged with no flight open. `persisted` is true where the take appended a journal record and the journal's
-/// end read on that turn, or on the first later one that reads it, lies below the persisted prefix. So it is false
-/// for a take that appended none, and a false value does not show the removal's record unwritten.
+/// end read on that turn lies below the persisted prefix. So it is false for a take that appended none or whose turn,
+/// or the one ahead of it, read no journal, and a false value does not show the removal's record unwritten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Removal {
@@ -259,7 +259,7 @@ impl Gate {
 
 /// The last invalidation that left the client, by key and version. A flight that ended with no acknowledgment stays
 /// here with `live` false, since the owner can still take a frame of it. `held` is the count of INVALIDATEs that
-/// the owner held as the flight began, and `seq` the journal's next record number last read ahead of the take.
+/// the owner held as the flight began, and `seq` the journal's next record number as the last turn read it.
 struct Sent {
     act: (u64, u64),
     live: bool,
@@ -268,17 +268,16 @@ struct Sent {
 }
 
 /// The last invalidation that the owner took, until an acknowledgment ends a flight of it. The pattern's sender
-/// sends no act behind one with no acknowledgment, so one stands. `end` is the journal's end at the first reading
-/// from the take on, and `Some(None)` where the record number is not known to have risen: the take appended nothing,
-/// or no reading ahead of it succeeded. Where it rose, the owner appended the removal's record in the call that took
-/// the INVALIDATE, so the record lies below that end. An append for another cause between the last reading ahead of
-/// the take and the take would read as the removal's. The pattern makes none: no object of it expires inside a
-/// cycle, a gated pool holds each of its keys, and the sender sends nothing behind an unanswered act. A wrong `true`
-/// would fail a cycle over a hit that is right, and would hide no wrong one.
+/// sends no act behind one with no acknowledgment, so one stands. `end` is the journal's end on the turn of the take,
+/// and `None` where the record number is not known to have risen on it: the take appended nothing, or that turn or the
+/// one ahead of it read no journal. Where it rose, the owner appended the removal's record in the call that took the
+/// INVALIDATE, so the record lies below that end. An append for another cause on that turn would read as the
+/// removal's. The pattern makes none: no object of it expires inside a cycle, a gated pool holds each of its keys, and
+/// the sender sends nothing behind an unanswered act. A wrong `true` would fail a cycle over a hit that is right, and
+/// would hide no wrong one.
 struct Taken {
     act: (u64, u64),
-    seq: Option<u64>,
-    end: Option<Option<u64>>,
+    end: Option<u64>,
 }
 
 /// The pass of a tenure that was armed at `armed`, as the tenure's watch holds it on the owner's thread. Its drop
@@ -358,7 +357,7 @@ impl Pass {
 
     /// Takes the order of ask `number` and returns `true`, or `false` for a start ahead of the tenure's first named
     /// checkpoint, which stands for a later turn. A start behind another one changes nothing, and neither does a
-    /// release with no published record of the hold or one that was given ahead of that record. An order that it
+    /// release with no published record of the hold or one that stood as the owner began that record. An order that it
     /// takes has its effect in [`Pass::answered`].
     pub(super) fn ordered(&mut self, order: Order, number: u64) -> bool {
         let released = self.recorded == Some(true) && number > self.overtaken;
@@ -420,23 +419,17 @@ impl Pass {
             return;
         };
         let fresh = (self.taken.as_ref()).is_none_or(|taken| taken.act != sent.act);
-        if fresh && turn.held_invalidations > sent.held {
+        if !fresh {
+            return;
+        }
+        let read = (turn.storage.with_suffix(|log| (log.next_seq(), end(log)))).ok();
+        let ahead = std::mem::replace(&mut sent.seq, read.map(|(seq, _)| seq));
+        if turn.held_invalidations > sent.held {
+            let rose = |(seq, end)| ahead.is_some_and(|ahead| seq > ahead).then_some(end);
             self.taken = Some(Taken {
                 act: sent.act,
-                seq: sent.seq,
-                end: None,
+                end: read.and_then(rose),
             });
-        }
-        let read = || (turn.storage.with_suffix(|log| (log.next_seq(), end(log)))).ok();
-        match &mut self.taken {
-            Some(taken) if taken.act == sent.act => {
-                if taken.end.is_none() {
-                    let rose =
-                        |(seq, end)| taken.seq.is_some_and(|ahead| seq > ahead).then_some(end);
-                    taken.end = read().map(rose);
-                }
-            }
-            _ => sent.seq = read().map(|(seq, _)| seq).or(sent.seq),
         }
     }
 
@@ -450,7 +443,7 @@ impl Pass {
         let removal = self.taken.as_ref().map(|taken| Removal {
             key: taken.act.0,
             version: taken.act.1,
-            persisted: taken.end.flatten().is_some_and(|end| end <= persisted),
+            persisted: taken.end.is_some_and(|end| end <= persisted),
         });
         let on_lane = standing.step == Step::Held && self.gate.armed.on_lane() && moved.is_none();
         let releases = self.order == Some(Order::Release);
