@@ -1,0 +1,126 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-figure",
+      "ks-ordering-controls-caught"
+    ],
+    "defect": "",
+    "detail": "each planted ordering control caught under the row's rule \"a GET returned bytes no upload of its key wrote\": cluster-order-1 (depth 1, n 26, k 20000): runs 695756, caught 47453, no effect 642475, missed 0, other 5828; rate 0.0682, 95% lower bound 0.06770; yardstick 0.03846, a comparison not applicable; cluster-order-2 (depth 2, n 26, k 20000): runs 694414, caught 14732, no effect 673891, missed 0, other 5791; rate 0.02122, 95% lower bound 0.02093; yardstick 1.923e-06, a comparison not applicable; cluster-order-3 (depth 3, n 26, k 20000): runs 693653, caught 8846, no effect 678979, missed 0, other 5828; rate 0.01275, 95% lower bound 0.01253; yardstick 9.615e-11, a comparison not applicable. Per-run rate at which `campaign sweep` of archive build 3ba46d1b9329e0b1ef314cea2db1350e3b7474f20a636140163dcf746f164167, campaign ordering-live-1230, counts default, catches each planted ordering control of depth 1 to 3 beside `cluster-broad`, over 695756, 694414 and 693653 runs each, with a 95% lower bound: one thread, turn granularity, this profile, these counts and this build, and orders the turn controller can select. Each rate counts every run the sweep finished, those that ended at a limit among them, the row's floor of runs counts those that ended caught, missed or with no effect, and each bound holds for its own control and takes its run count as fixed, while --for sets that count by the wall clock. A caught run is a run that ended in the row's rule, which the sweep does not tie to the read the plant changed. Each control measures how often a drawn run reaches a rare interleaving of link deliveries with the upload: the chooser picks each GET's issue and orders the events ready at one instant, and link draws and the turn controller's clock rule decide when the others become ready. A read of version 0 that completes before the upload's session reports it published is an order of the real code that no run of this controller reaches: in the probes of blotter pull request 2117 the order formed in 0 of 300 `cluster-broad` roots and in 0 of 60,000 control runs, and the reason offered is that the turn controller holds the clock still while an event is runnable.",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "d9f0794501b57bcfb460506bc544e95148dff9ee12e3b7522b0a91f3afbe93cf",
+      "run.json": "94e339977cd4e0b0ea7734d9970e0a1c5018d9c11fa22d2fa613e05145cd4936",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "ab209c708c46ed2da3054bbc7f7b1029084c05cdc87afbfdf7f085b18a2eeaec"
+    },
+    "figure": [
+      {
+        "caught": 47453,
+        "confidence": 0.95,
+        "control": "cluster-order-1",
+        "depth": 1,
+        "eligible": 689928,
+        "k": 20000,
+        "lower_bound": 0.067706989,
+        "missed": 0,
+        "n": 26,
+        "no_effect": 642475,
+        "not_found": null,
+        "other": 5828,
+        "other_endings": {
+          "inconclusive: limit same_time": 5828
+        },
+        "rate": 0.068203508,
+        "runs": 695756,
+        "suspects": 0,
+        "unaccounted": 0,
+        "yardstick": 0.038461538,
+        "yardstick_comparison": "not applicable: the bound 1/(n*k^(d-1)) holds for a scheduler that draws priorities and d-1 change points, so that it picks the d orders; this chooser draws uniformly at each turn, and link draws and the clock rule decide when the events of each premise become ready, so it picks no d orders; n, k and d are given for information"
+      },
+      {
+        "caught": 14732,
+        "confidence": 0.95,
+        "control": "cluster-order-2",
+        "depth": 2,
+        "eligible": 688623,
+        "k": 20000,
+        "lower_bound": 0.020931328,
+        "missed": 0,
+        "n": 26,
+        "no_effect": 673891,
+        "not_found": null,
+        "other": 5791,
+        "other_endings": {
+          "inconclusive: limit same_time": 5791
+        },
+        "rate": 0.02121501,
+        "runs": 694414,
+        "suspects": 0,
+        "unaccounted": 0,
+        "yardstick": 1.92307692e-06,
+        "yardstick_comparison": "not applicable: the bound 1/(n*k^(d-1)) holds for a scheduler that draws priorities and d-1 change points, so that it picks the d orders; this chooser draws uniformly at each turn, and link draws and the clock rule decide when the events of each premise become ready, so it picks no d orders; n, k and d are given for information"
+      },
+      {
+        "caught": 8846,
+        "confidence": 0.95,
+        "control": "cluster-order-3",
+        "depth": 3,
+        "eligible": 687825,
+        "k": 20000,
+        "lower_bound": 0.012531955,
+        "missed": 0,
+        "n": 26,
+        "no_effect": 678979,
+        "not_found": null,
+        "other": 5828,
+        "other_endings": {
+          "inconclusive: limit same_time": 5828
+        },
+        "rate": 0.012752774,
+        "runs": 693653,
+        "suspects": 0,
+        "unaccounted": 0,
+        "yardstick": 9.61538462e-11,
+        "yardstick_comparison": "not applicable: the bound 1/(n*k^(d-1)) holds for a scheduler that draws priorities and d-1 change points, so that it picks the d orders; this chooser draws uniformly at each turn, and link draws and the clock rule decide when the events of each premise become ready, so it picks no d orders; n, k and d are given for information"
+      }
+    ],
+    "figure_rounding": "rate, lower_bound, confidence and yardstick are written to nine fraction digits when at least 0.0001 and to nine significant digits below it; lower_bound and confidence are cut down and the others rounded to nearest",
+    "harness": {
+      "chaos-run-scenario": "3843882639a54a0398eeb2b02cede6f610f427ac1efe6430a31db82b4c3c86e5"
+    },
+    "judge": {
+      "chaos-judge-figure": "3843882639a54a0398eeb2b02cede6f610f427ac1efe6430a31db82b4c3c86e5"
+    },
+    "mode": "live",
+    "outcome": "held",
+    "row": "ks-ordering-controls-caught",
+    "rows": {
+      "ks-ordering-controls-caught": "9ef35cdd547ceea62c433b61948666687a50caa8c914bf65f71858163b5404ec",
+      "ks-ordering-figure": "67388c71e7a19c7980fa5376d0f45d27323e25f84a0fae573d56bd1eb395e8ac"
+    },
+    "scenario": "ks-ordering-figure",
+    "scope": {
+      "build": "3ba46d1b9329e0b1ef314cea2db1350e3b7474f20a636140163dcf746f164167",
+      "campaign": "ordering-live-1230",
+      "counts": {},
+      "profiles": [
+        "cluster-order-1",
+        "cluster-order-2",
+        "cluster-order-3"
+      ],
+      "runs": {
+        "cluster-order-1": 695756,
+        "cluster-order-2": 694414,
+        "cluster-order-3": 693653
+      },
+      "sentence": "Per-run rate at which `campaign sweep` of archive build 3ba46d1b9329e0b1ef314cea2db1350e3b7474f20a636140163dcf746f164167, campaign ordering-live-1230, counts default, catches each planted ordering control of depth 1 to 3 beside `cluster-broad`, over 695756, 694414 and 693653 runs each, with a 95% lower bound: one thread, turn granularity, this profile, these counts and this build, and orders the turn controller can select. Each rate counts every run the sweep finished, those that ended at a limit among them, the row's floor of runs counts those that ended caught, missed or with no effect, and each bound holds for its own control and takes its run count as fixed, while --for sets that count by the wall clock. A caught run is a run that ended in the row's rule, which the sweep does not tie to the read the plant changed. Each control measures how often a drawn run reaches a rare interleaving of link deliveries with the upload: the chooser picks each GET's issue and orders the events ready at one instant, and link draws and the turn controller's clock rule decide when the others become ready. A read of version 0 that completes before the upload's session reports it published is an order of the real code that no run of this controller reaches: in the probes of blotter pull request 2117 the order formed in 0 of 300 `cluster-broad` roots and in 0 of 60,000 control runs, and the reason offered is that the turn controller holds the clock still while an event is runnable."
+    },
+    "system_build": "3ba46d1b9329e0b1ef314cea2db1350e3b7474f20a636140163dcf746f164167"
+  },
+  "run": {
+    "interpreter": "chaos-judge-figure 0.1.0",
+    "judged": "2026-12-30T00:23:07Z",
+    "run_id": "ordering-live-1230",
+    "started": "2026-12-30T00:13:02Z"
+  }
+}
