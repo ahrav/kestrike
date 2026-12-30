@@ -5583,6 +5583,15 @@ a fence that ended the owner's attach, and this host's process takes that shard 
 every displaced host, which reads no detector (`stand_by` in `host/recover.rs`). A failed owner whose fence has not started gets no takeover
 from this host while the suspicion holds, and the reconciler shows the blocker `SelfSuspect` on such a shard.
 
+Where most hosts of a zone page at once, they have one cause: their peers fell silent together. In a simulated zone
+of 50 hosts that lost half of them, one a tick, the 47 hosts that then reported paged on one status, and no other
+page came before the first shard passed its unserved bound 19 minutes in. Take such pages as one. Read
+`part.hosts.silent` and `part.hosts.self_suspect` of `status.json`
+([reading the reconciler status](README.md#reading-the-reconciler-status)) and record both in the first page with the
+other hosts' names. Take step N1 once for the zone and escalate to `{escalation_network}` once. The ticket
+`fresh-held-zone-host` says that the loop holds new attaches for the whole zone, and `shard-unserved` is the page that
+names each shard whose service is gone.
+
 ### Step N1: Read the suspicion and its reach
 
 - **Effect:** READ-ONLY
