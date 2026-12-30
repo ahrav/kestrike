@@ -6574,16 +6574,21 @@ adds one keeps it above what a run takes:
 - Memory. The resident size grows with the directory's shards and with
   every volume and instance the zone's listings return, those of other
   workloads included. A release build on one aarch64 host, run against
-  local stand-ins of the store table and of EC2 over TLS for 300 ticks,
-  held 11.5 MiB at 2 shards, 16 MiB at 1,000 shards and 28 MiB at 4,000
-  shards, and 28 MiB at 100 shards in a zone whose listings returned
-  50,000 other volumes and 20,000 other instances in pages of 100: about
-  11.5 MiB, 4.5 kB a shard, and 16 MiB for that zone's listed volumes and
-  instances together, with more for each at smaller counts. Those
-  are the sizes most samples of a run read. Its highest size stands above
-  them: 19 MiB at 1,000 shards, 43 MiB at 4,000 shards, 40 of them at the
-  first tick, and 32 MiB in the zone of the large listings. The size
-  follows the zone and holds as the run ages: runs of 180,000 ticks at 2
+  local stand-ins of the store table and of EC2 over TLS for 300 s,
+  held 12 MiB at 2 shards, 21.5 MiB at 200 shards, 27.5 MiB at 1,000
+  shards and 44.5 MiB at 4,000 shards. From 2 shards to 200 the sixteen
+  connections of a store call and its threads take most of the growth;
+  above 200 shards each shard takes 6 to 8 kB. Those are the sizes most
+  samples of a run read. Its highest size stands above them: 28.5 MiB at
+  1,000 shards and 58 MiB at 4,000 shards. A build whose store call sent
+  one read held 28 MiB at 100 shards, 32 MiB at the highest, in a zone
+  whose listings returned 50,000 other volumes and 20,000 other instances
+  in pages of 100; about 16 MiB of it went to those listings. That zone
+  was not run again with sixteen reads. The size
+  follows the zone and holds as the run ages. Eleven runs of today's
+  sixteen reads at 200 shards, the longest of 50,714 ticks, each ended
+  within 220 kB of the anonymous size of their second tenth. Of the
+  build with one read, runs of 180,000 ticks at 2
   shards, of 45,000 ticks at 70 shards, and of 45,000 to 135,000 ticks
   under listings whose 500 other volumes or instances changed every ID
   several times a second, each ended within 130 kB of the size of its
@@ -6595,6 +6600,26 @@ adds one keeps it above what a run takes:
   ends at `MemoryMax=`
   prints no line of its own; the journal names the kill, and the unit
   starts the run again after `RestartSec`.
+- Journal. Both streams of a run go to the journal as one stream, and the
+  unit sets no `LogRateLimitIntervalSec=` or `LogRateLimitBurst=`. A tick
+  prints its status line. It prints one line more for each source whose
+  read failed, one for a tick that ran over, and one for a slow publish.
+  No line lists shards or hosts. A release build on one aarch64 host, run
+  against local stand-ins at 200 shards and 50 hosts at the default
+  `tick_us`, printed 8,640 lines and 1.7 MB a day in a sound zone. The
+  largest day of the outages tried had both EC2 listings answer HTTP 500:
+  three lines a tick, 25,920 lines and 3.4 MB. Reads that were never
+  answered printed five lines a tick over fewer ticks, 3.4 MB as well.
+  These are bytes of lines, and an entry of the journal file takes more.
+  The journal's defaults are 10,000 messages of a service in 30 s and
+  48 kB a line (`journald.conf(5)`). That largest day prints nine lines
+  in 30 s, and the longest line, the run's first, is under 900 bytes. By
+  that manual page the journal drops every message of a service behind the
+  10,000th of an interval, status lines among them, and names the count in
+  a line of its own. No journal service ran behind these counts. Runs at 2
+  shards with `tick_us` at 1 ms, 3 ms and 10 ms printed 7,390, 5,338 and
+  3,577 lines in 30 s, at the 82 ticks a second that the syncs of a
+  publish left on that host's disk.
 
 Those figures come from one host and from stand-ins: no run against the
 store service or EC2 stands behind them.
