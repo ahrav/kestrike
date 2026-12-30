@@ -88,7 +88,8 @@ pub(super) fn off_time(side: &Side, began: u64) -> Option<String> {
     late(side).or(own)
 }
 
-/// A record stands for one side in all of `held`, but the ceiling's point is one side of each series that names it.
+/// A record of exit 0 stands for one side in all of `held`. The ceiling's point is one side of each
+/// series that names both its record and its condition.
 pub(super) fn distinct(held: &[Series]) -> Result<(), Refusal> {
     let mut records = HashMap::new();
     for (at, series) in held.iter().enumerate() {
@@ -96,26 +97,29 @@ pub(super) fn distinct(held: &[Series]) -> Result<(), Refusal> {
             let cache = pair.cache.as_ref().map(|cache| &cache.side);
             [pair.raw.as_ref(), cache]
         });
-        let sides = sides.flatten().map(|side| (side, false));
-        let sides = sides.chain(series.point.iter().map(|point| (point, true)));
-        let ran = |(side, _): &(&Side, bool)| !matches!(cut(side), Ok(Some(_)));
-        for (side, point) in sides.filter(ran) {
-            for record in [&side.record, &side.condition] {
-                let own = (at, &record.name, point);
-                match records.insert(&record.sha256, own) {
-                    None => {}
-                    Some((first, _, true)) if point && first != at => {}
-                    Some((first, other, _)) => {
-                        let of = match first == at {
-                            true => series.name.clone(),
-                            false => format!("{} and {}", held[first].name, series.name),
-                        };
-                        let why =
-                            format!("{} and {other} are one record of two sides", record.name);
-                        return Err(refusal("doubled", why).within(&of));
-                    }
-                }
+        let sides = sides.flatten().map(|side| (side, None));
+        let point = series.point.iter().map(|point| {
+            let own = [&point.record.sha256, &point.condition.sha256];
+            (point, Some(own))
+        });
+        let named = sides.chain(point).flat_map(|(side, point)| {
+            [&side.record, &side.condition].map(|record| (record, point))
+        });
+        let named = named.filter(|(record, _)| !matches!(record.number("exit"), Ok(1..)));
+        for (record, point) in named {
+            let own = (at, &record.name, point);
+            let Some((first, name, earlier)) = records.insert(&record.sha256, own) else {
+                continue;
+            };
+            if first != at && point.is_some() && earlier == point {
+                continue;
             }
+            let of = match first == at {
+                true => series.name.clone(),
+                false => format!("{} and {}", held[first].name, series.name),
+            };
+            let why = format!("{name} and {} are one record of two sides", record.name);
+            return Err(refusal("doubled", why).within(&of));
         }
     }
     Ok(())

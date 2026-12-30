@@ -5539,8 +5539,10 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
   first request. They hold the order that the series states. A side that was cut states a planned release and
   first request, so the side behind it is held to the end of its condition alone.
-- No record is named by two sides, of one series or of two series of the call, which are refused as `doubled`. The
-  ceiling's raw point alone can stand in several series, as one point of each.
+- A record of exit 0 is named by one side alone in all series of a call, else the call is refused as `doubled`. That
+  holds for the condition of a side that was cut. A record of another exit is left out: two raw points that failed
+  ahead of fio's start can hold the same bytes. The ceiling's raw point can stand in several series, as one point of
+  each, where they name the same condition of it as well.
 - A series names the sweep of each drive. Its climb of the row's own load over the workload's sizes gives the ceiling,
   so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves. Without a raw point
   its held rung stands `burst_s` seconds or more into the load, as `load_ahead_s` counts them over separate runs.
