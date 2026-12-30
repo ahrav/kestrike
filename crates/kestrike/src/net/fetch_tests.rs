@@ -3869,6 +3869,7 @@ fn cross_every_call<'p>(
             }),
         ),
     ];
+    let report = ours.report();
     for (name, call) in calls {
         let crossed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             call(&mut ours.core, &mut theirs.requests)
@@ -3879,6 +3880,11 @@ fn cross_every_call<'p>(
                 .and_then(|payload| payload.downcast_ref::<&str>().copied()),
             Some("a fetch core runs over the namespace it was built from"),
             "{name} accepted another namespace"
+        );
+        assert_eq!(
+            ours.report(),
+            report,
+            "{name} counted in its core ahead of its refusal"
         );
     }
     let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3891,8 +3897,23 @@ fn cross_every_call<'p>(
         Some("a fetch core runs over the namespace it was built from"),
         "poll accepted another namespace"
     );
+    assert_eq!(
+        ours.report(),
+        report,
+        "poll counted in its core ahead of its refusal"
+    );
     assert_eq!(theirs.reserved(), 2, "the crossed calls changed nothing");
     assert_eq!(theirs.outcome(id), None);
+    // The other core's poll handed the GET over and no call recorded that a transport took it, so once its own core decides it, it reads as not taken: a crossed `taken` that recorded the first send ahead of its refusal would read as taken here.
+    theirs.cancel(id);
+    assert_eq!(
+        (
+            theirs.core.first_taken(&theirs.requests, id),
+            theirs.core.first_taken_us(&theirs.requests, id)
+        ),
+        (Some(false), None),
+        "the crossed calls recorded no first send of the other namespace's GET"
+    );
 }
 
 #[test]
