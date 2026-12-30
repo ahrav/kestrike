@@ -9,6 +9,7 @@ use super::super::super::cell::tools::sha256_of;
 use super::block::{Block, Differs, Ranges, Tag};
 use super::form::{EXTENTS, Form, UNIT};
 use super::store::{Listing, stated, whole};
+use super::stream::LedgerRead;
 use crate::storage::{Classification, DeviceStatus};
 
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
@@ -130,6 +131,8 @@ pub(super) struct Terminals {
 /// (LIVE-ANSWER of `disk.rs`), and says nothing of a write that is still out. `ended` is null while the stream may still
 /// submit. `store_files` stands in a start on a made mark alone: the listing of this state directory's store that the
 /// disk's worker took directly ahead of the record, or, in a later record of the stream's end, ahead of the first one.
+/// `ledger` stands there alone too: the one reading of the ledger that the stream's answers share, or null for a stream
+/// that had none and for one whose answers found two (ONE-LEDGER of `worker.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Pending {
     #[serde(flatten)]
@@ -144,22 +147,32 @@ pub(super) struct Pending {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) store_files: Option<Listing>,
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) ledger: Option<Option<LedgerRead>>,
 }
 
 impl Pending {
-    /// `listed` passes a record of a running stream that states its store as a start of the form `form` does: whole on a
+    /// `listed` passes a record that states its store and its ledger as a start of the form `form` does: each whole on a
     /// made mark, and not at all elsewhere.
     ///
     /// # Errors
     ///
     /// The record's name with what it states.
     pub(super) fn listed(&self, form: Form) -> Result<(), String> {
-        let what = match (&self.store_files, form.made()) {
-            (Some(Some(files)), true) if whole(files) => return Ok(()),
-            (None, false) => return Ok(()),
-            (Some(_), true) => "no whole listing of the store",
-            (None, true) => "no store_files beside a word that takes a made mark",
-            (Some(_), false) => "store_files beside a word that takes no made mark",
+        let read = self.ledger.as_ref().map(|_| self.reading().is_some());
+        let what = match (&self.store_files, read, form.made()) {
+            (Some(Some(files)), Some(true), true) if whole(files) => return Ok(()),
+            (None, None, false) => return Ok(()),
+            (Some(Some(files)), Some(false), true) if whole(files) => {
+                "no one reading of the ledger"
+            }
+            (Some(_), _, true) if read.is_some() => "no whole listing of the store",
+            (_, _, true) => "no store_files or no ledger beside a word that takes a made mark",
+            (_, _, false) => "store_files or ledger beside a word that takes no made mark",
         };
         let name = record_name(Self::KIND, self.of.ordinal);
         Err(format!("{name} states {what}"))

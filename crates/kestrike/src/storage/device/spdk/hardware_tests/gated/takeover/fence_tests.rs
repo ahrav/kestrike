@@ -1356,8 +1356,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
 /// host, in each form: the check asks no fence record and keeps the standing verdict, and the report states the
 /// records that stand. Where the overwrite record states an unequal extent, the check fails that tenure as
 /// `check:overwrite`, with no fence record and no former behind it. The arm `event` withholds the result of the same
-/// tenure of the form `self`. For the two other forms, whose successor is the second host's, that arm and the command
-/// `successor` exit 2, publish no report and ask for nothing.
+/// tenure. In the two forms whose successor is the second host's the reason is the event, which is not `successor`, and
+/// the command `successor` exits 2, publishes no report and asks for nothing.
 #[test]
 fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_unequal_extent() {
     for form in [Form::Own, Form::Foreign, Form::Refused] {
@@ -1397,10 +1397,15 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
         let (exits, (control, result, report), ((event, withheld, behind), fence)) = done;
         let refused = if form == Form::Own { 1 } else { 2 };
         assert_eq!(fence, (refused, String::new()), "{form:?}");
-        assert_eq!(behind["result"].is_null(), form == Form::Own, "{form:?}");
+        assert_eq!(behind["result"], Value::Null, "{form:?}");
+        let event_told = behind["no_result"]
+            .as_str()
+            .unwrap()
+            .contains("KESTRIKE_CELL_EVENT");
+        assert_eq!(event_told, form != Form::Own, "{behind}");
         assert_eq!(
             (exits, control, event),
-            ([0; 3], 0, refused),
+            ([0; 3], 0, 1),
             "{form:?}: {report}"
         );
         assert_eq!(
@@ -1655,17 +1660,10 @@ fn the_gated_check_s_command_ends_a_replacement_s_check_over_an_armed_cycle_at_i
     }
 }
 
-/// The successor of the forms `foreign` and `refused` is the second host's, and the refusal names the word. The gated
-/// check of the writes record refuses every word, ahead of its other variables.
+/// The gated check of the writes record refuses every word of a takeover, ahead of its other variables.
 #[test]
-fn the_first_host_s_successor_and_check_refuse_the_forms_of_the_second_host() {
-    let owned = |form| super::commands::first_host(form);
-    assert_eq!([None, Some(Form::Own)].map(owned), [Ok(()), Ok(())]);
+fn the_gated_check_of_the_writes_record_refuses_each_word_of_a_takeover() {
     let named = |word: &str| format!("KESTRIKE_CELL_TAKEOVER: {word}: ");
-    for form in [Form::Foreign, Form::Refused] {
-        let refused = owned(Some(form)).unwrap_err();
-        assert!(refused.starts_with(&named(form.word())), "{refused}");
-    }
     for word in ["self", "foreign", "refused", "another"] {
         let var = |name: &str| (name == "KESTRIKE_CELL_TAKEOVER").then(|| word.into());
         let refused = super::commands::unarmed(&var).unwrap_err();

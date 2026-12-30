@@ -27,6 +27,12 @@
 //! unequal extent that another record of the kinds `overwrite` and `readback` proves. In the arm `event` that holds
 //! behind the three prerequisites alone ([`Taken::placed`]): ahead of them the verdict is withheld whatever a record
 //! proves.
+//!
+//! In the forms `foreign` and `refused` the one prerequisite is the judged start's fence record, which must show the
+//! second host's own Preempt-and-Abort of the former that the start's record names. The former is on the other host, so
+//! its pending record and its boundary come from the caller, and [`Pairing`] holds the rules on them. Behind the fence a
+//! failing verdict, the standing rules' or one of these, stands ahead of each reason that withholds a pass: an
+//! acknowledgment of the former behind the boundary would else go untold in a cycle whose readback began early.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -44,7 +50,8 @@ use super::block::ranges;
 use super::commands::former;
 use super::fence::Fence;
 use super::form::Form;
-use super::records::{Answer, Of, Overwrite, Pending, Readback};
+use super::pairing::Pairing;
+use super::records::{Answer, Of, Overwrite, Pending, Readback, Reread};
 use crate::failover::evidence::Pair;
 
 /// The records of one kind that the starts of the cycle left, up to the judged one and in their order, each with its
@@ -53,7 +60,8 @@ type Listed<T> = Result<Vec<Result<T, String>>, String>;
 
 /// What a check of a takeover's cycle is given beside its exercise: the form, the owner's byte bound, below which the
 /// named extents lie, and the pair that the serving host issues its reservation commands as. The bound and the pair come
-/// from outside the records, so a record that agrees with itself alone is none of the cycle's.
+/// from outside the records, so a record that agrees with itself alone is none of the cycle's. In the forms whose
+/// successor is the second host's the pair is that host's fixed one, and [`Pairing`] takes it from there.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Taking {
     pub(crate) form: Form,
@@ -62,12 +70,14 @@ pub(crate) struct Taking {
 }
 
 /// The records of one cycle's takeover as the check of the start `ordinal` reads them. `fence` is that start's own, and
-/// `former` the start that it took over.
+/// `former` the start that it took over on its own host. `pairing` holds the former of the other host, in the arm `event`
+/// of the forms that have one.
 pub(crate) struct Taken {
     taking: Taking,
     arm: Arm,
     ordinal: u64,
     former: Result<u64, String>,
+    pairing: Option<Pairing>,
     fence: Result<Option<Fence>, String>,
     pending: Listed<Pending>,
     overwrite: Listed<Overwrite>,
@@ -83,7 +93,7 @@ pub(crate) struct Taken {
 /// [`recorded`]'s refusal, that of the start's open record, and the record's name where it is of another session than
 /// that start's accepted open, states another digest than the start record's, stands beside a start record that does not
 /// read, or does not state the four named extents ([`Answer::states`]).
-fn taken<T: Answer>(base: &Base, ordinal: u64, bound: u64) -> Result<Option<T>, String> {
+pub(super) fn taken<T: Answer>(base: &Base, ordinal: u64, bound: u64) -> Result<Option<T>, String> {
     let kind = T::KIND;
     let Some(record) = recorded::<T>(&base.state, kind, ordinal, base)? else {
         return Ok(None);
@@ -141,11 +151,13 @@ fn absent(kind: &str, ordinal: u64, step: &str) -> String {
 impl Taken {
     pub(crate) fn of(exercise: &Exercise, ordinal: u64, taking: Taking) -> Self {
         let (base, bound) = (&exercise.base, taking.bound);
+        let paired = taking.form.made() && exercise.arm == Arm::Event;
         Self {
             taking,
             arm: exercise.arm,
             ordinal,
             former: former(base, ordinal),
+            pairing: paired.then(|| Pairing::of(exercise, ordinal, taking.form)),
             fence: taken(base, ordinal, bound),
             pending: listed(base, ordinal, bound),
             overwrite: listed(base, ordinal, bound),
@@ -154,7 +166,7 @@ impl Taken {
     }
 
     /// `stated` puts the records into `report` as its member `takeover`: the fence record or null, and each other
-    /// kind as a list, null where a record of it was refused.
+    /// kind as a list, null where a record of it was refused, with what the pairing states ([`Pairing::stated`]).
     pub(crate) fn stated(&self, report: &mut Value) {
         fn list<T: Serialize>(records: &Listed<T>) -> Value {
             let whole = |all: &Vec<Result<T, String>>| -> Option<Value> {
@@ -170,6 +182,9 @@ impl Taken {
             "overwrite": list(&self.overwrite),
             "readback": list(&self.readback),
         });
+        if let Some(pairing) = &self.pairing {
+            pairing.stated(&mut report["takeover"]);
+        }
     }
 
     /// `ruled` applies the takeover's rules behind the crash's, whose report and verdict it takes. An unequal extent fails
@@ -181,14 +196,25 @@ impl Taken {
     /// of a refusal here as it does ahead of the crash's own. The report states the refusal beside a verdict under
     /// `refused`, where the crash's rules stated none. A
     /// report whose verdict is withheld here loses the member `missed_carried`, which counts for a verdict alone, and keeps
-    /// a `refused` of the crash's.
+    /// a `refused` of the crash's. A pairing judges the former's side ahead of the rule on the extents
+    /// ([`Pairing::judged`]), and beside one every failing verdict stands ahead of a refusal. Under another event than
+    /// `successor` it gives no verdict at all ([`Pairing::other_event`]).
     pub(crate) fn ruled(&self, mut report: Value, verdict: Verdict) -> (Value, Verdict) {
         self.stated(&mut report);
         let Ok((mut result, clock)) = verdict else {
             return (report, verdict);
         };
         let event = self.arm == Arm::Event;
+        if let Some(why) = self.pairing.as_ref().and_then(Pairing::other_event) {
+            (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
+            return (report, Err(why));
+        }
         let unplaced = self.placed().err().filter(|_| event);
+        let pairing = self.pairing.as_ref().filter(|_| unplaced.is_none());
+        if let Some(pairing) = pairing {
+            pairing.judged(&mut result);
+            report["result"] = result.clone();
+        }
         let holds = unplaced.is_none() && result["ok"] == true;
         let failed = self.failing().filter(|_| holds);
         if let Some(rule) = failed {
@@ -196,9 +222,10 @@ impl Taken {
             report["result"] = result.clone();
         }
         let unshown = || {
-            refusal(&self.overwrite)
-                .or(refusal(&self.readback))
-                .cloned()
+            pairing
+                .and_then(|pairing| pairing.unmet(self.reads()))
+                .or_else(|| refusal(&self.overwrite).cloned())
+                .or_else(|| refusal(&self.readback).cloned())
                 .or_else(|| self.unread())
                 .or_else(|| self.early())
                 .or_else(|| self.unpaired())
@@ -206,7 +233,10 @@ impl Taken {
         let Some(why) = unplaced.or_else(unshown).filter(|_| event) else {
             return (report, Ok((result, clock)));
         };
-        if failed.is_none() && stood(&result).is_none() {
+        let found = failed.is_some()
+            || stood(&result).is_some()
+            || (pairing.is_some() && result["ok"] == false);
+        if !found {
             (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
             if let Some(members) = report.as_object_mut() {
                 members.remove("missed_carried");
@@ -220,7 +250,15 @@ impl Taken {
         (report, Ok((result, clock)))
     }
 
-    /// Whether the records show the takeover that the exercise is about. A pending record of the former counts only where
+    /// Each read of a named extent on record, of the overwrites and then of the readbacks.
+    fn reads(&self) -> impl Iterator<Item = &Reread> {
+        let overwrites = self.overwrite.iter().flatten().flatten();
+        let readbacks = self.readback.iter().flatten().flatten();
+        (overwrites.flat_map(Answer::reads)).chain(readbacks.flat_map(Answer::reads))
+    }
+
+    /// Whether the records show the takeover that the exercise is about. In a form whose former is on the other host the
+    /// fence alone shows it ([`Pairing::fenced`]). A pending record of the former counts only where
     /// its stream had an accepted write out on each named extent together at one pick, and a write on its way at its
     /// end ([`Pending::in_flight`]): the disk leaves a closing record for a stream that never had the first as well, and
     /// one for a stream that its own tenure's `overwrite` ended with every write landed.
@@ -232,10 +270,13 @@ impl Taken {
     fn placed(&self) -> Result<(), String> {
         let ordinal = self.ordinal;
         let fence = self.fence.as_ref().map_err(String::clone)?;
-        fence
+        let fence = fence
             .as_ref()
-            .ok_or_else(|| absent(Fence::KIND, ordinal, "successor"))?
-            .preempted(self.taking.own)?;
+            .ok_or_else(|| absent(Fence::KIND, ordinal, "successor"))?;
+        if let Some(pairing) = &self.pairing {
+            return pairing.fenced(fence);
+        }
+        fence.preempted(self.taking.own)?;
         let former = *self.former.as_ref().map_err(String::clone)?;
         if let Some(why) = refusal(&self.pending) {
             return Err(why.clone());

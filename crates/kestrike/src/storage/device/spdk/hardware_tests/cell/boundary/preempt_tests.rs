@@ -1,0 +1,187 @@
+//! Cases of the boundary record that names a preempt: its bytes, its members, and what it takes of the record of a listing.
+
+use serde_json::{Value, json};
+
+use super::super::ops::{Op, Outcome};
+use super::preempt::{Beside, Preempt, rows_of};
+use super::{Excluded, Last, Record, Silent};
+use crate::bind::fixture::temp_base;
+
+/// `MARKED` fixes the bytes of a record as `mark` leaves it behind the former's end.
+pub(crate) const MARKED: &str = concat!(
+    r#"{"cycle":4,"excluded_by":"preempt","form":"refused","#,
+    r#""former":{"cell":"i-0123456789abcdef0","ordinal":3,"session":8589934594,"#,
+    r#""started":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"#,
+    r#""former_end":{"at":"2026-12-30T10:00:03Z","cause":"Exit::Retire(Target { generation: ShardGeneration(2), owner: Host(1), attempts: 1 })"},"#,
+    r#""invalidated":[[3,1]],"#,
+    r#""last_acknowledged":{"at":"2026-12-30T09:59:30Z","key":7,"seq":31},"last_seq":31,"#,
+    r#""ledger":null,"#,
+    r#""limits":["store-carried","one-store-writer","no-invalidation-asked","no-write-ruled-out","#,
+    r#""ended-former-unasked","mark-made","no-detach","no-common-clock"],"#,
+    r#""listened":false,"#,
+    r#""pending":{"bytes":2048,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"#,
+    r#""replies":[],"run":"made-run-1","store":"carried","#,
+    r#""successor":{"cell":"i-0fedcba9876543210","session":null}}"#,
+    "\n"
+);
+
+fn marked() -> Record {
+    Record {
+        run: "made-run-1".to_owned(),
+        cycle: 4,
+        former: ("i-0123456789abcdef0".to_owned(), (2 << 32) + 2),
+        successor: ("i-0fedcba9876543210".to_owned(), None),
+        last_acknowledged: Some(Last {
+            seq: 31,
+            key: 7,
+            at: "2026-12-30T09:59:30Z".to_owned(),
+        }),
+        invalidated: vec![(3, 1)],
+        excluded: Excluded::Preempt(Preempt {
+            form: "refused".to_owned(),
+            ordinal: 3,
+            started: "0123456789abcdef".repeat(4),
+            pending: (
+                2048,
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_owned(),
+            ),
+            listened: false,
+            ledger: None,
+            beside: Beside::default(),
+        }),
+        replies: Vec::new(),
+        silent: None,
+        former_end: Some((
+            Some("Exit::Retire(Target { generation: ShardGeneration(2), owner: Host(1), attempts: 1 })".to_owned()),
+            "2026-12-30T10:00:03Z".to_owned(),
+        )),
+    }
+}
+
+fn changed(change: impl FnOnce(&mut Value)) -> Result<Record, String> {
+    let mut value: Value = serde_json::from_str(MARKED.trim_end()).unwrap();
+    change(&mut value);
+    Record::parse(&format!("{value}\n"))
+}
+
+#[test]
+fn a_preempt_s_record_reads_from_its_canonical_line_and_writes_that_line() {
+    assert_eq!(Record::parse(MARKED), Ok(marked()));
+    assert_eq!(marked().line(), MARKED);
+    let mut probed = marked();
+    probed.successor.1 = Some((3 << 32) + 2);
+    *probed.excluded.closed_mut().unwrap() = Some((2100, "0".repeat(64)));
+    probed.silent = Some(Silent::Ended);
+    assert_eq!(Record::parse(&probed.line()), Ok(probed.clone()));
+    // The end is stated once it is known, whoever answered.
+    probed.silent = None;
+    probed.replies = vec![(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Miss)];
+    assert_eq!(Record::parse(&probed.line()), Ok(probed));
+}
+
+/// A member or a limit of the record of a listing is refused by its name, and so is a member or a limit of this form in
+/// the record of a listing. A record that lacks a member of its form is refused by that name too, and one with a
+/// member of neither by the count.
+#[test]
+fn a_record_that_mixes_a_member_or_a_limit_of_the_two_forms_is_refused_by_its_name() {
+    let named = |refused: Result<Record, String>, name: &str| {
+        let why = refused.unwrap_err();
+        assert!(
+            why.starts_with(&format!("the boundary record's {name}")),
+            "{name}: {why}"
+        );
+    };
+    for member in ["asked", "detached", "at", "marked"] {
+        named(changed(|record| record[member] = Value::Null), member);
+    }
+    let played = |record: &mut Value| record["limits"][1] = "zone-loop-played".into();
+    named(changed(played), "zone-loop-played");
+    let listed = |change: &dyn Fn(&mut Value)| {
+        let mut value: Value =
+            serde_json::from_str(super::super::boundary_tests::PROBED.trim_end()).unwrap();
+        change(&mut value);
+        Record::parse(&format!("{value}\n"))
+    };
+    for member in ["pending", "form"] {
+        named(listed(&|record| record[member] = "foreign".into()), member);
+    }
+    for limit in ["mark-made", "no-detach", "no-common-clock"] {
+        named(listed(&|record| record["limits"][5] = limit.into()), limit);
+    }
+    named(
+        listed(&|record| record["excluded_by"] = "preempt".into()),
+        "asked",
+    );
+    named(
+        changed(|record| record["excluded_by"] = "listing".into()),
+        "pending",
+    );
+    named(
+        changed(|record| record["store"] = "one-host".into()),
+        "excluded_by",
+    );
+    named(
+        changed(|record| drop(record["limits"].as_array_mut().unwrap().pop())),
+        "excluded_by",
+    );
+    named(changed(|record| record["other"] = 1.into()), "members");
+}
+
+#[test]
+fn a_member_of_a_preempt_s_record_outside_its_form_is_refused() {
+    let digest = |digit: &str| Value::from(digit.repeat(64));
+    let rows: [(&str, Value); 12] = [
+        ("/form", json!("self")),
+        ("/form", Value::Null),
+        ("/former/ordinal", Value::Null),
+        ("/former/started", digest("A")),
+        ("/former/started", json!("0123")),
+        ("/former/cell", json!("host-a")),
+        ("/pending", Value::Null),
+        ("/pending/bytes", json!("2048")),
+        ("/pending/sha256", digest("g")),
+        ("/ledger", json!({"bytes": 1})),
+        ("/listened", Value::Null),
+        ("/former_end/at", json!("10:00")),
+    ];
+    for (at, value) in rows {
+        let refused = changed(|record| *record.pointer_mut(at).unwrap() = value.clone());
+        let member = at[1..].split('/').next().unwrap();
+        let expected = format!("the boundary record's {member}");
+        assert_eq!(refused, Err(expected), "{at}: {value}");
+    }
+    let closed = json!({"bytes": 2100, "sha256": "0".repeat(64)});
+    let unprobed = changed(|record| record["ledger"] = closed.clone());
+    assert!(
+        unprobed.unwrap_err().contains("ledger: "),
+        "a closed ledger with no probe"
+    );
+    let extra = changed(|record| record["former"]["pair"] = Value::Null);
+    assert_eq!(extra, Err("the boundary record's former".to_owned()));
+}
+
+/// The opening bytes are the reading's only by their length, their digest and an end at a row's end.
+#[test]
+fn the_opening_rows_of_a_ledger_are_counted_only_where_the_bytes_are_the_reading_s() {
+    let dir = crate::scratch::own_dir(&temp_base(), "opening-rows", 0o700);
+    let path = dir.join("ledger");
+    let text = "header\nrow 0\nrow 1\nrow 2\n";
+    std::fs::write(&path, text).unwrap();
+    let of = |bytes: usize| {
+        (
+            bytes as u64,
+            super::super::tools::sha256_of(&text.as_bytes()[..bytes]),
+        )
+    };
+    let rows = |reading: (u64, String)| rows_of(&path, &reading).unwrap();
+    assert_eq!(
+        [7, 13, 19, 25].map(|bytes| rows(of(bytes))),
+        [0, 1, 2, 3].map(Some)
+    );
+    assert_eq!(rows(of(12)), None, "inside a row");
+    assert_eq!(rows((26, of(25).1)), None, "past the end");
+    assert_eq!(rows((19, of(13).1)), None, "another digest");
+    assert_eq!(rows(of(0)), None, "no header");
+    assert!(rows_of(&dir.join("absent"), &of(7)).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

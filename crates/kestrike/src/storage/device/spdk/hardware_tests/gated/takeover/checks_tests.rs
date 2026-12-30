@@ -1228,6 +1228,7 @@ fn stream_of(of: Of) -> String {
         together: true,
         ended: None,
         store_files: None,
+        ledger: None,
     })
 }
 

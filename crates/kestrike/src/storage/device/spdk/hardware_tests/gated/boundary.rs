@@ -15,7 +15,7 @@ use super::super::cell::commands::{
 use super::super::cell::exercise::{Exercise, ended, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, LEDGER, Ledger};
-use super::super::cell::measure::tagged;
+use super::super::cell::measure::{clock_us, tagged};
 use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
@@ -23,8 +23,9 @@ use super::super::cell::rules::{Composition, Opening};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
-use super::commands::usage;
-use super::crash::{filled, sessioned};
+use super::commands::{demanded, usage};
+use super::crash::{Timing, filled, sessioned};
+use super::takeover::{self, Form};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
@@ -51,7 +52,7 @@ const COPY_BYTES: u64 = 1 << 24;
 const RESERVE: usize = 8;
 const PROBE_ROOM: usize = 1 << 12;
 
-fn failed(why: &str) -> i32 {
+pub(super) fn failed(why: &str) -> i32 {
     told(format_args!("{why}"));
     1
 }
@@ -89,23 +90,38 @@ fn named(short: &str, holds: bool) -> Result<(), String> {
     holds.then_some(()).ok_or_else(|| Reader::name(short))
 }
 
+/// `cells` are the instance IDs of the former, which is this host, and of the successor.
+///
+/// # Errors
+///
+/// The name of the first of the two words that is outside its form, that names one cell twice, or that is not this host.
+pub(super) fn cells(var: Var<'_>) -> Result<(String, String), String> {
+    let reader = Reader(var);
+    let formed = |short: &str| {
+        let word = reader.text(short)?;
+        named(short, celled(&word)).map(|()| word)
+    };
+    let (former, successor) = (formed(FORMER)?, formed(SUCCESSOR)?);
+    named(SUCCESSOR, former != successor)?;
+    if boundary::instance().as_deref() != Some(former.as_str()) {
+        let name = Reader::name(FORMER);
+        return Err(format!("{name}: it is this host's own instance ID"));
+    }
+    Ok((former, successor))
+}
+
 pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     let reader = Reader(var);
     let formed = |short: &str, form: fn(&str) -> bool| {
         let word = reader.text(short)?;
         named(short, form(&word)).map(|()| word)
     };
-    let (former, successor) = (formed(FORMER, celled)?, formed(SUCCESSOR, celled)?);
-    named(SUCCESSOR, former != successor)?;
+    let (former, successor) = cells(var)?;
     let (asked, detached) = (formed(ASKED, instant)?, formed(DETACHED, instant)?);
     named(DETACHED, asked <= detached)?;
     let at = [formed(LISTED[0], instant)?, formed(LISTED[1], instant)?];
     named(LISTED[0], detached < at[0])?;
     named(LISTED[1], at[0] < at[1])?;
-    if boundary::instance().as_deref() != Some(former.as_str()) {
-        let name = Reader::name(FORMER);
-        return Err(format!("{name}: it is this host's own instance ID"));
-    }
     Ok(Words {
         former,
         successor,
@@ -115,7 +131,7 @@ pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     })
 }
 
-fn held(exercise: &Exercise, owner: u32) -> Result<(Exercise, std::fs::File), String> {
+pub(super) fn held(exercise: &Exercise, owner: u32) -> Result<(Exercise, std::fs::File), String> {
     let input = [("WORKLOAD", exercise.workload.as_path())];
     outside_state(&exercise.base.state, &input)?;
     let hold = commands::state_held(&exercise.base.state, owner)?;
@@ -125,14 +141,14 @@ fn held(exercise: &Exercise, owner: u32) -> Result<(Exercise, std::fs::File), St
     Ok((pinned, hold))
 }
 
-fn accepted(last: u64, opening: &Opening) -> Result<u64, String> {
+pub(super) fn accepted(last: u64, opening: &Opening) -> Result<u64, String> {
     match (opening.open, opening.session) {
         (Opened::Warm | Opened::Cold, Some(session)) => Ok(session),
         _ => Err(format!("the open of start {last} was refused")),
     }
 }
 
-fn locked(base: &Base, command: &str) -> Result<std::fs::File, i32> {
+pub(super) fn locked(base: &Base, command: &str) -> Result<std::fs::File, i32> {
     roomed(base, command, RESERVE).map_err(|(exit, why)| match exit {
         2 => usage(&why),
         _ => failed(&why),
@@ -146,10 +162,18 @@ fn printed(out: &mut impl Write, line: &str) -> i32 {
     }
 }
 
+/// `mark_command` marks the boundary of a takeover behind a detach, or where the takeover's word arms the cycle that of a
+/// preempt on a made mark ([`takeover::mark`]).
 pub(crate) fn mark_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
-    match stated_as(var, caller) {
-        Ok(exercise) => {
+    let stated = stated_as(var, caller).and_then(|exercise| Ok((exercise, Form::read(var)?)));
+    match stated {
+        Ok((exercise, Some(form))) => {
+            let of = ((0, form), (demanded(), exercise.base.bytes));
+            let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
+            takeover::mark(var, &exercise, of, (&answering, timing), &mut Printed)
+        }
+        Ok((exercise, None)) => {
             let seen = (SystemTime::now(), &answering as Listening<'_>);
             marking(var, &exercise, 0, seen, &mut Printed)
         }
@@ -176,6 +200,7 @@ pub(super) fn marking(
     };
     let taken = words(var).and_then(|words| {
         let (last, opening) = last_open(&exercise, &exercise.snapshot()?)?;
+        takeover::matched(base, last, None)?;
         Ok((words, last, opening))
     });
     let (words, last, opening) = match taken {
@@ -215,6 +240,19 @@ pub(super) fn marking(
         silent: None,
         former_end: None,
     };
+    lodged(dir, last, &record, (book, admitted, hold), out)
+}
+
+/// `lodged` publishes `record` as the new entry `cell-boundary.<last>` of `dir`, drops the locks that `held` holds and
+/// prints the record's line. It exits 1 for a record that leaves a probe no room and for a publication that fails, and 2
+/// where the entry stands.
+pub(super) fn lodged<H>(
+    dir: &Path,
+    last: u64,
+    record: &Record,
+    held: H,
+    out: &mut impl Write,
+) -> i32 {
     let (name, line) = (record_name(KIND, last), record.line());
     let most = state::TEXT_LIMIT - PROBE_ROOM;
     if line.len() > most {
@@ -224,7 +262,7 @@ pub(super) fn marking(
         ));
     }
     let published = state::lodged_first(dir, &name, line.as_bytes());
-    drop((book, admitted, hold));
+    drop(held);
     match published {
         Ok(()) => printed(out, &line),
         Err(error) if state::replaced(&error) => usage(&format!("{name} already stands")),
@@ -232,9 +270,9 @@ pub(super) fn marking(
     }
 }
 
-type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<(Ledger, Book)>);
+pub(super) type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<(Ledger, Book)>);
 
-fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String> {
+pub(super) fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String> {
     let found = |what: &str| match std::fs::symlink_metadata(dir.join(LEDGER)) {
         Ok(entry) => Ok(Some(entry)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -264,7 +302,7 @@ fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String>
     Ok((last, invalidated, Some((ledger, book))))
 }
 
-fn invalidations(ledger: &Ledger) -> Vec<(u64, u64)> {
+pub(super) fn invalidations(ledger: &Ledger) -> Vec<(u64, u64)> {
     let invalidated = ledger.lines.iter().filter(|line| line.op == Op::Invalidate);
     invalidated.map(|line| (line.key, line.version)).collect()
 }
@@ -750,9 +788,11 @@ pub(super) fn probing<C: Call>(
         Err(exit) => return exit,
     };
     let taken = Reader(var).number(SESSION).and_then(|session| {
+        let form = Form::read(var)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(&exercise, &workload)?;
+        takeover::matched(base, last, form)?;
         let name = record_name(KIND, last);
         let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()));
         let text = read?.ok_or_else(|| format!("{name} does not stand: mark has not run"))?;
@@ -796,7 +836,7 @@ pub(super) fn probing<C: Call>(
             former_end,
             ..record.clone()
         };
-        if let Excluded::Listing { ledger, .. } = &mut probed.excluded {
+        if let Some(ledger) = probed.excluded.closed_mut() {
             *ledger = Some(closed.clone());
         }
         let line = probed.line();
@@ -819,8 +859,12 @@ pub(super) fn probing<C: Call>(
     let pending = matches!(call, Ok(Some(_)));
     let mut read = |op: Op, reply: &Reply| Ok(recorded(op, &reply.replied));
     let asked = call.and_then(|call| match call {
-        Some(call) => publish(Vec::new(), Some(Silent::Unanswered), None)
-            .and_then(|_| asked(call, &pattern, key, &mut read)),
+        Some(call) => publish(
+            Vec::new(),
+            Some(Silent::Unanswered),
+            record.former_end.clone(),
+        )
+        .and_then(|_| asked(call, &pattern, key, &mut read)),
         None => Ok((Vec::new(), true)),
     });
     let (replies, silent) = match asked {
@@ -839,9 +883,12 @@ pub(super) fn probing<C: Call>(
         Some(Err(why)) => return failed(&why),
     };
     // The former's end is read only where nobody listened at either look, so it is the end of an owner
-    // that this probe asked nothing.
-    let former_end = match (&heard, silent) {
-        (Ok(false), Some(Silent::Ended)) => former_end(dir, last, base),
+    // that this probe asked nothing. A preempt's record states the end once it is known, whoever answered.
+    let former_end = match (&record.excluded, &heard, silent) {
+        (Excluded::Preempt(_), ..) if record.former_end.is_some() => Ok(record.former_end.clone()),
+        (Excluded::Preempt(_), ..) | (_, Ok(false), Some(Silent::Ended)) => {
+            former_end(dir, last, base)
+        }
         _ => Ok(None),
     };
     let former_end = match former_end {
@@ -857,7 +904,7 @@ pub(super) fn probing<C: Call>(
 }
 
 /// `former_end` is the cause the end record of the start `last` states, or none, with the record's modification time in whole seconds, and `None` where no end record of that start stands.
-fn former_end(
+pub(super) fn former_end(
     dir: &Path,
     last: u64,
     base: &Base,

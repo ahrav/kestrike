@@ -958,6 +958,7 @@ pub(crate) struct Record {
     pub(crate) cycle: u64,
     pub(crate) ordinal: u64,
     pub(crate) former: Option<u64>,
+    pub(crate) former_instance: Option<String>,
     pub(crate) session: Option<u64>,
     pub(crate) acts: Vec<(String, Option<u64>, String)>,
     pub(crate) listings: Vec<u64>,
@@ -1106,6 +1107,7 @@ impl Record {
             cycle: number("cycle")?,
             ordinal: number("ordinal")?,
             former: None,
+            former_instance: None,
             session,
             acts: Vec::new(),
             listings: Vec::new(),
@@ -1180,6 +1182,7 @@ impl Record {
             let former = members(&object["former"], &TENURE, "former")?;
             record.former = optional(&former["session"], "the former's session")?;
             record.hosts.0 = host_id(&object["former"]);
+            record.former_instance = former["instance"].as_str().map(str::to_owned);
         }
         let listings = (object["listings"].as_array()).filter(|listings| listings.len() == 2);
         for listing in listings.ok_or("listings holds other than two listings")? {

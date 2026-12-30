@@ -35,10 +35,14 @@ pub(super) fn listed(dir: &Path) -> (Listing, Option<String>) {
     }
 }
 
-/// `stated` reads a member that holds a listing, null for one that was not read whole, so an absent member alone reads
+/// `stated` reads a member that can hold null, as a listing does that was not read whole, so an absent member alone reads
 /// as none.
-pub(super) fn stated<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Listing>, D::Error> {
-    Listing::deserialize(from).map(Some)
+pub(super) fn stated<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(from).map(Some)
 }
 
 /// Whether `files` lists a store as the reader of the successor's record takes one: the names rise, and each digest is

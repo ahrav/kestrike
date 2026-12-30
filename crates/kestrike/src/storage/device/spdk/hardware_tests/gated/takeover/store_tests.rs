@@ -161,6 +161,7 @@ fn a_listing_past_half_a_record_is_none_and_leaves_a_record_that_a_further_ask_r
 fn the_stream_s_records_list_the_store_at_each_answer_and_once_at_the_stream_s_end() {
     for form in [Form::Foreign, Form::Refused, Form::Own] {
         let setup = owner_setup();
+        std::fs::write(setup.state.join("ledger"), "header\n").unwrap();
         let arena = shape().arena(TestPlatform::heap(4096));
         let inner = Handle::default();
         let desk = served(Armed {

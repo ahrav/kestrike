@@ -961,6 +961,35 @@ fn a_line_behind_last_seq_beside_a_former_s_rightful_end_reads_check_6() {
     assert_eq!(result["former"], ended, "the way the former was judged");
 }
 
+/// The cell's rules alone judge no takeover on a made mark: they read no fence of the successor and no stream of the
+/// former. So a record that names a preempt judges no start of no form, whatever else it states: the check exits 2 with
+/// no connection, where the record of a listing over the same ledger passes.
+#[test]
+fn a_preempt_s_record_judges_no_start_that_was_given_no_form() {
+    use super::super::boundary::preempt::{Beside, Preempt};
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let listed = probed(&cell, &ANSWERED);
+    let reading = listed.excluded.closed().unwrap().clone().unwrap();
+    let preempt = Record {
+        excluded: Excluded::Preempt(Preempt {
+            form: "foreign".to_owned(),
+            ordinal: 1,
+            started: "0".repeat(64),
+            pending: reading.clone(),
+            listened: false,
+            ledger: Some(reading),
+            beside: Beside::default(),
+        }),
+        ..listed.clone()
+    };
+    given(&mut cell, &preempt);
+    refused(&cell, &mut mem, "a preempt's record");
+    let read = read(&cell.exercise).map(|record| record.is_some());
+    assert_eq!(read, Ok(true), "the record itself reads beside the ledger");
+    given(&mut cell, &listed);
+    assert_eq!(resulted(&cell, &mut mem)["ok"], json!(true));
+}
+
 #[test]
 fn the_result_states_the_former_only_where_rule_6_judged_it() {
     use super::super::rules::Arm;

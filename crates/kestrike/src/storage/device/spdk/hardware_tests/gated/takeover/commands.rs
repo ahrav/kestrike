@@ -41,6 +41,7 @@ use super::block::{Ranges, ranges};
 use super::fence::{Fence, Issuer};
 use super::form::{Form, TAKEOVER, matched};
 use super::late::Late;
+use super::pairing::Pairing;
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
 use crate::failover::evidence::Pair;
 
@@ -274,31 +275,6 @@ impl Asked {
         }
     }
 
-    /// `overtaken` is the pair of the former that this start took the volume over from, as the start's successor record
-    /// states it behind an accepted takeover on a made mark by `own`, this host's pair.
-    ///
-    /// # Errors
-    ///
-    /// 2 with the refusal of the form where no such record stands: this directory is then the former's, whose start took
-    /// nothing over. 1 for a record that does not read or hold beside the start's open, that is of another start or states
-    /// a played mark, that names another pair as the successor's, or that states no pair of the former.
-    fn overtaken(&self, form: Form, own: Pair) -> Result<Issuer, Cut> {
-        let name = overtaking::record_name(self.ordinal);
-        let named = |why: String| unmet(format!("{name}: {why}"));
-        let text = state::read(&self.exercise.base.state, &name)
-            .map_err(|error| named(format!("{:?}", error.kind())))?;
-        let text = text.ok_or_else(|| (2, elsewhere(form)))?;
-        let record = overtaking::Record::parse(&text).map_err(named)?;
-        record.held_to(&self.open).map_err(named)?;
-        let issuer = |(host_id, key)| Issuer { host_id, key };
-        let made = record.made && record.ordinal == self.ordinal;
-        let (former, successor) = record.hosts;
-        let ours = made && successor.map(issuer) == Some(own.into());
-        let none =
-            || named("it states no takeover of this start by this host on a made mark".to_owned());
-        former.filter(|_| ours).map(issuer).ok_or_else(none)
-    }
-
     fn read<T: Answer>(&self) -> Result<Option<T>, Cut> {
         let base = &self.exercise.base;
         recorded::<T>(&base.state, T::KIND, self.ordinal, base).map_err(unmet)
@@ -387,6 +363,36 @@ fn unprinted(error: &std::io::Error) -> Cut {
     unmet(format!("standard output: {:?}", error.kind()))
 }
 
+/// `overtaken` is the former that the start `ordinal` of `dir` took the volume over from, by its pair and with the whole
+/// record: the start's successor record states it behind an accepted takeover on a made mark by `own`, this host's pair.
+/// `open` is that start's open.
+///
+/// # Errors
+///
+/// 2 with the refusal of the form where no such record stands: this directory is then the former's, whose start took
+/// nothing over. 1 for a record that does not read or hold beside the start's open, that is of another start or states
+/// a played mark, that names another pair as the successor's, or that states no pair of the former.
+pub(super) fn overtaken(
+    (dir, ordinal, open): (&Path, u64, &Opening),
+    form: Form,
+    own: Pair,
+) -> Result<(Issuer, overtaking::Record), Cut> {
+    let name = overtaking::record_name(ordinal);
+    let named = |why: String| unmet(format!("{name}: {why}"));
+    let text = state::read(dir, &name).map_err(|error| named(format!("{:?}", error.kind())))?;
+    let text = text.ok_or_else(|| (2, elsewhere(form)))?;
+    let record = overtaking::Record::parse(&text).map_err(named)?;
+    record.held_to(open).map_err(named)?;
+    let issuer = |(host_id, key)| Issuer { host_id, key };
+    let made = record.made && record.ordinal == ordinal;
+    let (former, successor) = record.hosts.clone();
+    let ours = made && successor.map(issuer) == Some(own.into());
+    let none =
+        || named("it states no takeover of this start by this host on a made mark".to_owned());
+    let former = former.filter(|_| ours).map(issuer).ok_or_else(none)?;
+    Ok((former, record))
+}
+
 /// `pending` asks the disk of the last start for its stream over the four named extents below `bound`, the owner's byte
 /// bound, and prints the record of one that runs. A stream's record that stands and is no such tenure's is refused ahead
 /// of both asks. In the forms of a made mark the record states the store as well, whole, and in no other
@@ -432,7 +438,7 @@ pub(super) fn former(base: &Base, ordinal: u64) -> Result<u64, String> {
 /// takeover by `own`, the pair of the host that the successor of the form runs on ([`issuing`]). In the form `self` that
 /// start is a restart that the cycle made behind an interrupted one ([`former`]), and it preempted its own host's
 /// registration ([`Fence::preempted`]). In the two other forms it is the second host's, and it preempted the pair that the
-/// carried records state for the former ([`Asked::overtaken`], [`Fence::took`]).
+/// carried records state for the former ([`overtaken`], [`Fence::took`]).
 pub(super) fn successor(
     exercise: &Exercise,
     by: (u32, Form),
@@ -442,7 +448,14 @@ pub(super) fn successor(
 ) -> i32 {
     let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
         let overtaken = match by.1.made() {
-            true => Some(asked.overtaken(by.1, own)?),
+            true => {
+                let of = (
+                    asked.exercise.base.state.as_path(),
+                    asked.ordinal,
+                    &asked.open,
+                );
+                Some(overtaken(of, by.1, own)?.0)
+            }
             false => {
                 former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;
                 None
@@ -612,20 +625,19 @@ pub(crate) fn successor_command(var: Var<'_>) -> i32 {
     })
 }
 
-/// `first_host` refuses a form whose successor runs on the second host.
+/// `first_host` passes every form: which host's successor a cycle has is judged behind the standing check ([`Pairing`]).
+/// Its one caller, `checking` of `gated/crash.rs`, is a file that finished runs on the device name among those that judged
+/// them, so the call goes with the next change of that file.
 ///
 /// # Errors
 ///
-/// The variable with the form.
-pub(crate) fn first_host(form: Option<Form>) -> Result<(), String> {
-    match form {
-        None | Some(Form::Own) => Ok(()),
-        Some(form) => Err(elsewhere(form)),
-    }
+/// None.
+pub(crate) fn first_host(_: Option<Form>) -> Result<(), String> {
+    Ok(())
 }
 
 fn elsewhere(form: Form) -> String {
-    let rule = "its successor runs on the second host, whose cycle this command does not judge";
+    let rule = "its successor runs on the second host, whose cycle this directory does not hold";
     Reader::refused(TAKEOVER, form.word(), rule)
 }
 
