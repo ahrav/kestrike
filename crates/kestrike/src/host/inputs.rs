@@ -10,9 +10,9 @@ use crate::failover::poll::{Holder, Reads};
 use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::restart::Restart;
 use crate::failover::single_reach;
-use crate::failover::takeover::Takeover;
+use crate::failover::takeover::{Attachments, Takeover};
 use crate::net::ownership::Shard;
-use crate::storage::ReservationLimits;
+use crate::storage::{Head, ReservationLimits};
 
 /// [`Inputs::new`] enforces agreement between `limits` and `bounds` on the registrant count and the Report deadline,
 /// the two values attach requires equal.
@@ -23,6 +23,8 @@ pub struct Inputs {
     bounds: Bounds,
     limits: ReservationLimits,
     intervals: usize,
+    head: Option<Head>,
+    stated: Option<crate::failover::records::StatedLimits>,
 }
 
 impl Inputs {
@@ -40,7 +42,20 @@ impl Inputs {
             bounds,
             limits,
             intervals,
+            head: None,
+            stated: None,
         })
+    }
+
+    pub fn stating(self, limits: crate::failover::records::StatedLimits) -> Self {
+        Self {
+            stated: Some(limits),
+            ..self
+        }
+    }
+
+    pub fn stated(&self) -> Option<crate::failover::records::StatedLimits> {
+        self.stated
     }
 
     pub fn shard(&self) -> Shard {
@@ -58,6 +73,17 @@ impl Inputs {
     /// The validated reservation limits, which a fencer of these inputs' sequences takes.
     pub fn limits(&self) -> ReservationLimits {
         self.limits
+    }
+
+    pub fn headed(self, head: Head) -> Self {
+        Self {
+            head: Some(head),
+            ..self
+        }
+    }
+
+    pub fn head(&self) -> Option<Head> {
+        self.head
     }
 }
 
@@ -142,6 +168,7 @@ pub fn single_restart<'a>(
         reach,
         execution,
         peers,
+        bounds: inputs.bounds,
         intervals: inputs.intervals,
     }
 }
@@ -160,14 +187,24 @@ pub fn single_fresh(
     }
 }
 
-/// `None` under each refusal of [`Takeover::nominated`]: a witness of another shard, or one that expired.
+/// `takeover` returns `None` if the nomination witness names another shard or `now` is at or past its expiry.
 pub fn takeover<'a>(
     inputs: &Inputs,
     peers: &'a [Peer],
     witness: &Revalidated,
     now: u64,
+    attachments: Attachments<'a>,
 ) -> Option<Takeover<'a>> {
-    Takeover::nominated(restart(inputs, peers), witness, now)
+    Takeover::nominated(restart(inputs, peers), witness, now, attachments)
+}
+
+pub fn at_mark<'a>(
+    inputs: &Inputs,
+    peers: &'a [Peer],
+    witness: &Revalidated,
+    attachments: Attachments<'a>,
+) -> Option<Takeover<'a>> {
+    Takeover::at_mark(restart(inputs, peers), witness, attachments)
 }
 
 /// The reads of one check, each `None` when its read returned no value. The caller takes them in READ-ORDER: the

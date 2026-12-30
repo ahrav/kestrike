@@ -175,6 +175,10 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         self.record.serial.get()
     }
 
+    pub fn revoked(&self) -> bool {
+        fill::revoked(self.record.state.load(Ordering::Relaxed))
+    }
+
     pub(super) fn storage(&self) -> &'s Storage<P> {
         self.storage
     }
@@ -198,6 +202,11 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         std::mem::forget(self);
         record
     }
+
+    /// The caller must pair a still-active `record` from [`into_record`](Self::into_record) with its original `storage`.
+    pub(super) fn from_record(storage: &'s Storage<P>, record: AttemptRecord<'s>) -> Self {
+        Self { storage, record }
+    }
 }
 
 /// An attempt's record identity; whichever owner holds it last owes the
@@ -217,6 +226,9 @@ pub(super) struct AttemptRecord<'s> {
     /// The key's route fingerprint from the grant, so publication rederives
     /// the route without a second hash pass.
     pub(super) fingerprint: u64,
+    /// `KeyHasher::installed` as `begin_fill` read it ahead of the route's
+    /// hash pass.
+    pub(super) installed: bool,
 }
 
 /// The position of `state` in `states`, the table's state words.
@@ -333,6 +345,8 @@ pub(super) struct FillHold<'v, 'k> {
     pub(super) fingerprints: &'k mut [u64],
     /// Each record's place word, as the `place_claim` module encodes it.
     pub(super) places: &'k mut [u64],
+    /// Each record's cache version, the `version` of the `begin_fill` call that granted the record.
+    pub(super) versions: &'k mut [u64],
 }
 
 impl<P: Platform> Storage<P> {
@@ -348,7 +362,9 @@ impl<P: Platform> Storage<P> {
     /// invalidation of `key` commits after the origin change it reports. Under
     /// those conditions REVOKE closes the stale-fill race: an invalidation
     /// that returns `Ok` and commits after the grant and before the fill's
-    /// publication revokes the attempt; a reservation or publication whose
+    /// publication revokes the attempt unless its version test spares it; a
+    /// spared attempt rests on the order of the key's versions. Behind a
+    /// revocation, a reservation or publication whose
     /// gate-held `check` passes its cutoff read, visit debit and record
     /// decode then refuses
     /// [`FillReserveError::Superseded`](super::writable::FillReserveError::Superseded)
@@ -378,6 +394,7 @@ impl<P: Platform> Storage<P> {
         if self.closed().load(Ordering::Relaxed) {
             return Err(BeginError::Closed);
         }
+        let installed = index.hasher.installed();
         let route = index.hasher.route(key, &index.geometry, budget)?;
         let shard = route.shard();
         let Some(table) = self.fill_table(shard) else {
@@ -406,7 +423,7 @@ impl<P: Platform> Storage<P> {
         // gate is released, and only the state word and the row it returns,
         // atomics of the shared view, outlive it.
         let hold = unsafe { self.fill_hold(table) };
-        match grant(self, hold, key, route.fingerprint(), budget) {
+        match grant(self, hold, (key, version), route.fingerprint(), budget) {
             Ok((state, row, serial)) => {
                 guard.release();
                 Ok(FillAttempt {
@@ -419,6 +436,7 @@ impl<P: Platform> Storage<P> {
                         key: *key,
                         version,
                         fingerprint: route.fingerprint(),
+                        installed,
                     },
                 })
             }
@@ -505,6 +523,29 @@ impl<P: Platform> Storage<P> {
         }
     }
 
+    /// Routing `key` spends part of `budget`. [`service_fills`](Self::service_fills) receives the selected shard and the remaining budget.
+    ///
+    /// # Errors
+    ///
+    /// `service_fills_of` returns `NoIndex` when the index is absent, `BudgetExhausted` when `budget` cannot cover the hash pass, and `Contended` when routing finds no enabled shard. It propagates errors from [`service_fills`](Self::service_fills).
+    pub fn service_fills_of(
+        &self,
+        key: &Key,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<FillServiceReport, FillServiceError> {
+        let index = self.index().ok_or(FillServiceError::NoIndex)?;
+        let route =
+            index
+                .hasher
+                .route(key, &index.geometry, budget)
+                .map_err(|error| match error {
+                    RouteError::BudgetExhausted => FillServiceError::BudgetExhausted,
+                    RouteError::NoEnabledShard => FillServiceError::Contended,
+                })?;
+        self.service_fills(route.shard(), tries, budget)
+    }
+
     /// The fill table of `shard`, or `None` for a shard with `F = 0`, an
     /// unknown shard, no index or a drained owner.
     #[inline]
@@ -563,6 +604,7 @@ impl<P: Platform> Storage<P> {
                 keys: &mut *table.keys.slice_ptr(&self.root).as_ptr(),
                 fingerprints: &mut *table.fingerprints.slice_ptr(&self.root).as_ptr(),
                 places: &mut *table.places.slice_ptr(&self.root).as_ptr(),
+                versions: &mut *table.versions.slice_ptr(&self.root).as_ptr(),
             }
         }
     }
@@ -666,6 +708,26 @@ pub(super) fn scan(
         association: walk.association,
         free: (free < records).then_some(free),
     })
+}
+
+#[inline(always)]
+pub(super) fn association(
+    hold: &FillHold<'_, '_>,
+    fingerprint: u64,
+    key: Option<&Key>,
+    associations: Associations,
+    budget: &mut WorkBudget,
+) -> Result<Option<(usize, FillSerial)>, Refusal> {
+    let records = hold.view.control.top.load(Ordering::Relaxed);
+    let carried = (hold.fingerprints[..records].iter())
+        .fold(false, |any, &print| any | (print == fingerprint));
+    if !carried && budget.remaining() >= records {
+        budget
+            .debit_n(WorkKind::Comparison, records)
+            .expect("the allowance covers one comparison a record");
+        return Ok(None);
+    }
+    Ok(scan(hold, fingerprint, key, associations, budget)?.association)
 }
 
 /// Records the scan reads together behind the first Free one.
@@ -867,7 +929,7 @@ impl Walk<'_> {
 fn grant<'v, P: Platform>(
     storage: &Storage<P>,
     hold: FillHold<'v, '_>,
-    key: &Key,
+    (key, version): (&Key, CacheVersion),
     fingerprint: u64,
     budget: &mut WorkBudget,
 ) -> Result<(&'v AtomicU64, &'v FillRow, FillSerial), BeginError> {
@@ -899,8 +961,14 @@ fn grant<'v, P: Platform>(
     probe::note(Primitive::Store);
     hold.keys[record] = *key;
     hold.fingerprints[record] = fingerprint;
+    hold.versions[record] = version.0;
     let state = &hold.view.states[record];
     state.store(fill::occupied(next_serial), Ordering::Relaxed);
+    let top = &hold.view.control.top;
+    top.store(
+        top.load(Ordering::Relaxed).max(record + 1),
+        Ordering::Relaxed,
+    );
     hold.view.control.next_serial.advance(next_serial);
     Ok((state, row, next_serial))
 }
@@ -1076,6 +1144,12 @@ fn pass(
         refund(at)?;
         probe::note(Primitive::Store);
         fill::release(state);
+        if view.control.top.load(Ordering::Relaxed) == at + 1 {
+            let occupied = |state: &AtomicU64| state.load(Ordering::Relaxed) != fill::FREE;
+            let below = states[..at].iter().rposition(occupied);
+            let top = below.map_or(0, |last| last + 1);
+            view.control.top.store(top, Ordering::Relaxed);
+        }
         Ok(true)
     };
     // With a bundle for every record the bound stays at the table's length

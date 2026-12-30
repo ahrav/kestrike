@@ -12,7 +12,7 @@ use std::io::Write;
 use std::sync::LazyLock;
 
 use super::check_support::{self, Planted, checked, planted, records_with, word};
-use super::{Constants, Judges, evaluate};
+use super::{Constants, Judges, Lines, evaluate};
 use crate::hit_gate::{Kind, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::test_support::{Opens, items, members};
@@ -288,6 +288,47 @@ pub(crate) fn worksheet_of(document: &'static Object, held: &Records) -> Value {
     sheet
 }
 
+/// Recording comparisons strip the `inputs` member from each object-valued scenario row before
+/// rendering.
+pub(crate) fn as_recorded(out: &Value) -> Value {
+    let mut out = out.clone();
+    let Value::Object(top) = &mut out else {
+        return out;
+    };
+    let Some(Value::Object(scenarios)) = top.get_mut("scenarios") else {
+        return out;
+    };
+    let names: Vec<Text> = scenarios.iter().map(|(name, _)| name.clone()).collect();
+    for name in names {
+        let Some(Value::Object(scenario)) = scenarios.get_mut(&name.to_string()) else {
+            continue;
+        };
+        let Some(Value::Object(rows)) = scenario.get_mut("rows") else {
+            continue;
+        };
+        let held: Vec<(Text, Value)> = rows
+            .iter()
+            .map(|(row, entry)| (row.clone(), entry.clone()))
+            .collect();
+        let mut kept = Object::new();
+        for (row, entry) in held {
+            let entry = match entry {
+                Value::Object(members) => {
+                    let mut shown = Object::new();
+                    for (key, value) in members.iter().filter(|(key, _)| *key != "inputs") {
+                        shown.insert(key.clone(), value.clone());
+                    }
+                    Value::Object(shown)
+                }
+                other => other,
+            };
+            kept.insert(row, entry);
+        }
+        *rows = kept;
+    }
+    out
+}
+
 /// `Placed` is one evaluation's scratch directory, holding the recorded files of its arrangement, and
 /// the inputs document that names them.
 pub(crate) struct Placed {
@@ -454,6 +495,7 @@ impl Run {
         let expected = |member: &str| call.get(member).map(word);
         match (&result, expected("sha256")) {
             (Ok(out), Some(sha256)) => {
+                let out = &as_recorded(out);
                 let written = placed.tokened(&render(out).expect("the text fits"));
                 if let Some(whole) = expected("text") {
                     assert_eq!(
@@ -512,6 +554,7 @@ impl Run {
     ) -> Result<Value, Refusal> {
         evaluate(
             worksheet,
+            &Lines::new(),
             held,
             &placed.document,
             &Text::from("0".repeat(64)),
@@ -568,5 +611,30 @@ impl Run {
         let placed = Placed::of(self.document, self.arrangement(at));
         let result = self.call(worksheet, held, &placed, judges, &super::COUNTS);
         (result, placed)
+    }
+
+    pub(crate) fn lined(
+        &mut self,
+        worksheet: &Value,
+        lines: &Lines,
+        held: &Records,
+    ) -> Result<Value, Refusal> {
+        let placed = Placed::of(self.document, self.arrangement(0));
+        evaluate(
+            worksheet,
+            lines,
+            held,
+            &placed.document,
+            &Text::from("0".repeat(64)),
+            &Text::from("1".repeat(64)),
+            &self.digest("manifest_sha256"),
+            Judges {
+                frame: &self.digest("measurement_frame_sha256"),
+                worksheet: &self.digest("sizing_worksheet_sha256"),
+            },
+            &mut self.sources,
+            &mut self.constants,
+            &super::COUNTS,
+        )
     }
 }

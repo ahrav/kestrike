@@ -24,6 +24,10 @@ pub const DYNAMODB: Service = Service {
     body_cap: 1024 * 1024,
 };
 
+pub const ASK: Duration = Duration::from_millis(250);
+
+const _: () = assert!(ASK.as_micros() < DYNAMODB.deadline.as_micros());
+
 pub const EC2: Service = Service {
     name: "ec2",
     deadline: Duration::from_secs(10),
@@ -63,6 +67,10 @@ impl Config {
                 region: region.to_owned(),
                 host: format!("{}.{region}.amazonaws.com", service.name),
             })
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     #[cfg(test)]

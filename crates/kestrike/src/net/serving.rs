@@ -1,25 +1,85 @@
-//! The SIGTERM handler sets `REQUESTED` through an async-signal-safe atomic
+//! The close handler, which a guard installs for SIGTERM and for each of SIGINT and SIGHUP that it does not
+//! find ignored, sets `REQUESTED` through an async-signal-safe atomic
 //! store. `Serving::installed` saves the inherited `sigaction` with its handler, flags and
 //! mask, and opens the signal on the installing thread, so a SIGTERM sent to a process that
 //! started with it blocked reaches the handler. `drop` runs on that thread. It blocks the
 //! signal if it was blocked before the install, then restores the saved action.
+//!
+//! EVERY-WORD: `request_close` sets `REQUESTED` before setting every stop word. A [`StopWord`]'s registration
+//! clears its word and then reads `REQUESTED`, so the word is set after both registration and `request_close`
+//! complete.
 
+#[cfg(test)]
 use std::io::Write;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// The number of the first signal whose handler asked for the close, 0 while none has.
+static ASKED: AtomicI32 = AtomicI32::new(0);
+
 /// Whether a [`Serving`] holds the SIGTERM disposition, or a [`Claim`] holds it ahead of one; at most one
 /// of either does.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn request_close(_: libc::c_int) {
-    REQUESTED.store(true, Ordering::Relaxed);
+/// SIGINT and SIGHUP, each with the name [`Serving::asked`] returns for it.
+const TERMINAL: [(libc::c_int, &str); 2] = [(libc::SIGINT, "SIGINT"), (libc::SIGHUP, "SIGHUP")];
+
+/// A guard holds this lock while it installs or restores the actions of [`TERMINAL`], and it preserves those
+/// actions while the value is `true`.
+static PARKED: Mutex<bool> = Mutex::new(false);
+
+/// `WORDS` limits concurrent registrations and fixes the number of stop-word stores per `request_close` call.
+const WORDS: usize = 16;
+
+struct Place {
+    taken: AtomicBool,
+    word: AtomicBool,
+}
+
+static OWNERS: [Place; WORDS] = [const {
+    Place {
+        taken: AtomicBool::new(false),
+        word: AtomicBool::new(false),
+    }
+}; WORDS];
+
+extern "C" fn request_close(signal: libc::c_int) {
+    let _ = ASKED.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);
+    REQUESTED.store(true, Ordering::SeqCst);
+    for place in &OWNERS {
+        place.word.store(true, Ordering::SeqCst);
+    }
+}
+
+fn close_action() -> libc::sigaction {
+    // SAFETY: all-zero bytes are a valid `sigaction`, and `sigemptyset` initializes its mask. The handler
+    // performs one compare-exchange and [`WORDS`] + 1 stores on atomics, which are async-signal-safe.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = request_close as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        action
+    }
+}
+
+/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. A guard's drop and a later guard
+/// leave SIGINT and SIGHUP so.
+pub(crate) fn ignore_terminal_signals() {
+    let mut parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
+    *parked = true;
+    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition
+        // of `signal` alone.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
 }
 
 /// The guard of one serving loop's signal: while it lives, the signal's action is the close
@@ -39,6 +99,7 @@ pub(crate) struct Serving {
     previous: MaybeUninit<libc::sigaction>,
     /// Whether the installing thread had `signal` blocked when the install opened it.
     blocked: bool,
+    terminal: [Option<(MaybeUninit<libc::sigaction>, bool)>; 2],
     _thread: PhantomData<*const ()>,
 }
 
@@ -69,6 +130,24 @@ pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
         libc::sigaddset(&mut set, signal);
         set
     }
+}
+
+/// `opened` unblocks `signal` on the calling thread and returns whether that thread had it blocked.
+///
+/// # Errors
+///
+/// If `pthread_sigmask` fails, `opened` returns its error number as a `std::io::Error`.
+fn opened(signal: libc::c_int) -> std::io::Result<bool> {
+    let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: `only` returns an initialized set, and `kept` is writable storage for one
+    // `sigset_t` that receives the thread's earlier mask.
+    let opened =
+        unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &only(signal), kept.as_mut_ptr()) };
+    if opened != 0 {
+        return Err(std::io::Error::from_raw_os_error(opened));
+    }
+    // SAFETY: `kept` is the storage `pthread_sigmask` filled with the thread's earlier mask.
+    Ok(unsafe { libc::sigismember(kept.as_ptr(), signal) } == 1)
 }
 
 /// The refusal of a second holder of `ACTIVE`.
@@ -102,34 +181,68 @@ impl Serving {
         Ok(Claim(()))
     }
 
+    #[cfg(test)]
     pub(crate) fn start(limit: Duration) -> Self {
-        #[cfg_attr(
-            not(test),
-            expect(unused_mut, reason = "only the test build records the limit")
-        )]
         let mut serving = Self::installed();
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "owner serving until {limit:?} or SIGTERM"
-        );
-        #[cfg(test)]
-        {
-            serving.start = Instant::now();
-            serving.limit = limit;
-        }
+        let _ = writeln!(std::io::stderr().lock(), "{}", serving.banner(limit));
+        serving.start = Instant::now();
+        serving.limit = limit;
         serving
+    }
+
+    pub(crate) fn banner(&self, limit: Duration) -> String {
+        let mut banner = format!("owner serving until {limit:?} or SIGTERM");
+        for (_, (_, name)) in self
+            .terminal
+            .iter()
+            .zip(TERMINAL)
+            .filter(|(saved, _)| saved.is_some())
+        {
+            banner.push_str(", ");
+            banner.push_str(name);
+        }
+        banner
     }
 
     pub(crate) fn installed() -> Self {
         match Self::try_installed() {
             Ok(serving) => serving,
             Err(held) if held.raw_os_error().is_none() => panic!("{held}"),
-            Err(_) => panic!("SIGTERM accepts the close handler"),
+            Err(_) => panic!("SIGTERM, SIGINT and SIGHUP accept the close handler"),
         }
     }
 
     pub(crate) fn try_installed() -> std::io::Result<Self> {
-        Self::installed_on(libc::SIGTERM)
+        let mut serving = Self::installed_on(libc::SIGTERM)?;
+        serving.take_terminal()?;
+        Ok(serving)
+    }
+
+    fn take_terminal(&mut self) -> std::io::Result<()> {
+        let parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
+        if *parked {
+            return Ok(());
+        }
+        for (saved, (signal, _)) in self.terminal.iter_mut().zip(TERMINAL) {
+            let mut inherited = MaybeUninit::<libc::sigaction>::zeroed();
+            // SAFETY: a null new action makes the call a read, and `inherited` is writable storage for
+            // one `sigaction` that receives the signal's action.
+            if unsafe { libc::sigaction(signal, std::ptr::null(), inherited.as_mut_ptr()) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: `inherited` started as all-zero bytes, a valid `sigaction`, and the read wrote its
+            // handler.
+            if unsafe { inherited.assume_init_ref() }.sa_sigaction == libc::SIG_IGN {
+                continue;
+            }
+            // SAFETY: `close_action` returns an initialized action, and a null old action is valid.
+            if unsafe { libc::sigaction(signal, &close_action(), std::ptr::null_mut()) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let taken = saved.insert((inherited, false));
+            taken.1 = opened(signal)?;
+        }
+        Ok(())
     }
 
     /// `installed_on` acquires `ACTIVE`, clears `REQUESTED`, and installs the close handler
@@ -156,17 +269,11 @@ impl Serving {
             return Err(held());
         }
         REQUESTED.store(false, Ordering::Relaxed);
+        ASKED.store(0, Ordering::Relaxed);
         let mut previous = MaybeUninit::<libc::sigaction>::zeroed();
-        // SAFETY: the handler performs one atomic store, which is async-signal-safe; `action` is a
-        // zeroed `sigaction` filled before the call, and `previous` is writable storage for one
+        // SAFETY: `close_action` returns an initialized action, and `previous` is writable storage for one
         // `sigaction` that receives the action replaced.
-        let installed = unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = request_close as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            action.sa_flags = libc::SA_RESTART;
-            libc::sigemptyset(&mut action.sa_mask);
-            libc::sigaction(signal, &action, previous.as_mut_ptr())
-        };
+        let installed = unsafe { libc::sigaction(signal, &close_action(), previous.as_mut_ptr()) };
         if installed != 0 {
             let refused = std::io::Error::last_os_error();
             // No `Serving` exists yet to release the flag from `Drop`.
@@ -183,21 +290,13 @@ impl Serving {
             signal,
             previous,
             blocked: false,
+            terminal: [None; 2],
             _thread: PhantomData,
         };
-        let mut kept = MaybeUninit::<libc::sigset_t>::zeroed();
-        // SAFETY: `only` returns an initialized set, and `kept` is writable storage for one
-        // `sigset_t` that receives the thread's earlier mask.
-        let opened =
-            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &only(signal), kept.as_mut_ptr()) };
-        if opened != 0 {
-            // With `blocked` false, dropping `serving` attempts to restore the saved action, then
-            // releases `ACTIVE`. The drop leaves the thread's mask as the refused `pthread_sigmask`
-            // call left it.
-            return Err(std::io::Error::from_raw_os_error(opened));
-        }
-        // SAFETY: `kept` is the storage `pthread_sigmask` filled with the thread's earlier mask.
-        serving.blocked = unsafe { libc::sigismember(kept.as_ptr(), signal) } == 1;
+        // With `blocked` false, dropping `serving` attempts to restore the saved action, then
+        // releases `ACTIVE`. The drop leaves the thread's mask as the refused `pthread_sigmask`
+        // call left it.
+        serving.blocked = opened(signal)?;
         Ok(serving)
     }
 
@@ -215,14 +314,25 @@ impl Serving {
         REQUESTED.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn asked() -> &'static str {
+        // The handler attempts to record the signal in `ASKED` before storing `true` in `REQUESTED`.
+        let first = match REQUESTED.load(Ordering::Acquire) {
+            true => ASKED.load(Ordering::Relaxed),
+            false => 0,
+        };
+        let named = TERMINAL.iter().find(|(signal, _)| *signal == first);
+        named.map_or("SIGTERM", |(_, name)| name)
+    }
+
     /// Whether the loop runs on: no SIGTERM yet and the limit not reached.
     #[cfg(test)]
     pub(crate) fn keep(&mut self) -> bool {
-        if REQUESTED.load(Ordering::Relaxed) {
+        if Self::requested() {
             if !self.reported {
                 self.reported = true;
                 eprintln!(
-                    "close requested by SIGTERM after {:?}",
+                    "close requested by {} after {:?}",
+                    Self::asked(),
                     self.start.elapsed()
                 );
             }
@@ -233,10 +343,25 @@ impl Serving {
 }
 
 impl Drop for Serving {
-    /// Blocks the signal if it was blocked before the install, then restores the saved action,
-    /// then releases the flag. The thread's other mask bits keep the values the thread gave them
-    /// while the guard lived.
     fn drop(&mut self) {
+        let parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
+        for (saved, (signal, _)) in self.terminal.iter().zip(TERMINAL).rev() {
+            let Some((inherited, blocked)) = saved else {
+                continue;
+            };
+            if *blocked {
+                // SAFETY: `only` returns an initialized set, and a null old mask is valid.
+                unsafe {
+                    libc::pthread_sigmask(libc::SIG_BLOCK, &only(signal), std::ptr::null_mut())
+                };
+            }
+            if !*parked {
+                // SAFETY: `inherited` is the storage `sigaction` filled in `take_terminal` with the
+                // action of `signal`, and a null old action is valid.
+                unsafe { libc::sigaction(signal, inherited.as_ptr(), std::ptr::null_mut()) };
+            }
+        }
+        drop(parked);
         if self.blocked {
             // SAFETY: `only` returns an initialized set, and a null old mask is valid.
             unsafe {
@@ -250,7 +375,56 @@ impl Drop for Serving {
     }
 }
 
-/// The stop request of a lab owner process: the guard of the process's SIGTERM and the flag its handler sets.
+/// Each `StopWord` reserves one table entry until drop.
+pub struct StopWord(&'static Place);
+
+#[cfg(test)]
+thread_local! {
+    /// Runs inside a registration on this thread, between the clear of the word and the read of `REQUESTED`.
+    pub(super) static CLEARED: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+impl StopWord {
+    /// Takes a free place, clears its word, then sets the word if `REQUESTED` reads set. The stores and the
+    /// read are sequentially consistent: a handler that stored into the word ahead of the clear stored
+    /// `REQUESTED` ahead of the read.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ErrorKind::Other` without an OS error number if the scan finds each place taken when checked.
+    pub fn registered() -> std::io::Result<Self> {
+        for place in &OWNERS {
+            if place.taken.swap(true, Ordering::SeqCst) {
+                continue;
+            }
+            place.word.store(false, Ordering::SeqCst);
+            #[cfg(test)]
+            if let Some(cleared) = CLEARED.get() {
+                cleared();
+            }
+            if REQUESTED.load(Ordering::SeqCst) {
+                place.word.store(true, Ordering::SeqCst);
+            }
+            return Ok(Self(place));
+        }
+        Err(std::io::Error::other(
+            "every stop word of the process stands registered",
+        ))
+    }
+
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0.word
+    }
+}
+
+impl Drop for StopWord {
+    fn drop(&mut self) {
+        self.0.taken.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The stop request of a lab owner process: the guard of the process's SIGTERM, with SIGINT and SIGHUP where
+/// neither was inherited ignored, and the flag its handler sets.
 /// While the value lives, SIGTERM's action is the close handler and the signal is open on the thread that
 /// installed it. The value is neither `Send` nor `Sync`: its drop runs on the installing thread, where it
 /// blocks the signal again if that thread had it blocked and then tries to put back the action the install
@@ -294,6 +468,8 @@ impl Drop for Serving {
 #[must_use = "a dropped guard no longer holds SIGTERM: keep it until the last release has ended"]
 #[cfg(kestrike_lab)]
 pub struct LabStop {
+    /// The guard's [`StopWord`], which reserves one table entry until drop.
+    word: StopWord,
     /// Its drop tries to put back the action the install replaced.
     _serving: Serving,
 }
@@ -315,15 +491,21 @@ impl LabStop {
     /// - The error number of a refused `sigaction`, behind which the signal's action stands as it stood.
     /// - The error number of a refused `pthread_sigmask`, behind which the close handler was installed and
     ///   the install has tried to put the replaced action back, with no report of that attempt.
+    /// - If [`StopWord::registered`] fails, `install` drops `serving` before returning the registration error.
     pub fn install() -> std::io::Result<Self> {
-        Serving::try_installed().map(|serving| Self { _serving: serving })
+        let serving = Serving::try_installed()?;
+        let word = StopWord::registered()?;
+        Ok(Self {
+            word,
+            _serving: serving,
+        })
     }
 
     /// The flag the handler sets: it reads `true` once a SIGTERM reached the handler since the install. The
     /// borrow ends with the guard, so no caller reads the flag through it behind the drop. The end of the
     /// borrow says nothing of the handler: one that a SIGTERM started ahead of the drop's restore can set the
     /// word behind the drop, and so can a later SIGTERM where that restore was refused. The word itself is
-    /// the process's one request word, which the next install clears. A handler that a SIGTERM started on
+    /// the guard's own [`StopWord`], which [`StopWord::registered`] clears. A handler that a SIGTERM started on
     /// another thread under an earlier guard, this type's or the crate's own serving guard, can set the word
     /// behind that clear, so the flag of a later guard of one process can read a request that an earlier
     /// guard's handler took. A process with one guard in its whole life has no such handler. No count of
@@ -334,6 +516,6 @@ impl LabStop {
     /// flag that reads unset at the install's return shows that no handler ran, and not that no SIGTERM is
     /// pending.
     pub fn flag(&self) -> &AtomicBool {
-        &REQUESTED
+        self.word.flag()
     }
 }

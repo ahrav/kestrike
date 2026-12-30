@@ -17,10 +17,11 @@
 //!
 //! - every slot word is well formed and names a state from `Free` through
 //!   `Quarantined`;
-//! - every held unit lies below the volume's payload units and is held by
-//!   exactly one slot;
-//! - the allocator's free runs are exactly the maximal runs of unheld
-//!   units;
+//! - every held unit has an index below `payload_units` and belongs to
+//!   exactly one slot or allocator hold-set entry. The snapshot copies each
+//!   hold-set entry as an [`Extent`] whose `slot` is [`HOLD_SET`];
+//! - the allocator's free runs are maximal and cover the unheld units
+//!   except for exactly `kept_units`;
 //! - the slot ledger counts each state's words, the free-slot set holds
 //!   exactly the `Free` slots, with every bit past the last slot clear,
 //!   and the raw ledger's free term is the free units' bytes;
@@ -84,8 +85,8 @@ pub(crate) enum Fault {
     Overlap {
         slot: u32,
     },
-    /// The allocator's free runs differ from the maximal runs of unheld
-    /// units.
+    /// `FreeRuns` signals a held-unit overlap, a maximality violation, or a mismatch between `kept_units` and the
+    /// count of uncovered unheld units.
     FreeRuns,
     /// A slot ledger count differs from the number of words in its state.
     SlotCounts,
@@ -122,7 +123,6 @@ pub(crate) struct Holdings {
     pub(super) unreadable: Option<&'static str>,
     pub(super) payload_units: u64,
     pub(super) words: Vec<u64>,
-    /// Every extent a `Filling`, `Resident` or `Retired` slot holds.
     pub(super) extents: Vec<Extent>,
     /// Whether the free-slot set holds each slot, in slot order, through
     /// the last bit of the set's last level-0 word.
@@ -130,6 +130,7 @@ pub(crate) struct Holdings {
     pub(super) free_runs: Vec<(u64, u64)>,
     pub(super) slots: SlotPartition,
     pub(super) raw: RawPartition,
+    pub(super) kept_units: u64,
     /// The bound slots in ascending order, which the judge fills.
     bound: Vec<u32>,
 }
@@ -145,12 +146,17 @@ impl Default for Holdings {
             free_runs: Vec::new(),
             slots: SlotPartition::default(),
             raw: RawPartition::default(),
+            kept_units: 0,
             bound: Vec::new(),
         }
     }
 }
 
 const UNTAKEN: &str = "no snapshot filled the buffers";
+
+pub(crate) const HOLD_SET: u32 = u32::MAX;
+
+pub(crate) const LEFT_OUT: u32 = u32::MAX - 1;
 
 const fn level0_words(slots: usize) -> usize {
     let words = slots.div_ceil(u64::BITS as usize);
@@ -237,18 +243,34 @@ impl<P: Platform> Storage<P> {
             return;
         }
         out.payload_units = pool.descriptor().geometry.payload_units();
+        out.kept_units =
+            pool.kept_units.load(Ordering::Relaxed) + pool.unreadable_units.load(Ordering::Relaxed);
         let mut tables = access.tables();
         out.slots = tables.state.ledger;
         let extents = tables.extents();
         out.raw = extents.ledger();
         extents.free_runs_into(&mut out.free_runs);
+        out.extents
+            .extend(extents.holds().iter().map(|held| Extent {
+                start: held.start_unit(),
+                len: u64::from(held.len_units()),
+                slot: HOLD_SET,
+            }));
+        let left = (self.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        out.extents
+            .extend(left.runs.iter().flatten().map(|&(start, end)| Extent {
+                start,
+                len: end - start,
+                slot: LEFT_OUT,
+            }));
+        drop(left);
         let free = tables.free_slots();
         let records = pool.records();
         // Level 0 holds whole words, at least one, so the copy reaches the
         // bits past the last slot, which the set keeps clear.
-        for slot in 0..level0_words(records.len()) * u64::BITS as usize {
-            out.free_slots.push(free.contains(slot));
-        }
+        let bits = level0_words(records.len()) * u64::BITS as usize;
+        out.free_slots
+            .extend((0..bits).map(|slot| free.contains(slot)));
         out.unreadable = copy_slots(records, &mut tables, out).err();
         access.release();
     }
@@ -345,24 +367,29 @@ impl Holdings {
         {
             return Err(Fault::Overlap { slot: pair[1].slot });
         }
-        // The gaps before each held extent and before the volume's end are
-        // the unheld runs, in address order.
-        let (mut runs, mut cursor, mut free_units) = (0, 0, 0);
+        // The gaps before each held extent and before the volume's end hold
+        // the free runs and the kept units, in address order.
+        let (mut runs, mut cursor, mut free_units, mut kept) = (0, 0, 0, 0);
         for at in 0..=self.extents.len() {
             let (start, end) = match self.extents.get(at) {
                 Some(extent) => (extent.start, extent.start + extent.len),
                 None => (self.payload_units, self.payload_units),
             };
-            if start > cursor {
-                if self.free_runs.get(runs) != Some(&(cursor, start - cursor)) {
+            let (mut low, mut taken) = (cursor, start - cursor);
+            while let Some(&(from, len)) = self.free_runs.get(runs)
+                && from < start
+            {
+                if from < low || len == 0 || len > start - from {
                     return Err(Fault::FreeRuns);
                 }
+                (low, taken) = (from + len + 1, taken - len);
+                free_units += len;
                 runs += 1;
-                free_units += start - cursor;
             }
+            kept += taken;
             cursor = end;
         }
-        if runs != self.free_runs.len() {
+        if (runs, kept) != (self.free_runs.len(), self.kept_units) {
             return Err(Fault::FreeRuns);
         }
         if counted != self.slots {

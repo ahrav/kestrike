@@ -42,19 +42,24 @@ use std::thread::{Scope, ScopedJoinHandle};
 use super::gate::HostGate;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::evidence::Pair;
-use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
-use crate::failover::retire::Target;
+use crate::failover::flip::volume_state;
+use crate::failover::loss::Receipt;
+use crate::failover::reconcile::{StandbyGate, flip_pends};
+use crate::failover::records::{
+    Host, ShardRecord, StatedLimits, VolumeId, VolumeRecord, VolumeState,
+};
+use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
-    self, CaptureEpoch, CutIntact, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue,
-    WriteRefused,
+    self, CaptureEpoch, CutIntact, LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds,
+    SuffixDue, WriteRefused,
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
-    Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
+    Alarm, CallTimes, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred,
+    WatermarkLog,
 };
-use crate::storage::{CpuSet, Platform, Storage, contain};
+use crate::storage::{CpuSet, LoadedEnds, Platform, Storage, contain};
 
 /// The most jobs outstanding at once.
 pub const DEPTH: usize = 4;
@@ -62,8 +67,7 @@ pub const DEPTH: usize = 4;
 /// A store job the lane thread runs. Each variant is one kind; the lane holds at most one job of each kind.
 #[derive(Debug)]
 pub enum Job {
-    /// Reads the volume record `volume` through the client's volume memo ([`Client::read_volume`]), then the shard
-    /// record of `shard` (READ-ORDER). `sent_at` is a serving-clock sample the submitter takes before the submit,
+    /// `sent_at` is a serving-clock sample the submitter takes before the submit,
     /// which [`Done::View`] returns unchanged. A View can wait in the queue and behind the job running at its submit,
     /// so the shard read is sent at or after `sent_at` and before the completion's adoption: `sent_at` is a lower
     /// bound on the send time, and the adoption time an upper bound.
@@ -71,39 +75,50 @@ pub enum Job {
         volume: VolumeId,
         shard: Shard,
         sent_at: u64,
+        paired: bool,
     },
     /// Confirms the tenure's set over `read` with an own shard-record write ([`checkpoint::confirm`]).
     Confirm {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
+        holds: (u64, u64),
     },
-    /// Opens the tenure's suffix over `read` ([`checkpoint::open_suffix`]), first certifying each `(session, certified
-    /// end)` of `ends`, the predecessor suffix ends the warm load established. The lane passes `ends` on unchecked.
+    /// `ends` identifies the predecessor suffix ends the load certified for the owner's attach.
     /// Over a storage that returns `None` for its block-write verdict the job sends no store request and returns the
     /// read with `false`.
     Open {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
-        ends: Vec<(u64, u64)>,
+        ends: LoadedEnds,
         bounds: SuffixBounds,
+        holds: (u64, u64),
     },
-    /// Lists the attachments of `volume` through `plane`; `sent_at` is the owner's turn time at the submit.
+    /// Lists the attachments of `volume` through `plane`; `sent_at` is a reading of the turn clock taken at the
+    /// submit (STEP-READING in `duties.rs`).
     Listing {
         plane: Plane,
         volume: VolumeId,
         sent_at: u64,
     },
-    Page {
-        request: PageRequest,
-    },
+    /// Each request represents an in-flight write to a distinct page.
+    Page { requests: Vec<PageRequest> },
     /// Runs one store step of the tenure's open suffix over `read`, which shows `own`, under `bounds`.
     Step {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
         bounds: SuffixBounds,
+        holds: (u64, u64),
+    },
+    PageStep {
+        requests: Vec<PageRequest>,
+        possible: PossiblyNamed,
+        read: Read<ShardRecord>,
+        own: Target,
+        bounds: SuffixBounds,
+        holds: (u64, u64),
     },
     /// Publishes `staged` over `read`, which shows `own`, under the proof `cut` and the capture epoch `epoch` the owner
     /// thread read directly before the submit. The tenure knows `read`'s checkpoint when its set holds that slot.
@@ -116,6 +131,7 @@ pub enum Job {
         own: Target,
         session: u64,
         end: u64,
+        holds: (u64, u64),
     },
     /// The withdrawn owner's planned transfer ([`Client::transfer`]) of `read`, the record its certify committed, to
     /// `target` for the tenure `outgoing` names. The job carries the standby gate and its completion returns it.
@@ -123,13 +139,20 @@ pub enum Job {
     /// ENDED-GRANTS-NOTHING: the job reads the volume record of `read`'s active volume after the shard read whose
     /// version the write conditions on, and issues the write only when that record enrolls a pair for `target`'s live
     /// attach. A target whose entry reads ended, gone or unenrolled refuses `Stale(Target)`, and a failed read returns
-    /// its error, each with no write. The volume read and the shard write are two requests: an attach end that commits
-    /// between them is the outcome the target's own restart checks read.
+    /// its error. Each error ends the job before the shard write. An attach end can commit between the volume read and
+    /// the shard write.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard's step acts on no volume that another shard's record
+    /// owns, so the job judges the volume record that read returned under `read` by [`volume_state`] and refuses
+    /// `Stale(Target)`, with no write, where the record names another shard than `read`'s. A record that names no
+    /// shard passes, as it passes every reader of the rule. A name that lands behind the volume read is read at
+    /// the target's role read, which parks on it (`host::recover`).
     Transfer {
         gate: StandbyGate,
         read: Read<ShardRecord>,
         outgoing: Outgoing,
         target: Host,
+        own: Option<StatedLimits>,
     },
     /// The owner's pair drop: an exact-version replace of `read`, the volume record a [`Job::View`] returned, with
     /// [`VolumeRecord::dropped`] of `pairs` for `session`, which keeps the record's fence (EndOrder). The caller
@@ -178,9 +201,15 @@ pub enum Done {
     /// request.
     /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
     /// block-write verdict.
+    /// `spent` is the opening's decision that the read record leaves no LSN for a suffix of the tenure. The opening
+    /// takes it behind its ownership, layout and manifest checks and ahead of its certification write, so it stands
+    /// beside a refused or unanswered certification as beside `WriteRefused::Spent`.
+    /// `lost` holds the open's tries of the capture mutex that found it held.
     Open {
         possible: PossiblyNamed,
         opened: Result<(Read<ShardRecord>, bool), WriteRefused>,
+        spent: bool,
+        lost: LostTries,
     },
     Listing {
         plane: Plane,
@@ -188,15 +217,24 @@ pub enum Done {
         sent_at: u64,
     },
     Page {
-        reply: PageReply,
+        replies: Vec<PageReply>,
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
-    /// `due` is `None` if the step fails to acquire the capture mutex on its single try, the storage or opened log
-    /// belongs to a different pair than the set, or the set does not hold the read under `own`.
+    /// `due` is `None` if the step's sample finds the storage in finalization or fails its one try of the capture
+    /// mutex, the storage or opened log belongs to a different pair than the set, or the set does not hold the read
+    /// under `own`. `lost` holds the step's tries of the capture mutex that found it held.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
         due: Option<SuffixDue>,
+        lost: LostTries,
+    },
+    PageStep {
+        replies: Vec<PageReply>,
+        possible: PossiblyNamed,
+        stepped: Result<Read<ShardRecord>, WriteRefused>,
+        due: Option<SuffixDue>,
+        lost: LostTries,
     },
     /// The Publish's set and stage, and the committed read or the refusal.
     Publish {
@@ -210,7 +248,8 @@ pub enum Done {
         certified: Result<Read<ShardRecord>, WriteRefused>,
     },
     /// The gate the job carried and [`Client::transfer`]'s result, or the enrollment read's refusal with no write:
-    /// `Stale(Target)` for a target the volume record leaves unenrolled and the read's error for a failed read.
+    /// `Stale(Target)` for a target the volume record leaves unenrolled or a volume record that names another shard
+    /// than the job's read, and the read's error for a failed read.
     Transfer {
         gate: StandbyGate,
         transferred: Result<Transferred, StoreError>,
@@ -241,9 +280,15 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             volume,
             shard,
             sent_at,
+            paired,
         } => {
-            let volume = client.read_volume(volume);
-            let shard = client.read_sent::<ShardRecord>(Key::Shard(shard), sent_at);
+            let (volume, shard) = match paired {
+                true => client.read_view(volume, shard, sent_at),
+                false => {
+                    let volume = client.read_volume(volume);
+                    (volume, client.read_sent(Key::Shard(shard), sent_at))
+                }
+            };
             Done::View {
                 sent_at,
                 volume,
@@ -254,8 +299,11 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             mut possible,
             read,
             own,
+            holds,
         } => {
-            let confirmed = checkpoint::confirm(client, &mut possible, &read, own);
+            let confirmed = client.again(holds, |client| {
+                checkpoint::confirm(client, &mut possible, &read, own)
+            });
             Done::Confirm {
                 possible,
                 confirmed,
@@ -267,15 +315,25 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             ends,
             bounds,
+            holds,
         } => {
-            let opened = checkpoint::open_suffix(
-                client,
-                &mut possible,
-                (read, own),
-                (storage, &ends),
-                bounds,
-            );
-            Done::Open { possible, opened }
+            let mut lost = LostTries::default();
+            let (opened, spent) = client.again(holds, |client| {
+                checkpoint::open_suffix(
+                    client,
+                    &mut possible,
+                    (read, own),
+                    (storage, &ends),
+                    bounds,
+                    &mut lost,
+                )
+            });
+            Done::Open {
+                possible,
+                opened,
+                spent,
+                lost,
+            }
         }
         Job::Listing {
             mut plane,
@@ -289,21 +347,61 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 sent_at,
             }
         }
-        Job::Page { request } => Done::Page {
-            reply: request.run(client),
+        Job::Page { requests } => Done::Page {
+            replies: PageRequest::run_all(requests, client),
         },
         Job::Step {
             mut possible,
             read,
             own,
             bounds,
+            holds,
         } => {
-            let (stepped, due) =
-                checkpoint::suffix_step(client, &mut possible, (read, own), storage, bounds);
+            let mut lost = LostTries::default();
+            let (stepped, due) = client.again(holds, |client| {
+                checkpoint::suffix_step(
+                    client,
+                    &mut possible,
+                    (read, own),
+                    storage,
+                    bounds,
+                    &mut lost,
+                )
+            });
             Done::Step {
                 possible,
                 stepped,
                 due,
+                lost,
+            }
+        }
+        Job::PageStep {
+            requests,
+            mut possible,
+            read,
+            own,
+            bounds,
+            holds,
+        } => {
+            let mut lost = LostTries::default();
+            let (replies, (stepped, due)) = PageRequest::run_beside(requests, client, |client| {
+                client.again(holds, |client| {
+                    checkpoint::suffix_step(
+                        client,
+                        &mut possible,
+                        (read, own),
+                        storage,
+                        bounds,
+                        &mut lost,
+                    )
+                })
+            });
+            Done::PageStep {
+                replies,
+                possible,
+                stepped,
+                due,
+                lost,
             }
         }
         Job::Publish(publish) => {
@@ -315,19 +413,22 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 epoch,
                 mut staged,
                 loss,
+                holds,
             } = *publish;
             // The tenure knows the checkpoints its set holds: a read naming a slot outside it is refused `Known`.
             let known = (read.value().checkpoint).filter(|named| possible.contains(named.slot));
             let published = match loss.as_ref().is_some_and(crate::storage::LossWord::is_lost) {
                 true => Err(WriteRefused::Lost),
-                false => checkpoint::publish(
-                    client,
-                    &mut possible,
-                    &read,
-                    (own, known),
-                    (&cut, epoch),
-                    &mut staged,
-                ),
+                false => client.again(holds, |client| {
+                    checkpoint::publish(
+                        client,
+                        &mut possible,
+                        &read,
+                        (own, known),
+                        (&cut, epoch),
+                        &mut staged,
+                    )
+                }),
             };
             Done::Publish {
                 possible,
@@ -341,15 +442,16 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             session,
             end,
+            holds,
         } => {
             let ancestry = read.value().ancestry;
             let own_suffix = (ancestry.as_slice().iter()).any(|suffix| suffix.session == session);
             // A tenure whose log never opened records no suffix of its own: its own exact-version write over the
             // record settles the set and proves the record still holds the tenure.
-            let certified = match own_suffix {
-                true => checkpoint::certify(client, &mut possible, (&read, own), (session, end)),
+            let certified = client.again(holds, |client| match own_suffix {
+                true => checkpoint::certify(client, &mut possible, (&read, own), end),
                 false => checkpoint::confirm(client, &mut possible, &read, own),
-            };
+            });
             Done::Certify {
                 possible,
                 end,
@@ -361,6 +463,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             read,
             outgoing,
             target,
+            own,
         } => {
             #[cfg(test)]
             let skips = crate::host::duties::transfer_tests::planted_enrollment_unread();
@@ -368,13 +471,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let skips = false;
             let enrolled = match skips {
                 true => Ok(()),
-                false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
-                    |read| {
-                        (read.value().enrolled(target).is_some())
-                            .then_some(())
-                            .ok_or(StoreError::Stale(crate::failover::retire::Stale::Target))
-                    },
-                ),
+                false => admits_transfer(client, read.value(), target, own.as_ref()),
             };
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
@@ -400,7 +497,43 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
     contain(run).unwrap_or(Done::Panicked)
 }
 
-/// A [`Job::Publish`]'s inputs: every value [`checkpoint::publish`] takes, moved to the lane thread.
+pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
+    let active = volume_state(record, held) == Ok(VolumeState::Active);
+    let unmodified = held.modification.is_none();
+    let mut owned = (held.pairs.iter()).filter(|recorded| recorded.host == record.owner);
+    active
+        && unmodified
+        && held.enrolled(target).is_some()
+        && owned.any(|recorded| held.preemptable(recorded))
+}
+
+pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    record: &ShardRecord,
+    target: Host,
+    own: Option<&StatedLimits>,
+) -> Result<(), StoreError> {
+    let refused = StoreError::Stale(Stale::Target);
+    let volume = client.read::<VolumeRecord>(Key::Volume(record.active))?;
+    if !transferable(record, volume.value(), target) {
+        return Err(refused);
+    }
+    let stated = own.zip(volume.value().stated(target));
+    if stated.is_some_and(|(own, stated)| !stated.holds(own)) {
+        return Err(refused);
+    }
+    if record.spare.is_none() {
+        return Ok(());
+    }
+    match client.read::<Receipt>(Key::Replacement(record.shard)) {
+        Err(StoreError::Absent) => Ok(()),
+        Ok(receipt) if !flip_pends(record, receipt.value()) => Ok(()),
+        Ok(_) => Err(refused),
+        Err(error) => Err(error),
+    }
+}
+
+/// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.
 #[derive(Debug)]
 pub struct Publish {
     pub possible: PossiblyNamed,
@@ -409,6 +542,8 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
+    pub holds: (u64, u64),
+    /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true`, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged.
     pub loss: Option<crate::storage::LossWord>,
 }
 
@@ -423,11 +558,14 @@ impl std::fmt::Debug for Plane {
     }
 }
 
-/// The store client's tally since `Client::open` and its alarm, copied on the lane thread after a job.
+/// After a job, the lane thread snapshots the store client's monitors. `outcomes` covers the period since
+/// `Client::open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Monitors {
     pub outcomes: Tally,
     pub alarm: Alarm,
+    pub silent: u64,
+    pub calls: Option<CallTimes>,
 }
 
 impl Monitors {
@@ -435,6 +573,8 @@ impl Monitors {
         Self {
             outcomes: client.outcomes(),
             alarm: client.alarm(),
+            silent: client.silent(),
+            calls: client.call_times(),
         }
     }
 }
@@ -554,6 +694,7 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     holding: bool,
     /// [`Inline::defer`] initializes the queue; [`Inline::release_deferred`] runs one queued job per call in FIFO order.
     deferred: Option<VecDeque<Job>>,
+    sampled: VecDeque<Option<(u64, u64)>>,
     opens: Vec<Result<bool, WriteRefused>>,
 }
 
@@ -681,6 +822,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 released: VecDeque::new(),
                 holding: false,
                 deferred: None,
+                sampled: VecDeque::new(),
                 opens: Vec::new(),
             })),
             outstanding: Vec::with_capacity(DEPTH),
@@ -708,9 +850,9 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 waiting.ready.notify_one();
             }
             #[cfg(test)]
-            Mode::Inline(inline) => match inline.deferred.as_mut() {
-                Some(deferred) => deferred.push_back(job),
-                None => inline.run(kind, job),
+            Mode::Inline(inline) => match inline.deferred.is_some() {
+                true => inline.queue(job),
+                false => inline.run(kind, job),
             },
         }
         self.outstanding.push(kind);
@@ -855,11 +997,33 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
         self.deferred.get_or_insert_with(VecDeque::new);
     }
 
+    /// A deferred `Job::Step` uses the `(head, durable)` pair captured at submission when `with_suffix` succeeds.
+    fn queue(&mut self, job: Job) {
+        let sample = match &job {
+            Job::Step { .. } | Job::PageStep { .. } => {
+                let sampled = self.storage.with_suffix(|log| (log.head(), log.durable()));
+                sampled.ok()
+            }
+            _ => None,
+        };
+        self.sampled.push_back(sample);
+        self.deferred
+            .get_or_insert_with(VecDeque::new)
+            .push_back(job);
+    }
+
+    pub(crate) fn deferred_len(&self) -> usize {
+        self.deferred.as_ref().map_or(0, VecDeque::len)
+    }
+
     pub(crate) fn release_deferred(&mut self) -> bool {
         let Some(job) = self.deferred.as_mut().and_then(VecDeque::pop_front) else {
             return false;
         };
+        let sample = self.sampled.pop_front().flatten();
+        checkpoint::SUBMITTED.with(|submitted| submitted.set(sample));
         self.run(std::mem::discriminant(&job), job);
+        checkpoint::SUBMITTED.with(|submitted| submitted.set(None));
         true
     }
 

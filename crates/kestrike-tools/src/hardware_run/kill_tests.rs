@@ -25,6 +25,8 @@ use crate::text::Text;
 pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 const KILLED: &str = "killed-e1.json";
 const SERVE: &str = r#"echo READY; read line < "$CUE"; exit 0"#;
+/// [`SERVE`] with a member in the leader's group that outlives the leader.
+const BROOD: &str = r#"sleep 600 & echo READY; read line < "$CUE"; exit 0"#;
 
 /// `Group` holds the process group of a case its test started. On drop, while this process holds the
 /// leader unreaped, the PID names that group: the group gets SIGKILL, which also ends a stopped
@@ -166,9 +168,20 @@ struct Served {
 }
 
 fn served<'a>(lane: &mut Lane<'a, System>, place: &Place, cue: &Cue, grace: &str) -> Served {
+    served_by(lane, place, cue, grace, SERVE)
+}
+
+/// [`served`] for a case that runs `script`.
+fn served_by<'a>(
+    lane: &mut Lane<'a, System>,
+    place: &Place,
+    cue: &Cue,
+    grace: &str,
+    script: &str,
+) -> Served {
     let case = the_case(grace);
     let mut entry = entry();
-    let (argv, environ) = (shell(SERVE), environ(cue));
+    let (argv, environ) = (shell(script), environ(cue));
     let start = Start {
         argv: &argv,
         environ: &environ,
@@ -300,6 +313,11 @@ enum Meanwhile {
     Nothing,
     Signal,
     GroupEnds,
+    /// The leader ends by a SIGKILL of its own while a member of its group lives; with
+    /// `unrecorded`, the lane's observer cannot append.
+    LeaderKilled {
+        unrecorded: bool,
+    },
 }
 
 struct Marked {
@@ -338,11 +356,26 @@ fn at_the_marker(label: &str, meanwhile: &Meanwhile) -> Marked {
     let interrupt = Interrupt::new();
     let cue = Cue::new(place.scratch.0.join("cue"));
     let mut lane = live(&place, &interrupt);
-    let mut served = served(&mut lane, &place, &cue, "20");
+    let script = match meanwhile {
+        Meanwhile::LeaderKilled { .. } => BROOD,
+        _ => SERVE,
+    };
+    let mut served = served_by(&mut lane, &place, &cue, "20", script);
     let pid = served.supervised.pid();
     let boot = place.scratch.0.join("boot-fifo");
     fifo(&boot);
     lane.boot.clone_from(&boot);
+    if let Meanwhile::LeaderKilled { unrecorded: true } = meanwhile {
+        let file = place.scratch.0.join("file");
+        fs::write(&file, "").expect("the file is written");
+        lane.observer = Observer::new(
+            file.join("observer").as_os_str(),
+            OsStr::new("e1"),
+            Text::from("host-pair"),
+            Text::from("owner"),
+            Duration::from_secs(5),
+        );
+    }
     let (status, acted) = thread::scope(|scope| {
         scope.spawn(|| {
             let mut identity = writer(&boot);
@@ -353,6 +386,16 @@ fn at_the_marker(label: &str, meanwhile: &Meanwhile) -> Marked {
                     cue.give();
                     until("the leader ends on its cue", || {
                         held(pid).ok() == Some(Held::Ended(0))
+                    });
+                }
+                Meanwhile::LeaderKilled { .. } => {
+                    let leader = libc::pid_t::try_from(pid).expect("a PID is positive");
+                    // SAFETY: `kill` takes no pointer, and this process holds the leader
+                    // unreaped, so the PID names the leader.
+                    let sent = unsafe { libc::kill(leader, libc::SIGKILL) };
+                    assert_eq!(sent, 0, "{}", std::io::Error::last_os_error());
+                    until("the leader ends by its signal", || {
+                        held(pid).ok() == Some(Held::Ended(-libc::SIGKILL))
                     });
                 }
             }
@@ -422,6 +465,39 @@ fn a_group_that_ends_during_the_marker_s_write_takes_no_sigkill_and_loses_the_ma
     assert_eq!(ended.kinds, ["ready"]);
     assert_eq!(ended.markers, [format!("{}.json", ended.pid)]);
     assert!(ended.held.is_empty());
+}
+
+/// A leader that had ended at the read just ahead of the kill's send stands in what the lane
+/// stores of the kill. The leader of a case with a member in its group takes a SIGKILL of its
+/// own during the marker's write, behind the kill's first read: the lane still kills the
+/// group, and the `killed` event in the entry holds the leader's status, -9, as `ended`; where
+/// the observer cannot append, the object of the unrecorded kill holds it. The control arm,
+/// a leader that runs at that read, leaves a `killed` event with no such member. A lane that
+/// stores the kill alike in both arms leaves no `ended`.
+#[test]
+fn a_leader_that_ended_ahead_of_the_kill_s_send_stands_in_what_the_lane_stores_of_the_kill() {
+    let running = at_the_marker("kill-leader-control", &Meanwhile::Nothing);
+    let Some(Value::Object(killed)) = running.entry.get("killed") else {
+        panic!("the kill is recorded in {:?}", running.entry);
+    };
+    assert_eq!(member(killed, "kind"), text("killed"));
+    assert_eq!(killed.get("ended"), None, "{killed:?}");
+    let ended = super::super::case::integer(-i64::from(libc::SIGKILL));
+    for unrecorded in [false, true] {
+        let dead = at_the_marker("kill-leader-dead", &Meanwhile::LeaderKilled { unrecorded });
+        assert_eq!(dead.status, Some(-libc::SIGKILL), "{unrecorded}");
+        let Some(Value::Object(killed)) = dead.entry.get("killed") else {
+            panic!("the kill is recorded in {:?}", dead.entry);
+        };
+        assert_eq!(killed.get("ended"), Some(&ended), "{killed:?}");
+        let stored = ["kind", "unrecorded"].map(|member| killed.get(member).is_some());
+        assert_eq!(stored, [!unrecorded, unrecorded], "{killed:?}");
+        let kinds: &[&str] = match unrecorded {
+            true => &["ready"],
+            false => &["ready", "killed"],
+        };
+        assert_eq!(dead.kinds, kinds, "{unrecorded}");
+    }
 }
 
 #[test]
@@ -551,6 +627,32 @@ fn a_group_left_killed_joins_the_held_rows_with_the_custody_its_marker_write_lef
         assert_eq!(member(&entry, "custody"), text(&custody));
         assert_eq!(lane.held(), [(4242, Text::from(custody.as_str()))]);
     }
+}
+
+/// A group left killed for an entry that carries the member `device_stop` has that sentence
+/// behind its custody text, in the entry, in the held row and in the group's marker alike.
+///
+/// The case rejects a left-killed custody that drops the sentence: a ready case that outlived
+/// its grace and then its acknowledged SIGKILL would stand in the record with no word of its
+/// device functions.
+#[test]
+fn a_group_left_killed_keeps_its_entry_s_device_stop_behind_its_custody() {
+    let unproven = "the stop of the case's device functions is unproven: the ready case outlived \
+                    its grace behind SIGTERM; no mappings file names its port";
+    let place = Place::new("kill-left-unproven");
+    let interrupt = Interrupt::new();
+    let mut lane = lane_in(&place, killing(), &interrupt, System);
+    let mut entry = entry();
+    entry.insert("device_stop", Value::String(Text::from(unproven)));
+    let left = lane.leave_killed(&mut entry, 4242, &Text::from("a reading"));
+    assert!(left.is_ok(), "{left:?}");
+    let custody = format!("unknown: a reading; the group is left for an operator; {unproven}");
+    assert_eq!(member(&entry, "custody"), text(&custody));
+    assert_eq!(lane.held(), [(4242, Text::from(custody.as_str()))]);
+    assert_eq!(
+        member(&marker(&place, "4242.json"), "custody"),
+        text(&custody)
+    );
 }
 
 #[test]

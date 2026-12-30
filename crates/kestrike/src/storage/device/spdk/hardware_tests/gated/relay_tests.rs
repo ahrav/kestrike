@@ -2,22 +2,29 @@ use super::super::cell::cap::Capped;
 use super::relay::{Relayed, Sampled};
 use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{
-    Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
+    Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
 };
-use crate::storage::{CompletionSink, Disk};
+use crate::storage::{
+    CommandToken, CompletionSink, DeviceRange, Disk, Fenced, PoolKind, QuiesceStatus,
+    ReservationCommand,
+};
 
 const BLOCK: u32 = 4096;
 
-fn simulated() -> (SimDisk, SimControl) {
-    sim(SimConfig {
+fn config(mode: Mode) -> SimConfig {
+    SimConfig {
         seed: 7,
         capacity: 64 * u64::from(BLOCK),
         queue_depth: 4,
         max_transfer: BLOCK,
         form: StatusForm::Kernel,
-        mode: Mode::Direct,
+        mode,
         script: SCRIPT,
-    })
+    }
+}
+
+fn simulated() -> (SimDisk, SimControl) {
+    sim(config(Mode::Direct))
 }
 
 fn relayed() -> (Relayed<SimDisk>, SimControl) {
@@ -25,6 +32,29 @@ fn relayed() -> (Relayed<SimDisk>, SimControl) {
     let capped = Capped::new(disk, 32 * u64::from(BLOCK))
         .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
     (Relayed::over(capped), control)
+}
+
+#[test]
+fn a_ring_through_the_relay_the_sampling_wrapper_and_the_cap_polls_the_driver_s_pair() {
+    use super::super::super::disk_tests::{Call, Kind, calls};
+    use super::super::super::pairs_tests::{driver, limits_of, named_from, submit_at};
+    let mut pages = vec![0u8; 4 * BLOCK as usize];
+    let mut disk = driver("scripted:ring-relayed", limits_of(8, 10, 2), 2, &mut pages);
+    assert_eq!(
+        submit_at(&mut disk, Kind::Write, (0, 3), &mut pages),
+        Ok(())
+    );
+    let cap = disk.geometry().capacity;
+    let capped = Capped::new(disk, cap)
+        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+    let mut relayed = Relayed::over(capped);
+    let mark = calls().len();
+    assert_eq!(relayed.ring(), 1);
+    assert_eq!(
+        named_from(Call::Poll, mark),
+        [0],
+        "the driver polls the pair that took the write"
+    );
 }
 
 #[test]
@@ -59,6 +89,42 @@ fn a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss
 fn pick(disk: &mut Relayed<SimDisk>) {
     let mut scratch = Vec::with_capacity(1);
     disk.pick_completions(&mut CompletionSink::new(&mut scratch, 1));
+}
+
+#[test]
+fn the_relay_forwards_a_write_list_to_its_driver_and_samples_the_loss_once_behind_it() {
+    let wide = SimConfig {
+        max_transfer: 2 * BLOCK,
+        ..config(Mode::Direct)
+    };
+    let (disk, control) = sim(wide);
+    let capped = Capped::new(disk, 32 * u64::from(BLOCK))
+        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+    let mut disk = Relayed::over(capped);
+    let arena = crate::storage::gate_fixture::arena();
+    let filled = |byte: u8| {
+        let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        buffer.bytes_mut().fill(byte);
+        buffer
+    };
+    let (first, second) = (filled(0xA1), filled(0xB2));
+    let pieces = [first.range(BLOCK).unwrap(), second.range(BLOCK).unwrap()];
+    let device = DeviceRange::new(u64::from(BLOCK), 2 * BLOCK).unwrap();
+    let queries = control.loss_queries();
+    // SAFETY: The simulated device accesses `first` and `second` only during driver and control calls on this thread. Both buffers remain live and unchanged during those calls.
+    let submitted = unsafe { disk.submit_write_list(CommandToken::from_raw(1), device, &pieces) };
+    assert_eq!(
+        (submitted, control.loss_queries() - queries),
+        (Ok(()), 1),
+        "the simulated device took the list, and the call sampled the loss once"
+    );
+    control.tick(64);
+    pick(&mut disk);
+    let expected = [[0xA1; BLOCK as usize], [0xB2; BLOCK as usize]].concat();
+    assert!(
+        control.device(BLOCK as usize, 2 * BLOCK as usize) == expected,
+        "the device holds the first piece, then the second"
+    );
 }
 
 #[test]
@@ -108,6 +174,7 @@ fn the_relay_reads_a_loss_the_inner_driver_latched_between_its_calls() {
 #[test]
 fn the_relay_reads_a_loss_query_that_unwinds_as_a_loss_and_keeps_it() {
     let (mut disk, control) = relayed();
+    let earlier = disk.loss_word().expect("the inner driver's loss handle");
     control.unwind_next(Some(Unwind::LossQuery));
     let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| disk.lost()));
     assert_eq!(
@@ -115,10 +182,17 @@ fn the_relay_reads_a_loss_query_that_unwinds_as_a_loss_and_keeps_it() {
         (Some(true), false),
         "the relay contains the unwound query and reads it as a loss on a live device"
     );
+    let word = disk.loss_word().expect("the relay's loss handle");
+    assert_eq!(
+        (word.is_lost(), earlier.is_lost()),
+        (true, false),
+        "a handle taken behind the unwound query reads the relay's loss, and one taken ahead of it reads the inner driver's latch alone"
+    );
     pick(&mut disk);
+    let kept = disk.loss_word().is_some_and(|word| word.is_lost());
     assert!(
-        disk.lost(),
-        "a later sample that reads no loss keeps the loss the relay recorded"
+        disk.lost() && kept,
+        "a later sample that reads no loss keeps the loss the relay recorded, and so does its loss handle"
     );
 }
 
@@ -186,5 +260,111 @@ fn a_table_over_the_relay_records_a_sample_s_unwound_query_behind_a_later_sample
             unwinds,
             "unwinds {unwinds}: the table records the loss the pick's sample read from its unwound query"
         );
+    }
+}
+
+#[test]
+fn each_sampled_call_of_the_relay_keeps_the_loss_its_one_sample_reads() {
+    use crate::storage::gate_fixture;
+    #[derive(Debug, Clone, Copy)]
+    enum Call {
+        Geometry,
+        Read,
+        Write,
+        Reservation,
+        Admission,
+        Service,
+        Quiesce,
+    }
+    let arena = gate_fixture::arena();
+    let modeled = Mode::Modeled {
+        backing_len: arena.backing().extent(),
+    };
+    for call in [
+        Call::Geometry,
+        Call::Read,
+        Call::Write,
+        Call::Reservation,
+        Call::Admission,
+        Call::Service,
+        Call::Quiesce,
+    ] {
+        for unwinds in [true, false] {
+            let (disk, control) = sim(config(modeled));
+            let (disk, registry) = gate_fixture::reserving(disk);
+            let capped = Capped::new(disk.with_medium_open(), 32 * u64::from(BLOCK))
+                .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+            let mut disk = Relayed::over(capped);
+            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+            let memory = buffer.range(BLOCK).unwrap();
+            let (token, device) = (
+                CommandToken::from_raw(1),
+                DeviceRange::new(0, BLOCK).unwrap(),
+            );
+            let report = ReservationCommand::Report { not_before: 0 };
+            let report_memory = crate::storage::DmaRange::new(
+                memory.addr(),
+                memory.offset(),
+                gate_fixture::limits().report_bytes(),
+            );
+            if unwinds {
+                control.unwind_next(Some(Unwind::LossQuery));
+            }
+            let queries = control.loss_queries();
+            let submitted = match call {
+                Call::Geometry => {
+                    let _ = disk.geometry();
+                    None
+                }
+                // SAFETY: the modeled device never accesses `memory`, `buffer` outlives the proven stop below, and `token` is this driver's only command.
+                Call::Read => Some(unsafe { disk.submit_read(token, device, memory) }),
+                // SAFETY: the modeled device never accesses `memory`, `buffer` outlives the proven stop below, and `token` is this driver's only command.
+                Call::Write => Some(unsafe { disk.submit_write(token, device, memory) }),
+                // SAFETY: `report_memory` spans the Report length of the driver's limits inside `buffer`, which outlives the proven stop below; the reserving driver writes a Report's bytes only at a pick, and the test makes none; `token` is this driver's only command.
+                Call::Reservation => {
+                    Some(unsafe { disk.submit_reservation(token, report, report_memory) })
+                }
+                Call::Admission => {
+                    disk.admit_medium(&Fenced::assumed());
+                    None
+                }
+                Call::Service => {
+                    disk.service();
+                    None
+                }
+                Call::Quiesce => {
+                    let _ = disk.quiesce();
+                    None
+                }
+            };
+            let logged: &[ReservationCommand] = if matches!(call, Call::Reservation) {
+                &[report]
+            } else {
+                &[]
+            };
+            assert_eq!(
+                (
+                    submitted,
+                    registry.borrow().log.as_slice(),
+                    control.loss_queries() - queries,
+                    control.gone()
+                ),
+                (
+                    matches!(call, Call::Read | Call::Write | Call::Reservation).then_some(Ok(())),
+                    logged,
+                    1,
+                    false
+                ),
+                "premise: {call:?}, unwinds {unwinds}: the driver accepted a submit, logged an accepted Report, and the call's one sample asked a live device"
+            );
+            assert_eq!(
+                disk.lost(),
+                unwinds,
+                "{call:?}: the relay keeps the loss the call's sample read from its unwound query, and reads none without it"
+            );
+            control.set_quiesce(QuiesceMode::Reset);
+            assert_eq!(disk.quiesce(), QuiesceStatus::Stopped, "{call:?}");
+            drop(buffer);
+        }
     }
 }

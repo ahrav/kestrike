@@ -160,8 +160,9 @@ pub enum QuiesceStatus {
 
 /// Read-only access to a driver's loss flag. When the driver latches a device loss it stores `true` with release, and the flag then stays `true` for the driver's life.
 /// A load reads `true` if the latch happens-before the load. A load concurrent with the latch can read either value.
+/// For a word with a controller flag, `is_lost` reports loss when either flag reads `true`.
 #[derive(Debug, Clone)]
-pub struct LossWord(Arc<AtomicBool>);
+pub struct LossWord(Arc<AtomicBool>, Option<Arc<AtomicBool>>);
 
 /// [`latch`](Self::latch) stores `true` with release, and the flag then stays `true` for the latch's life.
 #[derive(Debug, Default)]
@@ -173,13 +174,18 @@ impl LossLatch {
     }
 
     pub fn word(&self) -> LossWord {
-        LossWord(Arc::clone(&self.0))
+        LossWord(Arc::clone(&self.0), None)
     }
 }
 
 impl LossWord {
+    pub(crate) fn beside(self, controller: Arc<AtomicBool>) -> Self {
+        Self(self.0, Some(controller))
+    }
+
     pub fn is_lost(&self) -> bool {
         self.0.load(Ordering::Acquire)
+            || (self.1.as_ref()).is_some_and(|controller| controller.load(Ordering::Acquire))
     }
 }
 
@@ -200,6 +206,7 @@ impl LossWord {
 /// - **I9.** Each value of the implementing type owns its command queue: a command accepted through one value is reported only through that value, and never through another value or a later borrow of the same device after the first is dropped. A handle type that shares a device, such as `&mut Driver`, cannot uphold this.
 /// - **I10.** A submit that unwinds leaves its command possibly accepted: the device may still access its memory and a later pick may report its token, and a `quiesce` that returns `Stopped` ends that access as I6 ends an accepted command's. The driver stays usable for later picks and quiesce calls.
 /// - **I11.** [`single_reach`](Self::single_reach) returns `Some` only from the value that owns the command queue its submits use (I9), at a call when one host alone reaches the device those submits address, and only for the pair its medium admission opens for.
+/// - **I12.** Each successful sink push counts as the token's sole report (I2), even if the pick later unwinds. On unwind, the driver retains device completions awaiting delivery for a later pick (I5). The driver stays usable for later picks and quiesce calls.
 ///
 /// A `quiesce` that returns `Stopped` proves that device access has ended (I6). A driver whose `Drop` frees device resources resets the controller first, or documents that outstanding commands may write the arena until the process exits.
 ///
@@ -226,6 +233,9 @@ impl LossWord {
 ///     fn pick_completions(&mut self, _: &mut CompletionSink<'_>) {}
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
+///     }
+///     fn ring(&mut self) -> u32 {
+///         0
 ///     }
 /// }
 /// ```
@@ -254,6 +264,9 @@ impl LossWord {
 ///     fn pick_completions(&mut self, _: &mut CompletionSink<'_>) {}
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
+///     }
+///     fn ring(&mut self) -> u32 {
+///         0
 ///     }
 /// }
 /// ```
@@ -296,6 +309,33 @@ pub unsafe trait Disk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal>;
+
+    /// The driver submits `pieces` in order as one nonblocking write to `device`. The default implementation refuses the command with `RefusalReason::Unsupported`.
+    ///
+    /// # Safety
+    ///
+    /// Each piece meets the requirements [`submit_read`](Self::submit_read) states for its memory, and other paths may read a piece's bytes while the command is outstanding: a write only reads its memory (I3). The bytes stay unchanged until this token's completion is picked or a quiesce returns `Stopped`.
+    /// The pieces' lengths sum to `device`'s length. Every piece but the first starts at a multiple of [`IO_UNIT`](super::IO_UNIT) of the backing and every piece but the last ends at one, so one command's page list holds them.
+    ///
+    /// # Errors
+    ///
+    /// A [`SubmitRefusal`] means the driver rejected the command before device submission (I1).
+    unsafe fn submit_write_list(
+        &mut self,
+        _token: CommandToken,
+        _device: DeviceRange,
+        _pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        Err(SubmitRefusal {
+            reason: RefusalReason::Unsupported,
+            code: None,
+        })
+    }
+
+    /// `long_write` returns the maximum write size in bytes that the driver accepts as one command.
+    fn long_write(&self) -> u32 {
+        self.geometry().max_transfer
+    }
 
     /// The driver returns the same reservation limits from driver-owned data throughout its lifetime, including after a stop.
     /// Returning `Some` requires an implementation of `submit_reservation` supporting those limits and of `check_reservation_report`.
@@ -367,6 +407,8 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
+    fn ring(&mut self) -> u32;
+
     /// `lost()` returns `true` while the driver runs with a latched device loss.
     /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
     fn lost(&self) -> bool {
@@ -387,6 +429,9 @@ pub unsafe trait Disk {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         None
     }
+
+    /// The staging-backed implementation stores `lane` and passes it to `accept_write` during write submission.
+    fn write_lane(&mut self, _lane: Option<(u32, u64)>) {}
 }
 
 #[cfg(test)]

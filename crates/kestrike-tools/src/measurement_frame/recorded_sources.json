@@ -5,7 +5,8 @@
   "unicode": "13.0.0",
   "machine": "aarch64",
   "libc": "glibc 2.34",
-  "program_sha256": "f556eea729baebd47292a10326f1dead57704f5474a8c941f6d132fb2b69397e"
+  "program_sha256": "f556eea729baebd47292a10326f1dead57704f5474a8c941f6d132fb2b69397e",
+  "reworked": "The asks were recorded from the older script at the commit named here. Since then the asks of what a Python file declares were retired, with the member `declared` that held the replies of the script's Python child. The asks on tests/probe.py and on pipe.py hold the sentence with which the tool refuses a Python path, written by hand. The ask on test-tool.py was respelled onto test-tool.rs `pub fn real`, a file of the same base name in the ask's tree, and holds the script's sentence for a producer in test code. Two sentences read as the tool words them in the asks that hold them: a symbol that its source does not declare is refused `outside test items` where the script wrote `outside docstrings and test items`, and a source that is no Rust file is refused as `is no Rust file, and this check reads Rust sources alone` where the script wrote `is neither Rust nor Python, the sources this check reads`."
  },
  "cases": [
   {
@@ -102,134 +103,6 @@
       {
        "source": {
         "kind": "producer",
-        "path": "doc.py",
-        "symbol": "def ghost"
-       },
-       "problem": "doc.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "doc.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "single.py",
-        "symbol": "def ghost"
-       },
-       "problem": "single.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "single.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "mixed.py",
-        "symbol": "def ghost"
-       },
-       "problem": "mixed.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "mixed.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "escaped.py",
-        "symbol": "def ghost"
-       },
-       "problem": "escaped.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "escaped.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "comment.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "broken.py",
-        "symbol": "def ghost"
-       },
-       "problem": "source broken.py does not parse as Python: EOF while scanning triple-quoted string literal (<unknown>, line 3)"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def ghost"
-       },
-       "problem": "dead.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def inner"
-       },
-       "problem": "dead.py declares no 'def inner' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def outer"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "class Judge"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def decide"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "dead.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
         "path": "scoped.rs",
         "symbol": "pub(crate) fn moved"
        },
@@ -257,7 +130,7 @@
         "path": "scoped.rs",
         "symbol": "fn moved"
        },
-       "problem": "scoped.rs declares no 'fn moved' outside docstrings and test items"
+       "problem": "scoped.rs declares no 'fn moved' outside test items"
       }
      ]
     }
@@ -291,7 +164,7 @@
         "path": "item.rs",
         "symbol": "pub fn only_in_tests"
        },
-       "problem": "item.rs declares no 'pub fn only_in_tests' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn only_in_tests' outside test items"
       },
       {
        "source": {
@@ -299,7 +172,7 @@
         "path": "item.rs",
         "symbol": "fn nested"
        },
-       "problem": "item.rs declares no 'fn nested' outside docstrings and test items"
+       "problem": "item.rs declares no 'fn nested' outside test items"
       },
       {
        "source": {
@@ -307,7 +180,7 @@
         "path": "item.rs",
         "symbol": "pub scratch"
        },
-       "problem": "item.rs declares no 'pub scratch' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub scratch' outside test items"
       },
       {
        "source": {
@@ -315,7 +188,7 @@
         "path": "item.rs",
         "symbol": "const TABLE"
        },
-       "problem": "item.rs declares no 'const TABLE' outside docstrings and test items"
+       "problem": "item.rs declares no 'const TABLE' outside test items"
       },
       {
        "source": {
@@ -323,7 +196,7 @@
         "path": "item.rs",
         "symbol": "fn second_conjunct"
        },
-       "problem": "item.rs declares no 'fn second_conjunct' outside docstrings and test items"
+       "problem": "item.rs declares no 'fn second_conjunct' outside test items"
       },
       {
        "source": {
@@ -331,7 +204,7 @@
         "path": "item.rs",
         "symbol": "fn last_conjunct"
        },
-       "problem": "item.rs declares no 'fn last_conjunct' outside docstrings and test items"
+       "problem": "item.rs declares no 'fn last_conjunct' outside test items"
       },
       {
        "source": {
@@ -409,7 +282,7 @@
         "path": "item.rs",
         "symbol": "pub commented"
        },
-       "problem": "item.rs declares no 'pub commented' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub commented' outside test items"
       },
       {
        "source": {
@@ -417,7 +290,7 @@
         "path": "item.rs",
         "symbol": "pub fn in_string"
        },
-       "problem": "item.rs declares no 'pub fn in_string' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn in_string' outside test items"
       },
       {
        "source": {
@@ -425,7 +298,7 @@
         "path": "item.rs",
         "symbol": "pub fn in_macro"
        },
-       "problem": "item.rs declares no 'pub fn in_macro' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn in_macro' outside test items"
       },
       {
        "source": {
@@ -433,7 +306,7 @@
         "path": "item.rs",
         "symbol": "pub fn in_test_module"
        },
-       "problem": "item.rs declares no 'pub fn in_test_module' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn in_test_module' outside test items"
       },
       {
        "source": {
@@ -441,7 +314,7 @@
         "path": "item.rs",
         "symbol": "pub fn a_test"
        },
-       "problem": "item.rs declares no 'pub fn a_test' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn a_test' outside test items"
       },
       {
        "source": {
@@ -449,7 +322,7 @@
         "path": "item.rs",
         "symbol": "pub fn any_test"
        },
-       "problem": "item.rs declares no 'pub fn any_test' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn any_test' outside test items"
       },
       {
        "source": {
@@ -457,7 +330,7 @@
         "path": "item.rs",
         "symbol": "pub fn in_function_body"
        },
-       "problem": "item.rs declares no 'pub fn in_function_body' outside docstrings and test items"
+       "problem": "item.rs declares no 'pub fn in_function_body' outside test items"
       },
       {
        "source": {
@@ -465,7 +338,7 @@
         "path": "item.rs",
         "symbol": "Output"
        },
-       "problem": "item.rs declares no 'Output' outside docstrings and test items"
+       "problem": "item.rs declares no 'Output' outside test items"
       },
       {
        "source": {
@@ -473,7 +346,7 @@
         "path": "item.rs",
         "symbol": "Report"
        },
-       "problem": "item.rs declares no 'Report' outside docstrings and test items"
+       "problem": "item.rs declares no 'Report' outside test items"
       },
       {
        "source": {
@@ -4098,7 +3971,7 @@
         "path": "notes.md",
         "symbol": "class Producer"
        },
-       "problem": "source notes.md is neither Rust nor Python, the sources this check reads"
+       "problem": "source notes.md is no Rust file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -4106,7 +3979,7 @@
         "path": "tool.sh",
         "symbol": "fn producer"
        },
-       "problem": "source tool.sh is neither Rust nor Python, the sources this check reads"
+       "problem": "source tool.sh is no Rust file, and this check reads Rust sources alone"
       }
      ]
     }
@@ -4222,8 +4095,8 @@
        "def real():\n    pass\n"
       ],
       [
-       "test-tool.py",
-       "def real():\n    pass\n"
+       "test-tool.rs",
+       "pub fn real() {}\n"
       ],
       [
        "tests/notes.md",
@@ -4255,15 +4128,6 @@
        "source": {
         "kind": "campaign",
         "computation": "c"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "campaign",
-        "computation": "c",
-        "path": "tool.py",
-        "symbol": "def real"
        },
        "problem": null
       },
@@ -4677,26 +4541,10 @@
       {
        "source": {
         "kind": "producer",
-        "path": "tool.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "tool.py",
-        "symbol": "def ghost"
-       },
-       "problem": "tool.py declares no 'def ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
         "path": "src/lib.rs",
         "symbol": "pub fn ghost"
        },
-       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside test items"
       },
       {
        "source": {
@@ -4705,16 +4553,7 @@
         "path": "src/lib.rs",
         "symbol": "pub fn ghost"
        },
-       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "campaign",
-        "computation": "c",
-        "path": "tool.py",
-        "symbol": "def ghost"
-       },
-       "problem": "tool.py declares no 'def ghost' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside test items"
       },
       {
        "source": {
@@ -4780,26 +4619,18 @@
       {
        "source": {
         "kind": "producer",
-        "path": "scripts/tool.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
         "path": "tests/probe.py",
         "symbol": "def real"
        },
-       "problem": "producer tests/probe.py is test code"
+       "problem": "source tests/probe.py is a Python file, and this check reads Rust sources alone"
       },
       {
        "source": {
         "kind": "producer",
-        "path": "test-tool.py",
-        "symbol": "def real"
+        "path": "test-tool.rs",
+        "symbol": "pub fn real"
        },
-       "problem": "producer test-tool.py is test code"
+       "problem": "producer test-tool.rs is test code"
       },
       {
        "source": {
@@ -4807,7 +4638,7 @@
         "path": "pipe.py",
         "symbol": "def real"
        },
-       "problem": "source pipe.py PosixPath('<root>/pipe.py') is not a regular file"
+       "problem": "source pipe.py is a Python file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -4823,7 +4654,7 @@
         "path": "tests/notes.md",
         "symbol": "fn producer"
        },
-       "problem": "source tests/notes.md is neither Rust nor Python, the sources this check reads"
+       "problem": "source tests/notes.md is no Rust file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -4832,14 +4663,6 @@
         "symbol": "pub fn real"
        },
        "problem": "producer tests/pipe.rs is test code"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "bom.py",
-        "symbol": "def real"
-       },
-       "problem": "source bom.py does not parse as Python: invalid non-printable character U+FEFF (<unknown>, line 1)"
       }
      ]
     }
@@ -4881,7 +4704,7 @@
         "path": "src/lib.rs",
         "symbol": "Live"
        },
-       "problem": "src/lib.rs declares no 'Live' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'Live' outside test items"
       },
       {
        "source": {
@@ -4889,7 +4712,7 @@
         "path": "src/lib.rs",
         "symbol": "Held"
        },
-       "problem": "src/lib.rs declares no 'Held' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'Held' outside test items"
       },
       {
        "source": {
@@ -4971,7 +4794,7 @@
         "path": "src/lib.rs",
         "symbol": "pub(crate) fn g"
        },
-       "problem": "src/lib.rs declares no 'pub(crate) fn g' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub(crate) fn g' outside test items"
       },
       {
        "source": {
@@ -4995,7 +4818,7 @@
         "path": "src/lib.rs",
         "symbol": "fn b"
        },
-       "problem": "src/lib.rs declares no 'fn b' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'fn b' outside test items"
       },
       {
        "source": {
@@ -5037,7 +4860,7 @@
         "path": "src/lib.rs",
         "symbol": "pub fn probe"
        },
-       "problem": "src/lib.rs declares no 'pub fn probe' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn probe' outside test items"
       },
       {
        "source": {
@@ -5108,7 +4931,7 @@
         "content": "pub fn given() {}\n",
         "target": "src/lib.rs"
        },
-       "problem": "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn real' outside test items"
       },
       {
        "source": {
@@ -5121,30 +4944,6 @@
         "target": "src/lib.rs"
        },
        "problem": null
-      },
-      {
-       "source": {
-        "path": "missing.md",
-        "symbol": "def given"
-       },
-       "resolve": {
-        "producer": false,
-        "content": "def given():\n    pass\n",
-        "target": "tool.py"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "path": "tool.py",
-        "symbol": "def real"
-       },
-       "resolve": {
-        "producer": false,
-        "content": "def given():\n    pass\n",
-        "target": "tool.py"
-       },
-       "problem": "tool.py declares no 'def real' outside docstrings and test items"
       },
       {
        "source": {
@@ -5169,7 +4968,7 @@
         "content": "",
         "target": null
        },
-       "problem": "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn real' outside test items"
       }
      ]
     }
@@ -5263,23 +5062,7 @@
         "path": "alias_notes.rs",
         "symbol": "fn producer"
        },
-       "problem": "source alias_notes.rs is neither Rust nor Python, the sources this check reads"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "linked.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "extra.py",
-        "symbol": "def real"
-       },
-       "problem": null
+       "problem": "source alias_notes.rs is no Rust file, and this check reads Rust sources alone"
       },
       {
        "source": {
@@ -5296,7 +5079,7 @@
         "path": "src/lib.rs",
         "symbol": "pub fn ghost"
        },
-       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside test items"
       },
       {
        "source": {
@@ -5430,23 +5213,7 @@
         "path": "src/lib.rs",
         "symbol": "pub fn absent"
        },
-       "problem": "src/lib.rs declares no 'pub fn absent' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "tool.py",
-        "symbol": "def real"
-       },
-       "problem": null
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "tool.py",
-        "symbol": "def absent"
-       },
-       "problem": "tool.py declares no 'def absent' outside docstrings and test items"
+       "problem": "src/lib.rs declares no 'pub fn absent' outside test items"
       }
      ]
     }
@@ -5547,15 +5314,7 @@
         "path": "crates/\udcc3\udca9/src/store.rs",
         "symbol": "pub fn absent"
        },
-       "problem": "crates/\udcc3\udca9/src/store.rs declares no 'pub fn absent' outside docstrings and test items"
-      },
-      {
-       "source": {
-        "kind": "producer",
-        "path": "crates/\udcc3\udca9/src/tool.py",
-        "symbol": "def real"
-       },
-       "problem": null
+       "problem": "crates/\udcc3\udca9/src/store.rs declares no 'pub fn absent' outside test items"
       },
       {
        "source": {
@@ -5758,18 +5517,5 @@
  "refused": {
   "4cdaacd6d768b4e5287e0f8721e23cb0750b60174ec355cd0e1391436ea3a269": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
   "9ede0f6b6d7f5f01c5eb6721bb4cc1b20feeb70fa8c227e959cfa22e344e71f7": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n"
- },
- "declared": {
-  "073a34e6c85b5c47450c81032306e993074832cff7bc4654b688da51bb514f3a": "refused\ninvalid non-printable character U+FEFF (<unknown>, line 1)\n",
-  "0da1a100a33b2834f7da0ff8417191af7b9fc99da2c502ac41b26fd63cdc443d": "declared\ndef real\n",
-  "3cfe7932b3cb00f42366d4343676692f8c7ebd60b88edeedacbd234125adef42": "declared\ndef outer\nclass Judge\ndef real\ndef decide\n",
-  "7000b580816af4ade49ad1cacf2ad2e235432375d8313cbc70e3b3f11aeaf077": "declared\ndef real\n",
-  "77186eb4cc97a5c9c3579e09985bb3f4d2a7c83fef515d2fd3a110327918478e": "declared\ndef real\n",
-  "843414394a88c2302215da690c9e57ab67075222d10654aaec2ac3b36dbd8133": "declared\ndef given\n",
-  "8ad4a36fd1589fea0d75f32238011add8df0323b9b875be72988538b9aea27b6": "declared\ndef real\n",
-  "8e48a13ab66a7a998e49950c12b41c52b36f4ba466393df7d60365b24db54c79": "declared\ndef real\n",
-  "92cdd6711249ae6516b7d34fd435dff69366c62012cd6e0155e5c977e1a9cb89": "declared\ndef real\n",
-  "b0cd7ae47ab2af2d9b72b56a5462bd4b50e83a0c0246feb31849dc5b6a149e68": "refused\nEOF while scanning triple-quoted string literal (<unknown>, line 3)\n",
-  "be32daf0541777581057a521f4b337f6e0b480cdc615aed0aa7dbda602f5a723": "declared\ndef real\n"
  }
 }

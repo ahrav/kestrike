@@ -132,8 +132,7 @@ fn hit(storage: &Storage<TestPlatform>, n: u8) {
     drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
 }
 
-/// Sieve models retention-aware SIEVE within one domain with three
-/// switchable faults.
+/// Sieve models retention-aware SIEVE in one domain with switchable faults.
 #[derive(Clone)]
 struct Sieve {
     list: Vec<usize>,
@@ -145,9 +144,14 @@ struct Sieve {
     clear_retained: bool,
     /// Fault: a join that ends without reading credits the key's object.
     credit_failed: bool,
+    /// Fault: the hand may evict the newest member (`list[0]`) even when `pass > 1`.
+    take_newest: bool,
     /// Visits, visited-bit clears and visits to retained members during the
     /// last `evict` call.
     counts: (usize, usize, usize),
+    steps: BTreeMap<usize, u64>,
+    clock: u64,
+    sweep: (u64, usize),
 }
 
 impl Sieve {
@@ -159,13 +163,19 @@ impl Sieve {
             reset_hand: false,
             clear_retained: false,
             credit_failed: false,
+            take_newest: false,
             counts: (0, 0, 0),
+            steps: BTreeMap::new(),
+            clock: 0,
+            sweep: (0, 0),
         }
     }
 
     fn insert(&mut self, slot: usize) {
         self.list.insert(0, slot);
         self.visited.remove(&slot);
+        self.clock += 1;
+        self.steps.insert(slot, self.clock);
     }
 
     fn hit(&mut self, slot: usize) {
@@ -205,18 +215,22 @@ impl Sieve {
         }
         self.list.retain(|&s| s != slot);
         self.visited.remove(&slot);
+        self.steps.remove(&slot);
     }
 
     fn evict(&mut self, retained: &BTreeSet<usize>) -> Option<usize> {
         self.counts = (0, 0, 0);
         let tail = *self.list.last()?;
-        let pass = self.list.len();
+        if self.hand.is_none() {
+            self.sweep = (self.clock, 0);
+        }
         let mut at = self.hand.unwrap_or(tail);
-        let (mut in_pass, mut passes, mut cleared) = (0, 0, false);
+        let newest = (self.list.len() as u64 / 10).max(1);
+        let (mut whole, mut wholes, mut moved) = (at == tail, 0, false);
         loop {
-            in_pass += 1;
             self.counts.0 += 1;
-            let next = self.head_side(at).unwrap_or(tail);
+            let next = self.head_side(at);
+            let mut turned = false;
             if retained.contains(&at) {
                 self.counts.2 += 1;
                 if self.clear_retained {
@@ -224,21 +238,36 @@ impl Sieve {
                 }
             } else if self.visited.remove(&at) {
                 self.counts.1 += 1;
-                cleared = true;
+                moved = true;
             } else {
-                self.hand = self.head_side(at);
-                self.list.retain(|&s| s != at);
-                return Some(at);
-            }
-            at = next;
-            if in_pass == pass {
-                passes += 1;
-                in_pass = 0;
-                if passes == 2 || !cleared {
-                    self.hand = Some(at);
-                    return None;
+                let step = self.steps[&at];
+                let kept = at != tail
+                    && (at == self.list[0] || step > self.clock.saturating_sub(newest))
+                    && !self.take_newest;
+                let spent = self.sweep.1 >= 4 * self.list.len();
+                if kept || (spent && at != tail && step > self.sweep.0) {
+                    moved |= !kept;
+                    turned = true;
+                } else {
+                    self.sweep.1 += usize::from(at != tail && step > self.sweep.0);
+                    self.hand = next;
+                    self.list.retain(|&s| s != at);
+                    self.steps.remove(&at);
+                    return Some(at);
                 }
-                cleared = false;
+            }
+            match next.filter(|_| !turned) {
+                Some(next) => at = next,
+                None => {
+                    wholes += usize::from(whole);
+                    self.sweep = (self.clock, 0);
+                    at = tail;
+                    if whole && (!moved || wholes == 2) {
+                        self.hand = Some(at);
+                        return None;
+                    }
+                    (whole, moved) = (true, false);
+                }
             }
         }
     }
@@ -518,7 +547,7 @@ fn victim_sequences_match_the_sieve_oracle() {
                 Evict,
                 Evict,
             ],
-            slots(&[2, 4, 1, 3]),
+            slots(&[2, 1, 3, 4]),
         ),
         (
             "all visited",
@@ -559,6 +588,7 @@ fn victim_sequences_match_the_sieve_oracle() {
                 Publish(2),
                 Publish(3),
                 Publish(4),
+                Publish(5),
                 Hit(1),
                 Evict,
                 Invalidate(3),
@@ -597,7 +627,7 @@ fn victim_sequences_match_the_sieve_oracle() {
                 Evict,
                 Evict,
             ],
-            slots(&[2, 3, 1]),
+            slots(&[2, 1, 3]),
         ),
         (
             "bind at the head between calls",
@@ -610,13 +640,89 @@ fn victim_sequences_match_the_sieve_oracle() {
                 Evict,
                 Evict,
             ],
-            slots(&[2, 1, 3]),
+            slots(&[1, 2, 3]),
         ),
     ];
     for (name, ops, expected) in cases {
         let [engine, _, _, _] = replay(&ops);
         assert_eq!(engine, expected, "{name}");
     }
+}
+
+#[test]
+fn the_hand_passes_the_newest_member_while_another_member_is_linked() {
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=3).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    assert_eq!(victim(&evict(&storage)), Some(slots[1]));
+    assert_eq!(
+        domain(&storage).1,
+        slots[2] as u32,
+        "premise: the hand names the newest member"
+    );
+    let report = evict(&storage);
+    assert_eq!(
+        (victim(&report), report.visited, report.cleared),
+        (Some(slots[0]), 2, 0),
+        "at the hand: the step visits the newest member, keeps it and takes the oldest"
+    );
+    assert_eq!(
+        victim(&evict(&storage)),
+        Some(slots[2]),
+        "the one member linked is the victim"
+    );
+
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=2).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    let report = evict(&storage);
+    assert_eq!(
+        (victim(&report), report.visited, report.cleared),
+        (Some(slots[0]), 3, 1),
+        "behind one cleared bit: the step clears the oldest member's bit, keeps the newest and takes the \
+         oldest on its second pass"
+    );
+
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=3).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    hit(&storage, 2);
+    let report = evict(&storage);
+    assert_eq!(
+        (victim(&report), report.visited, report.cleared),
+        (Some(slots[0]), 4, 2),
+        "inside a walk: the first pass clears two bits and keeps the newest, and the second takes the \
+         oldest"
+    );
+}
+
+#[test]
+fn a_pass_that_keeps_the_newest_member_and_retains_every_other_member_ends_blocked() {
+    let storage = ready(8);
+    let mut reader = storage.register().unwrap();
+    let slots: Vec<usize> = (1..=3).map(|n| publish(&storage, n)).collect();
+    let mut leases: Vec<_> = [1, 2]
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .into();
+    let report = evict(&storage);
+    assert_eq!(
+        (report.commit, report.visited, report.held, report.cleared),
+        (None, 3, 2, 0),
+        "one pass of three visits, two of them to leased members: {report:?}"
+    );
+    assert!(
+        report.blocked_by_readers_or_io && !report.budget_exhausted,
+        "{report:?}"
+    );
+    drop(leases.pop());
+    let report = evict(&storage);
+    assert_eq!(
+        (victim(&report), report.visited, report.held, report.cleared),
+        (Some(slots[1]), 5, 2, 1),
+        "the first pass clears the released member's bit and keeps the newest, and the second pass \
+         takes the released member: {report:?}"
+    );
+    drop(leases);
 }
 
 /// Differential replay: generated histories over publication, hits,
@@ -667,22 +773,43 @@ fn joined_reads_train_sieve_only_on_success() {
     for (name, ops, unread) in [
         (
             "a failed join",
-            vec![Publish(1), Publish(2), JoinFailed(1), Evict],
+            vec![Publish(1), Publish(2), Publish(3), JoinFailed(1), Evict],
             true,
         ),
         (
             "an expired join",
-            vec![Publish(2), JoinExpired(1), Publish(3), Evict, Evict],
+            vec![
+                Publish(2),
+                JoinExpired(1),
+                Publish(3),
+                Publish(4),
+                Evict,
+                Evict,
+            ],
             true,
         ),
         (
             "a detached join",
-            vec![Publish(2), JoinDetached(1), Publish(3), Evict, Evict],
+            vec![
+                Publish(2),
+                JoinDetached(1),
+                Publish(3),
+                Publish(4),
+                Evict,
+                Evict,
+            ],
             true,
         ),
         (
             "a read join",
-            vec![Publish(2), JoinRead(1), Publish(3), Evict, Evict],
+            vec![
+                Publish(2),
+                JoinRead(1),
+                Publish(3),
+                Publish(4),
+                Evict,
+                Evict,
+            ],
             false,
         ),
     ] {
@@ -692,8 +819,22 @@ fn joined_reads_train_sieve_only_on_success() {
     }
     // The read join's hit keeps its version past the hand: the same history
     // with the follower detached unread evicts it second instead.
-    let read = victim_keys(&[Publish(2), JoinRead(1), Publish(3), Evict, Evict]);
-    let unread = victim_keys(&[Publish(2), JoinDetached(1), Publish(3), Evict, Evict]);
+    let read = victim_keys(&[
+        Publish(2),
+        JoinRead(1),
+        Publish(3),
+        Publish(4),
+        Evict,
+        Evict,
+    ]);
+    let unread = victim_keys(&[
+        Publish(2),
+        JoinDetached(1),
+        Publish(3),
+        Publish(4),
+        Evict,
+        Evict,
+    ]);
     assert_eq!(read, [Some(2), Some(3)], "the read version is kept");
     assert_eq!(unread, [Some(2), Some(1)], "the unread version goes second");
     // A failed join changes nothing: its key's object stays first in line.
@@ -762,6 +903,7 @@ fn controls_without_hand_repair_or_with_retained_clearing_disagree() {
         Publish(2),
         Publish(3),
         Publish(4),
+        Publish(5),
         Hit(1),
         Evict,
         Invalidate(3),
@@ -773,6 +915,7 @@ fn controls_without_hand_repair_or_with_retained_clearing_disagree() {
         Publish(1),
         Publish(2),
         Publish(3),
+        Publish(4),
         Hold(1),
         Evict,
         Hit(3),
@@ -781,6 +924,57 @@ fn controls_without_hand_repair_or_with_retained_clearing_disagree() {
     ];
     let [engine, _, clearing, _] = replay(&retained);
     assert_ne!(engine, clearing, "a history retained clearing must change");
+}
+
+#[test]
+fn control_an_oracle_that_takes_the_newest_member_disagrees_with_the_engine() {
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=2).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    let mut keeping = Sieve::new();
+    let mut taking = Sieve {
+        take_newest: true,
+        ..Sieve::new()
+    };
+    for sieve in [&mut keeping, &mut taking] {
+        sieve.insert(slots[0]);
+        sieve.insert(slots[1]);
+        sieve.hit(slots[0]);
+    }
+    let engine = victim(&evict(&storage));
+    let unleased = BTreeSet::new();
+    assert_eq!(
+        (engine, keeping.evict(&unleased)),
+        (Some(slots[0]), Some(slots[0])),
+        "the engine and the oracle clear the read member's bit, keep the newest member and take the \
+         read one"
+    );
+    assert_eq!(
+        taking.evict(&unleased),
+        Some(slots[1]),
+        "the oracle with the fault takes the newest member, so the comparison with the oracle decides \
+         this history"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the engine's victim equals the oracle's after Evict")]
+fn negative_control_an_oracle_that_takes_the_newest_member_fails_the_comparison() {
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=2).map(|n| publish(&storage, n)).collect();
+    hit(&storage, 1);
+    let mut taking = Sieve {
+        take_newest: true,
+        ..Sieve::new()
+    };
+    taking.insert(slots[0]);
+    taking.insert(slots[1]);
+    taking.hit(slots[0]);
+    assert_eq!(
+        victim(&evict(&storage)),
+        taking.evict(&BTreeSet::new()),
+        "the engine's victim equals the oracle's after Evict"
+    );
 }
 
 /// All leased: one pass, every visit retained, no removal, the blocked flag
@@ -921,9 +1115,12 @@ fn an_allowance_ending_inside_a_run_stops_the_walk_at_its_last_funded_visit() {
     for leased in [false, true] {
         let storage = ready(8);
         let mut reader = storage.register().unwrap();
-        let slots: Vec<usize> = (1..=6).map(|n| publish(&storage, n)).collect();
-        // Without `leased` every member is hit; with it the five oldest keep
-        // a lease each and the newest is never looked up.
+        let slots: Vec<usize> = (1..=6 + u8::from(leased))
+            .map(|n| publish(&storage, n))
+            .collect();
+        // When `leased` is false, the test looks up all six members. When
+        // `leased` is true, the test looks up only the five oldest of seven
+        // members and retains their leases.
         let hits = if leased { 1..=5 } else { 1..=6 };
         let leases: Vec<_> = hits
             .map(|n| {
@@ -1092,7 +1289,7 @@ fn a_debit_refusal_mid_walk_leaves_the_pair_intact() {
     loop {
         let mut short = WorkBudget::new(allowance);
         let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
-        match storage.remove_exact(fingerprint, id, true, COMMIT_TRIES, &mut short) {
+        match storage.remove_exact(fingerprint, id, (true, None), COMMIT_TRIES, &mut short) {
             Err(RemoveError::BudgetExhausted) => {
                 hit(&storage, 1);
                 assert_eq!(domain(&storage).0, [slot], "{allowance}");
@@ -1118,13 +1315,14 @@ fn a_replacing_key_is_refused_with_the_attempt_intact() {
     let storage = ready(8);
     let slot = publish(&storage, 1);
     let other = publish(&storage, 2);
+    let newest = publish(&storage, 3);
     let attempt = super::attempt_tests::begin(&storage, &key(1)).unwrap();
     let report = evict(&storage);
     assert_eq!(report.commit, Some(Commit::Replacing));
     let records = super::attempt_tests::records(&storage);
     assert!(records.contains(&super::attempt_tests::live(attempt.serial())));
     hit(&storage, 1);
-    assert_eq!(domain(&storage).0, [other, slot]);
+    assert_eq!(domain(&storage).0, [newest, other, slot]);
     assert_eq!(victim(&evict(&storage)), Some(other));
     attempt.abort();
     super::attempt_tests::service(&storage);
@@ -1386,22 +1584,22 @@ fn a_commit_of_a_victim_nobody_replaced_evicts_it() {
 }
 
 /// A held shard gate makes the commit `Contended`: the candidate stays
-/// linked and visible, and the hand has moved past it.
+/// linked and visible, and the hand is on it.
 #[test]
 fn a_held_shard_gate_leaves_the_candidate_linked() {
     let storage = ready(8);
     let first = publish(&storage, 1);
     let second = publish(&storage, 2);
+    let third = publish(&storage, 3);
     let guard = super::attempt_tests::gate(&storage).try_lock().unwrap();
     let report = evict(&storage);
     drop(guard);
     assert_eq!(report.commit, Some(Commit::Contended));
     let (members, hand, _, _) = domain(&storage);
-    assert_eq!(members, [second, first]);
-    assert_eq!(hand, second as u32);
-    // Revisited next lap: the hand's member first, then the refused one.
-    assert_eq!(victim(&evict(&storage)), Some(second));
+    assert_eq!(members, [third, second, first]);
+    assert_eq!(hand, first as u32);
     assert_eq!(victim(&evict(&storage)), Some(first));
+    assert_eq!(victim(&evict(&storage)), Some(second));
 }
 
 /// A bind at the head between the selection hold and the mark hold of one
@@ -1466,8 +1664,29 @@ pub(super) fn hold_pool_gate_during_commit(
 }
 
 pub(super) fn release_holder(holder: std::thread::JoinHandle<()>) {
-    shared_barrier().wait();
+    let ran = INTERPOSE_BEFORE_COMMIT
+        .with(std::cell::Cell::take)
+        .is_none();
+    let barrier = shared_barrier();
+    if !ran {
+        barrier.wait();
+        barrier.wait();
+    }
+    barrier.wait();
     holder.join().unwrap();
+    assert!(
+        ran,
+        "no commit ran the hook, so the holder never took the pool gate: the step took no victim"
+    );
+}
+
+#[test]
+#[should_panic(expected = "no commit ran the hook")]
+fn a_holder_released_behind_a_step_that_took_no_victim_joins_and_fails() {
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
+    let holder = hold_pool_gate_during_commit(storage);
+    assert_eq!(victim(&evict(storage)), None);
+    release_holder(holder);
 }
 
 /// With the pool gate busy from the commit on, the mark stays pending, the
@@ -1692,7 +1911,7 @@ fn a_four_way_race_on_one_key_retires_the_incumbent_once() {
                 barrier.wait();
                 let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
                 storage
-                    .remove_exact(fingerprint, id, false, 64, &mut generous())
+                    .remove_exact(fingerprint, id, (false, None), 64, &mut generous())
                     .map(|retirement| retirement.record())
             });
             (
@@ -2014,4 +2233,105 @@ fn a_reserved_bit_poisons_the_walk_even_during_unwinding() {
             "the visit's panic poisons the gate, unwinding={unwinding}"
         );
     }
+}
+
+/// `WRITE_FAILED` marks an invalid resident word. Reading it during selection triggers a panic that poisons the pool gate.
+#[test]
+fn a_failed_write_mark_on_a_resident_word_poisons_the_selection_at_each_reading() {
+    use super::word::{RANGE_DROPPED, REF, WRITE_FAILED, WRITE_MARKS};
+    for (reading, hits, held, marked) in [
+        ("the hand's candidate", &[][..], false, 0),
+        ("the member behind a visited hand", &[1][..], false, 1),
+        ("a run of held members", &[][..], true, 1),
+        ("a run of visited members", &[1, 2, 3][..], false, 1),
+    ] {
+        for planted in [0, WRITE_FAILED, RANGE_DROPPED, WRITE_MARKS] {
+            let storage = hand_layout(hits);
+            let live = storage.live_pool().unwrap();
+            if held {
+                for slot in 0..3 {
+                    live.edit_word(slot, |word| word + REF);
+                }
+            }
+            if planted != 0 {
+                live.edit_word(marked, |word| word | planted);
+            }
+            let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                storage.evict_step(&mut generous(), |_, _| true).map(|_| ())
+            }));
+            assert_eq!(
+                stepped.is_err(),
+                planted != 0,
+                "{reading}, {planted:x}: the selection panics on the marked word alone"
+            );
+            assert_eq!(
+                matches!(live.try_lock_quiet(), Err(GateError::Poisoned)),
+                planted != 0,
+                "{reading}, {planted:x}: the panic poisons the gate"
+            );
+        }
+    }
+}
+
+thread_local! {
+    static HELD: std::cell::RefCell<Option<super::tables::PoolAccess<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[test]
+fn a_mark_the_commit_parked_applies_at_the_call_s_end_once_the_gate_is_free() {
+    use super::evict::OBSERVE_COMMIT;
+
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
+    let victim_slot = publish(storage, 1);
+    let other = publish(storage, 2);
+    STORAGE.with(|cell| cell.set(Some(storage)));
+    INTERPOSE_BEFORE_COMMIT.with(|hook| {
+        hook.set(Some(|| {
+            let storage = STORAGE.with(std::cell::Cell::get).unwrap();
+            HELD.with(|held| *held.borrow_mut() = storage.live_pool().unwrap().lock());
+        }))
+    });
+    OBSERVE_COMMIT.with(|cell| {
+        cell.set(Some(|_, commit| {
+            if commit.is_some() {
+                HELD.with(|held| drop(held.borrow_mut().take()));
+            }
+        }))
+    });
+    probe::arm();
+    let report = evict(storage);
+    let counts = probe::counts();
+    probe::disarm();
+    OBSERVE_COMMIT.with(|cell| cell.set(None));
+    let hooked = INTERPOSE_BEFORE_COMMIT
+        .with(std::cell::Cell::take)
+        .is_none();
+    assert!(hooked, "the commit ran behind the hook's hold");
+    assert_eq!(victim(&report), Some(victim_slot));
+    assert_eq!(
+        (report.mark_pending, report.stale_marks),
+        (false, 0),
+        "the call's end applied the mark"
+    );
+    assert_eq!((counts.gate_taken, counts.gate_busy), (2, 0));
+    assert_eq!(node(storage, victim_slot).state, DETACHED | EVICTED);
+    let (members, _, _, in_flight) = domain(storage);
+    assert_eq!((members, in_flight), (vec![other], 1));
+    assert_eq!(victim(&evict(storage)), Some(other));
+}
+
+#[test]
+fn a_preview_follows_the_links_of_forty_read_members_to_the_eight_candidates_behind_them() {
+    let storage = ready(96);
+    for n in 1..=88 {
+        publish(&storage, n);
+    }
+    for n in (1..=40).chain(49..=88) {
+        hit(&storage, n);
+    }
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let preview = storage.candidates_fit(&mut access.tables(), 1, 8, u64::MAX);
+    assert_eq!(preview.fit, 8);
 }

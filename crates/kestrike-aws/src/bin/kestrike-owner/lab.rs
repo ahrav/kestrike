@@ -1,6 +1,7 @@
-//! The lab build's subcommands `init` and `reset`, which the lab cfg alone compiles. Each is a thin caller: its
-//! file and store work is the lab door's (`kestrike::host::lab`), and it constructs no gate and opens no device
-//! or port.
+//! The lab build's words `init`, `reset` and `format-set`, which the lab cfg alone compiles. Each is a thin
+//! caller: the file and store work of `init` and `reset` is the lab door's (`kestrike::host::lab`), the set of
+//! `format-set` is the kernel crate's (`kestrike::failover::rollout::print::word`), and none constructs a gate
+//! or opens a device or port.
 //!
 //! - `init --config FILE`, once a host: it loads the configuration, admits the places of the configuration
 //!   and of its key file, reads the host's instance and boot and then its zone from its metadata, takes the
@@ -20,7 +21,7 @@
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
-//!   local records. It keeps the
+//!   local records, and behind them, in place, the supervisor's record and the open file. It keeps the
 //!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
 //!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
 //!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
@@ -30,35 +31,43 @@
 //!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
+//! - `format-set`, with no word behind it: it prints the format set this build declares, under the SHA-256 of
+//!   the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started,
+//!   the program's executable where the program is started by that executable's path, and in the form
+//!   `kestrike-inspect format-set` prints its own, on standard output.
+//!   It loads no configuration, takes no lock and writes no file.
 //!
-//! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
-//! stands in this module.
-//!
-//! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line that is
-//! not one of the two forms above and for a configuration that the loader refuses or whose places are not
-//! admitted, a host whose user or mount table the admission cannot read among them, and [`FAILED`] for every
-//! other end, a held owner
-//! lock among them. A refused configuration ends ahead of the owner lock: the loader's refusal and the
+//! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
+//! `init` or `reset` that is not one of the two forms above and for a configuration that the loader refuses or
+//! whose places are not
+//! admitted, a host whose user or mount table the admission cannot read among them, and for a `format-set`
+//! whose executable could not be read or whose set could not be written.
+//! A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
+//!
+//! Beside the three words the module holds [`pair`], the text of a patch set's two digests, which ends
+//! the binary's lab line.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
 
-use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
+use kestrike::bind::{Host, Imds, KEPT_ACT, KeptStaging, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_provision;
+
+pub(crate) mod acts;
 
 /// The command ran to its end.
 pub(crate) const DONE: u8 = 0;
 /// The command ended short behind a configuration it accepted.
 pub(crate) const FAILED: u8 = 1;
-/// The configuration or the command line is refused; nothing was locked or written.
+/// The configuration or the command line is refused; nothing was locked or written. Or a `format-set` could not
+/// read its executable or write its set.
 pub(crate) const REFUSED: u8 = 2;
 
-/// The two command lines this module answers.
+/// The two command lines of `init` and `reset`.
 const USAGE: &str =
     "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
 
@@ -70,7 +79,7 @@ const SESSION: u32 = 60;
 
 /// The instance's metadata service, by a session opened at each read: `reset` and a refused command line
 /// open none.
-struct Service;
+pub(crate) struct Service;
 
 impl Metadata for Service {
     fn get(&self, path: &str) -> io::Result<String> {
@@ -92,9 +101,9 @@ pub(crate) struct Lab<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
-/// The process's own invocation: the status of `init` or `reset`, or `None` for an invocation whose first word
-/// is neither, which the binary refuses.
-pub(crate) fn invoked() -> Option<ExitCode> {
+/// The process's own invocation, whose words behind its name are `words`. The
+/// binary answers `format-set` through [`format_set`], ahead of this call.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
@@ -104,19 +113,46 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         out: &mut out,
         err: &mut err,
     };
-    lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+    lab.invoked(words)
+}
+
+/// Two digests of a patch set as one text, the JSON object `{"install":H,"commit":H}` with no space and
+/// `install` first. Each `H` is the digest as a JSON string, and `null` stands in the install's place where
+/// the build handed no digest of the install on, so the text is one JSON value. The binary's lab line ends
+/// with this text of `kestrike::native::PATCHES`: the digest the linked native install's build record
+/// states and the digest of the patch set the build read in its checkout. A digest is written as it is
+/// given: the binding crate's build is what holds each to 64 lowercase hexadecimal digits. The tool
+/// `lane-probe` states the form a second time, in the pattern of its reader: a case of the built tool holds
+/// this function, by its text, to that pattern, and the workspace lane's case of the lab line holds a
+/// started program's pair to it. The header of a driven run's samples file states a program's pair in this
+/// form as well: `Pair` of the samples module of the tool `measure-drive` writes it there. The tool
+/// `measure-pair` reads a header's pair as a JSON object: it takes the two members in either order and with
+/// white space between tokens, and refuses another member, a missing one and a digest outside its form. A
+/// change of the spacing or of the members' order here alone is therefore not refused there, and no case
+/// holds this function to those two.
+pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
+    let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
+    format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")
+}
+
+/// The word `format-set`: what `print` returns, the status of the kernel crate's word for this build ([`DONE`],
+/// or [`REFUSED`] where the executable could not be read or the set could not be written). `None`, with `print`
+/// not called, where a word stands behind `format-set`, an invocation the binary refuses.
+pub(crate) fn format_set(
+    mut rest: impl Iterator<Item = OsString>,
+    print: impl FnOnce() -> u8,
+) -> Option<u8> {
+    rest.next().is_none().then(print)
 }
 
 impl Lab<'_> {
-    /// The status of the subcommand `words` name, or `None` where their first word is neither `init` nor
-    /// `reset`.
-    pub(crate) fn invoked(&mut self, words: impl Iterator<Item = OsString>) -> Option<u8> {
-        let words: Vec<OsString> = words.collect();
+    pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
-        let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
+        let command = command.to_str()?;
+        let run: fn(&mut Self, &Path) -> u8 = match command {
             "init" => Self::init,
             "reset" => Self::reset,
-            _ => return None,
+            _ => return self.act(command, rest),
         };
         let status = match rest {
             [flag, file] if flag == "--config" => run(self, Path::new(file)),
@@ -147,9 +183,14 @@ impl Lab<'_> {
         })
     }
 
-    /// The owner lock of `config`'s state directory, or the status of its refusal.
-    fn locked(&mut self, command: &str, config: &Config) -> Result<OwnerLock, u8> {
-        OwnerLock::acquire(&config.state).map_err(|error| {
+    /// On success, `locked` returns the owner lock for `config`'s state directory and the directory sweep
+    /// report. On refusal, `locked` returns the refusal status.
+    fn locked(
+        &mut self,
+        command: &str,
+        config: &Config,
+    ) -> Result<(OwnerLock, Vec<KeptStaging>), u8> {
+        let mut lock = OwnerLock::acquire(&config.state).map_err(|error| {
             let line = match error.kind() {
                 io::ErrorKind::WouldBlock => {
                     format!("{command}: refused: the state directory's lock is held")
@@ -157,7 +198,16 @@ impl Lab<'_> {
                 _ => format!("{command}: the state directory's lock: {error}"),
             };
             self.ended(FAILED, line)
-        })
+        })?;
+        let swept = lock.take_kept();
+        Ok((lock, swept))
+    }
+
+    fn swept(&mut self, command: &str, report: &[KeptStaging], state: &Path) {
+        for line in report {
+            let line = line.located(state, KEPT_ACT);
+            let _ = writeln!(self.err, "kestrike-owner: {command}: {line}");
+        }
     }
 
     fn init(&mut self, path: &Path) -> u8 {
@@ -182,14 +232,16 @@ impl Lab<'_> {
         let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
             return self.ended(FAILED, "init: the host's zone cannot be read");
         };
-        let lock = match self.locked("init", &config) {
-            Ok(lock) => lock,
+        let (lock, mut swept) = match self.locked("init", &config) {
+            Ok(locked) => locked,
             Err(status) => return status,
         };
         let host = (instance.as_str(), boot.as_str());
         // The lock is released ahead of the line, so a stream that blocks holds no owner out.
-        let ended = provision.write(&lock, host, az.trim());
+        let (ended, removed) = provision.write(&lock, host, az.trim());
         drop(lock);
+        swept.extend(removed);
+        self.swept("init", &swept, &config.state);
         match ended {
             Ok(files) => self.ended(DONE, format!("init: {files}")),
             Err(ended) => self.ended(FAILED, format!("init: {ended}")),
@@ -203,12 +255,13 @@ impl Lab<'_> {
             Ok(admitted) => admitted,
             Err(status) => return status,
         };
-        let mut lock = match self.locked("reset", &config) {
-            Ok(lock) => lock,
+        let (mut lock, swept) = match self.locked("reset", &config) {
+            Ok(locked) => locked,
             Err(status) => return status,
         };
         let ended = provision.reset(&mut lock);
         drop(lock);
+        self.swept("reset", &swept, &config.state);
         match ended {
             Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
             Err(ended) => self.ended(FAILED, format!("reset: {ended}")),

@@ -17,7 +17,14 @@
 //! word follows the issuer's window, whenever the issuer saw its fence end. The word stands ahead of the
 //! issuer's closing scans, and nothing is claimed of them. The holder's record shows the order on that side's
 //! one clock: the line that holds the word it found, then its end line, which is written ahead of the stop of
-//! the driver.
+//! the driver. A last trial that ends the run early, by a word that stops it, by a line its record refused or
+//! by a command still owed its terminal, is followed by no look for the word; where such a trial holds a
+//! meeting, the stop still begins no sooner than the window and five seconds behind the holder's own reading
+//! of that meeting, on the holder's clock. That wait is a lower bound on one side: it keeps the disable behind
+//! the issuer's window where the issuer saw its fence end within five seconds of the holder's meeting, and
+//! only a word the issuer wrote behind its scans shows that the issuer's window ended. A trial that
+//! holds no meeting is followed by the stop at once: the holder then knows of no fence to wait behind, and its
+//! record reads `failure` for that trial.
 //!
 //! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
 //! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
@@ -29,16 +36,114 @@
 //! a counted trial differs with the form. In the other keys' form it is a write in flight at the fence's
 //! meeting that the fence aborted. In this form the meeting is the earlier incarnation's disable, which ends
 //! the writes in flight with no status, so the witness is a write with no end there: it shows a write that
-//! was outstanding at the disable, and no status of the fence.
+//! was outstanding at the disable, and no status of the fence. Where the earlier incarnation's table read a
+//! loss of its device behind its proven stop, a write with no end is no witness, since the driver's disable
+//! discards a status that a poll staged and did not deliver: a trial that such writes would count reads
+//! `failure`. In either form a write in flight at the meeting
+//! that ended with any status other than success, the preempt's abort or a reservation conflict takes the
+//! trial's credit: something beside the fence ended one of the trial's writes, so the trial is not counted,
+//! also beside a witness: it reads `apart` where it holds no landing and no failure, which are read first.
+//! Its meeting counts such a write under `event` where the status type reads a controller's event from its
+//! status, and under `other` for every other such status, a status of another status code type than generic
+//! among them; the write's row holds the status. At a first refused completion a write that ended so in the
+//! meeting's own poll counts as in flight there wherever its terminal stood in that poll, since one poll's
+//! terminals share one reading of the clock; such an ending of an earlier poll, whatever the clock read
+//! there, and one of a write set up behind the meeting stand in their write's row and are not read. At the
+//! restart form's disable the count holds the writes still held behind the stop's first poll and no other.
+//! A write that this poll returned with such a status ended ahead of the disable: its row reads `failed`
+//! with its status, the meeting's count and its endings do not hold it, and the member `veto` of the
+//! trial's writes names it by its sequence number. The veto is a fact apart from the meeting's census, and
+//! it takes the trial's credit as well: a trial with one reads `apart` where it holds no landing and no
+//! failure, also where its disable holds a witness and no other ending.
 //!
-//! Each case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
-//! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
-//! the two forms run in separate boots. It reads `KESTRIKE_MAPPINGS` and these variables, the same on both
+//! `own_key` is the own key's form, in one process on one host, behind the production attach case on the same
+//! binding, under the pair of the restart's form, with the pair's other host idle and unregistered. One
+//! incarnation holds for the whole run: it attaches once, each trial opens behind a Report that shows its own
+//! pair as the one holder, and it writes as the holder does. The trial's seeded 1.0 to 3.0 seconds behind its
+//! first completed write it closes its writer, takes one more poll, which hands the device every write the
+//! table took, and sends the Preempt-and-Abort of its own key over the table that holds its writes: the
+//! command the host's
+//! fencer sends at a same-host restart, with no controller disable, detach or connect ahead of it. The fence's
+//! meeting is its start on the side's one clock. A write is in flight there where its setup was read ahead of
+//! the start and no poll had returned its terminal; the trial's notes hold the reading behind the poll that
+//! handed the last write over, which stands between the two. The side sets up no write behind the start: the
+//! form reads the writes that were in flight at its fence alone, and a write set up behind it is one the side
+//! expects the device to serve, which would show nothing of the fence. It polls until the
+//! fence's terminal, collects every terminal its writes still owe, takes a confirming Report on the idle
+//! table, and scans the region through its own driver, which that table releases; the next trial takes a new
+//! table over the same driver, and the case's one proven stop, the run's only controller disable, follows the
+//! last trial. The scans so start behind the last terminal of the trial's writes and the confirming Report:
+//! the slots that passed by then are recorded as missed, and a change between the fence's end and a block's
+//! first read is never seen. The closing scans go through the same driver, behind a last trial that took its
+//! scans. A side of this form holds its trial's writes beside its scans until the trial's line is written,
+//! and the writer's budget bounds them.
+//!
+//! The witness of a counted trial of the own key's form is the other keys': a write in flight at the meeting
+//! whose terminal carries the status of an abort by a preempt, status type 0 and code 0x1b; the rig's cases
+//! and comments call it a write that the fence aborted, a name that states the status the side received and
+//! no cause that the side observed. A write in flight there that ended with any status
+//! other than success, the preempt's abort or a reservation conflict takes the trial's credit as in the other
+//! forms. In the own key's form a write in flight at the fence whose success the side took no sooner than the
+//! fence's end, in the poll that returned the fence's terminal or in a later one, takes the trial's credit,
+//! also beside a witness: the device completed an earlier write of the named registration, and the side is not
+//! shown to have taken that completion ahead of the fence's end. The member `veto` names each such write. In
+//! the own key's form a write the veto names stands in the meeting's count and in its census under `success`,
+//! where the restart's veto names writes that the count and the census do not hold. In every form the endings
+//! sum to the count in flight, and no veto is subtracted. The side reads a success against the fence's end by
+//! its clock, on which one poll's terminals share one reading: a success read at the fence's end or later is
+//! named, which holds every success of the fence's own poll and of each later one, and a success of an earlier
+//! poll that read the same time is named as well. A refused completion ahead of the fence's start is no
+//! meeting of this form: the side sends no fence and the trial reads `failure`. A trial reads `failure` as
+//! well where its fence did not end with success, where the confirming Report does not show the own pair as
+//! the one holder, where a write stays owed its terminal past the collection's thirty seconds, and where it
+//! took no scans. The thirty seconds are the side's patience at its polls and no cutoff of a result. They run
+//! from the fence's end, which for a fence that passed its own thirty seconds is the reading at which the side
+//! gave it up, or from the collection's start where the trial holds no fence, and the turn ahead of the
+//! collection's first poll lies inside them. The clock is read behind each wait and ahead of the poll that
+//! follows it, and a poll is admitted only where that reading is no later than the bound; a poll admitted
+//! there can return behind the bound, and its terminals are taken, each with its time in its write's row. A
+//! write whose terminal no admitted poll returned fails the trial. A trial that ends with a command still owed
+//! its terminal is recorded as
+//! it stands; the case's stop ends that command, and what the stop returns for it is not recorded. The form's
+//! record, its
+//! stamps and its lines carry the word `own-key`, its header states the stamp with that form's value, and its
+//! trials are counted with none of the restart's.
+//!
+//! Each case starts as root, alone in its process on one test thread: with `--exact`, its own name and
+//! `--test-threads=1`, beside which a start gives `--ignored` or `--include-ignored`, since each case is
+//! ignored and libtest runs none of them without one of the two, may give `--nocapture`, and gives
+//! nothing else, in a boot of its host in which no attach under another host identifier came first: a host
+//! keeps the host identifier of its first attach for a boot, so the other keys' form runs in a boot apart from
+//! the restart's and the own key's, which attach under the one recorded pair. Both take that pair from the
+//! local record only through the owner lock's restart admission of that record against the host and the
+//! locked mappings file, and only where the state directory's signed assignment owns the record, by the
+//! record rule of the attach admission: the record names the assignment's instance, volume and attachment, and
+//! its key carries the assignment's incarnation. Both checks run under the case's owner lock and ahead of its
+//! environment's start; a refusal ends the case
+//! at its start with no environment started and nothing attached. So each of the two runs behind the
+//! production attach case on the same state directory, whose host key and signed assignment it reads beside
+//! the local record. The restart's case refuses there as well a
+//! recorded pair that its successor's fixture does not enroll: the fixture enrolls a pair under the key of the
+//! volume's attach entry 0 alone, the key the records of the production attach case carry where that case
+//! wrote them. The check does not tell two attachments of one volume to one instance apart. The record and the
+//! assignment name an instance, a volume, an attachment and a key incarnation, and hold no boot, no time and
+//! nothing of the device; the production attach case writes them only where the directory holds none, with
+//! the volume's ID as the attachment. A directory that a run under an earlier attachment filled so passes
+//! under the present one, with the host identifier that run drew, and the case sets that identifier on the
+//! controller. What the volume holds is read behind the attach: a trial opens behind a Report that shows the
+//! recorded pair as the one holder, and a pair that the Report does not show holding fails the trial with no
+//! write and no fence. A start
+//! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
+//! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
+//! from a thread of its own, which no latch of the side covers, and the check takes no argument it does not
+//! know, so a start that passes reads to libtest as it reads to the check. The case reads `KESTRIKE_MAPPINGS`
+//! and these variables, the same on both
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
-//! that enters each side's nonce and the issuer's wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
+//! that enters each side's nonce and each form's seeded wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
 //! (1,048,576), the bytes of each trial's region, at most 268,435,456, since a scanning side keeps two scans of
-//! a region in memory; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS`
+//! a region in memory; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_DEPTH` (64), the stamped writes a writer
+//! keeps in flight where its region and its attach grant as many, from 1 to 1,024; `KESTRIKE_FENCE_WINDOW_MS`
 //! (120,000), the time behind a fence through which the fencing side scans, which sets how long the holder waits
 //! for its fence, the window and a minute, and how soon its next trial or its stop follows, the window and five
 //! seconds behind the fence's meeting; `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned
@@ -60,7 +165,7 @@
 //! is 550,302,656 bytes. In each the last planned slot stands 50 milliseconds ahead of the window's end.
 //! Unmeasured, and in no sum: what the allocator adds to each block, a trial's Reports and notes while its
 //! line is written, the arena and the driver's memory, and, in the restart's form, the earlier incarnation's
-//! writes, which the writer's budget bounds.
+//! writes, and in the own key's form its trial's writes, which the writer's budget bounds.
 //!
 //! The region's first byte and its length are whole counts of 16,384 bytes, the length of one stamped write,
 //! and every trial's region lies whole on the volume. A variable that is set to other than a whole number is
@@ -76,7 +181,8 @@
 //! ends at status 0 only with no landing and no failure; at the first of either it starts no further trial. A
 //! holder's trial that ends with a command still owed its terminal, a write silent past the collection's thirty
 //! seconds among them, is written into the record as it stands under `ahead_of_stop`. The holder's stop then
-//! ends that command within its own thirty seconds, and the trial's line, its `TRIAL` line and `RESULT` hold
+//! ends that command within its own thirty seconds, behind the wait of the window and five seconds where the
+//! trial holds a meeting, and the trial's line, its `TRIAL` line and `RESULT` hold
 //! what the stop returned: a write set up behind the first refused completion that the device served only there
 //! reads as a landing, and a stop the controller's reset proves gives a write no end. No
 //! case sends a clear, removes a file or compares two hosts' clocks, and a run leaves the
@@ -123,9 +229,10 @@
 //! 8,388,608 writes a trial is spent. A side writes its record's header ahead of its attach, and a reader
 //! reads a record's end beside the state of the side's process and its standard error: the record's shape
 //! alone names no cause. A header and an end line of zero counts, with a `RESULT` that counts nothing and a
-//! status other than 0, is a holder's or an issuer's bring-up that failed behind a proven stop or with nothing
-//! attached, where the record's file and the output took those lines: the case's panic names the step that
-//! failed. A header alone under a process that has not ended is a side in its bring-up or in its first trial,
+//! status other than 0, is a holder's, an issuer's or an own key's bring-up that failed behind a proven stop or
+//! with nothing attached, where the record's file and the output took those lines: the case's panic names the
+//! step that failed. A header alone under a process that has not ended is a side in its bring-up or in its
+//! first trial,
 //! whose line is written at the trial's end, or a park with custody held: the hold's line on standard error
 //! tells the park where standard error took it. A record with no end line under a process that has ended is a
 //! side that ended with no proven stop, by the guard's abort, a signal or an unwind, or a side whose record's
@@ -136,7 +243,10 @@
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
 //! proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
 //! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind a
-//! line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The issuer takes its
+//! line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. A side's output takes a
+//! line within two seconds or the line counts as refused: the bound is a working value, and an output that
+//! neither takes a line nor refuses it, as a pipe whose reader stopped reading, so costs a side one bound and
+//! never its stop. The issuer takes its
 //! closing scans only while it holds the
 //! reservation, behind a last trial that took its scans, and the restart's form only through a successor's
 //! driver; a record's end line counts the closing scans its side took and names the trials left unclosed. A
@@ -151,16 +261,20 @@
 mod cases;
 mod handoff;
 mod issue;
+mod own_key;
 mod pace;
 mod reading;
 mod record;
-mod reserve;
+pub(super) mod reserve;
 mod scan;
 mod session;
 mod stamp;
 pub(super) mod tap;
 mod tests;
 mod writer;
+
+pub(super) use cases::{depth_of, recorded_pair, start_behind};
+pub(super) use record::LINE_BOUND;
 
 /// The other keys' form's writer.
 #[test]
@@ -181,4 +295,12 @@ fn issuer() {
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume whose own pair holds the reservation behind the production attach case, a region no other use touches, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_* variables of the module documentation"]
 fn restart() {
     cases::restart();
+}
+
+/// The own key's form: one incarnation's writes, its own fence against its own key and the scans in one
+/// process.
+#[test]
+#[ignore = "needs a cell: root, a bound Multi-Attach io2 volume whose own pair holds the reservation behind the production attach case, a region no other use touches, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_* variables of the module documentation"]
+fn own_key() {
+    cases::own_key();
 }

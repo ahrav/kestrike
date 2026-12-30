@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tenure-model-records-behind-the-fence",
+  "kind": "contract-change",
+  "changed": "The invariants of tenure-planned-transfer-model, tenure-preempt-names-own-key, tenure-restart-lineage-arm-model, tenure-takeover-retains-volume-model and tenure-ended-attach-slot-reuse-model, with their references, name the cases as the takeover fence left them. handoffOlderAttemptCommandsAfterTransfer is of two hosts, so no case reaches the clause on an earlier attempt of the transferring host. In threeHopFreshHostRecovers the third host took no earlier takeover, so no case shows a host that deposed the first owner directly and returns; the two revisit controls run at EMAX 5 with four hosts. The takeover schedules run at BOUND 14, and the two serving reclaim roots stop short of the arm's Register. armPausedPreemptRefusesAtReport2 refuses on the tenure check and on its own ended entry, and its control drops both. The model's lineage arm takes any recorded pair, where Rust's refuses a holder whose ended entry has no mark. The witnesses of a fourth entry and a fourth attach name their roots, and endedOwnerNamesNoOwnKey offers the attach record of h4. A takeover's Report #1 reads its own attach entry beside the record and the Report, and the control that skips its tenure check skips that test too. No model text, case or property changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-planned-transfer-model",
+    "reason": "Each clause restates what `quint-check cases --fields` lists for the case it names. tenure-run-handoffOlderAttemptCommandsAfterTransfer and tenure-run-threeHopFreshHostRecovers pass at the declared constants."
+  }
+}

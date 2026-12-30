@@ -19,21 +19,30 @@
 //! The opened file is closed once on every path, and a failed close stands in place of every outcome
 //! after the open, a refusal included. Each sentence names the file as `<what> <path>`, with the path
 //! written in the [`Form`] the caller names.
+//!
+//! A [`Watch`] records the reads reported to [`noted`] for places below its directory: the path
+//! below the directory with Git's blob ID of the returned bytes, or with no ID for a read that
+//! found no file. [`placed`] gives a read's place while the reader holds the file open.
 
-use std::collections::TryReserveError;
+use std::collections::{BTreeMap, TryReserveError};
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::ops::RangeInclusive;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use sha1::Sha1;
 
 use super::constants::READ_LIMIT;
 use super::refusal::Refusal;
 use crate::fixtures::close;
 use crate::paths::pure_bytes;
 use crate::plants::files::strerror;
+use crate::red_green::tree::blob_id;
 use crate::text::{Text, text};
 
 /// The reader uses `DEFAULT_BLOCK` when the reported block size is at most 1.
@@ -97,7 +106,16 @@ pub fn read_file(
     what: &Text,
     limit: Option<u64>,
 ) -> Result<Vec<u8>, Refusal> {
-    let file = OpenOptions::new()
+    read_open(open_file(path, form, what)?, path, form, what, limit)
+}
+
+/// Callers can inspect the returned file's metadata before passing the same handle to [`read_open`].
+///
+/// # Errors
+///
+/// A failed open returns [`read_file`]'s refusal `<what> <path> is unreadable: <reason>`.
+pub fn open_file(path: &Path, form: Form, what: &Text) -> Result<File, Refusal> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(spelled(path, form))
@@ -107,8 +125,7 @@ pub fn read_file(
                 " is unreadable: ",
                 strerror(&error)
             ))
-        })?;
-    read_open(file, path, form, what, limit)
+        })
 }
 
 /// `read_open` returns the bytes of `file` when it is a regular file of at most `limit` bytes
@@ -302,7 +319,8 @@ fn no_length(size: i64) -> io::Error {
     )
 }
 
-/// `read_open_with` reports a close failure even when `read_sized` also fails.
+/// `read_open_with` reports a close failure even when `read_sized` also fails, and passes the
+/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close.
 fn read_open_with(
     file: File,
     path: &Path,
@@ -313,9 +331,98 @@ fn read_open_with(
 ) -> Result<Vec<u8>, Refusal> {
     let name = || named(path, form, what);
     let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), steps);
+    let place = placed(&spelled(path, form), Some(&file));
     (steps.close)(file)
         .map_err(|error| Refusal::fault(text!(name(), " cannot be closed: ", strerror(&error))))?;
-    outcome
+    let data = outcome?;
+    noted(place.as_deref(), Some(&data));
+    Ok(data)
+}
+
+/// One recorded read: the file's path below the watched directory, and Git's blob ID of the
+/// bytes the read returned, SHA-1 in 40 hexadecimal digits, or `None` for a read that found no
+/// file at the path.
+pub(crate) type Seen = (PathBuf, Option<String>);
+
+/// `WATCHED` maps each live [`Watch`]'s number to its directory and its own read record.
+static WATCHED: Mutex<BTreeMap<u64, (PathBuf, Vec<Seen>)>> = Mutex::new(BTreeMap::new());
+
+fn watched() -> MutexGuard<'static, BTreeMap<u64, (PathBuf, Vec<Seen>)>> {
+    WATCHED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A `Watch` names a directory whose reads [`noted`] records, from any thread.
+#[derive(Debug)]
+pub(crate) struct Watch(u64);
+
+impl Watch {
+    /// `over` registers `top`, an absolute path with its links resolved, as a watched
+    /// directory.
+    pub(crate) fn over(top: &Path) -> Self {
+        let mut watched = watched();
+        let number = watched.keys().next_back().map_or(0, |last| {
+            last.checked_add(1)
+                .expect("a watch's number is below u64::MAX")
+        });
+        watched.insert(number, (top.to_path_buf(), Vec::new()));
+        Self(number)
+    }
+
+    /// `seen` returns the recorded reads in the order [`noted`] recorded them.
+    pub(crate) fn seen(&self) -> Vec<Seen> {
+        let watched = watched();
+        let (_, reads) = watched.get(&self.0).expect("a live watch has its record");
+        reads.clone()
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        watched().remove(&self.0);
+    }
+}
+
+/// `placed` returns the place of a read of `path` while a [`Watch`] lives, and `None` while none
+/// does. The place is `path` made absolute with [`std::path::absolute`], with the directory of its
+/// last name resolved by [`fs::canonicalize`] and the last name as `path` spells it: a file read
+/// through a link to its directory stands under the directory's own name, and a link that is the
+/// last name stands under the link's name. Where the directory does not resolve by its name, the
+/// place is the name the kernel gives the open `file`, the link `/proc/self/fd/<descriptor>`; and
+/// where the reader holds no file or that link does not read, as for a path with no last name,
+/// the absolute path as spelled. A reader that returns bytes asks while it holds the file open, so
+/// a name that goes behind the read still gives the file's place.
+pub(crate) fn placed(path: &Path, file: Option<&File>) -> Option<PathBuf> {
+    if watched().is_empty() {
+        return None;
+    }
+    let place = std::path::absolute(path).ok()?;
+    let named = place.parent().zip(place.file_name());
+    let resolved =
+        named.and_then(|(directory, name)| Some(fs::canonicalize(directory).ok()?.join(name)));
+    let held = || fs::read_link(format!("/proc/self/fd/{}", file?.as_raw_fd())).ok();
+    resolved.or_else(held).or(Some(place))
+}
+
+/// `absent` records a read that found no file at `path`, under the place [`placed`] gives.
+pub(crate) fn absent(path: &Path) {
+    noted(placed(path, None).as_deref(), None);
+}
+
+/// For each watched directory that `place` is below, `noted` records the path below that
+/// directory with Git's blob ID of `data`, the bytes a read returned, or with `None` for a read
+/// that found no file. `place` is an answer of [`placed`], and `None` records nothing. `noted`
+/// computes the ID once, with the record unlocked.
+pub(crate) fn noted(place: Option<&Path>, data: Option<&[u8]>) {
+    let below = |place: &Path| watched().values().any(|(top, _)| place.starts_with(top));
+    let Some(place) = place.filter(|place| below(place)) else {
+        return;
+    };
+    let blob = data.map(blob_id::<Sha1>);
+    for (top, reads) in watched().values_mut() {
+        if let Ok(name) = place.strip_prefix(&*top) {
+            reads.push((name.to_path_buf(), blob.clone()));
+        }
+    }
 }
 
 /// The bytes `steps` read for the open file when it is a regular file of at most `limit` bytes that

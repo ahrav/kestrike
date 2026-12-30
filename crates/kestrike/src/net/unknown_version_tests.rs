@@ -1,21 +1,8 @@
 //! The version field holds `VERSION`: a frame with any other value,
 //! version 2 included, fails with `FrameError::Version` after the magic and
 //! header-length checks.
-//!
-//! The inputs are the byte-assembled golden frames of `net::frame_tests`, one or
-//! more for each shape of the bootstrap, GET and PUT kinds 1 to 20, and the
-//! version 3 vectors of the corpus, which hold a frame of each of the 29 kinds.
-//! Each test writes the version field of a frame
-//! at its literal offset and recomputes the header crc with the bitwise crc of
-//! `net::frame_tests`, so the fields a test names are the only ones that are
-//! wrong. The first test also reads each frame with the crc of its version 3
-//! header left in place, where the version and the header crc are both wrong.
-//! Every expected value is computed from the bytes the test wrote: the
-//! error names the version written, for the values above 3 as for those below.
-//! The tests hold no fixture with a destructor, so a failed check ends in the
-//! test's own result line.
 
-use super::datagram::HEADER_LEN;
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN};
 use super::frame::{Field, FrameError, Kind, VERSION, checked, encode, parse};
 use super::frame_tests::{Raw, crc, goldens, header_of, reseal};
 
@@ -36,13 +23,13 @@ const STATUS_RESERVED_AT: usize = 122;
 /// The header offset of the header crc.
 const HEADER_CRC_AT: usize = 160;
 
-/// Versions on both sides of 3: zero, the two retired versions, the next two, 3 in the high byte or in both bytes, the signed boundary and the largest.
-const OTHER_VERSIONS: [u16; 11] = [
-    0, 1, 2, 4, 5, 0x0103, 0x0300, 0x0303, 0x7FFF, 0x8000, 0xFFFF,
+/// `OTHER_VERSIONS` tests whether a reader accepts a value with 5 in either byte and probes the boundary between `0x7FFF` and `0x8000`.
+const OTHER_VERSIONS: [u16; 12] = [
+    0, 1, 2, 3, 4, 6, 0x0105, 0x0500, 0x0505, 0x7FFF, 0x8000, 0xFFFF,
 ];
 
 /// Kind bytes outside the listed kinds 1 to 29.
-const UNLISTED_KINDS: [u8; 3] = [0, 30, 0xFF];
+const UNLISTED_KINDS: [u8; 5] = [0, 6, 9, 30, 0xFF];
 
 /// `frame` with `version` in its version field, `edit` applied, and the header crc recomputed.
 fn recast(frame: &[u8], version: u16, edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
@@ -63,7 +50,7 @@ fn read(bytes: &[u8]) -> [Result<u8, FrameError>; 2] {
 
 /// The golden frames as received datagrams, each with its name and its fields.
 fn golden_frames() -> Vec<(&'static str, Raw, Vec<u8>)> {
-    assert_eq!(VERSION, 3, "premise: these tests are about version 3");
+    assert_eq!(VERSION, 5, "premise: these tests are about version 5");
     let frames: Vec<_> = goldens()
         .into_iter()
         .map(|(name, raw)| {
@@ -78,22 +65,21 @@ fn golden_frames() -> Vec<(&'static str, Raw, Vec<u8>)> {
     frames
 }
 
-/// The version 3 vectors of the corpus as received datagrams, each with its name. They hold a frame of every kind,
-/// the ownership and invalidation kinds 21 to 28 and PARKED, kind 29, among them, which the goldens lack.
 fn corpus_frames() -> Vec<(&'static str, Vec<u8>)> {
     let frames = super::frame::tests::vectors();
     let mut kinds: Vec<u8> = frames.iter().map(|(_, bytes)| bytes[KIND_AT]).collect();
     kinds.sort_unstable();
     kinds.dedup();
+    let listed: Vec<u8> = (super::frame::tests::listed().iter())
+        .map(|kind| *kind as u8)
+        .collect();
     assert_eq!(
-        kinds,
-        Kind::ALL.map(|kind| kind as u8),
-        "premise: the corpus holds a version 3 vector of every kind"
+        kinds, listed,
+        "premise: the corpus holds a version 5 vector of every kind"
     );
     frames
 }
 
-/// The golden frames, then the version 3 vectors of the corpus, as received datagrams, each with its name; a vector's name starts with `v3-`. The goldens hold kinds 1 to 20 and the vectors every kind.
 fn frames() -> Vec<(&'static str, Vec<u8>)> {
     golden_frames()
         .into_iter()
@@ -102,7 +88,7 @@ fn frames() -> Vec<(&'static str, Vec<u8>)> {
         .collect()
 }
 
-/// A golden or a corpus vector, of each of the 29 kinds, with another value in its version field fails at the version with the value written, for both readers: with the header crc recomputed, so nothing else is wrong, and with the crc of the version 3 header left in place, since the version check precedes the header crc. The control in the same loop writes 3: the bytes are the frame's again and both readers take the frame as its kind.
+/// Across all 29 frame kinds, both readers report the supplied non-5 version at the version field with either a recomputed or retained header CRC.
 #[test]
 fn a_frame_of_every_kind_with_another_version_fails_naming_that_version() {
     let mut wrong = Vec::new();
@@ -120,7 +106,7 @@ fn a_frame_of_every_kind_with_another_version_fails_naming_that_version() {
             assert_ne!(
                 stale[HEADER_CRC_AT..HEADER_CRC_AT + 4],
                 sealed[HEADER_CRC_AT..HEADER_CRC_AT + 4],
-                "premise: the header crc of version 3 is stale for {name} at version {version}"
+                "premise: the header crc of version 5 is stale for {name} at version {version}"
             );
             let expected = Err(FrameError::Version { found: version });
             for (header_crc, bytes) in [("recomputed", sealed), ("stale", stale)] {
@@ -133,17 +119,17 @@ fn a_frame_of_every_kind_with_another_version_fails_naming_that_version() {
     }
     assert!(
         wrong.is_empty(),
-        "a frame whose version is not 3 did not fail with FrameError::Version naming it, or one recast to 3 was not taken as its kind; (frame, version written, header crc, [parse, checked]): {wrong:?}"
+        "a frame whose version is not 5 did not fail with FrameError::Version naming it, or one recast to 5 was not taken as its kind; (frame, version written, header crc, [parse, checked]): {wrong:?}"
     );
 }
 
-/// Every one of the 65535 values other than 3 in a GET's version field fails at the version with that value.
+/// For all 65,535 non-5 GET versions, the reader reports the supplied value in an error at the version field.
 #[test]
-fn every_version_other_than_3_fails_on_a_get() {
+fn every_version_other_than_4_fails_on_a_get() {
     let frame = Raw::get().bytes();
     let mut failures = 0u32;
     let mut first = Vec::new();
-    for version in (0..=u16::MAX).filter(|&version| version != 3) {
+    for version in (0..=u16::MAX).filter(|&version| version != VERSION) {
         let bytes = recast(&frame, version, |_| {});
         let expected = Err(FrameError::Version { found: version });
         let found = read(&bytes);
@@ -156,7 +142,7 @@ fn every_version_other_than_3_fails_on_a_get() {
     }
     assert!(
         failures == 0,
-        "{failures} versions other than 3 did not fail with FrameError::Version naming them; the first (version written, [parse, checked]): {first:?}"
+        "{failures} versions other than 5 did not fail with FrameError::Version naming them; the first (version written, [parse, checked]): {first:?}"
     );
 }
 
@@ -204,16 +190,18 @@ fn a_wrong_magic_or_header_length_is_reported_before_a_wrong_version() {
     );
 }
 
-/// The version is checked before the kind is decoded and before each of the six checks that follow it: the kind, the flags, the two reserved fields, the datagram length, the kind's field constraints and the header crc. A frame of any kind that is wrong in its version and in one of those reports the version. The control in the same loop writes 3 beside the same fault, and both readers then report that fault, so each case holds a second fault of its own.
+/// Both readers report a non-5 version before any fault in the kind, flags, either reserved field, datagram length, kind-specific fields, or header CRC. With version 5, both readers report the paired fault.
 #[test]
 fn a_wrong_version_is_reported_before_an_unlisted_kind_and_every_later_fault() {
     let mut wrong = Vec::new();
     for (name, frame) in frames() {
-        let kind = Kind::ALL
-            .into_iter()
-            .find(|kind| *kind as u8 == frame[KIND_AT])
-            .expect("premise: the frame holds a listed kind");
-        let declared = (frame.len() - HEADER_LEN) as u32;
+        let kind = Kind::from_wire(frame[KIND_AT]).expect("premise: the frame holds a listed kind");
+        let lead = if kind == Kind::PutData {
+            HEADER_TAG_LEN
+        } else {
+            0
+        };
+        let declared = (frame.len() - HEADER_LEN - lead) as u32;
         for version in OTHER_VERSIONS.into_iter().chain([VERSION]) {
             // What both readers report for a frame at `version` whose later fault alone gives `alone`.
             let reported = |alone: FrameError| -> Result<u8, FrameError> {
@@ -236,16 +224,18 @@ fn a_wrong_version_is_reported_before_an_unlisted_kind_and_every_later_fault() {
                 recast(&frame, version, |bytes| bytes[FLAGS_AT] = 0x80),
                 reported(FrameError::Flags { found: 0x80 }),
             ));
-            cases.push((
-                "reserved at 14",
-                recast(&frame, version, |bytes| bytes[RESERVED_AT] = 1),
-                reported(FrameError::Reserved),
-            ));
-            cases.push((
-                "reserved at 122",
-                recast(&frame, version, |bytes| bytes[STATUS_RESERVED_AT] = 1),
-                reported(FrameError::Reserved),
-            ));
+            if kind != Kind::Ready {
+                cases.push((
+                    "reserved at 14",
+                    recast(&frame, version, |bytes| bytes[RESERVED_AT] = 1),
+                    reported(FrameError::Reserved),
+                ));
+                cases.push((
+                    "reserved at 122",
+                    recast(&frame, version, |bytes| bytes[STATUS_RESERVED_AT] = 1),
+                    reported(FrameError::Reserved),
+                ));
+            }
             // One body byte the header does not declare.
             cases.push((
                 "datagram length",
@@ -292,16 +282,16 @@ fn a_wrong_version_is_reported_before_an_unlisted_kind_and_every_later_fault() {
     }
     assert!(
         wrong.is_empty(),
-        "a frame whose version is not 3 did not fail at the version before its later fault, or a version 3 frame did not fail at that fault; (frame, version written, field also wrong, [parse, checked]): {wrong:?}"
+        "a frame whose version is not 5 did not fail at the version before its later fault, or a version 5 frame did not fail at that fault; (frame, version written, field also wrong, [parse, checked]): {wrong:?}"
     );
 }
 
-/// The control: the same steps with 3 written leave each golden's bytes as they were, both readers accept the frame with the golden's fields, and the encoder writes 3 into the version field of the same header.
+/// Writing version 5 preserves each golden's bytes. Both readers recover the golden's fields, and the encoder emits version 5.
 #[test]
-fn the_same_goldens_recast_to_version_3_parse_to_their_fields() {
+fn the_same_goldens_recast_to_the_version_parse_to_their_fields() {
     let mut wrong = Vec::new();
     for (name, raw, frame) in golden_frames() {
-        let bytes = recast(&frame, 3, |_| {});
+        let bytes = recast(&frame, VERSION, |_| {});
         if bytes != frame {
             wrong.push((name, "the recast bytes differ from the golden's"));
         }
@@ -322,12 +312,12 @@ fn the_same_goldens_recast_to_version_3_parse_to_their_fields() {
         if encode(crc(), &header, [&raw.payload, &[]], &mut encoded) != Ok(()) {
             wrong.push((name, "the encoder refused the golden's header"));
         }
-        if encoded[VERSION_AT..VERSION_AT + 2] != [0, 3] {
-            wrong.push((name, "the encoder wrote another version than 3"));
+        if encoded[VERSION_AT..VERSION_AT + 2] != VERSION.to_be_bytes() {
+            wrong.push((name, "the encoder wrote another version than 5"));
         }
     }
     assert!(
         wrong.is_empty(),
-        "control: a version 3 golden is not accepted as written; (golden, what differed): {wrong:?}"
+        "control: a version 5 golden is not accepted as written; (golden, what differed): {wrong:?}"
     );
 }

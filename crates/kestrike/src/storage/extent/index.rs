@@ -11,7 +11,10 @@
 //! Spare nodes chain through word 0.
 //! A tree's first leaf changes only when the tree gains or frees its root leaf: a split keeps the lower keys in the split node, and a merge keeps the left node.
 
+use std::cmp::Reverse;
+
 use super::allocator::ExtentAllocator;
+use super::parts::{GROUP_RUN, PARTS};
 use super::plan::START_BITS;
 pub(super) use super::plan::{SATURATED, key_run, run_key};
 
@@ -141,7 +144,7 @@ impl RunNode {
 
 /// The index state the allocator's root record carries.
 ///
-/// Invariants, true after every call: tree `t` is empty exactly when `roots[t]` is [`NONE`] and its `mask` bit is clear; `heights[t]` counts its inner levels; `firsts[t]` is the leaf a descent through child 0 from `roots[t]` reaches; `count` keys are indexed, at most `capacity`; `spare` heads the chain of every node no tree holds.
+/// Invariants, true after every call: tree `t` is empty exactly when `roots[t]` is [`NONE`] and its `mask` bit is clear; `heights[t]` counts its inner levels; `firsts[t]` is the leaf a descent through child 0 from `roots[t]` reaches; `count` keys are indexed, at most `capacity`, each a count below `2^32`, which the slot count bound of a storage keeps an index under; `spare` heads the chain of every node no tree holds; `longest` is the key [`longest_rank`] ranks highest of the indexed keys, or zero while the index holds none.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IndexHeads {
@@ -149,10 +152,17 @@ pub(crate) struct IndexHeads {
     firsts: [u32; TREES],
     heights: [u8; TREES],
     mask: [u64; MASK_WORDS],
-    count: u64,
-    pub(super) capacity: u64,
+    count: u32,
+    pub(super) capacity: u32,
+    longest: u64,
     spare: u32,
+    /// On a multipart volume, `next` is the part index following the last placement, modulo the part count. [`ExtentAllocator::index_part_fit`] breaks ties in records-out counts by scanning in ascending index order from `next`, wrapping to zero.
+    pub(super) next: u16,
+    /// When run ranking uses both counts, the half count breaks ties in the part count.
+    pub(super) halves: [u8; 2],
 }
+
+const _: () = assert!(size_of::<IndexHeads>() == 2360);
 
 impl Default for IndexHeads {
     fn default() -> Self {
@@ -163,7 +173,10 @@ impl Default for IndexHeads {
             mask: [0; MASK_WORDS],
             count: 0,
             capacity: 0,
+            longest: 0,
             spare: NONE,
+            next: 0,
+            halves: [0; 2],
         }
     }
 }
@@ -205,6 +218,24 @@ fn exact_at_or_above(mask: &[u64; MASK_WORDS], n: usize) -> Option<usize> {
     None
 }
 
+/// For `1 <= n < TREES`, `exact_at_or_below` returns the highest nonempty exact tree at or below `n`, or `None` if none qualifies.
+fn exact_at_or_below(mask: &[u64; MASK_WORDS], n: usize) -> Option<usize> {
+    let last = n / 64;
+    for word in (0..=last).rev() {
+        let mut bits = mask[word];
+        if word == last {
+            bits &= u64::MAX >> (63 - n % 64);
+        }
+        if word == 0 {
+            bits &= !1;
+        }
+        if bits != 0 {
+            return Some(word * 64 + 63 - bits.leading_zeros() as usize);
+        }
+    }
+    None
+}
+
 /// The tree that holds `key`.
 pub(super) fn tree_of(key: u64) -> usize {
     match (key >> START_BITS) as usize {
@@ -213,7 +244,17 @@ pub(super) fn tree_of(key: u64) -> usize {
     }
 }
 
-/// An indexed key, the tree and leaf that hold it, and whether the descent path leads to that leaf; a key read from a cached first leaf has no path and is that leaf's first key.
+/// Orders the keys by the run [`ExtentAllocator::index_longest`] names: a key of tree 0 ranks above every key of an exact tree and among the keys of tree 0 by key order; a key of an exact tree ranks by its length and, among the keys of one length, above every higher start. Zero, which is no key, ranks below every key.
+#[inline(always)]
+fn longest_rank(key: u64) -> u64 {
+    if key >> START_BITS >= TREES as u64 {
+        key
+    } else {
+        key ^ ((1 << START_BITS) - 1)
+    }
+}
+
+/// An indexed key, the tree and leaf that hold it, and whether the descent path leads to that leaf; a key read from a cached first leaf has no path and is a key of that leaf.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Found {
     pub(super) key: u64,
@@ -237,7 +278,7 @@ pub(super) struct Step {
 }
 
 impl ExtentAllocator<'_> {
-    /// Empties the index, sets its capacity to `capacity` keys, and chains every node of the nonempty table as spare.
+    /// Empties the index, sets its capacity to `capacity` keys, at most `2^32 - 1`, and chains every node of the nonempty table as spare.
     pub(super) fn index_init(&mut self, capacity: usize) {
         let last = self.nodes.len() - 1;
         for (index, node) in self.nodes.iter_mut().enumerate() {
@@ -249,7 +290,7 @@ impl ExtentAllocator<'_> {
             };
         }
         self.root.index = IndexHeads {
-            capacity: capacity as u64,
+            capacity: u32::try_from(capacity).unwrap_or(u32::MAX),
             spare: 0,
             ..IndexHeads::default()
         };
@@ -307,6 +348,236 @@ impl ExtentAllocator<'_> {
             return None;
         }
         self.long_fit(n)
+    }
+
+    /// For `n < TREES` with a nonempty exact tree at or above `n`, a reservation with `by_count` set tries [`part_first`](Self::part_first). When that returns `None` or `by_count` is clear, the lookup reads the first leaf of the lowest such tree, one visit, and [`fewest_out`](Self::fewest_out) chooses among its runs.
+    #[inline(always)]
+    pub(super) fn index_part_fit(&mut self, n: u64) -> Option<Found> {
+        let mask = &self.root.index.mask;
+        if n < TREES as u64
+            && let Some(tree) = exact_at_or_above(mask, n as usize)
+        {
+            if self.by_count
+                && let Some(found) = self.part_first(tree)
+            {
+                return Some(found);
+            }
+            self.work += 1;
+            let leaf = self.root.index.firsts[tree];
+            return self.fewest_out(tree, leaf, n);
+        }
+        if mask[0] & 1 == 0 {
+            return None;
+        }
+        // A run of a part is at most the bitmap's longest run, so a shorter one rules such keys out.
+        if self.by_count && self.longest_free_run() >= SATURATED {
+            let key = run_key(self.part_begin(self.turn()), SATURATED);
+            let leaf = self.descend(0, key);
+            let node = &self.nodes[leaf as usize];
+            let rank = node.rank(key);
+            if rank < KEYS && node.0[rank] != EMPTY {
+                return Some(Found {
+                    key: node.0[rank],
+                    tree: 0,
+                    leaf,
+                    traced: true,
+                });
+            }
+            // Past the tree's last leaf the path still leads to that leaf.
+            return self.next_leaf(0).or_else(|| self.fewest_out(0, leaf, n));
+        }
+        // Every key lies below the last key value, so its descent ends in the tree's last leaf.
+        let leaf = self.descend(0, EMPTY - 1);
+        self.fewest_out(0, leaf, n)
+    }
+
+    /// The lookup gives part priority over run length and starts each part's search at `tree`.
+    ///
+    /// The lookup prefers fewer records out and breaks ties by forward cyclic distance from `next`. Within a part, it returns the lowest run start in the first exact tree at or above `tree` that has a run starting in that part.
+    ///
+    /// The lookup budgets `3 * index_height(capacity)` work units beyond the entry value of `self.work`. It returns `None` before a descent if fewer than `3 * height + 1` units remain.
+    #[inline(never)]
+    fn part_first(&mut self, tree: usize) -> Option<Found> {
+        let parts = self.root.parts as usize;
+        let order = self.parts_in_turn(self.root.index.next as usize);
+        let mask = self.root.index.mask;
+        let allowed = self.work + 3 * index_height(self.root.index.capacity as usize) as usize;
+        let range = self.part_range();
+        let mut read = [0u64; MASK_WORDS];
+        for entry in &order[..parts] {
+            let (begin, end) = range(u64::from(entry & 0xF));
+            let mut tree = Some(tree);
+            while let Some(length) = tree {
+                let height = usize::from(self.root.index.heights[length]);
+                let (word, bit) = (length / 64, 1 << (length % 64));
+                // A tree of one leaf costs one unit, however many parts read that leaf.
+                let again = height == 0 && read[word] & bit != 0;
+                let cost = if again { 0 } else { 3 * height + 1 };
+                if self.work + cost > allowed {
+                    return None;
+                }
+                read[word] |= bit;
+                let found = self.seek(length, begin);
+                self.work -= usize::from(again);
+                if let Some(found) = found
+                    && key_run(found.key).0 < end
+                {
+                    return Some(found);
+                }
+                tree = (length + 1 < TREES)
+                    .then(|| exact_at_or_above(&mask, length + 1))
+                    .flatten();
+            }
+        }
+        None
+    }
+
+    /// The first `root.parts` entries order parts by increasing records-out count (high byte), breaking ties by forward cyclic distance from `from` (bits 4 to 7). The low four bits identify the part.
+    fn parts_in_turn(&self, from: usize) -> [u16; PARTS as usize] {
+        let parts = self.root.parts as usize;
+        let out = self.root.cursor.to_le_bytes();
+        let mut order = [u16::MAX; PARTS as usize];
+        for (place, entry) in order.iter_mut().enumerate().take(parts) {
+            let part = (from + place) % parts;
+            *entry = u16::from(out[part]) << 8 | (place as u16) << 4 | part as u16;
+        }
+        order[..parts].sort_unstable();
+        order
+    }
+
+    /// For a nonempty `tree`, `seek` returns the first key at or above `run_key(begin, tree)`, or `None` if the target exceeds the last key.
+    fn seek(&mut self, tree: usize, begin: u64) -> Option<Found> {
+        let key = run_key(begin, tree as u64);
+        let leaf = self.descend(tree, key);
+        let node = &self.nodes[leaf as usize];
+        let rank = node.rank(key);
+        if rank < KEYS && node.0[rank] != EMPTY {
+            return Some(Found {
+                key: node.0[rank],
+                tree,
+                leaf,
+                traced: true,
+            });
+        }
+        self.next_leaf(tree)
+    }
+
+    /// `turn_part` returns the first part in [`parts_in_turn`](Self::parts_in_turn) order starting from `from` when `root.parts > 1` and tree 0 is empty; otherwise it returns `None`.
+    pub(crate) fn turn_part(&self, from: usize) -> Option<u64> {
+        let turned = self.root.parts > 1 && self.root.index.mask[0] & 1 == 0;
+        turned.then(|| u64::from(self.parts_in_turn(from)[0] & 0xF))
+    }
+
+    pub(crate) fn part_longest(&mut self, part: u64) -> ((u64, u64), Option<(u64, u64)>) {
+        let (begin, end) = self.part_range()(part);
+        let mask = self.root.index.mask;
+        let allowed = self.work + 3 * index_height(self.root.index.capacity as usize) as usize + 1;
+        let mut tree = exact_at_or_below(&mask, TREES - 1);
+        while let Some(length) = tree {
+            let height = usize::from(self.root.index.heights[length]);
+            if self.work + 3 * height + 1 > allowed {
+                break;
+            }
+            if let Some(found) = self.seek(length, begin)
+                && key_run(found.key).0 < end
+            {
+                return ((begin, end), Some(key_run(found.key)));
+            }
+            tree = (length > 1)
+                .then(|| exact_at_or_below(&mask, length - 1))
+                .flatten();
+        }
+        ((begin, end), None)
+    }
+
+    pub(super) fn group_run(&self) -> u64 {
+        let mask = &self.root.index.mask;
+        if mask[0] & 1 != 0 || exact_at_or_above(mask, GROUP_RUN).is_some() {
+            return GROUP_RUN as u64;
+        }
+        exact_at_or_below(mask, GROUP_RUN).unwrap_or(1) as u64
+    }
+
+    /// The part whose runs of at least [`SATURATED`] units take the next record: among the parts with the fewest records out, the first at or after the part that the volume's free units name, one part on for each full-extent charge of units placed. The choice reads the root alone.
+    #[inline(always)]
+    fn turn(&self) -> u64 {
+        let parts = u64::from(self.root.parts);
+        let free = (self.root.ledger.free / super::super::device::IO_UNIT) as u64;
+        let first = free / self.root.charge % parts;
+        let out = self.root.cursor.to_le_bytes();
+        let order = (0..parts).map(|step| (first + step) % parts);
+        order
+            .min_by_key(|&part| out[part as usize])
+            .unwrap_or(first)
+    }
+
+    /// Selection reuses the leaf visit counted by [`index_part_fit`](Self::index_part_fit). With `by_count` set, `fewest_out` considers runs that fit `n` units and prefers the part with the fewest records out, then the half of the device-address period with the fewest records out. An exact tree breaks ties by lowest start. Tree 0 breaks ties by greatest counted length, then largest key. Counted length equals the keyed length except for a run ending at `payload_units`, which counts through the last part's even end (exclusive). With `by_count` clear, `fewest_out` selects the lowest start in an exact tree or the largest key in tree 0. A tree 0 leaf whose largest key is too short yields `None`.
+    #[inline(always)]
+    fn fewest_out(&self, tree: usize, leaf: u32, n: u64) -> Option<Found> {
+        let keys = &self.nodes[leaf as usize];
+        let last = keys.len() - 1;
+        let mut at = if tree == 0 { last } else { 0 };
+        let counts = self.root.cursor != 0;
+        if self.by_count && (counts || tree == 0) {
+            let out = self.root.cursor.to_le_bytes();
+            let halves = self.root.index.halves;
+            let (part, half) = (self.part_of_unit(), self.half_of_unit());
+            let end = self.root.payload_units;
+            let even = self.part_begin(self.root.parts.into());
+            let floor = (0, halves[0].min(halves[1]));
+            let mut least = None;
+            for step in 0..=last {
+                let index = if tree == 0 { last - step } else { step };
+                let (start, keyed) = key_run(keys.0[index]);
+                let count = match counts {
+                    true => (out[part(start)], halves[half(start)]),
+                    false => (0, 0),
+                };
+                let counted = match tree == 0 && start + keyed == end {
+                    true => even.saturating_sub(start),
+                    false => keyed,
+                };
+                let rank = (count, Reverse(counted));
+                if keyed >= n && least.is_none_or(|least| rank < least) {
+                    (least, at) = (Some(rank), index);
+                    if count == floor && tree != 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        let key = keys.0[at];
+        (key_run(key).1 >= n).then_some(Found {
+            key,
+            tree,
+            leaf,
+            traced: tree == 0,
+        })
+    }
+
+    /// `index_longest` names the run of tree 0's largest key when that tree is nonempty; otherwise the run of the first key of the highest-numbered nonempty exact tree. It reads the key the heads keep, in one load, and preserves the visit count.
+    #[inline(always)]
+    pub(super) fn index_longest(&self) -> Option<(u64, u64)> {
+        let key = self.root.index.longest;
+        (key != 0).then(|| key_run(key))
+    }
+
+    /// The key [`index_longest`](Self::index_longest) names, read from the trees: tree 0's largest key down its last children, else the first key of the highest-numbered nonempty exact tree, else zero. The end of a fill stores it, and so does a removal of the kept key from a leaf that holds no neighbour of it.
+    #[inline(never)]
+    pub(super) fn longest_walk(&self) -> u64 {
+        let heads = &self.root.index;
+        if heads.mask[0] & 1 != 0 {
+            let mut node = &self.nodes[heads.roots[0] as usize];
+            for _ in 0..heads.heights[0] {
+                node = &self.nodes[node.child(node.children() - 1) as usize];
+            }
+            return node.0[node.len() - 1];
+        }
+        let Some(word) = (0..MASK_WORDS).rev().find(|&word| heads.mask[word] != 0) else {
+            return 0;
+        };
+        let tree = word * 64 + 63 - heads.mask[word].leading_zeros() as usize;
+        self.nodes[heads.firsts[tree] as usize].0[0]
     }
 
     /// [`index_best_fit`](Self::index_best_fit) for `n` of at least 256 units in tree 0, which holds a key.
@@ -404,6 +675,9 @@ impl ExtentAllocator<'_> {
     pub(super) fn index_attach(&mut self, key: u64, position: Position) {
         let leaf = position.leaf;
         self.root.index.count += 1;
+        if longest_rank(key) > longest_rank(self.root.index.longest) {
+            self.root.index.longest = key;
+        }
         if leaf != NONE && self.nodes[leaf as usize].0[KEYS - 1] == EMPTY {
             self.nodes[leaf as usize].insert_key(key);
         } else {
@@ -521,7 +795,19 @@ impl ExtentAllocator<'_> {
             traced,
         } = found;
         let node = &mut self.nodes[leaf as usize];
-        if traced {
+        // The kept key's neighbour in its leaf ranks next: the key below tree 0's largest, or the key above an
+        // exact tree's first.
+        let kept = key == self.root.index.longest;
+        let next = match (kept, tree) {
+            (false, _) => 0,
+            (true, 0) => match node.rank(key) {
+                0 => 0,
+                at => node.0[at - 1],
+            },
+            (true, _) if node.0[1] != EMPTY => node.0[1],
+            (true, _) => 0,
+        };
+        if traced || node.0[0] != key {
             node.remove_key(key);
         } else {
             node.remove_first();
@@ -531,6 +817,12 @@ impl ExtentAllocator<'_> {
         let low = if root { 0 } else { MIN_KEYS - 1 };
         if self.nodes[leaf as usize].0[low] == EMPTY {
             self.remove_slow(found);
+        }
+        if kept {
+            self.root.index.longest = match next {
+                0 => self.longest_walk(),
+                next => next,
+            };
         }
     }
 
@@ -728,6 +1020,18 @@ impl ExtentAllocator<'_> {
         self.index_attach(key, position);
     }
 
+    /// The most visits [`offer`](Self::offer) counts for the run `start..start + len` on the index as it stands: the descent and the insertion into the run's tree at its height, and for a full index the minimum's first-leaf read and its removal.
+    pub(super) fn offer_cost(&self, start: u64, len: u64) -> usize {
+        let heads = &self.root.index;
+        let height = |tree: usize| usize::from(heads.heights[tree]);
+        let insert = 3 * height(tree_of(run_key(start, len))) + 4;
+        if !self.index_full() {
+            return insert;
+        }
+        let least = exact_at_or_above(&heads.mask, 1).unwrap_or(0);
+        1 + 3 * height(least) + insert
+    }
+
     /// Indexes the nonempty free run `start..start + len` under the drop rule of a full index; the caller supplies the `position` the most recent descent found for `run_key(start, len)`, with the index unchanged since.
     ///
     /// A full index removes its smallest entry before it inserts, which can move the position, so it descends again.
@@ -744,7 +1048,8 @@ impl ExtentAllocator<'_> {
     /// Tree 0's keys rank highest; exact trees follow in descending tree order. Within an exact tree, keys increase with start, so a partially retained tree keeps its last runs in address order, and its kept keys fill consecutive leaves taken here.
     pub(super) fn fill_plan(&mut self, counts: &[u64; TREES]) -> Filling {
         debug_assert_eq!(self.root.index.count, 0, "the index starts empty");
-        let (total, capacity) = (counts.iter().sum::<u64>(), self.root.index.capacity);
+        let capacity = u64::from(self.root.index.capacity);
+        let total = counts.iter().sum::<u64>();
         let mut filling = Filling {
             skip: *counts,
             placing: [Placing::default(); TREES],
@@ -798,6 +1103,7 @@ impl ExtentAllocator<'_> {
                 self.link_leaves(tree, placing);
             }
         }
+        self.root.index.longest = self.longest_walk();
     }
 
     /// Takes `count` nodes from the spare chain and returns the first; `index_init` links the chain in table order and a fill only takes from it, so the nodes are consecutive.
@@ -840,7 +1146,7 @@ impl ExtentAllocator<'_> {
         heads.mask[tree / 64] |= 1 << (tree % 64);
         (heads.roots[tree], heads.firsts[tree], heads.heights[tree]) =
             (first, placing.base, height);
-        heads.count += placing.kept;
+        heads.count += placing.kept as u32;
     }
 
     /// The smallest key under `node`, `height` inner levels above its leaves.
@@ -950,7 +1256,12 @@ impl ExtentAllocator<'_> {
             assert!(keys > 0, "tree {tree} holds a key");
             count += keys;
         }
-        assert_eq!(heads.count, count as u64, "key count");
+        assert_eq!(u64::from(heads.count), count as u64, "key count");
+        assert_eq!(
+            heads.longest,
+            self.longest_walk(),
+            "the kept key is the key the trees name longest"
+        );
         assert!(heads.count <= heads.capacity, "count within capacity");
         let mut spare = heads.spare;
         while spare != NONE {

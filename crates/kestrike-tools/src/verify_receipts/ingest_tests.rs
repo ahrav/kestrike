@@ -128,7 +128,7 @@ fn a_barrier_artifact_is_judged_from_its_scan_and_never_from_its_saved_receipt()
     // With no report.json the saved receipt stands under one refusal, as the lane's own with
     // no module, whichever of the name and the receipt's job marks the artifact as the barrier
     // lane's and whether or not the event selects the lane.
-    let refused = r#""refusals": [{"code": "unbound-input", "record": null, "reason": "the barrier lane's artifact holds no report.json to judge its scan from"}]}"#;
+    let refused = r#""refusals": [{"code": "unbound-input", "record": null, "reason": "the barrier lane's artifact holds no report.json to judge its scan from", "more": 0}]}"#;
     let moduled = r#"{"job": "barriers", "executions": 1, "module": "x"}"#;
     for (artifact, receipt, rewritten) in [
         (
@@ -159,7 +159,7 @@ fn a_barrier_artifact_is_judged_from_its_scan_and_never_from_its_saved_receipt()
     let report =
         r#"{"credited": false, "reason": "the scan refused", "identity": {"revision": "r1"}}"#;
     let codes = |receipt: Option<&str>| {
-        let mut files = vec![("report.json", report)];
+        let mut files = vec![("report.json", report), ("commit.txt", "r1\n")];
         files.extend(receipt.map(|receipt| ("receipt.json", receipt)));
         let (scratch, evidence) = planted("evidence-barriers-77-2", &files);
         let Value::Object(document) =
@@ -175,21 +175,24 @@ fn a_barrier_artifact_is_judged_from_its_scan_and_never_from_its_saved_receipt()
         let Some(Value::Array(refusals)) = document.get("refusals") else {
             panic!("no refusals");
         };
-        let reasons: Vec<String> = refusals.iter().map(json::line).collect();
-        reasons
-            .iter()
-            .map(|row| row.split('"').nth(3).unwrap().to_owned())
-            .collect::<Vec<_>>()
+        let counted = |row: &Value| {
+            let Value::Object(row) = row else {
+                panic!("no row");
+            };
+            let [code, more] = ["code", "more"].map(|name| json::line(row.get(name).unwrap()));
+            format!("{} and {more} more", code.trim_matches('"'))
+        };
+        refusals.iter().map(counted).collect::<Vec<_>>()
     };
-    let scanned = ["raw-failed", "identity", "identity"];
+    let scanned = ["raw-failed and 0 more", "identity and 1 more"];
     assert_eq!(codes(None), scanned);
     assert_eq!(
         codes(Some(saved)),
-        [&scanned[..], &["unbound-input"]].concat()
+        [&scanned[..], &["unbound-input and 0 more"]].concat()
     );
     assert_eq!(
         codes(Some("null")),
-        [&scanned[..], &["unbound-input"]].concat()
+        [&scanned[..], &["unbound-input and 0 more"]].concat()
     );
     // A derived receipt of no shape leaves the artifact unread.
     let unshaped = r#"{"credited": false, "identity": {"revision": 3}}"#;
@@ -236,7 +239,7 @@ fn a_selected_barrier_scan_is_judged_by_the_judging_read_alone_and_only_from_a_r
     for reading in [CLASSIFYING, JUDGING] {
         let kept = read(&scratch.0, &evidence, reading).unwrap();
         assert!(
-            kept.ends_with(r#""reason": "the barrier lane's artifact holds no report.json to judge its scan from"}]}"#),
+            kept.ends_with(r#""reason": "the barrier lane's artifact holds no report.json to judge its scan from", "more": 0}]}"#),
             "{kept}"
         );
     }
@@ -350,5 +353,33 @@ fn an_unselected_barrier_artifact_is_a_bare_receipt_of_its_report_s_run_or_is_re
     assert_eq!(
         unjudged(&scratch.0, &evidence),
         r#"{"refused": "lane evidence 'evidence-barriers-77-2' holds 'linked', a symbolic link or special file"}"#
+    );
+}
+
+/// A report of an unselected barrier lane's artifact whose read finds no room is the fault of
+/// that read, and no artifact left unread. The report holds an array of 16,384 numbers. Under
+/// the thread's limit the reader is refused the one reservation that takes the array past
+/// 4,096 values, room for one more value, and the read ends with the crash that names the
+/// file and that reservation. With the limit lifted the same report is read and the artifact
+/// takes its receipt. A read that takes every crash of the report as a report it cannot read
+/// answers the artifact as refused under the barrier lane's mark.
+#[test]
+fn a_report_whose_read_finds_no_room_is_the_fault_of_the_read_and_no_artifact_left_unread() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, no_room, wide};
+
+    let report = format!(r#"{{"samples": {}}}"#, wide("0", "0"));
+    let (scratch, evidence) = planted("evidence-barriers-77-2", &[("report.json", &report)]);
+    let unselected = || read(&scratch.0, &evidence, UNSELECTED);
+    let fault = format!(
+        "Crash: unreadable {}: {}",
+        evidence.join("report.json").display(),
+        no_room(&report)
+    );
+    assert_eq!(refusals(|| limited(ROOM, unselected)), (Err(fault), 1));
+    let document = unselected().expect("with room the report is read");
+    assert!(
+        document.starts_with(r#"{"receipt": {"job": "barriers""#),
+        "{document}"
     );
 }

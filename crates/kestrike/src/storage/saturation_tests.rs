@@ -9,12 +9,13 @@
 use super::*;
 use crate::failover::records::MAX_CHAIN;
 use crate::failover::report::{Gauge, Pressure};
+use crate::storage::checkpoint::tests::certify_predecessor;
 use crate::storage::recovery::checkpoint_tests::canonical;
 use crate::storage::recovery::delta::{Packer, UNIT_LEN as BLOCK_LEN};
 use crate::storage::recovery::io_share::{HostShare, IoShare, RESERVE};
 use crate::storage::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use crate::storage::recovery::suffix_tests::take;
-use crate::storage::recovery::{CaptureError, reusable};
+use crate::storage::recovery::{CaptureError, LSN_SHIFT, SideMark, Unvisited, reusable};
 use crate::storage::volume::PlacementRefusal;
 
 /// The message `run` panics with, or `None` when it returns.
@@ -145,6 +146,23 @@ fn loaded_from(
     reader.load()
 }
 
+/// The guard's load of a slot whose journal report is installable and which withheld no slot entry and no journal
+/// entry. The journal's report decides whether a load installs; `whole` reads the slot's damage, the verdict and
+/// the entries alone.
+fn installable(slot: SlotLoad) -> GuardedLoad {
+    assert!(
+        slot.installable(),
+        "the journal's replay is installable: {:?}",
+        slot.suffix
+    );
+    assert_eq!(
+        (slot.slot_withheld, slot.suffix.withheld.len()),
+        (0, 0),
+        "the load withholds no slot entry and no journal entry"
+    );
+    whole(slot)
+}
+
 /// A store that answers nothing for 64 rounds while the device keeps writing: every read returns no value, each
 /// Publish and suffix extension ends unknown, and no write commits. The two unnamed slots fill with the unknown
 /// Publishes and stay possibly named, the set holds at most one pending write per slot and one naming no checkpoint
@@ -182,6 +200,7 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
             queue_blocks: 4,
             oldest_ns: 1_000,
             uncertified: 1 << 40,
+            rest_ns: 50_000_000,
         };
         assert!(log.open(
             (Crc32c::detect(), shard()),
@@ -241,7 +260,7 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
             match log.append(now, &Record::Insert(insert.clone())) {
                 Ok(position) => {
                     acknowledged.push(insert);
-                    assert!(position >> 32 < recorded.end, "round {round}");
+                    assert!(position >> LSN_SHIFT < recorded.end, "round {round}");
                 }
                 Err(refusal) => {
                     refused += 1;
@@ -439,13 +458,14 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
         let current = read(&mut host);
         let recorded = suffix(SESSION, 0, 0, reserved_end);
         let current =
-            reserve_suffix(&mut host, &mut possible, (&current, own()), recorded).unwrap();
+            reserve_suffix(&mut host, &mut possible, (&current, own()), recorded, None).unwrap();
         let floor = settled_floor(&possible, current.value()).expect("the publish settled the set");
         let limits = SuffixLimits {
             flush_ns: 1,
             queue_blocks: 4,
             oldest_ns: 1 << 40,
             uncertified: 1 << 40,
+            rest_ns: 50_000_000,
         };
         let mut log = SuffixLog::default();
         assert!(log.open(
@@ -492,7 +512,11 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
         let position = log
             .append(0, &Record::Insert(insert_at_cut.clone()))
             .unwrap();
-        assert_eq!(position >> 32, late, "the second insert lies at the cut");
+        assert_eq!(
+            position >> LSN_SHIFT,
+            late,
+            "the second insert lies at the cut"
+        );
         log.seal_cut();
         land_sealed(&mut log, &mut bytes);
         let before = stored(&store).1;
@@ -552,21 +576,6 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
             "the bump activates the session of the tenure's next attempt, two above the tenure's own"
         );
 
-        // The journal's report decides whether a load installs; `whole` reads the slot's damage, the verdict and the
-        // entries alone.
-        let installable = |slot: SlotLoad| {
-            assert!(
-                slot.installable(),
-                "the journal's replay is installable: {:?}",
-                slot.suffix
-            );
-            assert_eq!(
-                (slot.slot_withheld, slot.suffix.withheld.len()),
-                (0, 0),
-                "the load withholds no slot entry and no journal entry"
-            );
-            whole(slot)
-        };
         let from_late_cut: Vec<_> = entries.into_iter().chain([insert_at_cut]).collect();
         let load = recovered_with_suffix(&store, &layout, &bytes, successor_session);
         assert!(
@@ -654,15 +663,16 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
         &mut stage,
     )
     .unwrap();
-    drop(s.pool().capture_lock().unwrap().finish());
+    s.pool().capture_lock().unwrap().finish();
     // The proof made the tenure's history required, so the log opens and the clock reads before the removals below
     // record in it.
     s.platform.ticks(&[Some(1)]);
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 4,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let opened = s.with_suffix(|log| {
         log.open(
@@ -681,8 +691,11 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
     assert_eq!(s.capture_side_len(counter), Ok(1), "the side list is full");
     s.remove(&key(2), members[1], TRIES, &mut budget()).unwrap();
     assert_eq!(
-        s.capture_visit(counter, 4, |_| {}),
-        Err(CaptureError::Abandoned),
+        s.capture_visit_marked(counter, 4, |_| {}),
+        Err(Unvisited {
+            error: CaptureError::Abandoned,
+            side_list: SideMark::Overflowed,
+        }),
         "a removal past the side-list cap abandons the pass"
     );
     assert_eq!(s.capture_saved(counter), Err(CaptureError::Abandoned));
@@ -696,8 +709,14 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
         Err(CaptureError::Abandoned),
         "an abandoned pass mints no proof, so no Publish names its cut"
     );
-    let saved = s.pool().capture_lock().unwrap().finish();
-    assert_eq!(saved.len(), 1, "the side list never passed its cap");
+    let mut capture = s.pool().capture_lock().unwrap();
+    capture.finish();
+    assert_eq!(
+        capture.side_kept().len(),
+        1,
+        "the side list never passed its cap"
+    );
+    drop(capture);
     assert_eq!(possible.slots(), [named.slot]);
     assert!(possible.quarantined().is_empty());
     assert!(possible.free_slot().is_some(), "no stage took a slot");
@@ -741,6 +760,7 @@ fn the_suffix_queue_and_age_caps_hold_at_every_step_of_a_stalled_writer_case() {
             queue_blocks: 4,
             oldest_ns: 400,
             uncertified: 1 << 40,
+            rest_ns: 50_000_000,
         };
         let mut log = SuffixLog::default();
         assert!(log.open(
@@ -856,12 +876,19 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
     assert_eq!(published, Ok(()));
     // The same image with the first tenure's first suffix block lost, for the recovery's control.
     let mut lost = bytes.clone();
-    let mut chain = Vec::new();
+    let mut chain: Vec<Suffix> = Vec::new();
+    let mut landed = 0;
     for attempts in 1..=MAX_CHAIN as u32 {
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), session(attempts)), layout, None);
         let own = Target { attempts, ..own() };
-        let current = read(&mut host);
+        let mut current = read(&mut host);
+        if let Some(last) = chain.last_mut() {
+            last.certified = landed;
+            let end = (last.session, landed);
+            let held = (current, own);
+            current = certify_predecessor(&mut host, &mut possible, held, end).unwrap();
+        }
         let start = suffix_start(current.value());
         let own_suffix = suffix(session(attempts), start, start, start + 3);
         reserve_unbound(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
@@ -872,6 +899,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
             queue_blocks: 4,
             oldest_ns: 1 << 40,
             uncertified: 1 << 40,
+            rest_ns: 50_000_000,
         };
         let mut log = SuffixLog::default();
         assert!(log.open(
@@ -891,6 +919,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
                 land_block(&layout, &mut lost, lsn, &block);
             }
             log.written(lsn);
+            landed = lsn + 1;
         }
         // The tenure fails; its successor's bump consumes the next attempt and keeps the chain.
         let current = read(&mut host);
@@ -907,7 +936,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
     let whole = GuardedLoad::Warm(canonical(expected.clone()));
     let load = recovered_with_suffix(&store, &layout, &bytes, session(5));
     assert!(
-        load.load() == whole,
+        installable(load) == whole,
         "the history at the cap recovers whole"
     );
     let lost_differs = recovered_with_suffix(&store, &layout, &lost, session(5)).load() != whole;
@@ -931,6 +960,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
                     queue_blocks: 4,
                     oldest_ns: 1 << 40,
                     uncertified: 1 << 40,
+                    rest_ns: 50_000_000,
                 };
                 log.open((Crc32c::detect(), shard()), (limits, &layout), fifth, 0);
             }
@@ -994,10 +1024,11 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
 #[test]
 fn a_record_spilling_past_the_open_block_counts_against_the_queue_bound() {
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 2,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let mut log = SuffixLog::default();
     assert!(log.open(
@@ -1066,6 +1097,7 @@ fn suffix_blocks_drain_one_per_interval_under_the_recovery_io_share() {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let opened = || {
         let mut log = SuffixLog::default();
@@ -1099,7 +1131,7 @@ fn suffix_blocks_drain_one_per_interval_under_the_recovery_io_share() {
     let mut written = Vec::new();
     for now in 0..60 {
         let mut bytes = [0; BLOCK_LEN];
-        match log.take_within(&mut share, now, &mut bytes) {
+        match (log.take_within(&mut share, now, &mut bytes)).map(|(lsn, _)| lsn) {
             Some(lsn) => {
                 assert_eq!(now % 10, 0, "one block per interval");
                 let (expected, block) = take(&mut twin).map(|(lsn, block)| (lsn, *block)).unwrap();

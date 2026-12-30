@@ -1,0 +1,121 @@
+net/ena: count no customer metric as read behind a failed copy
+
+ena_copy_customer_metrics asks the device for the port's customer metrics,
+the five allowance counters among them, by one admin command and copies the
+answer into its caller's buffer. At the pinned DPDK commit it returns
+nothing, and where the command fails, or the caller's count is not the
+capability's, it leaves the buffer unwritten. ena_xstats_get_by_id hands it
+a local array with no initializer, copies each requested metric out of that
+array and counts the ID as read whatever the copy did. A read by ID of a
+metric whose command failed therefore returns a full count and, as the
+metric's value, bytes of the stack that the device never sent.
+
+The patch makes ena_copy_customer_metrics return 0 where it wrote the
+buffer and the failure where it did not: the command's result, or -EINVAL
+for a count that is not the capability's. ena_xstats_get_by_id keeps that
+result for the call and, where it is not 0, neither writes nor counts a
+metric ID, as it already does for an ID outside every range, so it returns
+a count below the number of IDs asked for. The read of every other
+statistic, the one command a call and each log line stay as they were.
+ena_xstats_get, the read of every statistic at once, takes no notice of
+the result and reads its buffer as before.
+
+The copy returns 0 as well for a device with neither metrics capability,
+where it runs no command and writes nothing. No caller reads the buffer
+there, because the count of metrics is then 0: ena_device_init sets it
+(ena_ethdev.c line 1933) from ena_get_metrics_entries (lines 1846 to 1861),
+which tests the capability bits the copy tests, behind the one assignment
+of those bits (base/ena_com.c line 2323, reached from line 1918), and
+eth_ena_dev_init clears the bits and the count together ahead of it (line
+2301). With a count of 0 ena_xstats_get_by_id takes no ID for a metric
+(line 3630) and the loop of ena_xstats_get over the buffer runs no turn
+(line 3561). The lines are the pinned commit's.
+
+Upstream DPDK holds both functions at its tag v26.11 (commit b848f8e183a3)
+byte for byte as the pinned commit does, with the same defect, so the
+change is ours and takes no upstream hunk.
+
+diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev.c
+--- a/dpdk/drivers/net/ena/ena_ethdev.c
++++ b/dpdk/drivers/net/ena/ena_ethdev.c
+@@ -308,7 +308,7 @@ static int ena_process_llq_policy_devarg(const char *key,
+ 			void *opaque);
+ static int ena_parse_devargs(struct ena_adapter *adapter,
+ 			     struct rte_devargs *devargs);
+-static void ena_copy_customer_metrics(struct ena_adapter *adapter,
++static int ena_copy_customer_metrics(struct ena_adapter *adapter,
+ 					uint64_t *buf,
+ 					size_t buf_size);
+ static void ena_copy_ena_srd_info(struct ena_adapter *adapter,
+@@ -3314,7 +3314,7 @@ static uint16_t eth_ena_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts,
+ 	return sent_idx;
+ }
+ 
+-static void ena_copy_customer_metrics(struct ena_adapter *adapter, uint64_t *buf,
++static int ena_copy_customer_metrics(struct ena_adapter *adapter, uint64_t *buf,
+ 					     size_t num_metrics)
+ {
+ 	struct ena_com_dev *ena_dev = &adapter->ena_dev;
+@@ -3323,7 +3323,7 @@ static void ena_copy_customer_metrics(struct ena_adapter *adapter, uint64_t *buf
+ 	if (ena_com_get_cap(ena_dev, ENA_ADMIN_CUSTOMER_METRICS)) {
+ 		if (num_metrics != ENA_STATS_ARRAY_METRICS) {
+ 			PMD_DRV_LOG_LINE(ERR, "Detected discrepancy in the number of customer metrics");
+-			return;
++			return -EINVAL;
+ 		}
+ 		rte_spinlock_lock(&adapter->admin_lock);
+ 		rc = ENA_PROXY(adapter,
+@@ -3334,13 +3334,13 @@ static void ena_copy_customer_metrics(struct ena_adapter *adapter, uint64_t *buf
+ 		rte_spinlock_unlock(&adapter->admin_lock);
+ 		if (rc != 0) {
+ 			PMD_DRV_LOG_LINE(WARNING, "Failed to get customer metrics, rc: %d", rc);
+-			return;
++			return rc;
+ 		}
+ 
+ 	} else if (ena_com_get_cap(ena_dev, ENA_ADMIN_ENI_STATS)) {
+ 		if (num_metrics != ENA_STATS_ARRAY_METRICS_LEGACY) {
+ 			PMD_DRV_LOG_LINE(ERR, "Detected discrepancy in the number of legacy metrics");
+-			return;
++			return -EINVAL;
+ 		}
+ 
+ 		rte_spinlock_lock(&adapter->admin_lock);
+@@ -3352,9 +3352,11 @@ static void ena_copy_customer_metrics(struct ena_adapter *adapter, uint64_t *buf
+ 		if (rc != 0) {
+ 			PMD_DRV_LOG_LINE(WARNING,
+ 				"Failed to get ENI metrics, rc: %d", rc);
+-			return;
++			return rc;
+ 		}
+ 	}
++
++	return 0;
+ }
+ 
+ static void ena_copy_ena_srd_info(struct ena_adapter *adapter,
+@@ -3619,6 +3621,7 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
+ 	int valid = 0;
+ 	bool were_metrics_copied = false;
+ 	bool was_srd_info_copied = false;
++	int metrics_rc = 0;
+ 	uint64_t metrics_stats[ENA_MAX_CUSTOMER_METRICS];
+ 	struct ena_stats_srd srd_info = {0};
+ 
+@@ -3640,11 +3643,15 @@ static int ena_xstats_get_by_id(struct rte_eth_dev *dev,
+ 			 */
+ 			if (!were_metrics_copied) {
+ 				were_metrics_copied = true;
+-				ena_copy_customer_metrics(adapter,
++				metrics_rc = ena_copy_customer_metrics(adapter,
+ 						metrics_stats,
+ 						adapter->metrics_num);
+ 			}
+ 
++			/* A failed copy wrote no metric: the ID is not read. */
++			if (metrics_rc != 0)
++				continue;
++
+ 			values[i] = *((uint64_t *)&metrics_stats + id);
+ 			++valid;
+ 			continue;

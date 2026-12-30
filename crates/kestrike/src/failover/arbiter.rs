@@ -32,6 +32,7 @@ pub enum Decline {
     Bounds,
     /// The window is zero or self-suspicion dwell is shorter than that window.
     Dwell,
+    /// The observer's detector suspects itself.
     ObserverUnhealthy,
     /// The suspicion names another host observation generation or a future stamp.
     StaleSuspicion,
@@ -95,6 +96,18 @@ pub enum Clock {
     Untrusted,
 }
 
+impl Clock {
+    /// Whether the clock is trusted at `now`: its sample is at or before `now` and at most `b.clock_age` old.
+    pub(super) fn trusted(self, b: &ArbiterBounds, now: u64) -> bool {
+        match self {
+            Clock::Trusted { sampled_at } => {
+                age(now, sampled_at).is_ok_and(|age| age <= b.clock_age)
+            }
+            Clock::Untrusted => false,
+        }
+    }
+}
+
 /// The owner host's detector observation a suspicion belongs to and the shard record's `(g, owner, E)` it was opened
 /// for. A detector peer tracks one host, so the caller nominates an owner only from that owner's own peer
 /// observation. A newer generation of that observation opens through `Peer::retrack` when the owner's targeted
@@ -112,10 +125,11 @@ pub struct Observation {
 /// clock.
 pub struct Nomination<'a> {
     pub now: u64,
+    /// False while the observer's detector suspects itself.
     pub observer_healthy: bool,
     pub observation: Observation,
     pub suspicion: Suspicion,
-    /// When the current holder's tenure began; the holder is not nominated within `holder_grace` of it.
+    /// The holder becomes eligible for nomination only after `holder_grace` has elapsed since `holder_since`.
     pub holder_since: u64,
     pub votes: &'a [Vote],
     pub clock: Clock,
@@ -132,7 +146,8 @@ fn age(now: u64, at: u64) -> Result<u64, Decline> {
     now.checked_sub(at).ok_or(Decline::Time)
 }
 
-/// Returns the nomination for `n.observation.target`, or the first refusal in this order: bounds, observer health,
+/// Returns the nomination for `n.observation.target`, or the first refusal in this order: bounds, a self-suspecting
+/// observer,
 /// stale suspicion, holder grace (or `Time` when `now` precedes `holder_since`), probe bounds, self-suspicion (or
 /// `Time` when its deadline overflows), alive and unknown votes, quorum, gray corroboration and clock trust. A vote
 /// counts only when it names the observation's generation and its suspicion stamp is at or before `now`. Gray
@@ -242,12 +257,10 @@ pub fn nominate(b: &ArbiterBounds, n: &Nomination<'_>) -> Result<FlipNomination,
     if gray && !second_class {
         return Err(Decline::GrayNeedsSecondClass);
     }
-    match n.clock {
-        Clock::Trusted { sampled_at } if age(n.now, sampled_at).is_ok_and(|a| a <= b.clock_age) => {
-            Ok(FlipNomination {
-                target: n.observation.target,
-            })
-        }
-        _ => Err(Decline::ClockUntrusted),
+    if !n.clock.trusted(b, n.now) {
+        return Err(Decline::ClockUntrusted);
     }
+    Ok(FlipNomination {
+        target: n.observation.target,
+    })
 }

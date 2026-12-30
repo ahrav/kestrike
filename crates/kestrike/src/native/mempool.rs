@@ -990,6 +990,12 @@ pub struct PacketMempool<'a> {
 #[repr(C, align(64))]
 struct Line([u8; 64]);
 
+/// Packet mempool creation rejects `(kind, stride)` with `MempoolError::Kind` if `PacketLayout::of` returns `None` or `layout.data_room + RTE_PKTMBUF_HEADROOM` exceeds `u16::MAX`.
+pub(crate) fn mbuf_room(kind: PoolKind, stride: usize) -> Option<u16> {
+    let layout = PacketLayout::of(stride, PacketLayout::private(kind))?;
+    u16::try_from(layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize).ok()
+}
+
 impl<'a> PacketMempool<'a> {
     /// The receive pool of `device` over the buffers of `view`, the endpoint's receive view, each object at its buffer's mbuf offset with its registered IOVA, charging its retained state to `budget`.
     ///
@@ -1041,8 +1047,8 @@ impl<'a> PacketMempool<'a> {
     /// The bytes a payload pool of `count` descriptors keeps on the heap: its
     /// boxed ops state, the descriptor stack, the out flags and its padded
     /// descriptor memory; `None` for no descriptors or a total past the
-    /// address space.
-    #[cfg(test)]
+    /// address space. [`payload`](Self::payload) charges by it, and a caller
+    /// sums a pool's charge with it ahead of any allocation.
     pub(crate) fn payload_charge(count: u32) -> Option<usize> {
         let (_, _, _, backing) = Self::payload_shape(count).ok()?;
         Self::payload_retained(count, backing)
@@ -1093,7 +1099,9 @@ impl<'a> PacketMempool<'a> {
         let arena = unsafe { anchor.pool() };
         let (span, spec) = arena.span();
         let kind = spec.kind;
-        let layout = PacketLayout::of(spec.buffer_len as usize).ok_or(MempoolError::Kind)?;
+        let private = PacketLayout::private(kind);
+        let layout =
+            PacketLayout::of(spec.buffer_len as usize, private).ok_or(MempoolError::Kind)?;
         if role == Role::Receive && kind != PoolKind::PacketReceive {
             return Err(MempoolError::Kind);
         }
@@ -1103,8 +1111,7 @@ impl<'a> PacketMempool<'a> {
         if device.registration() != registration.id() {
             return Err(MempoolError::Device);
         }
-        let room = u16::try_from(layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize)
-            .map_err(|_| MempoolError::Kind)?;
+        let room = mbuf_room(kind, spec.buffer_len as usize).ok_or(MempoolError::Kind)?;
         if spec.count == 0 {
             return Err(MempoolError::Kind);
         }
@@ -1150,6 +1157,7 @@ impl<'a> PacketMempool<'a> {
             state,
             (stride - header - trailer) as u32,
             room,
+            private as u16,
             NonNull::from(Box::leak(Box::<[MaybeUninit<Line>]>::default())),
             device.device(),
         )
@@ -1221,7 +1229,7 @@ impl<'a> PacketMempool<'a> {
     ) -> Result<Self, MempoolError> {
         let (header, _) = object_overhead();
         let (element, stride, lines, backing) = Self::payload_shape(count)?;
-        let charge = Self::payload_retained(count, backing).ok_or(MempoolError::Count)?;
+        let charge = Self::payload_charge(count).ok_or(MempoolError::Count)?;
         let mut staged = *budget;
         staged.charge(charge).map_err(MempoolError::Budget)?;
         let descriptors = NonNull::from(Box::leak(Box::<[Line]>::new_uninit_slice(lines)));
@@ -1242,6 +1250,7 @@ impl<'a> PacketMempool<'a> {
             state,
             element,
             0,
+            PRIVATE as u16,
             descriptors,
             device.device(),
         )?;
@@ -1273,12 +1282,14 @@ impl<'a> PacketMempool<'a> {
 
     /// An empty pool of these ops for `device` over objects of `element` bytes past the object header whose mbufs carry `room` bytes of buffer.
     /// `descriptors` came from `Box::leak` and the pool takes it over.
+    #[expect(clippy::too_many_arguments)]
     fn create(
         name: &CStr,
         ops: &CStr,
         state: OpsState,
         element: u32,
         room: u16,
+        private: u16,
         descriptors: NonNull<[MaybeUninit<Line>]>,
         device: DeviceId,
     ) -> Result<Self, MempoolError> {
@@ -1328,7 +1339,7 @@ impl<'a> PacketMempool<'a> {
         }
         let mut private = sys::rte_pktmbuf_pool_private {
             mbuf_data_room_size: room,
-            mbuf_priv_size: PRIVATE as u16,
+            mbuf_priv_size: private,
             flags: 0,
         };
         // SAFETY: the pool's private area holds one `rte_pktmbuf_pool_private`, which init copies from `private`.

@@ -6,41 +6,37 @@
 //! The stages run in order: the read of the named slot and its ancestry's suffix blocks through the metadata cells,
 //! decoded on the helpers; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
 //! tick the collision check, which also groups each destination's publication pairs, and the held bitmap's marks, the
-//! allocator's hold, the slot installs, the index publication, and the commit. The collision check and the marks run
+//! allocator's hold, the slot installs, on a single-place volume the order by place, the index publication, and the commit. The collision check and the marks run
 //! on at most one scoped worker per lane, which takes the destinations dealt to it and its band, the installs split
 //! over one scoped worker for each lane that has an entry to install, and a publication tick runs one worker for each
-//! destination it takes, at most one per lane; the hold and the commit run on the owner. A lane owns a slot range for the installs and a unit band
+//! destination it takes, at most one per lane; the hold, the order by place and the commit run on the owner. A lane owns a slot range for the installs and a unit band
 //! for the marks, and a publication worker owns one destination's pairs.
 //!
 //! Invariants owned by this module:
 //!
-//! - READ-ONLY-PREFIX: under `Labeled::Shared` the warm bootstrap's commands to the medium are reads: the two root
-//!   probes, of slot A and then slot B, and
-//!   then the slot reader's reads, each inside the records layout's slots or delta region; it stages no root write
-//!   and reads no other unit of the root area and not the activation unit, so the prefix and the predecessor's
-//!   recovery evidence stay as they were through every outcome of the attempt. The probes are the root gate
-//!   (ROOT-GATE in the `metadata` module): a root pair of another encoding version ends the attempt `ForeignFormat`
-//!   before any slot read, a whole root of another version beside a slot whose probe failed ends it `SlotUnreadable`,
-//!   and every other pair goes on to the load. Past the gate the warm load admits a checkpoint unit by its shard,
+//! - READ-ONLY-PREFIX: Under `Labeled::Shared`, the warm bootstrap probes slot A, then slot B. The slot reader confines reads to the records layout's slots or delta region. On a sealed area, a `Saved` or `Limit` warm-load refusal can trigger the cold root reads specified by ROOT-GATE in `metadata`, including reads of slot B candidates, and a confirming read of slot A's first block. These reads exhaust the bootstrap's medium commands, preserving the prefix and the predecessor's recovery evidence on every outcome.
+//!   ROOT-GATE judges the two probes: a root pair of another encoding version ends the attempt `ForeignFormat` before any slot read, a whole root of another version beside a slot whose probe failed ends it `SlotUnreadable`, and every other pair goes on to the load. A source whose [`Planned`] envelope is 0 ends there, at `Phase::Rooted`, through [`Volume::refuse_unfit`] with no slot read.
+//!   Past the gate the warm load admits a checkpoint unit by its shard,
 //!   session, capture and unit index and a delta block by its shard, session and LSN, each under its crc, so a unit
 //!   that lies at another layout's position fails as damage: on a volume whose root pair does not show its format, a
 //!   named checkpoint with a data unit refuses `Unloadable(StaleWrite)`, and a one-unit checkpoint with no missing
 //!   block below a certified end opens empty.
 //! - SOURCE-LICENSES: a volume stages a warm bootstrap only from a [`WarmSource`], which names the checkpoint, cut and
-//!   ancestry of the shard record a restart's or takeover's acknowledged write committed, under the tenure's complete
-//!   coverage fencing; the gate value then licenses the reads, as it licenses every medium command. The source's copy
+//!   ancestry of a shard record, under the tenure's complete coverage fencing; the gate value then licenses the reads, as it licenses every medium command. The source's copy
 //!   of that coverage equals the live coverage until `LoadComplete` under a caller precondition: the coverage of the
 //!   [`Fencing`](super::super::page_coverage::Fencing) returned beside the capability stays unchanged until then, so it
 //!   reaches the owner with no `hold`, `cover_begin` or `cover_page`, and once installed the owner refuses every
 //!   coverage hold while the readiness reads `Detached` or `Loading`. A record naming suffixes and no checkpoint mints no source: restart and takeover refuse it `SuffixOnly` at step 1, before any device command.
+//!   The write gives the tenure its session.
 //! - ONE-CONTRACT: a checkpoint carries no clock contract; its portable expiry pairs convert under the shard's
 //!   configured [`ClockContract`], which the writer and the recovering host share and whose scale the attach checks the
 //!   clock against, so the conversion's contract comparison holds by construction and `Recovery` applies the local
-//!   rate and uncertainty bounds. The shared contract is a deployment precondition the warm path does not check: no
-//!   record carries the writer's scale, so attach compares the clock with the local configuration alone.
+//!   rate and uncertainty bounds. Deployment must configure the writer and recovering host with the same
+//!   [`ClockContract`]. A RESET root carries its writer's clock contract, and the warm attach compares the clock
+//!   with the scale in the recovering host's [`ClockContract`].
 //! - BOUNDED (read): a read is staged only under a window's reserved helper charge, a destination job under the
 //!   decode's guard bytes, and the reader's decode and replay estimate and [`warm_bytes`] are charged to the volume's
-//!   budget, a budget of exactly the warm envelope that attach charged to the caller's engine budget (empty for a cold
+//!   budget, which equals the plan's warm envelope (empty for a cold
 //!   attach), whose charges the one attempt a volume runs holds for the volume's life; attach refuses recovery limits
 //!   that hold less than one window or one guard.
 //! - HOST-LOSS-KEEPS-VOLUME: every end of the attempt withholds, closes or stops the readiness with the media
@@ -52,8 +48,9 @@
 //!   Publication writes only the index's shard tables, under their own gates; each publisher reads the word before
 //!   each run and stops at any state but `Loading`, and every pair it publishes names a slot whose marker refuses
 //!   grants below `Live`.
-//! - HOLD-BEFORE-INSTALL: one hold rebuilds the allocator with exactly the restored extents held, on a pristine pool,
-//!   before any slot is installed; the extents of omitted entries, and every unit no restored entry names, are free.
+//! - HOLD-BEFORE-INSTALL: one hold rebuilds the allocator on a pristine pool, before any slot is installed. The extents
+//!   of the restored and of the omitted entries are held, and every other unit is free. [`Volume::return_left`]
+//!   returns the units that omitted entries alone name.
 //! - RETAINED-OR-REFUSED: each admitted entry is retained, omitted as expired or live-only, or refused. An entry is
 //!   omitted only on evidence that it left the retained set or never joined it: a portable pair that every later
 //!   load judges expired too ([`Recovery::retained`]; a pair that this load's reading or sample alone judges expired
@@ -61,11 +58,12 @@
 //!   [`PortableExpiry::ABSENT`] of a binding published live-only, whose deadline no load can honor, a
 //!   `(key, version)` the tenure's fenced coverage covers, or a record of version 0 whose key the coverage
 //!   touches, since FILL admission admits version 0 only while no interval of its key is held and an INVALIDATE of
-//!   any interval removes every version of its key. The omission applies alike to a checkpoint entry and to a
+//!   any interval removes an object of version 0 of its key. The omission applies alike to a checkpoint entry and to a
 //!   certified suffix's insert. The conversion identifies the absent pair from the stored pair alone.
 //!   It does so before any clock verdict on the entry, so every load omits the entry at any reading.
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
 //!   could assign: a checkpoint stays readable after a later fill reuses the units it names.
+//!   Incarnation 0 in a kept checkpoint entry indicates corrupt saved data.
 //!   Every other admitted entry restores, or the attempt refuses before any table write:
 //!   a sequence entry, a record length or session the tenure does not admit, a malformed pair other than the absent
 //!   one, a pair the clock withholds, or an entry the slot decode or the suffix withheld, whatever its expiry or
@@ -108,6 +106,8 @@
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
 //!   [`SPARES`](super::super::recovery::checkpoint::SPARES) emptied read buffers for the owner's copies, counted in
 //!   its estimate.
+//!   On a single-place volume, each tick of the order by place pauses before a region visit once it moved
+//!   [`ORDER_RUN`] members; the tick reads the lists by place directly.
 
 use std::sync::Arc;
 
@@ -121,40 +121,43 @@ use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
-use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, WINDOWS};
+use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
 use super::super::device::{Disk, PoolKind};
-use super::super::extent::ExtentLocator;
+use super::super::extent::{ExtentLocator, HeldPhase, LOCATOR_LEN_LIMIT};
 use super::super::gate::GateError;
 use super::super::layout::record_len;
 #[cfg(test)]
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
-use super::super::owner::{Pool, Storage};
-use super::super::portable::recovery::{Recovery, Withheld};
+use super::super::owner::{Pool, Rekey};
+use super::super::portable::recovery::{Recovery, Withheld, absent};
 use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
-use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
+use super::super::recovery::checkpoint::{
+    Chunk, Damage, Loaded, ReadEnd, SlotLoad, mark as mark_units,
+};
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
-use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
+use super::super::tables::{Folded, Lane, Ordered, PoolAccess, Walk, lane_len, release_extent};
 use super::super::{CacheVersion, MetadataOutcome};
 use super::attach::Volume;
 use super::helpers::{Charge, Job, Output, Panicked};
+use super::loaded_ends::LoadedEnds;
 use super::metadata::{Command, Phase, Target};
 use super::report::RecoveryPhase;
 
 /// What a tenure's acknowledged shard record names for its warm bootstrap. Its expiry pairs convert under the shard's
-/// configured clock contract, which the writer must have shared: no record carries the writer's scale, and attach
+/// configured clock contract. A RESET root carries its writer's clock contract. For a checkpoint, attach
 /// checks the clock against the local configuration alone (ONE-CONTRACT). The source names the checkpoint, its cut and the ancestry's
 /// suffixes, the records layout of the volume, the reader session, which admits the predecessor sessions of the
 /// tenure's generation below its own, and a copy of the tenure's fenced coverage, which every restored entry is checked
 /// against and which equals the live coverage until `LoadComplete` (SOURCE-LICENSES).
-/// A restart or takeover mints one from the record its own write committed, so the value licenses the bootstrap
-/// (SOURCE-LICENSES).
+/// A restart or takeover mints one from the record it completes on, under the session its own acknowledged write
+/// activated, so the value licenses the bootstrap (SOURCE-LICENSES).
 #[derive(Debug, Clone)]
 pub struct WarmSource {
     shard: Shard,
@@ -163,18 +166,21 @@ pub struct WarmSource {
     ancestry: Ancestry,
     layout: Layout,
     reader: u64,
-    coverage: Coverage,
+    coverage: Arc<Coverage>,
+    /// `captures_until` is `Some` when the tenure runs capture passes and holds the deadline passed to `SlotReader::reading_units`.
+    captures_until: Option<u64>,
 }
 
 impl WarmSource {
     /// The source `record` names under `layout` for the tenure of `session`, with a copy of `coverage`, or `None` for a
-    /// record naming no checkpoint, whose tenure starts cold; such a record holds no suffix, since restart and takeover
-    /// refuse a suffix-only record at step 1. Only a restart's or takeover's step 9 builds one in production.
+    /// record naming no checkpoint, whose tenure starts cold; a step-1 record of that kind holds no suffix, since
+    /// restart and takeover refuse a suffix-only record at step 1, and a record that a later read returns is not
+    /// judged for it again. Only a restart's or takeover's step 9 builds one in production.
     pub(crate) fn new(
         record: &ShardRecord,
         layout: Layout,
         session: &Session,
-        coverage: &Coverage,
+        coverage: &Arc<Coverage>,
     ) -> Option<Self> {
         Some(Self {
             shard: record.shard,
@@ -183,83 +189,151 @@ impl WarmSource {
             ancestry: record.ancestry,
             layout,
             reader: session.get(),
-            coverage: coverage.clone(),
+            coverage: Arc::clone(coverage),
+            captures_until: None,
         })
+    }
+
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
+        self.captures_until = until;
     }
 
     /// The records layout the source reads.
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
+
+    /// The checkpoint the source names, the one a warm load from it reads.
+    pub(crate) fn named(&self) -> NamedCheckpoint {
+        self.named
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares(&self, coverage: &Arc<Coverage>) -> bool {
+        Arc::ptr_eq(&self.coverage, coverage)
+    }
+
+    pub(super) fn sourced(&self) -> Sourced<'_> {
+        Sourced {
+            layout: &self.layout,
+            named: self.named,
+            cut: self.cut,
+            ancestry: self.ancestry.as_slice(),
+        }
+    }
+
+    pub(super) fn uncovered(mut self) -> Self {
+        self.coverage = Arc::new(self.coverage.emptied());
+        self
+    }
+}
+
+/// `Sourced` supplies the warm-source inputs for read planning.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sourced<'v> {
+    pub(crate) layout: &'v Layout,
+    pub(crate) named: NamedCheckpoint,
+    pub(crate) cut: u64,
+    pub(crate) ancestry: &'v [crate::failover::records::Suffix],
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
 /// the slot's entries against, the read window, the destination count, and the envelope. The envelope is the reader's
-/// decode and replay estimate plus the [`warm_bytes`] of a load of the layout's `entries` entries with, per
+/// decode and replay estimate plus the [`warm_bytes`] for `min(entries, slot_count)` entries with, per
 /// destination, one chunk for each read window the slot can touch, `ceil(slot bytes / window) + 1` for a slot that
 /// starts inside a window, and one for the suffix's live entries, and one stitched chunk for each boundary between
-/// those windows, which one entry's rows can cross; attach charges it to the engine budget, and the
-/// attempt charges its actual estimates to a volume budget of exactly that size.
+/// those windows, which one entry's rows can cross; the attempt charges its actual estimates to a volume budget of
+/// the envelope's size.
+/// [`warm_bytes`] counts the sum of [`Chunk::len`] over the load's destinations after the replay, and a load that
+/// reaches that count holds at most one entry per slot, each with a slot index below `slot_count`: the load guard's
+/// `Slot` rule in `recovery::load_guard` refuses a slot named twice or at or above the count, [`convert`] refuses an
+/// entry with `Bounds` if its slot index is at least `slot_count`, and installation returns `NotFree` if the slot is
+/// occupied.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Planned {
     limits: LoadLimits,
     read_len: u64,
+    windows: usize,
     destinations: usize,
     pub(super) envelope: usize,
+    shared: usize,
 }
 
 impl Planned {
-    /// The plan of `source` on `storage`, over maintenance buffers of `buffer_len` bytes and a driver transfer of
-    /// `max_transfer` bytes, at the recovery helpers' lane count; `None` when a term of the envelope overflows.
-    pub(super) fn of<P: Platform>(
-        storage: &Storage<P>,
+    /// `of` plans `source` over maintenance buffers of `buffer_len` bytes and a driver transfer of `max_transfer`
+    /// bytes at the recovery helpers' lane count. It returns `None` when a term of the envelope overflows.
+    pub(super) fn of(
+        composed: &super::composed::Composed<'_>,
         (buffer_len, max_transfer): (u32, u32),
-        source: &WarmSource,
+        source: Sourced<'_>,
     ) -> Option<Self> {
-        let descriptor = storage.pool().descriptor();
-        let payload_units = descriptor.geometry.payload_units();
-        let limits = LoadLimits {
-            payload_start: 0,
-            payload_end: payload_units,
-            reserve_units: storage
-                .live_pool()
-                .map_or(0, |pool| pool.image.reserve_units),
-            slot_count: descriptor.slot_count,
-            n_max: source.layout.entries as usize,
-            record_chunk_len: storage.record.chunk_len(),
-        };
+        let payload_units = composed.geometry.payload_units();
+        let limits = composed.load_limits(source.layout.entries);
         let read_len = read_len(buffer_len, max_transfer);
-        let destinations = storage
-            .index()
-            .map_or(1, |index| index.geometry.enabled().len());
-        let manifest = (source.named, source.cut, source.ancestry.as_slice());
-        let reader =
-            SlotReader::estimate(&source.layout, manifest, (&limits, destinations), read_len)
-                .ok()?;
+        let held = composed.recovery.decodes(read_len as usize).min(WINDOWS);
+        let destinations = composed.index.map_or(1, |index| index.enabled().len());
+        let manifest = (source.named, source.cut, source.ancestry);
+        let reader = SlotReader::estimate(
+            source.layout,
+            manifest,
+            (&limits, destinations),
+            (read_len, held),
+        )
+        .ok()?;
         let touched =
             (u64::from(source.named.units) * IO_UNIT as u64).div_ceil(read_len) as usize + 1;
-        let lanes = storage.recovery.helpers.max(1) as usize;
-        let groups = storage
-            .index()
-            .map_or(1, |index| groups_of(&index.geometry).1);
+        let units = (source.named.units, source.layout.slot_units);
+        let windows =
+            touched + super::super::recovery::checkpoint::split_reads(units.0, units.1, touched);
+        let lanes = composed.recovery.helpers.max(1) as usize;
+        let groups = composed.index.map_or(1, |index| groups_of(index).1);
         let load = (
-            limits.n_max,
-            (touched + 1)
+            limits.n_max.min(limits.slot_count),
+            (windows + 1)
                 .checked_mul(destinations)?
-                .checked_add(touched - 1)?,
+                .checked_add(windows - 1)?,
             destinations,
         );
-        let shared = storage
-            .index()
-            .map_or(0, |index| index.geometry.inventory().geometry_bytes)
-            .checked_add(source.coverage.heap_bytes())?;
+        let shared = composed
+            .index
+            .map_or(0, |index| index.inventory().geometry_bytes);
         let warm = warm_estimate(load, payload_units, (lanes, groups, shared))?;
+        let window = Charge::decode(read_len as usize);
+        let charged = held.checked_mul(window.input.checked_add(window.output)?)?;
+        let counted = super::super::recovery::checkpoint::SlotDecode::window_bytes(
+            source.named.units,
+            &limits,
+            destinations,
+            (held, read_len as usize),
+        )?;
         Some(Self {
             limits,
             read_len,
+            windows: held,
             destinations,
             envelope: reader.checked_add(warm)?,
+            shared: charged.min(counted),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn on<P: Platform>(
+        storage: &super::super::owner::Storage<P>,
+        lens: (u32, u32),
+        source: &WarmSource,
+    ) -> Option<Self> {
+        Self::of(
+            &super::composed::Composed::of(storage),
+            lens,
+            source.sourced(),
+        )
+    }
+
+    pub(super) fn unfit(self) -> Self {
+        Self {
+            envelope: 0,
+            ..self
+        }
     }
 
     /// The read window's helper charge and one destination guard's bytes, which the recovery limits must hold.
@@ -274,9 +348,14 @@ impl Planned {
         self.read_len
     }
 
-    /// The live jobs a warm read needs: every window it holds and one job per destination.
+    /// A warm read needs one live job per held window, up to [`WINDOWS`], and one job per destination.
     pub(super) fn jobs(&self) -> usize {
         WINDOWS + self.destinations
+    }
+
+    /// The held windows' bytes that the envelope and the recovery limits' window charges both count.
+    pub(super) fn shared(&self) -> usize {
+        self.shared
     }
 }
 
@@ -285,6 +364,40 @@ impl Planned {
 pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
     let room = u64::from(buffer_len.min(max_transfer)).clamp(IO_UNIT as u64, READ_LEN);
     1 << room.ilog2()
+}
+
+/// How a warm bootstrap's read of slot units or suffix blocks ended: with its bytes, or without them by the
+/// `ReadEnd` that its terminal or its final submit refusal gave. `Unreadable` carries the end where it is the status
+/// Unrecovered Read Error.
+pub(super) enum SlotEnd<'b> {
+    Read(&'b [u8]),
+    Failed(ReadEnd),
+    Unreadable(ReadEnd),
+}
+
+/// [`convert`] calls `payload_of` only when `units <= job.max_units`.
+#[inline]
+pub(super) fn fits_largest(units: u32, max_units: u64) -> bool {
+    u64::from(units) <= max_units
+}
+
+pub(super) fn clock_verdict(
+    contract: &ClockContract,
+    (sample, reading): &(Option<u64>, Reading),
+) -> Result<(), Withheld> {
+    Recovery::new(&contract.encode(), contract, reading, *sample).verdict()
+}
+
+/// # Errors
+///
+/// `destinations` returns `MetadataFailed` when the storage has no index and `Unloadable(Limits)` when the index
+/// has zero enabled shards.
+pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<(), MetadataOutcome> {
+    match index.map(|index| index.enabled().len()) {
+        None => Err(MetadataOutcome::MetadataFailed),
+        Some(0) => Err(MetadataOutcome::Unloadable(LoadRefusal::Limits)),
+        Some(_) => Ok(()),
+    }
 }
 
 /// The warm bootstrap's read: the reader over the named slot and the suffix blocks, the window charge each read
@@ -329,6 +442,12 @@ pub(super) const INSTALL_RUN: usize = match option_env!("KESTRIKE_MEASURE_INSTAL
         b"shipped" => 1 << 20,
         _ => panic!("KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped"),
     },
+};
+
+/// A tick of the order by place pauses before a region visit once it moved this many members.
+pub(super) const ORDER_RUN: usize = match INSTALL_RUN {
+    16 => 32,
+    _ => 1 << 18,
 };
 
 /// Whether a warm stage may write the pool's tables after reading `state` under the pool gate: only while the load
@@ -400,7 +519,8 @@ impl Placed {
             },
             expires_at_s: self.expires_at_s,
             locator: self.locator,
-            tail: entry.tail,
+            tail: entry.tail(),
+            visited: entry.visited(),
         }
     }
 }
@@ -419,7 +539,11 @@ pub(super) struct Converted {
     /// load: by lane, and within a lane in the load's order. A lane's entries are one range of them.
     late: Vec<Placed>,
     extents: Vec<Vec<u64>>,
+    /// `left` holds the extents of each entry counted in `omitted` or `expired`.
+    left: Vec<u64>,
     omitted: u64,
+    /// Entries outside the fence's coverage whose deadline is `Err(Withheld::Expired)`.
+    expired: u64,
     units: usize,
     payload: usize,
     refusal: Option<MetadataOutcome>,
@@ -431,9 +555,18 @@ pub(super) struct Converted {
 }
 
 impl Converted {
-    fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
-        self.refusal = Some(MetadataOutcome::Unloadable(refusal));
-        self.cause = cause;
+    /// If `cause` is `Some(c)` and `c.droppable()` is true, `refuse` stores the refusal and cause only in an empty refusal slot and returns `false`. Otherwise, `refuse` stores both unconditionally and returns `true`.
+    fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) -> bool {
+        let holds = !cause.is_some_and(LoadCause::droppable);
+        if holds || self.refusal.is_none() {
+            self.refusal = Some(MetadataOutcome::Unloadable(refusal));
+            self.cause = cause;
+        }
+        holds
+    }
+
+    fn held(&self) -> bool {
+        self.refusal.is_some() && !self.cause.is_some_and(LoadCause::droppable)
     }
 }
 
@@ -442,8 +575,11 @@ thread_local! {
     /// Conversions this thread dispatches panic, for the containment tests.
     pub(super) static PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each `spread` this thread calls returns `None` for its first share, the result of a worker the OS refused to
-    /// start, for the containment tests.
-    pub(super) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// start, for the containment tests and the cases of a bring-up held on that ending.
+    pub(crate) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Each `Volume::mark` this thread calls folds its shares as collided, the result of two restored keys of one
+    /// destination that share a fingerprint, for the cases of a bring-up held on that ending.
+    pub(crate) static COLLIDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A planted defect for a negative control: each `spread` this thread calls drops a share's caught panic payload
     /// bare, outside any unwind boundary.
     pub(super) static BARE_PAYLOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -456,6 +592,10 @@ thread_local! {
     /// A planted defect for a negative control: a conversion this thread runs restores an entry whose pair is
     /// [`PortableExpiry::ABSENT`] as a member that never expires, though its units may hold a later fill's record.
     pub(crate) static RETAIN_ABSENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static KEPT_PAIRS_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This thread's negative control makes `Unrestorable` for a withheld entry take precedence over
+    /// `OtherEncoding` in `stage_warm`.
+    pub(crate) static WITHHELD_AHEAD_OF_ENCODING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A whole withdrawal runs just before a stage's pool-gate try-lock.
     pub(super) static WITHDRAW_BEFORE_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A withdrawal's compare-and-swap lands inside the commit's hold, after its admission read.
@@ -467,23 +607,25 @@ thread_local! {
 /// of the piece or a place in its run that 32 bits cannot name refuses the attempt `Bounds`; an entry whose portable
 /// pair is [`PortableExpiry::ABSENT`] at any reading, whose pair [`Recovery::retained`] judges `Expired`,
 /// whose `(key, version)` the coverage covers, or of version 0 whose key the coverage touches, as FILL admission
-/// judges version 0, is omitted, and its units stay free; an entry of other than one extent, a pair withheld for any
+/// judges version 0, is omitted; an entry of other than one extent, a pair withheld for any
 /// other cause, a malformed pair other than the absent one included, a record length that names no payload within
 /// `max_units` units, or a record the writer's session does not admit refuses it `Unrestorable`; every other entry
 /// restores. A job stops at its first refusal and drops its remaining chunks on the helper. The restored entries leave as one run ascending by
 /// slot and the late entries by lane, which the installs merge; each carries its fingerprint, which the destination's
 /// collision check at the marks groups its pairs by.
-pub(super) fn convert(job: Convert) -> Converted {
+pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
     let ((root, local), (before, reading)) = (job.contracts, job.sample);
     let recovery = Recovery::new(&root, &local, &reading, before);
     let split = job.split;
     let entries = job.chunks.iter().map(Chunk::len).sum();
     let mut out = Converted {
         destination: job.destination,
-        placed: Vec::with_capacity(entries),
+        placed: Vec::with_capacity(if BEHIND { 0 } else { entries }),
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
+        left: Vec::new(),
         omitted: 0,
+        expired: 0,
         units: 0,
         payload: 0,
         refusal: None,
@@ -491,7 +633,8 @@ pub(super) fn convert(job: Convert) -> Converted {
         reason: None,
         chunks: Vec::with_capacity(job.chunks.len()),
     };
-    for chunk in job.chunks {
+    let mut chunks = job.chunks.into_iter();
+    while let Some(chunk) = chunks.next() {
         let index = out.chunks.len();
         for (at, entry, extents) in chunk.placed() {
             let named = entry.identity;
@@ -501,7 +644,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                     && locator.start_unit() + u64::from(locator.len_units()) <= split.payload_units
             };
             if !extents.iter().all(geometry)
-                || usize::from(entry.tail) >= IO_UNIT
+                || usize::from(entry.tail()) >= IO_UNIT
                 || slot_of(entry) >= split.slots
                 || at.max(index) > u32::MAX as usize
             {
@@ -509,11 +652,11 @@ pub(super) fn convert(job: Convert) -> Converted {
                 break;
             }
             // The stored absent pair identifies a live-only binding at every clock reading, so every load omits its
-            // entry. `retained` returns `Expired` only if every later load omits the entry or keeps it expired, so a
-            // later fill can reuse the units either omission frees.
+            // entry.
             let pair = (entry.deadline_ns, entry.lifetime_ms);
             if live_only(pair) {
                 out.omitted += 1;
+                out.left.extend_from_slice(extents);
                 continue;
             }
             let deadline = recovery.retained(pair);
@@ -522,31 +665,45 @@ pub(super) fn convert(job: Convert) -> Converted {
                 true => Ok(u32::MAX - 1),
                 false => deadline,
             };
-            if deadline == Err(Withheld::Expired)
-                || job
-                    .coverage
-                    .excludes(&named.key, CacheVersion(named.version))
+            // A fence exclusion takes precedence over deadline expiry in the omission count.
+            if job
+                .coverage
+                .excludes(&named.key, CacheVersion(named.version))
             {
                 out.omitted += 1;
+                out.left.extend_from_slice(extents);
+                continue;
+            }
+            if deadline == Err(Withheld::Expired) {
+                out.expired += 1;
+                out.left.extend_from_slice(extents);
                 continue;
             }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {
                 let cause = match deadline {
                     Err(Withheld::Malformed) => LoadCause::Saved,
-                    _ if extents.len() != 1 => LoadCause::Limit,
-                    _ => LoadCause::Clock,
+                    Err(_) => LoadCause::Clock,
+                    Ok(_) => LoadCause::Limit,
                 };
                 if let (LoadCause::Clock, Err(withheld)) = (cause, deadline) {
                     out.reason = ClockReason::of(withheld, &reading);
                 }
-                out.refuse(LoadRefusal::Unrestorable, Some(cause));
-                break;
+                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) || !BEHIND {
+                    break;
+                }
+                continue;
             };
+            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
+                if out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved)) || !BEHIND {
+                    break;
+                }
+                continue;
+            }
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
-            let len = record_len(units, entry.tail);
-            let payload = (u64::from(units) <= job.max_units)
+            let len = record_len(units, entry.tail());
+            let payload = fits_largest(units, job.max_units)
                 .then(|| job.record.payload_of(len))
                 .flatten();
             let admitted = reads(&named, &named, job.writer);
@@ -555,9 +712,14 @@ pub(super) fn convert(job: Convert) -> Converted {
                     false => LoadCause::Saved,
                     true => LoadCause::Limit,
                 };
-                out.refuse(LoadRefusal::Unrestorable, Some(cause));
-                break;
+                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) || !BEHIND {
+                    break;
+                }
+                continue;
             };
+            if BEHIND {
+                continue;
+            }
             let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
             out.extents[band].push(bits);
             (out.units, out.payload) = (out.units + units as usize, out.payload + payload as usize);
@@ -586,7 +748,15 @@ pub(super) fn convert(job: Convert) -> Converted {
         }
         out.chunks.push(chunk);
         if out.refusal.is_some() {
-            return out;
+            if out.held() {
+                return out;
+            }
+            if !BEHIND {
+                let consumed = std::mem::take(&mut out.chunks);
+                drop(out);
+                let chunks = consumed.into_iter().chain(chunks).collect();
+                return convert::<true>(Convert { chunks, ..job });
+            }
         }
     }
     // A lane holds a range of slots, so ordering the late entries by lane, then by their place in the load, leaves
@@ -606,91 +776,169 @@ fn live_only(pair: (u64, u32)) -> bool {
     absent(pair)
 }
 
-/// Whether `pair` is [`PortableExpiry::ABSENT`].
-fn absent((deadline_ns, lifetime_ms): (u64, u32)) -> bool {
-    PortableExpiry {
-        deadline_ns,
-        lifetime_ms,
-    } == PortableExpiry::ABSENT
-}
-
 /// A destination's publication pairs, each restored entry's `(fingerprint, allocation)`, in publication order.
 pub(super) type Pairs = Vec<Pair>;
 
-/// The publication pairs of `destination`, `(fingerprint, allocation)` for each restored entry of its pieces in
-/// `converted`, ordered by publication group under `routing` and `groups`, the order its publication writes them in;
-/// and whether two of them share a fingerprint. One pass over the entries' places sizes the groups by their
-/// fingerprints; a second writes each pair once, at the next place of its group, reading its allocation tag from its
-/// chunk. Equal fingerprints share a group, so [`repeated`] checks each group alone.
-fn destination_pairs(
-    converted: &[Converted],
-    (routing, groups): (&(KeyHasher, ValidatedIndex), &(Vec<usize>, usize)),
+/// `skip` counts restored entries across all matching pieces in `converted` order.
+fn places<'c>(
+    converted: &'c [Converted],
     destination: usize,
-) -> (Pairs, bool) {
+    (mut skip, mut run): (usize, usize),
+    mut each: impl FnMut(&'c Placed, &'c [Chunk]),
+) {
     let pieces = (converted.iter()).filter(|piece| piece.destination == destination);
-    let places = pieces.flat_map(|piece| {
-        let places = (piece.placed.iter()).chain(&piece.late);
-        places.map(move |placed| (placed, &piece.chunks[..]))
-    });
-    let group = |placed: &Placed| group_of(routing, &groups.0, placed.print);
-    let mut starts = vec![0; groups.1 + 1];
-    for (placed, _) in places.clone() {
-        starts[group(placed) + 1] += 1;
+    for piece in pieces {
+        for places in [&piece.placed[..], &piece.late[..]] {
+            let passed = skip.min(places.len());
+            let taken = run.min(places.len() - passed);
+            (skip, run) = (skip - passed, run - taken);
+            for placed in &places[passed..passed + taken] {
+                each(placed, &piece.chunks);
+            }
+        }
     }
-    for group in 1..starts.len() {
-        starts[group] += starts[group - 1];
-    }
-    let mut next = starts[..groups.1].to_vec();
-    let free = Pair {
-        fingerprint: 0,
-        tag: 0,
-    };
-    let mut pairs = vec![free; starts[groups.1]];
-    for (placed, chunks) in places {
-        let at = &mut next[group(placed)];
-        pairs[*at] = Pair {
-            fingerprint: placed.print,
-            tag: placed.entry(chunks).identity.allocation,
-        };
-        *at += 1;
-    }
-    let mut table = Vec::new();
-    let prints = |group: &[usize]| {
-        pairs[group[0]..group[1]]
-            .iter()
-            .map(|pair| pair.fingerprint)
-    };
-    let collided = (starts.windows(2)).any(|group| repeated(prints(group), &mut table));
-    (pairs, collided)
 }
 
-/// `repeated` reports whether two of `words` are equal.
-///
-/// Each call clears `table` and resizes it to two entries for no words, otherwise to [`table_len`] of the word count,
-/// at least twice and fewer than four times the count, within the four words per entry [`warm_estimate`] charges. The
-/// table entry 0 marks a free entry, so a separate flag records the word 0.
-fn repeated(words: impl ExactSizeIterator<Item = u64>, table: &mut Vec<u64>) -> bool {
-    const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
-    let size = table_len(words.len()).max(2);
-    table.clear();
-    table.resize(size, 0);
-    let index = u64::BITS - size.trailing_zeros();
-    let mut zero = false;
-    for word in words {
-        if word == 0 {
-            if zero {
+/// `Pass` tracks the collision-check stage for a lane's current destination.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    #[default]
+    Count,
+    Place,
+    Check,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Marks {
+    grouped: usize,
+    pass: Pass,
+    at: usize,
+    starts: Vec<usize>,
+    next: Vec<usize>,
+    seen: Seen,
+    marked: usize,
+}
+
+impl Marks {
+    fn group(
+        &mut self,
+        converted: &[Converted],
+        (routing, groups): (&(KeyHasher, ValidatedIndex), &(Vec<usize>, usize)),
+        (destination, pairs): (usize, &mut Pairs),
+    ) -> bool {
+        let pieces = (converted.iter()).filter(|piece| piece.destination == destination);
+        let entries: usize = pieces
+            .map(|piece| piece.placed.len() + piece.late.len())
+            .sum();
+        let group = |placed: &Placed| group_of(routing, &groups.0, placed.print);
+        let run = |at: usize| (entries - at).min(INSTALL_RUN);
+        let free = Pair {
+            fingerprint: 0,
+            tag: 0,
+        };
+        if self.pass == Pass::Count {
+            if self.at == 0 {
+                self.starts.clear();
+                self.starts.resize(groups.1 + 1, 0);
+                *pairs = Vec::with_capacity(entries);
+            }
+            let run = run(self.at);
+            let starts = &mut self.starts[..];
+            places(converted, destination, (self.at, run), |placed, _| {
+                starts[group(placed) + 1] += 1;
+            });
+            // `Count` spreads initialization of `pairs` across ticks, touching each page before `Place` begins.
+            self.at += run;
+            pairs.resize(self.at, free);
+            if self.at < entries {
+                return false;
+            }
+            for group in 1..self.starts.len() {
+                self.starts[group] += self.starts[group - 1];
+            }
+            self.next.clear();
+            self.next.extend_from_slice(&self.starts[..groups.1]);
+            (self.pass, self.at) = (Pass::Place, 0);
+        }
+        if self.pass == Pass::Place {
+            let run = run(self.at);
+            let (next, placed) = (&mut self.next[..], &mut pairs[..]);
+            places(converted, destination, (self.at, run), |place, chunks| {
+                let at = &mut next[group(place)];
+                placed[*at] = Pair {
+                    fingerprint: place.print,
+                    tag: place.entry(chunks).identity.allocation,
+                };
+                *at += 1;
+            });
+            self.at += run;
+            if self.at < entries {
+                return false;
+            }
+            (self.pass, self.at) = (Pass::Check, 0);
+        }
+        let end = self.at + run(self.at);
+        while self.at < end {
+            let above = self.starts.partition_point(|&start| start <= self.at);
+            let (first, bound) = (self.starts[above - 1], self.starts[above]);
+            if self.at == first {
+                self.seen.begin(bound - first);
+            }
+            let run = bound.min(end);
+            let mut prints = pairs[self.at..run].iter().map(|pair| pair.fingerprint);
+            if prints.any(|print| self.seen.repeats(print)) {
                 return true;
             }
-            zero = true;
-            continue;
+            self.at = run;
         }
+        if self.at == entries {
+            (self.grouped, self.pass, self.at) = (self.grouped + 1, Pass::Count, 0);
+        }
+        false
+    }
+
+    fn unmarked<'c>(
+        &self,
+        converted: &'c [Converted],
+        lane: usize,
+    ) -> impl Iterator<Item = &'c u64> {
+        let mut skip = self.marked;
+        converted.iter().flat_map(move |piece| {
+            let passed = skip.min(piece.extents[lane].len());
+            skip -= passed;
+            &piece.extents[lane][passed..]
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Seen {
+    table: Vec<u64>,
+    zero: bool,
+}
+
+impl Seen {
+    pub(super) fn begin(&mut self, count: usize) {
+        self.table.clear();
+        self.table.resize(table_len(count).max(2), 0);
+        self.zero = false;
+    }
+
+    pub(super) fn repeats(&mut self, word: u64) -> bool {
+        const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+        if word == 0 {
+            return std::mem::replace(&mut self.zero, true);
+        }
+        let index = u64::BITS - self.table.len().trailing_zeros();
         let hash = (word.wrapping_mul(SPREAD) >> index) as usize;
-        match probe(table, hash, |held| held == 0, |held| held == word) {
-            Ok(_) => return true,
-            Err(at) => table[at] = word,
+        match probe(&self.table, hash, |held| held == 0, |held| held == word) {
+            Ok(_) => true,
+            Err(at) => {
+                self.table[at] = word;
+                false
+            }
         }
     }
-    false
 }
 
 /// The conversion pieces of `shards`, each destination's chunks split into about `2 * lanes / destinations` runs, so
@@ -784,6 +1032,45 @@ fn overlapped(held: &mut [u64], bands: impl IntoIterator<Item = (bool, Vec<(u64,
     overlap
 }
 
+/// A piece of a left list holds at most this many runs: 64 KiB of run data in its own allocation.
+const LEFT_PIECE: usize = 1 << 12;
+
+fn hold_left<'e>(
+    held: &mut [u64],
+    extents: impl Iterator<Item = &'e u64>,
+) -> (Vec<Vec<(u64, u64)>>, u64) {
+    let (mut runs, mut units): (Vec<Vec<(u64, u64)>>, u64) = (Vec::new(), 0);
+    for &bits in extents {
+        let locator = ExtentLocator::from_bits(bits);
+        let mut at = locator.start_unit();
+        let end = at + u64::from(locator.len_units());
+        while at < end {
+            let (word, bit) = ((at / 64) as usize, at % 64);
+            let span = (64 - bit).min(end - at);
+            let mask = (u64::MAX >> (64 - span)) << bit;
+            let mut clear = mask & !held[word];
+            held[word] |= mask;
+            units += u64::from(clear.count_ones());
+            while clear != 0 {
+                let low = u64::from(clear.trailing_zeros());
+                let len = u64::from((clear >> low).trailing_ones());
+                clear &= !((u64::MAX >> (64 - len)) << low);
+                let start = word as u64 * 64 + low;
+                let run = (start, start + len);
+                match runs.last_mut().and_then(|piece| piece.last_mut()) {
+                    Some(last) if last.1 == start => last.1 = start + len,
+                    _ => match runs.last_mut() {
+                        Some(piece) if piece.len() < LEFT_PIECE => piece.push(run),
+                        _ => runs.push(vec![run]),
+                    },
+                }
+            }
+            at += span;
+        }
+    }
+    (runs, units)
+}
+
 /// The bytes a warm bootstrap of `load` allocates beside the load's own entries, over `payload_units` payload units,
 /// `lanes` lanes and the publication groups of `index`, as [`warm_estimate`] counts them. `None` when the total overflows
 /// `usize`.
@@ -791,12 +1078,11 @@ pub(super) fn warm_bytes(
     load: &SlotLoad,
     payload_units: u64,
     (lanes, index): (usize, &ValidatedIndex),
-    coverage: &Coverage,
 ) -> Option<usize> {
     let groups = groups_of(index).1;
     let chunks: usize = load.shards.iter().map(Vec::len).sum();
     let entries: usize = load.shards.iter().flatten().map(Chunk::len).sum();
-    let shared = (index.inventory().geometry_bytes).checked_add(coverage.heap_bytes())?;
+    let shared = index.inventory().geometry_bytes;
     warm_estimate(
         (entries, chunks, load.shards.len()),
         payload_units,
@@ -815,8 +1101,8 @@ pub(super) fn warm_bytes(
 /// lane the two run cursors, both copies of the two run slices and the two run counts of an install tick; the
 /// consumed-chunk lists and the pieces' split lists; and the attempt's fixed state, its `Warm` record and per lane a
 /// merge, a tick's fold and the tick's three run lists, its run list, reservation, work, result, refusal and counts;
-/// each piece's chunks slice and the copy the free jobs split off; and the coverage and routing `Arc` blocks,
-/// including `shared_bytes`, the heap bytes of the coverage copy's tables and the routing copy's geometry
+/// each piece's chunks slice and the copy the free jobs split off; and the routing `Arc` block,
+/// including `shared_bytes`, the heap bytes of the routing copy's geometry
 /// tables. Scoped workers' spawn state is allocated beside this estimate.
 fn warm_estimate(
     (entries, chunks, destinations): (usize, usize, usize),
@@ -828,10 +1114,9 @@ fn warm_estimate(
     let emptied = (entries / 64)
         .checked_add(4 * lanes + 1)?
         .checked_mul(3 * size_of::<usize>())?;
-    // Each `Arc` block holds two counts beside its value.
-    let shared =
-        (4 * size_of::<usize>() + size_of::<Coverage>() + size_of::<(KeyHasher, ValidatedIndex)>())
-            .checked_add(shared_bytes)?;
+    // The `Arc` block holds two counts beside its value.
+    let shared = (2 * size_of::<usize>() + size_of::<(KeyHasher, ValidatedIndex)>())
+        .checked_add(shared_bytes)?;
     let tick = size_of::<Vec<&[Placed]>>()
         + size_of::<u64>()
         + size_of::<((Lane<'static>, Vec<&[Placed]>), usize)>()
@@ -970,6 +1255,16 @@ fn spread<I: Send, T: Send>(
         }
         results
     })
+}
+
+/// A gate hold returns up to this many left-out runs from one piece between clock checks.
+const RETURN_BATCH: usize = 64;
+/// A gate hold of left-out runs ends at its first clock check this many nanoseconds or more after its first.
+const RETURN_HOLD_NS: u64 = 20_000;
+#[cfg(test)]
+thread_local! {
+    /// The most runs that a gate hold of this thread returns from one piece between clock checks.
+    pub(super) static RETURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(RETURN_BATCH) };
 }
 
 /// The pairs a publication worker publishes between two reads of the readiness word; tests run 4, so a worker's
@@ -1131,6 +1426,7 @@ enum Stage {
     Mark,
     Hold,
     Install,
+    Order,
     Publish,
     Commit,
     Done,
@@ -1147,6 +1443,8 @@ pub(super) struct Warm {
     destinations: usize,
     split: Split,
     held: Vec<u64>,
+    marks: Vec<Marks>,
+    overlap: bool,
     coverage: Option<Arc<Coverage>>,
     /// The storage's hasher and index geometry, which the collision check and the publication route by.
     routing: (KeyHasher, ValidatedIndex),
@@ -1154,9 +1452,14 @@ pub(super) struct Warm {
     sample: (Option<u64>, Reading),
     /// Conversions dispatched and not yet landed.
     converting: usize,
+    /// `deferred` retains the first `Unloadable` piece refusal with a droppable cause, along with that cause.
+    deferred: Option<(LoadRefusal, Option<LoadCause>)>,
     units: usize,
     payload: usize,
     omitted: u64,
+    expired: u64,
+    left: Vec<Vec<(u64, u64)>>,
+    left_units: u64,
     /// Each lane's install merge, each destination's pairs grouped for its publication at the marks and the pairs it
     /// published, the first publication group of each enabled shard with the group count, and the publication ticks
     /// taken.
@@ -1166,8 +1469,10 @@ pub(super) struct Warm {
     groups: (Vec<usize>, usize),
     turns: usize,
     installed: u64,
-    /// The predecessor suffixes' certified ends the load established, taken once after the commit.
+    /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
+    replacing: bool,
+    walk: Walk,
 }
 
 impl Warm {
@@ -1180,9 +1485,30 @@ impl Warm {
     pub(super) fn pending(&self) -> bool {
         match self.stage {
             Stage::Convert => !self.queued.is_empty(),
-            Stage::Mark | Stage::Hold | Stage::Install | Stage::Publish | Stage::Commit => true,
+            Stage::Mark
+            | Stage::Hold
+            | Stage::Install
+            | Stage::Order
+            | Stage::Publish
+            | Stage::Commit => true,
             Stage::Done => false,
         }
+    }
+
+    fn lapsing(&self, local: &ClockContract) -> u64 {
+        let (before, reading) = self.sample;
+        let recovery = Recovery::new(&self.contracts, local, &reading, before);
+        let units = |piece: &Converted| {
+            let lapsing = |placed: &&Placed| {
+                let entry = placed.entry(&piece.chunks);
+                recovery.deadline((entry.deadline_ns, entry.lifetime_ms)) == Err(Withheld::Expired)
+            };
+            let restored = piece.placed.iter().chain(&piece.late).filter(lapsing);
+            restored
+                .map(|placed| u64::from(placed.locator.len_units()))
+                .sum::<u64>()
+        };
+        self.converted.iter().map(units).sum()
     }
 }
 
@@ -1193,6 +1519,19 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
     &run[below(start)..below(end)]
 }
 
+pub(super) fn resume_windows(
+    reader: &mut SlotReader,
+    helpers: &mut super::helpers::Helpers,
+    window: Charge,
+) {
+    while reader.waits() && helpers.reserve(window) {
+        match reader.resume() {
+            Some(work) => _ = helpers.dispatch(window, Job::Slot(work)),
+            None => helpers.unreserve(window),
+        }
+    }
+}
+
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn refuse(
         &mut self,
@@ -1200,7 +1539,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         cause: Option<LoadCause>,
         reason: Option<ClockReason>,
     ) {
+        debug_assert!((refusal, cause) != (LoadRefusal::Memory, Some(LoadCause::Limit)));
         self.recovery.warm_caused(cause, reason);
+        self.refused(refusal);
+    }
+
+    /// The pair (`LoadRefusal::Memory`, `LoadCause::Limit`) uniquely identifies a refusal from `refuse_unfit`.
+    pub(super) fn refuse_unfit(&mut self) {
+        self.recovery.warm_unfit();
+        self.refused(LoadRefusal::Memory);
+    }
+
+    fn refused(&mut self, refusal: LoadRefusal) {
         if self.cold_root_owed() {
             return self.await_cold_root(refusal);
         }
@@ -1219,16 +1569,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a
     /// suffix block went unread, including when `load.refused_by_final_set()` and `suffix.missed > 0`, `OtherEncoding` when a suffix block at or above its suffix's certified end verifies
     /// under the other block-write encoding, `StaleWrite` when the suffix history is damaged or the slot's damage left no entry,
-    /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses, and `Memory` when the
+    /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses a load that may hold a present pair, and `Memory` when the
     /// volume's engine budget cannot hold [`warm_bytes`] beside the reader's charge; `MetadataFailed` when the storage
     /// has no index or pool, or the stage starts a helper pool and the start fails. A load whose failed units lose
     /// entries installs the rest and keeps its damage as the loss record, which the recovery report carries.
     pub(super) fn stage_warm(
         &mut self,
         load: SlotLoad,
-        coverage: Coverage,
+        coverage: impl Into<Arc<Coverage>>,
         certified: Vec<(u64, u64)>,
     ) {
+        let coverage = coverage.into();
         let contracts = self.storage.clock.encode();
         debug_assert!(
             self.metadata.fenced.is_some(),
@@ -1237,22 +1588,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (Some(index), Some(_)) = (self.storage.index(), self.storage.live_pool()) else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
-        let routing = (index.hasher.clone(), index.geometry.clone());
         self.recovery.warm_load(&load);
         let unread = (load.damage.as_ref()).is_some_and(|damage| !damage.unread.is_empty());
         // A failed data unit that left no whole entry of the slot would commit the suffix alone over the retained set;
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
+        let replacing = !load.lost.is_empty();
+        let holed = load.damage.as_ref().is_some_and(failed) || replacing;
+        self.storage.readiness.hold_past_open(holed);
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
         // Entries in unread suffix blocks can change the final set's counts, so a final-set refusal reads `Unreadable`
         // when `suffix.missed > 0`.
         let refused = match load.verdict {
-            Err(LoadRefusal::Entries | LoadRefusal::Units)
-                if load.refused_by_final_set() && suffix.missed > 0 =>
-            {
+            Err(LoadRefusal::Entries) if load.refused_by_final_set() && suffix.missed > 0 => {
                 Some((LoadRefusal::Unreadable, overlong))
             }
             Err(refusal) => Some((refusal, load.cause)),
@@ -1269,17 +1620,39 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Ok(()) => None,
         };
+        #[cfg(test)]
+        let refused = match refused {
+            Some((LoadRefusal::OtherEncoding, _))
+                if WITHHELD_AHEAD_OF_ENCODING.with(std::cell::Cell::get)
+                    && (load.slot_withheld > 0 || !suffix.withheld.is_empty()) =>
+            {
+                Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
+            }
+            refused => refused,
+        };
         let slots = self.descriptor.slot_count;
         let lanes = (self.storage.recovery.helpers as usize).max(1);
         let payload_units = self.descriptor.geometry.payload_units();
-        let groups = groups_of(&routing.1);
-        let fits = warm_bytes(&load, payload_units, (lanes, &routing.1), &coverage)
+        let groups = groups_of(&index.geometry);
+        let fits = warm_bytes(&load, payload_units, (lanes, &index.geometry))
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
-        let clock = Recovery::new(&contracts, &self.storage.clock, &sample.1, sample.0).verdict();
+        let clock = clock_verdict(&self.storage.clock, &sample);
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
-        let refused = refused.or(clock.is_err().then_some(clocked));
+        // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
+        // may hold a present pair: in an entry the replay kept or dropped, or on a failed or lost data unit.
+        let judges = || {
+            let paired = || load.shards.iter().flatten().any(Chunk::paired);
+            #[cfg(test)]
+            if KEPT_PAIRS_ALONE.with(std::cell::Cell::get) {
+                let pairs = (load.shards.iter().flatten()).flat_map(Chunk::placed);
+                let pairs = pairs.map(|(_, entry, _)| (entry.deadline_ns, entry.lifetime_ms));
+                return clock.is_err() && !pairs.into_iter().all(absent);
+            }
+            clock.is_err() && (holed || suffix.paired > 0 || paired())
+        };
+        let refused = refused.or_else(|| judges().then_some(clocked));
         if let Some((refusal, cause)) = refused {
             let reason = match (cause, clock) {
                 (Some(LoadCause::Clock), Err(withheld)) => ClockReason::of(withheld, &sample.1),
@@ -1287,6 +1660,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
             return self.refuse(refusal, cause, reason);
         }
+        if load
+            .pair
+            .is_some_and(|pair| index.hasher.key_pair() != pair)
+        {
+            return self.end(MetadataOutcome::MetadataFailed);
+        }
+        let routing = (index.hasher.clone(), index.geometry.clone());
         // An idle pool runs the conversions under its tag. The read's pool is idle here: the reader yields its load
         // only once every slot job's terminal landed. A stage that finds no idle pool starts one.
         if !(self.metadata.helpers.as_ref()).is_some_and(super::helpers::Helpers::idle)
@@ -1315,16 +1695,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             converted: Vec::with_capacity(queued.len()),
             destinations,
             held: Vec::new(),
-            coverage: (!queued.is_empty()).then(|| Arc::new(coverage)),
+            marks: Vec::new(),
+            overlap: false,
+            coverage: (!queued.is_empty()).then_some(coverage),
             queued,
             split,
             routing,
             contracts,
             sample,
             converting: 0,
+            deferred: None,
             units: 0,
             payload: 0,
             omitted: 0,
+            expired: 0,
+            left: Vec::new(),
+            left_units: 0,
             merges: vec![
                 Merge {
                     taken: vec![0; runs],
@@ -1338,6 +1724,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             turns: 0,
             installed: 0,
             certified,
+            replacing,
+            walk: Walk::default(),
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -1361,7 +1749,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// Once the attach passed its gate and submitted a probe.
     #[cfg(test)]
-    pub(crate) fn assume_warm(&mut self, load: SlotLoad, coverage: Coverage) -> Result<(), ()> {
+    pub(crate) fn assume_warm(
+        &mut self,
+        load: SlotLoad,
+        coverage: Arc<Coverage>,
+    ) -> Result<(), ()> {
         let gate = super::fence::Fenced::assumed();
         match &self.metadata.phase {
             Phase::Gate { .. } => self.authority.pending_fence = Some(gate),
@@ -1374,7 +1766,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             _ => return Err(()),
         }
         self.budget = EngineBudget::unlimited();
-        self.metadata.assumed = Some(Box::new(super::metadata::Assumed { load, coverage }));
+        self.metadata.assumed = Some(Box::new(super::metadata::Assumed {
+            load,
+            coverage: Arc::unwrap_or_clone(coverage),
+        }));
         Ok(())
     }
 
@@ -1385,8 +1780,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// the reader refuses the estimate, `Unloadable(Limits)` when the reader refuses the slot, and
     /// `MetadataFailed` when the storage has no index or the helpers cannot start.
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
-        let Some(index) = self.storage.index() else {
-            return self.end(MetadataOutcome::MetadataFailed);
+        let index = self.storage.index();
+        let index = match (index, destinations(index.map(|index| &index.geometry))) {
+            (Some(index), Ok(())) => index,
+            (_, Err(MetadataOutcome::Unloadable(refusal))) => {
+                return self.refuse(refusal, None, None);
+            }
+            _ => return self.end(MetadataOutcome::MetadataFailed),
         };
         let reader = SlotReader::with_read_len(
             (self.crc, self.metadata.area.block_write()),
@@ -1396,12 +1796,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             source.reader,
             (planned.limits, &self.budget),
             (index.hasher.clone(), planned.destinations),
-            planned.read_len,
+            (planned.read_len, planned.windows),
         );
         let reader = match reader {
             Ok(reader) => reader,
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
+        };
+        let reader = match source.captures_until {
+            Some(until) => reader.reading_units(self.metadata.retries, until),
+            None => reader,
         };
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
@@ -1446,6 +1850,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             helpers.dispatch(guard, Job::Slot(work));
         }
         let window = reading.window;
+        reading.reader.expire(self.recovery.now());
+        resume_windows(&mut reading.reader, helpers, window);
         for cell in self
             .metadata
             .commands
@@ -1486,24 +1892,45 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Takes the bytes of a completed slot read of `range`, or counts it unread for a failed one, and dispatches the
     /// window job under the read's charge; a suffix read releases the charge. A terminal after the attempt ended
     /// changes nothing, its charge released by the cancel.
-    pub(super) fn slot_read(
-        &mut self,
-        range: super::super::device::DeviceRange,
-        bytes: Option<&[u8]>,
-    ) {
+    pub(super) fn slot_read(&mut self, range: super::super::device::DeviceRange, end: SlotEnd<'_>) {
         // The cancel released the read's charge, so a terminal after it copies and replays nothing.
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
-        let work = match bytes {
-            Some(bytes) => reading.reader.completed_copy(range, bytes),
-            None => reading.reader.failed(range),
+        reading.reader.expire(self.recovery.now());
+        let bytes = match &end {
+            SlotEnd::Read(bytes) => Some(*bytes),
+            SlotEnd::Unreadable(_) | SlotEnd::Failed(_) => None,
         };
-        match work {
-            Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
-            None => helpers.unreserve(reading.window),
+        let failed = bytes.is_none();
+        let stated = bytes.and_then(|bytes| reading.reader.stated_in(range, bytes));
+        match stated.map(|pair| self.storage.rekey_index(pair)) {
+            None | Some(Rekey::Installed) => {}
+            Some(Rekey::NotLoading) => {
+                helpers.unreserve(reading.window);
+                return self.stop();
+            }
+            Some(Rekey::Occupied) => {
+                helpers.unreserve(reading.window);
+                return self.end(MetadataOutcome::MetadataFailed);
+            }
         }
+        let work = match end {
+            SlotEnd::Read(bytes) => reading.reader.completed_copy(range, bytes),
+            SlotEnd::Unreadable(end) => reading.reader.unreadable(range, end),
+            SlotEnd::Failed(end) => reading.reader.failed(range, end),
+        };
+        let failed = failed && !matches!(work, Taken::Replay);
+        match work {
+            Taken::Job(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
+            Taken::Parked | Taken::Split | Taken::Replay => {
+                helpers.unreserve(reading.window);
+            }
+        }
+        resume_windows(&mut reading.reader, helpers, reading.window);
+        let alone = reading.reader.read_alone();
+        self.recovery.warm_failed_reads(failed, alone);
     }
 
     /// `poll_helpers` adopts this attempt's terminals, at most the adoption bound a tick: a slot job's terminal lands in
@@ -1553,12 +1980,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The predecessor suffixes' certified ends a committed warm load established, as `(session, certified end)`, once;
-    /// `None` with no warm bootstrap, before the commit, after they were taken, and when the load raised no end.
-    pub fn certified(&mut self) -> Option<Vec<(u64, u64)>> {
-        let warm = self.metadata.warm.as_mut()?;
-        (warm.stage == Stage::Done && !warm.certified.is_empty())
-            .then(|| std::mem::take(&mut warm.certified))
+    /// The predecessor suffix ends this attach certified, `Some` exactly while the volume is open. The value holds
+    /// zero ends after a cold attach and after a warm load that raised none, and says which of the two made it.
+    pub fn certified(&self) -> Option<LoadedEnds> {
+        let warm = self.metadata.warm.as_ref();
+        let raised = || warm.map(|warm| warm.certified.clone());
+        (self.metadata.is_open()).then(|| LoadedEnds::of(self.authority.session(), raised()))
     }
 
     /// Returns `Some(layout)` if the attach began a warm read and `None` otherwise. A committed warm load restored
@@ -1567,9 +1994,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.warm_layout
     }
 
-    /// The warm bootstrap's step: adopts the helpers' terminals, then runs the read, dispatches the conversions the
-    /// pool reserves, or runs the marks, the hold, one install or publication tick, or the commit; then folds the pool's
-    /// high-water into the report's helper peaks.
     pub(super) fn warm_step(&mut self) {
         self.warm_stage_step();
         self.record_helper_peaks();
@@ -1613,6 +2037,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Stage::Mark => self.mark(),
             Stage::Hold => self.hold(),
             Stage::Install => self.install(),
+            Stage::Order => self.order(),
             Stage::Publish => self.publish(),
             Stage::Commit => self.commit(),
             Stage::Done => {}
@@ -1668,86 +2093,126 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             {
                 helpers.dispatch(Charge::default(), Job::Free(vec![converted], Vec::new()));
             }
-            return match refusal {
-                MetadataOutcome::Unloadable(refusal) => self.refuse(refusal, cause, reason),
-                outcome => self.end(outcome),
+            let MetadataOutcome::Unloadable(refusal) = refusal else {
+                return self.end(refusal);
             };
+            if !cause.is_some_and(LoadCause::droppable) {
+                return self.refuse(refusal, cause, reason);
+            }
+            let Some(warm) = self.metadata.warm.as_mut() else {
+                return;
+            };
+            warm.converting -= 1;
+            warm.deferred.get_or_insert((refusal, cause));
+        } else {
+            let Some(warm) = self.metadata.warm.as_mut() else {
+                return;
+            };
+            warm.converting -= 1;
+            (warm.units, warm.payload) = (
+                warm.units + converted.units,
+                warm.payload + converted.payload,
+            );
+            warm.omitted += converted.omitted;
+            warm.expired += converted.expired;
+            warm.converted.push(converted);
         }
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
-        warm.converting -= 1;
-        (warm.units, warm.payload) = (
-            warm.units + converted.units,
-            warm.payload + converted.payload,
-        );
-        warm.omitted += converted.omitted;
-        warm.converted.push(converted);
-        if warm.queued.is_empty() && warm.converting == 0 {
-            warm.stage = Stage::Mark;
-            self.recovery.warm_converted(warm.omitted);
+        if !warm.queued.is_empty() || warm.converting != 0 {
+            return;
         }
+        if let Some((refusal, cause)) = warm.deferred.take() {
+            return self.refuse(refusal, cause, None);
+        }
+        warm.stage = Stage::Mark;
+        self.recovery.warm_converted(warm.omitted, warm.expired);
     }
 
-    /// Refuses `Limits` when a destination's restored entries outnumber its index shard's visible limit, then runs the
-    /// collision check and the marks in one [`spread`] of a share per lane: share `k` groups the pairs of destinations
-    /// `k`, `k + lanes` and so on ([`destination_pairs`]) and marks the restored extents of band `k` in the held
-    /// bitmap, writing only its band's words and spilling the bits an extent sets past them, which the holder then
-    /// marks ([`overlapped`]). A lane with a destination or an extent gets a scoped worker, and the owner runs every
-    /// other lane's share. The attempt ends with the first of these that holds: `MetadataFailed` when a share panicked
-    /// or the OS refused to start its worker, `Collided` when two restored keys of one destination share a fingerprint,
-    /// and `Overlap` when two extents share a unit, each before any table write. Otherwise the stage hands the marked
-    /// bitmap to the allocator's hold and keeps each destination's grouped pairs for the
-    /// publication. The bitmap is the attempt's own, so no gate is held.
+    /// `mark` checks for collisions and marks up to `INSTALL_RUN` extents per lane per tick. After all lanes finish
+    /// successfully, `warm.overlap` selects between refusal with `LoadRefusal::Overlap` and advancement to
+    /// `Stage::Hold`.
     fn mark(&mut self) {
-        let cpus = self.storage.recovery.cpus;
+        let (cpus, local) = (self.storage.recovery.cpus, self.storage.clock);
+        let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
-        let mut routed = vec![0; warm.destinations];
-        for piece in &warm.converted {
-            routed[piece.destination] += piece.placed.len() + piece.late.len();
-        }
-        // Destination `d` is the `d`th enabled shard, as the attach's plan sets the reader's destinations.
-        let index = &warm.routing.1;
-        let visible = (index.enabled().iter()).map(|on| index.shards()[on.shard.0].visible);
-        if visible.zip(routed).any(|(visible, count)| count > visible) {
-            return self.refuse(LoadRefusal::Limits, None, None);
-        }
         let (destinations, lanes, band) = (warm.destinations, warm.split.lanes, warm.split.band);
-        let mut held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
+        if warm.marks.is_empty() {
+            let capacity = warm.split.payload_units.saturating_sub(reserve);
+            if warm.units as u64 > capacity {
+                let lasting = (warm.units as u64).saturating_sub(warm.lapsing(&local)) > capacity;
+                let cause = lasting.then_some(LoadCause::Limit);
+                return self.refuse(LoadRefusal::Units, cause, None);
+            }
+            let mut routed = vec![0; destinations];
+            for piece in &warm.converted {
+                routed[piece.destination] += piece.placed.len() + piece.late.len();
+            }
+            // Destination `d` is the `d`th enabled shard, as the attach's plan sets the reader's destinations.
+            let index = &warm.routing.1;
+            let visible = (index.enabled().iter()).map(|on| index.shards()[on.shard.0].visible);
+            if visible.zip(routed).any(|(visible, count)| count > visible) {
+                return self.refuse(LoadRefusal::Limits, None, None);
+            }
+            warm.held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
+            warm.pairs = vec![Vec::new(); destinations];
+            warm.marks.resize_with(lanes, Marks::default);
+        }
         let (converted, checked) = (&warm.converted, (&warm.routing, &warm.groups));
-        let extents = |lane| (converted.iter()).flat_map(move |piece| &piece.extents[lane]);
-        let mut bands: Vec<&mut [u64]> = held.chunks_mut(band).collect();
+        let extents = |lane: usize| {
+            let bands = converted.iter().map(|piece| piece.extents[lane].len());
+            bands.sum::<usize>()
+        };
+        let pending = |(lane, marks): (usize, &Marks)| {
+            lane + marks.grouped * lanes < destinations || marks.marked < extents(lane)
+        };
+        let busy: Vec<bool> = warm.marks.iter().enumerate().map(pending).collect();
+        let mut dealt: Vec<Option<(usize, &mut Pairs)>> = (0..lanes).map(|_| None).collect();
+        for (destination, pairs) in warm.pairs.iter_mut().enumerate() {
+            let lane = destination % lanes;
+            if destination / lanes == warm.marks[lane].grouped {
+                dealt[lane] = Some((destination, pairs));
+            }
+        }
+        let mut bands: Vec<&mut [u64]> = warm.held.chunks_mut(band).collect();
         bands.resize_with(lanes, || &mut []);
-        let busy = |lane| lane < destinations || extents(lane).next().is_some();
-        let results = spread(bands, busy, &cpus, |lane, words| {
-            let dealt = (lane..destinations).step_by(lanes);
-            let pairs = dealt.map(|destination| destination_pairs(converted, checked, destination));
-            (
-                pairs.collect::<Vec<_>>(),
-                mark(words, lane * band, extents(lane)),
-            )
-        });
+        let shares = warm.marks.iter_mut().zip(bands).zip(dealt);
+        let results = spread(
+            shares.collect(),
+            |lane| busy[lane],
+            &cpus,
+            |lane, ((marks, words), dealt)| {
+                let collided = dealt.is_some_and(|dealt| marks.group(converted, checked, dealt));
+                let run = (extents(lane) - marks.marked).min(INSTALL_RUN);
+                let extents = marks.unmarked(converted, lane).take(run);
+                let marked = mark(words, lane * band, extents);
+                marks.marked += run;
+                (collided, marked)
+            },
+        );
         let Some(results) = results.into_iter().collect::<Option<Vec<_>>>() else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
-        let (mut pairs, mut collided) = (vec![Vec::new(); destinations], false);
-        let mut marks = Vec::with_capacity(lanes);
-        for (lane, (dealt, marked)) in results.into_iter().enumerate() {
-            for (k, (found, repeats)) in dealt.into_iter().enumerate() {
-                (pairs[lane + k * lanes], collided) = (found, collided | repeats);
-            }
-            marks.push(marked);
-        }
+        let (collided, marked): (Vec<bool>, Vec<_>) = results.into_iter().unzip();
+        let collided = collided.contains(&true);
+        #[cfg(test)]
+        let collided = collided || COLLIDED.with(std::cell::Cell::get);
         if collided {
             return self.end(MetadataOutcome::Collided);
         }
-        if overlapped(&mut held, marks) {
+        warm.overlap |= overlapped(&mut warm.held, marked);
+        if warm.marks.iter().enumerate().any(pending) {
+            return;
+        }
+        if warm.overlap {
             return self.refuse(LoadRefusal::Overlap, Some(LoadCause::Saved), None);
         }
-        warm.pairs = pairs;
-        warm.held = held;
+        let left = warm.converted.iter().flat_map(|piece| &piece.left);
+        (warm.left, warm.left_units) = hold_left(&mut warm.held, left);
+        warm.marks = Vec::new();
         warm.stage = Stage::Hold;
     }
 
@@ -1783,7 +2248,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The hold that rebuilds the allocator over a pristine pool with exactly the restored extents held.
+    /// The hold that rebuilds the allocator over a pristine pool with the extents of the restored and of the omitted
+    /// entries held.
     fn hold(&mut self) {
         let Some((pool, mut access)) = self.admitted() else {
             return;
@@ -1796,16 +2262,23 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         #[cfg(not(test))]
         let skipped = false;
         let mut tables = access.tables();
+        let units = warm.units + warm.left_units as usize;
         let restored = tables.pristine()
             && (skipped
                 || tables.restore_runs(
                     runs(&warm.held, warm.split.payload_units),
-                    (warm.units, warm.payload),
+                    (units, warm.payload),
                 ));
+        if skipped {
+            (warm.left, warm.left_units) = (Vec::new(), 0);
+        }
         if restored {
             // ENDED-HOLDS: from here to the commit the storage keeps every slot this attempt installs, so its close
             // service leaves their pairs mapped.
             pool.hold_warm();
+            let mut left =
+                (self.storage.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            (left.runs, left.units) = (std::mem::take(&mut warm.left), warm.left_units);
         }
         access.release();
         if !restored {
@@ -1814,6 +2287,103 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.recovery.record_held_units(warm.units as u64);
         warm.held = Vec::new();
         warm.stage = Stage::Install;
+    }
+
+    /// One hold of the pool gate returns runs that the load left out, up to [`RETURN_BATCH`] from one piece
+    /// between clock checks. The hold ends once the list is empty, at its first clock check [`RETURN_HOLD_NS`]
+    /// nanoseconds or more after the initial check, or after any batch for which either clock reading is `None`.
+    /// A list within one batch returns whole. `return_left` keeps the last piece emptied during the hold and takes
+    /// the outer list when all runs have returned.
+    pub(crate) fn return_left(&mut self) {
+        let storage = self.storage;
+        self.returning = false;
+        let Some((pool, access)) = storage
+            .live_pool()
+            .and_then(|pool| Some((pool, pool.lock()?)))
+        else {
+            return;
+        };
+        let mut access = access.poison_on_unwind();
+        let mut left = (storage.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut tables = access.tables();
+        let mut extents = tables.extents();
+        #[cfg(not(test))]
+        let batch = RETURN_BATCH;
+        #[cfg(test)]
+        let batch = RETURNS.get();
+        let long =
+            left.runs.len() > 1 || left.runs.first().is_some_and(|piece| piece.len() > batch);
+        let began = long.then(|| storage.platform.now_ticks()).flatten();
+        let (mut returned, mut emptied) = (0, None);
+        while let Some(piece) = left.runs.last_mut() {
+            let first = piece.len().saturating_sub(batch);
+            for (start, end) in piece.drain(first..) {
+                let mut low = start;
+                while low < end {
+                    let len = (end - low).min(u64::from(LOCATOR_LEN_LIMIT - 1));
+                    let locator = ExtentLocator::new(low, len as u32)
+                        .expect("a run of a load's extents lies inside the payload");
+                    release_extent(&mut extents, locator, HeldPhase::Reserved, 0);
+                    low += len;
+                }
+                returned += end - start;
+            }
+            if piece.is_empty() {
+                emptied = left.runs.pop();
+            }
+            let spent = || {
+                let began = began?;
+                Some(storage.platform.now_ticks()?.saturating_sub(began))
+            };
+            if left.runs.is_empty() || spent().is_none_or(|spent| spent >= RETURN_HOLD_NS) {
+                break;
+            }
+        }
+        left.units -= returned;
+        self.returning = !left.runs.is_empty();
+        let list = match self.returning {
+            true => Vec::new(),
+            false => std::mem::take(&mut left.runs),
+        };
+        drop(left);
+        tables.bound_runs();
+        if returned > 0 {
+            pool.note_room();
+        }
+        access.release();
+        drop((emptied, list));
+    }
+
+    pub(super) fn left_units(&self) -> u64 {
+        let left = (self.storage.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        left.units
+    }
+
+    /// Tests use `lay_left` to model `count` one-unit runs awaiting return after a warm load.
+    #[cfg(test)]
+    pub(crate) fn lay_left(&mut self, count: u32, piece: usize) {
+        let pool = self.storage.live_pool().unwrap();
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        let mut extents = tables.extents();
+        let mut budget = super::super::budget::WorkBudget::new(1 << 24);
+        let mut left = self.storage.left.lock().unwrap();
+        for _ in 0..count {
+            let locator = (extents.reserve(1, 0, pool.image.extent_bound, &mut budget)).unwrap();
+            let run = (locator.start_unit(), locator.start_unit() + 1);
+            match left.runs.last_mut() {
+                Some(last) if last.len() < piece => last.push(run),
+                _ => {
+                    let mut last = Vec::with_capacity(piece);
+                    last.push(run);
+                    left.runs.push(last);
+                }
+            }
+        }
+        left.units += u64::from(count);
+        drop(left);
+        access.release();
+        self.returning = true;
     }
 
     /// One hold that installs at most [`INSTALL_RUN`] restored entries per lane, each lane that has an entry to
@@ -1831,7 +2401,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(warm) = self.metadata.warm.as_mut() else {
             return access.release();
         };
-        let mut capture = match pool.capture_lock() {
+        let mut capture = match pool.capture_lock_counted() {
             Ok(capture) => capture,
             Err(GateError::Contended) => return access.release(),
             Err(GateError::Poisoned) => {
@@ -1900,8 +2470,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A panic in the fold found the tables malformed, and the fold's unwind poisons the capture, also in a tick
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
-        let folded = tables.fold_lanes(pool, walk.0, folds);
+        let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
         walk.returned();
+        let by_place = tables.places() != 0;
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
@@ -1921,7 +2492,28 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
         }
         if spent {
-            warm.stage = Stage::Publish;
+            warm.stage = match by_place {
+                true => Stage::Order,
+                false => Stage::Publish,
+            };
+        }
+    }
+
+    fn order(&mut self) {
+        let Some((pool, mut access)) = self.admitted() else {
+            return;
+        };
+        let Some(warm) = self.metadata.warm.as_mut() else {
+            return access.release();
+        };
+        let ordered = access
+            .tables()
+            .order_by_place(pool, &mut warm.walk, ORDER_RUN);
+        access.release();
+        match ordered {
+            Ordered::Paused => {}
+            Ordered::Whole => warm.stage = Stage::Publish,
+            Ordered::Refused => self.refuse(LoadRefusal::Memory, None, None),
         }
     }
 
@@ -2013,9 +2605,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let _ = storage.try_withdraw();
         }
         pool.replaced();
+        storage.readiness.replace(warm.replacing);
+        storage.readiness.hold_fills(true);
+        storage.readiness.leave_out(warm.left_units > 0);
         let committed = storage.readiness.apply(Event::LoadComplete) == Ok(State::Loaded);
         if committed {
             pool.commit_warm();
+            pool.list_places();
+            let clock = pool.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            storage.sweep_behind_load(clock);
         }
         access.release();
         if !committed {
@@ -2023,6 +2621,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         warm.stage = Stage::Done;
         self.recovery.warm_installed(warm.installed);
+        if let Some(touches) = self.touches.as_mut().filter(|_| warm.installed > 0) {
+            touches.loaded();
+        }
         // No job is live at the commit and the attach keeps the helpers at or below the job limit, so each of the
         // helpers' free jobs reserves; the pieces and pairs a refused reservation leaves are freed here on the owner.
         if let Some(helpers) = self.metadata.helpers.as_mut() {
@@ -2049,6 +2650,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 }
 
+#[cfg(test)]
+#[path = "apart_sim_tests.rs"]
+mod apart_sim_tests;
 #[cfg(any(test, feature = "measure"))]
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
@@ -2064,3 +2668,6 @@ mod suffix_sim_tests;
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "two_ranges_sim_tests.rs"]
+mod two_ranges_sim_tests;

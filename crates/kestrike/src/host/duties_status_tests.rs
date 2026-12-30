@@ -12,16 +12,18 @@ use crate::failover::serving::{Cause, Event, State};
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
 use crate::host::link::{Inbound, Link, Message, Request, Run, Status, decode, encode_status};
-use crate::host::serve::loop_tests::{ROUND_US, Stage, read_held, staged, staged_over};
+use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, read_held, staged, staged_over};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
-use crate::net::Outcome as Fetched;
+use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
 use crate::storage::checkpoint::SuffixDue;
-use crate::storage::device::sim::Media;
+use crate::storage::device::sim::{Fault, Media};
+use crate::storage::device::{RefusalReason, SubmitRefusal};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{region, shard_store_with};
+use crate::storage::warm_sim::{layout, object_key, region, shard_store_with};
+use crate::storage::{CacheVersion, DeviceStatus, VolumeReport};
 
 type LinkedDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
@@ -77,6 +79,7 @@ fn received(status: &Status) -> Status {
 
 #[test]
 fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() {
+    use crate::failover::report::alarm_tests::{fired_on_entries, window_of};
     staged_over(warm_volume_certified(0), |mut stage| {
         let link = leaked();
         let mut duties = linked_duties(&stage, link);
@@ -156,7 +159,8 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
             entry.captures,
             crate::failover::report::Captures {
                 refused: None,
-                abandoned: None
+                abandoned: None,
+                side_list: false,
             },
             "duties with no capture policy read the counts unavailable"
         );
@@ -182,15 +186,30 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
         );
         let periods = published.len();
         assert!(periods >= 2, "one status per period: {periods}");
+        // The host agent seals this entry with the status's phase and exit label. So sealed, it is an entry
+        // `owner-stalled` reads: an owner's in phase `serving`, with a served count at its tenure. Held at one
+        // count for a baseline report and the row's window it fires the row once, and one report earlier it
+        // raises nothing.
+        let sealed = VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..entry
+        };
+        let window = window_of("owner-stalled");
+        let flat = vec![sealed; window + 1];
+        assert_eq!(fired_on_entries("owner-stalled", &flat), 1);
+        assert_eq!(fired_on_entries("owner-stalled", &flat[..window]), 0);
     });
 }
 
 #[test]
 fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let link = leaked();
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
         let last = Cell::new(None);
+        let mut changed = 0;
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 let rolled = last
@@ -203,6 +222,7 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                super::capture_tests::change_behind(&duties, owner, &mut changed);
                 if let Some(status) = link.status.take() {
                     last.set(Some(status));
                 }
@@ -522,10 +542,11 @@ fn a_linked_turn_reads_the_serving_clock_once_for_a_status_and_never_between_sta
 }
 
 /// The status's request counts carry the heartbeat's meaning: `completions` counts answered requests and `pending`
-/// the device commands and the requests in flight. While the device holds a GET's read, the request is unanswered:
-/// `completions` reads zero, though the owner handled the session's datagrams and the GET's, and `pending` counts
-/// the request beside the commands the owner's table holds, which the owner's retained census gives at the same
-/// turn. Once the client holds the complete object, `completions` reads one.
+/// the payload and metadata commands and the requests in flight. While the device holds a GET's read, the request is
+/// unanswered: `completions` reads zero, though the owner handled the session's datagrams and the GET's, and
+/// `pending` counts the request beside the payload and metadata commands at the device, which the volume's report
+/// gives at the same turn. Once the client holds the complete object, `completions` reads one and `io` counts the
+/// read among the commands the same turn's report counts as ended.
 #[test]
 fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
     staged(|mut stage| {
@@ -536,11 +557,13 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
         });
         let control = stage.rounds.control.clone();
         let sent = Cell::new(None);
-        let held = Cell::new(None::<(Status, u32)>);
-        let fetched = Cell::new(false);
-        let answered = Cell::new(None::<Status>);
+        let held = Cell::new(None::<(Status, u64)>);
+        let fetched = Cell::new(None::<u64>);
+        let round = Cell::new(0);
+        let answered = Cell::new(None::<(Status, VolumeReport)>);
         let (served, _) = stage.serve_until(
-            |rounds, _, stop| {
+            |rounds, turn, stop| {
+                round.set(turn);
                 if held.get().is_none() {
                     let mut id = sent.get();
                     read_held(rounds, &mut id);
@@ -548,10 +571,12 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                     return;
                 }
                 rounds.frozen.set(false);
-                if !fetched.get() {
+                if fetched.get().is_none() {
                     let id = sent.get().expect("the GET was sent");
                     let outcome = rounds.fetched(id, &mut Vec::new());
-                    fetched.set(outcome == Some(Fetched::Complete));
+                    if outcome == Some(Fetched::Complete) {
+                        fetched.set(Some(turn));
+                    }
                 }
                 if answered.get().is_some() {
                     stop.store(true, Ordering::Release);
@@ -562,12 +587,14 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                 let Some(status) = link.status.take() else {
                     return exit;
                 };
+                let acked = (fetched.get())
+                    .is_some_and(|at| round.get() >= at + crate::net::owner_tests::RECEIPT_TURNS);
                 if held.get().is_none() {
                     if sent.get().is_some() && control.pending() > 0 {
-                        held.set(Some((status, owner.report().retained.commands)));
+                        held.set(Some((status, outstanding(&owner.volume_report()))));
                     }
-                } else if fetched.get() && answered.get().is_none() {
-                    answered.set(Some(status));
+                } else if acked && answered.get().is_none() {
+                    answered.set(Some((status, owner.volume_report())));
                 }
                 exit
             },
@@ -575,16 +602,1045 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
         assert_eq!(served.exit, Exit::Stopped);
         let (held, commands) = held.get().expect("a status with the read at the device");
         assert_eq!(held.completions, 0, "no request is answered yet");
+        assert!(commands > 0, "the read stands at the device");
         assert_eq!(
             held.pending,
-            u64::from(commands) + 1,
-            "the commands the owner's table holds and the one GET"
+            commands + 1,
+            "the payload and metadata commands at the device and the one GET"
         );
-        let answered = answered
-            .get()
-            .expect("a status after the client's COMPLETE");
+        let (answered, report) = answered.get().expect("a status behind the GET's final ACK");
         assert_eq!(answered.completions, 1, "the one GET, answered once");
+        assert!(report.reads_done > 0, "the GET's read ended: {report:?}");
+        assert_eq!(
+            answered.io,
+            ended(&report),
+            "each payload and metadata command the same turn's report counts as ended: {report:?}"
+        );
     });
+}
+
+fn versioned(version: u16) -> [u8; 192] {
+    let mut frame = [0; 192];
+    frame[..8].copy_from_slice(b"IMGNET01");
+    frame[8..10].copy_from_slice(&version.to_be_bytes());
+    frame[12..14].copy_from_slice(&192u16.to_be_bytes());
+    frame
+}
+
+#[test]
+fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
+    use crate::net::DropReason;
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            status_us: 2 * ROUND_US,
+            ..linked(link)
+        });
+        let sent = Cell::new(false);
+        let counted = Cell::new(None::<(Status, u64)>);
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if !sent.replace(true) {
+                    rounds.inject_toward_owner(&versioned(3));
+                    rounds.inject_toward_owner(&versioned(6));
+                    rounds.inject_toward_owner(&[0; 192]);
+                }
+                if counted.get().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let report = owner.report();
+                if let Some(status) = link.status.take()
+                    && report.dropped_by[DropReason::Version as usize] == 2
+                {
+                    counted.set(Some((status, report.dropped)));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (status, dropped) = counted.get().expect("a status behind the three datagrams");
+        assert_eq!(dropped, 3, "the owner dropped all three");
+        assert_eq!(status.other_version_frames, 2);
+        assert_eq!(received(&status).other_version_frames, 2);
+    });
+}
+
+fn count_bytes(status: &Status) -> [u8; 25] {
+    let mut bytes = vec![0; crate::host::link::STATUS_LEN];
+    let len = encode_status(status, &mut bytes).unwrap();
+    bytes[len - 71..len - 46].try_into().unwrap()
+}
+
+/// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's
+/// outcomes, the first status with `entry.is_some()` after all GETs have answers, and the storage eviction count from that status's turn.
+fn got<'w>(
+    stage: &mut Stage<'w>,
+    duties: &mut LinkedDuties<'w>,
+    link: &Link,
+    objects: &[u8],
+    wait: u64,
+) -> (Vec<Fetched>, Status, u64) {
+    let began = Cell::new(None::<u64>);
+    let sent = Cell::new(None);
+    let outcomes = RefCell::new(Vec::new());
+    let last = Cell::new(None::<Status>);
+    let evicted = Cell::new(0);
+    let storage = stage.storage;
+    let (served, _) = stage.serve_until(
+        |rounds, turn, stop| {
+            let first = began.get().unwrap_or(turn);
+            began.set(Some(first));
+            if turn - first < wait || rounds.client.borrow().state() != SessionState::Active {
+                return;
+            }
+            if let Some(id) = sent.get() {
+                if let Some(outcome) = rounds.fetched(id, &mut Vec::new()) {
+                    outcomes.borrow_mut().push(outcome);
+                    sent.set(None);
+                }
+                return;
+            }
+            let answered = outcomes.borrow().len();
+            match objects.get(answered) {
+                Some(n) => sent.set(Some(rounds.get(*n))),
+                None if last.get().is_some() => stop.store(true, Ordering::Release),
+                None => {}
+            }
+        },
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            let status = link.status.take().filter(|status| status.entry.is_some());
+            if outcomes.borrow().len() == objects.len() && last.get().is_none() {
+                last.set(status);
+                evicted.set(storage.maintain_totals().evicted);
+            }
+            exit
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    let last = last.get().expect("a status behind the last answer");
+    (outcomes.into_inner(), last, evicted.get())
+}
+
+fn each_turn<'w>(stage: &Stage<'w>, link: &'w Link) -> LinkedDuties<'w> {
+    unlinked_duties(stage).linked(Linked {
+        status_us: ROUND_US,
+        ..linked(link)
+    })
+}
+
+#[test]
+fn a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in_missed() {
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9, 9], 0);
+        assert_eq!(
+            outcomes,
+            [Fetched::Complete, Fetched::Missing, Fetched::Missing]
+        );
+        let entry = received(&status).entry.expect("a serving entry");
+        assert_eq!(entry.served, Some(1), "one GET ended whole");
+        assert_eq!(
+            count_bytes(&status),
+            [
+                1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0
+            ],
+            "two answers of missing, no eviction, no late Report and no command the device failed"
+        );
+    });
+}
+
+#[test]
+fn a_get_that_ends_with_another_status_than_missing_counts_in_no_part_of_missed() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::storage::device::Operation;
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (sent, faulted) = (Cell::new(None), Cell::new(false));
+        let failed = Cell::new(None::<Fetched>);
+        let last = Cell::new(None::<(Status, u64, u64)>);
+        let entries = RefCell::new(Vec::new());
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if last.get().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+                if failed.get().is_some() {
+                    return;
+                }
+                let mut id = sent.get();
+                let at_device = read_held(rounds, &mut id);
+                sent.set(id);
+                if at_device && !faulted.get() {
+                    let held = rounds.control.held();
+                    let read = held.iter().find(|held| held.operation == Operation::Read);
+                    let read = read.expect("the GET's read stands at the device");
+                    let fault = Fault::Status(DeviceStatus::Kernel(-5));
+                    rounds.control.fault(read.token, fault);
+                    rounds.frozen.set(false);
+                    faulted.set(true);
+                }
+                if let Some(id) = id {
+                    failed.set(rounds.fetched(id, &mut Vec::new()));
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let status = link.status.take();
+                if last.get().is_none() {
+                    entries
+                        .borrow_mut()
+                        .extend(status.and_then(|status| status.entry));
+                }
+                if let (Some(status), Some(_), None) = (status, failed.get(), last.get()) {
+                    let report = owner.serve_report();
+                    let missing = report.errors_of(crate::net::Status::Missing);
+                    let errors = report.errors_by_status.iter().sum::<u64>();
+                    last.set(Some((status, errors, missing)));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let failed = failed.get().expect("the GET ended");
+        assert!(
+            matches!(failed, Fetched::Failed(_)),
+            "the GET failed ahead of its first byte: {failed:?}"
+        );
+        let (status, errors, missing) = last.get().expect("a status behind the failed GET");
+        assert_eq!(
+            (errors, missing),
+            (1, 0),
+            "the owner sent one ERROR frame, of another status than missing"
+        );
+        assert_eq!(count_bytes(&status)[..9], [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            count_bytes(&status)[23..],
+            [1, 0],
+            "the device ended one read with an error and no write"
+        );
+        let entries = entries.into_inner();
+        let first = entries.first().expect("a status ahead of the GET");
+        assert_eq!((first.read_errors, first.write_errors), (Some(0), Some(0)));
+        assert_eq!(fired_on_entries("read-failed", &entries), 1, "{entries:?}");
+        assert_eq!(fired_on_entries("write-failed", &entries), 0, "{entries:?}");
+    });
+}
+
+#[test]
+fn a_write_the_device_ends_with_an_error_counts_once_in_write_errors_and_fires_write_failed_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::storage::device::Operation;
+    let statuses = crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let link = leaked();
+            let duties = capture_duties_under(&stage, policy_every(1_000_000));
+            let mut duties = duties.linked(Linked {
+                status_us: ROUND_US,
+                ..linked(link)
+            });
+            let script = |rounds: &Rounds<'_>, turned: &[Turned]| {
+                let Some(last) = turned.last() else {
+                    return;
+                };
+                if !rounds.frozen.get() {
+                    let failed = last.report.write_errors > 0;
+                    rounds
+                        .frozen
+                        .set(!failed && last.status.phase == Phase::Serving);
+                    return;
+                }
+                let held = rounds.control.held();
+                if let Some(write) = held.iter().find(|held| held.operation == Operation::Write) {
+                    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+                    rounds.control.fault(write.token, failed);
+                    rounds.frozen.set(false);
+                }
+            };
+            let enough = |turned: &[Turned]| {
+                (turned.last()).is_some_and(|last| last.report.write_errors > 0)
+            };
+            turned(&mut stage, &mut duties, link, script, enough)
+        })
+    });
+    let [.., held, failed] = statuses.as_slice() else {
+        panic!("a status over the held write and one behind its end: {statuses:?}");
+    };
+    assert_eq!(count_bytes(&held.status)[23..], [0, 0], "{held:?}");
+    assert_eq!(count_bytes(&failed.status)[23..], [0, 1], "{failed:?}");
+    assert_eq!(
+        (failed.report.write_errors, failed.report.read_errors),
+        (1, 0),
+        "the device ended one write with an error and no read: {failed:?}"
+    );
+    let entries: Vec<VolumeEntry> = (statuses.iter())
+        .filter_map(|turned| turned.status.entry)
+        .collect();
+    assert_eq!(fired_on_entries("write-failed", &entries), 1, "{entries:?}");
+    assert_eq!(fired_on_entries("read-failed", &entries), 0, "{entries:?}");
+}
+
+fn pressed() -> crate::storage::Storage<TestPlatform> {
+    use crate::storage::owner_fixture::{PUTS, floor_marks, largest_charge};
+    crate::storage::warm_sim::storage_changed(|config| {
+        let valid = config.validate().expect("a valid configuration");
+        let marks = floor_marks(config, PUTS, largest_charge(config));
+        config.volume.maintenance = Some(crate::storage::VolumeWatermarks {
+            low_units: valid.placeable_ceiling(),
+            ..marks
+        });
+    })
+}
+
+#[test]
+fn a_status_counts_each_evicted_object_and_the_miss_of_its_next_get() {
+    use crate::host::recover_tests::own_holds;
+    use crate::host::serve::loop_tests::staged_over_on;
+    use crate::host::serve::tests::warm_volume;
+    staged_over_on(warm_volume(), own_holds(), pressed, |mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (outcomes, status, evicted) = got(&mut stage, &mut duties, link, &[1, 2, 3, 4], 2_000);
+        let missing = outcomes.iter().filter(|got| **got == Fetched::Missing);
+        let missing = missing.count() as u64;
+        let whole = outcomes.iter().filter(|got| **got == Fetched::Complete);
+        assert_eq!(missing + whole.count() as u64, 4, "{outcomes:?}");
+        assert!(
+            missing > 0 && evicted > 0,
+            "premise: the pressure evicted an object the client then asked for: {outcomes:?}"
+        );
+        let entry = received(&status).entry.expect("a serving entry");
+        assert_eq!(
+            (entry.evicted, entry.missed, entry.served),
+            (Some(evicted), Some(missing), Some(4 - missing)),
+            "the storage's evictions, the client's misses and its hits: {outcomes:?}"
+        );
+        let mut counts = vec![1];
+        counts.extend(missing.to_be_bytes());
+        counts.push(1);
+        counts.extend(evicted.to_be_bytes());
+        assert_eq!(count_bytes(&status)[..18], counts);
+    });
+}
+
+#[test]
+fn a_restart_s_status_names_its_own_tenure_and_counts_from_zero() {
+    use crate::host::serve::loop_tests::staged_over_on;
+    use crate::storage::warm_sim::storage;
+    let (first, volume, registry) = staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9], 0);
+        assert_eq!(outcomes, [Fetched::Complete, Fetched::Missing]);
+        let volume = (stage.store.clone(), stage.media.clone());
+        (status, volume, stage.registry.clone())
+    });
+    let second = staged_over_on(
+        volume,
+        registry,
+        || storage(1),
+        |mut stage| {
+            let link = leaked();
+            let mut duties = each_turn(&stage, link);
+            got(&mut stage, &mut duties, link, &[], 0).1
+        },
+    );
+    let entries = [first, second].map(|status| received(&status).entry.expect("a serving entry"));
+    let tenures = entries.map(|entry| entry.tenure.expect("a serving tenure"));
+    assert_eq!(tenures[1].0, tenures[0].0, "one generation");
+    assert_eq!(
+        tenures[1].1.get(),
+        tenures[0].1.get() + 2,
+        "the restart's tenure stands one E above"
+    );
+    assert_eq!(
+        (entries[0].served, entries[0].missed, entries[0].evicted),
+        (Some(1), Some(1), Some(0))
+    );
+    assert_eq!(
+        (entries[1].served, entries[1].missed, entries[1].evicted),
+        (Some(0), Some(0), Some(0))
+    );
+    assert_eq!(
+        count_bytes(&second)[..18],
+        [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+/// One published status with what the tenure and its device read at the same turn.
+#[derive(Debug, Clone, Copy)]
+struct Turned {
+    status: Status,
+    report: VolumeReport,
+    /// The commands the owner's table holds, pending or abandoned.
+    commands: u32,
+    /// The owner's live requests.
+    live: u32,
+    /// The reservation commands the device accepted so far, and the Reports among them.
+    reserved: usize,
+    reports: usize,
+    /// The reservation submits the device refused so far.
+    unreserved: usize,
+    /// The Publishes of the duties' capture that committed so far, zero for duties with no capture policy.
+    published: u64,
+}
+
+/// Serves `duties` on `stage` and returns each status they publish to `link` as a [`Turned`], until `done` holds
+/// of the statuses so far. `script` runs before each round with the statuses so far. The duties' status period is
+/// the round, so every turn publishes a status, and each status carries in `io` the payload and metadata commands
+/// its turn's volume report counts as ended.
+///
+/// # Panics
+///
+/// Where a turn publishes no status, where a status's `io` is another figure than its turn's report gives, or where
+/// the tenure ends before `done` holds.
+fn turned<'w>(
+    stage: &mut Stage<'w>,
+    duties: &mut LinkedDuties<'w>,
+    link: &Link,
+    mut script: impl FnMut(&Rounds<'w>, &[Turned]),
+    done: impl Fn(&[Turned]) -> bool,
+) -> Vec<Turned> {
+    let registry = stage.registry.clone();
+    let turned = RefCell::new(Vec::new());
+    let (served, _) = stage.serve_until(
+        |rounds, _, _| script(rounds, &turned.borrow()),
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            let status = link.status.take().expect("each turn publishes a status");
+            let report = owner.volume_report();
+            assert_eq!(
+                status.io,
+                ended(&report),
+                "the status counts each payload and metadata command its turn's report counts as ended: \
+                 {status:?} {report:?}"
+            );
+            let registry = registry.borrow();
+            turned.borrow_mut().push(Turned {
+                status,
+                report,
+                commands: owner.report().retained.commands,
+                live: owner.census().live(),
+                reserved: registry.log.len(),
+                reports: registry.reports(),
+                unreserved: registry.refusals,
+                published: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
+            });
+            if exit.is_some() {
+                return exit;
+            }
+            done(&turned.borrow()).then_some(Exit::Stopped)
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    let turned = turned.into_inner();
+    assert!(
+        done(&turned),
+        "the tenure stopped on the case's own condition: {turned:?}"
+    );
+    turned
+}
+
+/// The payload and metadata commands the volume's report counts as ended, done or failed.
+fn ended(report: &VolumeReport) -> u64 {
+    report.reads_done
+        + report.reads_failed
+        + report.writes_done
+        + report.writes_failed
+        + report.metadata_done
+        + report.metadata_failed
+}
+
+/// The payload and metadata commands the volume's report counts as submitted and not ended.
+fn outstanding(report: &VolumeReport) -> u64 {
+    report.reads_submitted + report.writes_submitted + report.metadata_submitted - ended(report)
+}
+
+#[test]
+fn a_status_counts_a_following_read_in_io_from_its_end_on() {
+    let out = VolumeReport {
+        reads_submitted: 1,
+        reads_done: 1,
+        following_sent: 1,
+        ..VolumeReport::default()
+    };
+    assert_eq!(
+        super::status::ended_commands(&out),
+        1,
+        "an idle owner with one following read out: the GET's read alone ended"
+    );
+    let ended = VolumeReport {
+        following_ended: 1,
+        ..out
+    };
+    assert_eq!(
+        super::status::ended_commands(&ended),
+        2,
+        "behind the following read's end, one completed device command more"
+    );
+}
+
+/// Whether nothing entered or left the table and the request census between two statuses: no command was
+/// accepted, none ended, and no request came or was answered.
+fn still(earlier: &Turned, later: &Turned) -> bool {
+    let accepted = |turned: &Turned| {
+        let report = &turned.report;
+        let submitted =
+            report.reads_submitted + report.writes_submitted + report.metadata_submitted;
+        (submitted, turned.reserved)
+    };
+    let left = |turned: &Turned| (ended(&turned.report), turned.report.stale, turned.commands);
+    let requests = |turned: &Turned| (turned.live, turned.status.completions);
+    accepted(earlier) == accepted(later)
+        && left(earlier) == left(later)
+        && requests(earlier) == requests(later)
+}
+
+/// Metadata commands move the status's counts. A capturing tenure answers no request and its payload counters stay
+/// at zero, while its capture pass writes a checkpoint through metadata commands and commits its Publish. Each
+/// status of the tenure, one a turn, counts in `io` every payload and metadata command that the same turn's volume
+/// report counts as ended, and in `pending` every one the report counts as submitted and not ended: a status of
+/// the pass carries its commands at the device, and the status behind the Publish carries their ends.
+#[test]
+fn a_status_behind_a_committed_publish_counts_the_metadata_commands_that_ended() {
+    let statuses = crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let link = leaked();
+            let duties = capture_duties_under(&stage, policy_every(1_000_000));
+            let mut duties = duties.linked(Linked {
+                status_us: ROUND_US,
+                ..linked(link)
+            });
+            let committed =
+                |turned: &[Turned]| turned.last().is_some_and(|last| last.published > 0);
+            turned(&mut stage, &mut duties, link, |_, _| {}, committed)
+        })
+    });
+    let behind = statuses.last().expect("a status behind the Publish");
+    let report = &behind.report;
+    assert_eq!(
+        behind.status.completions, 0,
+        "the tenure answered no request"
+    );
+    assert_eq!(
+        report.reads_done + report.reads_failed + report.writes_done + report.writes_failed,
+        0,
+        "no payload command ended: {report:?}"
+    );
+    assert!(
+        statuses
+            .iter()
+            .any(|turned| outstanding(&turned.report) > 0),
+        "a status carried a metadata command of the pass at the device: {statuses:?}"
+    );
+    assert!(
+        report.metadata_done > statuses[0].report.metadata_done,
+        "metadata commands ended behind the tenure's first status: {report:?}"
+    );
+    for turned in &statuses {
+        assert_eq!(
+            turned.status.io,
+            ended(&turned.report),
+            "the status counts each payload and metadata command its turn's report counts as ended: {turned:?}"
+        );
+        assert_eq!(
+            turned.status.pending,
+            outstanding(&turned.report) + u64::from(turned.live),
+            "the status carries each payload and metadata command at the device and each live request: {turned:?}"
+        );
+    }
+}
+
+/// A metadata command that ends failed counts in `io` as one that ended. A capturing tenure answers no request. The
+/// device holds the first command of a capture pass and then ends it as failed. The status behind that end
+/// carries one more in `io` than the status over the held command, while the volume's report counts one failed
+/// metadata command more and no further command done, and its `pending` no longer carries the command.
+#[test]
+fn a_metadata_command_that_ends_failed_counts_in_io_as_one_that_ended() {
+    let statuses = crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let link = leaked();
+            let duties = capture_duties_under(&stage, policy_every(1_000_000));
+            let mut duties = duties.linked(Linked {
+                status_us: ROUND_US,
+                ..linked(link)
+            });
+            let script = |rounds: &Rounds<'_>, turned: &[Turned]| {
+                let Some(last) = turned.last() else {
+                    return;
+                };
+                if !rounds.frozen.get() {
+                    let failed = last.report.metadata_failed > 0;
+                    rounds
+                        .frozen
+                        .set(!failed && last.status.phase == Phase::Serving);
+                } else if outstanding(&last.report) > 0 {
+                    let held = rounds.control.held()[0].token;
+                    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+                    rounds.control.fault(held, failed);
+                    rounds.frozen.set(false);
+                }
+            };
+            let enough = |turned: &[Turned]| {
+                (turned.last()).is_some_and(|last| last.report.metadata_failed > 0)
+            };
+            turned(&mut stage, &mut duties, link, script, enough)
+        })
+    });
+    let [.., held, failed] = statuses.as_slice() else {
+        panic!("a status over the held command and one behind its end: {statuses:?}");
+    };
+    assert_eq!(
+        (outstanding(&held.report), held.status.pending),
+        (1, 1),
+        "the device held one metadata command: {held:?}"
+    );
+    assert_eq!(
+        (failed.report.metadata_failed, failed.report.metadata_done),
+        (held.report.metadata_failed + 1, held.report.metadata_done),
+        "the held command ended failed, and no other command ended: {held:?} then {failed:?}"
+    );
+    assert_eq!(
+        (failed.status.io, failed.status.pending),
+        (held.status.io + 1, 0),
+        "a metadata command that ends failed counts as one that ended: {held:?} then {failed:?}"
+    );
+}
+
+/// A payload write that ends counts in `io`. A tenure FILLs on every turn once its open settled and answers no
+/// request, so payload writes end at its volume beside the metadata commands of its suffix. Each status of the
+/// tenure, one a turn, carries in `io` every payload and metadata command the same turn's report counts as ended,
+/// the ended writes among them, and in `pending` every one the report counts at the device.
+#[test]
+fn a_status_of_a_filling_tenure_counts_each_payload_write_that_ended() {
+    use super::step_tests::{Churn, step_duties};
+    const WRITES: u64 = 4;
+    let statuses = staged_over(warm_volume_certified(1), |mut stage| {
+        let link = leaked();
+        let mut duties = step_duties(&stage, None).linked(Linked {
+            status_us: ROUND_US,
+            ..linked(link)
+        });
+        let storage = stage.storage;
+        let mut churn = Churn::new();
+        let mut statuses = Vec::new();
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let status = link.status.take().expect("each turn publishes a status");
+                let report = owner.volume_report();
+                statuses.push((status, report, owner.census().live()));
+                if exit.is_some() {
+                    return exit;
+                }
+                if report.writes_done >= WRITES {
+                    return Some(Exit::Stopped);
+                }
+                if matches!(duties.open(), Open::Opened | Open::Stopped) {
+                    churn.step(owner, storage, now);
+                }
+                None
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        statuses
+    });
+    let (_, last, _) = statuses.last().expect("a status of the tenure");
+    assert!(
+        last.writes_done >= WRITES && last.writes_failed == 0,
+        "payload writes ended at the volume, and none failed: {last:?}"
+    );
+    assert_eq!(
+        last.reads_done + last.reads_failed,
+        0,
+        "no payload read ended: {last:?}"
+    );
+    for (status, report, live) in &statuses {
+        assert_eq!(
+            (status.io, status.pending),
+            (ended(report), outstanding(report) + u64::from(*live)),
+            "the status counts each ended command and each one at the device: {status:?} {report:?}"
+        );
+    }
+}
+
+/// A reservation command moves neither count while the table holds it attached. An idle tenure publishes a status
+/// each turn with no request live,
+/// and its one command at the device is the serving machine's Report. Between two statuses the device accepted one
+/// more Report while the table held one command at each and no payload or metadata command was outstanding, so the
+/// earlier Report ended between them, and it alone: the six payload and metadata counts and the stale count stand
+/// still. Each status reads `pending` at zero under its outstanding Report, and the later one carries the earlier
+/// one's `io`. No status of the tenure counts a Report: each reads `pending` at the commands the report counts at
+/// the device beside the live requests.
+#[test]
+fn a_report_at_the_device_and_its_end_move_neither_io_nor_pending() {
+    let statuses = staged(|mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            status_us: ROUND_US,
+            ..linked(link)
+        });
+        let enough = |turned: &[Turned]| turned.len() >= 40;
+        turned(&mut stage, &mut duties, link, |_, _| {}, enough)
+    });
+    let reporting = |turned: &Turned| {
+        turned.commands == 1 && turned.live == 0 && outstanding(&turned.report) == 0
+    };
+    let lone = statuses.windows(2).find(|pair| {
+        let (earlier, later) = (&pair[0], &pair[1]);
+        reporting(earlier)
+            && reporting(later)
+            && later.reports == earlier.reports + 1
+            && later.reserved == earlier.reserved + 1
+            && ended(&later.report) == ended(&earlier.report)
+            && later.report.stale == earlier.report.stale
+    });
+    let lone = lone.unwrap_or_else(|| panic!("two statuses one ended Report apart: {statuses:?}"));
+    let (earlier, later) = (&lone[0].status, &lone[1].status);
+    assert_eq!(
+        later.io, earlier.io,
+        "the one ended Report moves no count: {lone:?}"
+    );
+    assert_eq!(
+        (earlier.pending, later.pending),
+        (0, 0),
+        "a status under an outstanding Report alone reads no work pending: {lone:?}"
+    );
+    for turned in &statuses {
+        assert_eq!(
+            turned.status.pending,
+            outstanding(&turned.report) + u64::from(turned.live),
+            "no status of the tenure counts a Report at the device: {turned:?}"
+        );
+    }
+}
+
+#[test]
+fn a_report_past_its_deadline_counts_in_pending_until_its_late_terminal() {
+    const LATE: usize = 6;
+    const SETTLED: usize = 4;
+    fn late(turned: &Turned) -> bool {
+        let reservations_alone = turned.live == 0 && outstanding(&turned.report) == 0;
+        turned.status.phase == Phase::Serving && reservations_alone && turned.commands >= 2
+    }
+    /// The statuses behind the first `LATE` ones past the deadline at which a late terminal reached the volume,
+    /// which its report counts as stale, and the table holds one command or none.
+    fn settled(turned: &[Turned]) -> Vec<&Turned> {
+        let Some(at) = turned.iter().position(late) else {
+            return Vec::new();
+        };
+        let stale = turned[at - 1].report.stale;
+        let behind = turned.iter().skip(at + LATE);
+        behind
+            .filter(|turned| turned.report.stale > stale && turned.commands <= 1)
+            .collect()
+    }
+    let statuses = staged(|mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            status_us: ROUND_US,
+            ..linked(link)
+        });
+        let registry = stage.registry.clone();
+        let lates = |turned: &[Turned]| turned.iter().filter(|turned| late(turned)).count();
+        let script = |_: &Rounds<'_>, turned: &[Turned]| {
+            let serving = (turned.last()).is_some_and(|last| last.status.phase == Phase::Serving);
+            registry.borrow_mut().budget = (serving && lates(turned) < LATE).then_some(0);
+        };
+        let enough = |turned: &[Turned]| settled(turned).len() >= SETTLED;
+        turned(&mut stage, &mut duties, link, script, enough)
+    });
+    let at = statuses.iter().position(late);
+    let at = at.expect("a status behind the Report's deadline");
+    let ahead = &statuses[at - 1];
+    assert!(
+        ahead.status.phase == Phase::Serving && ahead.live == 0,
+        "the tenure served idle ahead of the deadline: {ahead:?}"
+    );
+    let held = &statuses[at..at + LATE];
+    let given_up = |turned: &Turned| turned.status.entry.and_then(|entry| entry.reports_late);
+    assert_eq!(
+        given_up(ahead),
+        Some(0),
+        "the tenure gave up no Report ahead of the deadline: {ahead:?}"
+    );
+    assert!(
+        given_up(&held[0]) >= Some(1),
+        "the detached Report counts as given up: {held:?}"
+    );
+    let counts: Vec<Option<u32>> = statuses[at - 1..].iter().map(given_up).collect();
+    assert!(
+        counts.windows(2).all(|pair| pair[0] <= pair[1]),
+        "the count only rises: {counts:?}"
+    );
+    assert!(
+        (held.iter()).any(|turned| turned.commands == 2 && given_up(turned) >= Some(2)),
+        "a status whose table holds two detached Reports counts two given up: {held:?}"
+    );
+    let mut before = ahead;
+    let mut replaced = 0;
+    for turned in held {
+        let serving = turned.status.entry.and_then(|entry| entry.serving);
+        assert!(
+            late(turned) && serving == Some(State::Serving),
+            "the tenure goes on serving beside its detached Report: {turned:?}"
+        );
+        assert!(
+            turned.commands >= 1 && turned.live == 0 && outstanding(&turned.report) == 0,
+            "the table holds reservation commands alone: {turned:?}"
+        );
+        assert!(
+            turned.status.pending >= 1,
+            "the detached Report counts as work pending: {turned:?}"
+        );
+        assert_eq!(
+            (turned.status.io, turned.status.completions),
+            (ahead.status.io, ahead.status.completions),
+            "no count of progress moves: {turned:?}"
+        );
+        // A Report the device accepted on this turn stands attached, and every other command of the table is a
+        // Report past its deadline.
+        if turned.reports > before.reports {
+            replaced += 1;
+            assert_eq!(
+                turned.status.pending,
+                u64::from(turned.commands) - 1,
+                "the Report accepted on this turn counts as no work pending: {turned:?}"
+            );
+        }
+        before = turned;
+    }
+    assert!(
+        replaced > 0,
+        "the device accepted a further Report beside a detached one: {held:?}"
+    );
+    assert!(
+        (held.iter()).any(|turned| turned.commands == 2 && turned.status.pending == 2),
+        "a status whose table holds two detached Reports counts both: {held:?}"
+    );
+    for turned in settled(&statuses) {
+        assert!(
+            turned.live == 0 && outstanding(&turned.report) == 0,
+            "the tenure stayed idle: {turned:?}"
+        );
+        assert_eq!(
+            (turned.status.io, turned.status.pending),
+            (ahead.status.io, 0),
+            "the late terminal ends the Report's count and moves no other: {turned:?}"
+        );
+    }
+}
+
+/// A tenure whose payload command stays outstanding reads no progress, whatever its Reports do. The device holds a
+/// GET's read while the serving machine's Reports go on ending, one a turn. Between the first and the last status
+/// built over the held read the device accepted two further Reports or more, so a Report ended between them, and
+/// no payload or metadata command did. The later status carries the earlier one's `io` and `completions`, and
+/// both carry the read and its request as work pending, so a heartbeat over the later one adds nothing to the
+/// detector's progress sum. The device then ends the read as failed, and the status behind that end raises `io` by
+/// each command the volume's report counts as ended since, the failed read among them. Once the request is
+/// answered and has left the owner's records, the status reads one completion more and no work pending. Every
+/// status of the tenure reads `pending` at the commands the report counts at the device beside the live requests.
+#[test]
+fn a_payload_command_held_at_the_device_reads_no_progress_while_reports_end() {
+    const HELD: usize = 8;
+    fn holding(turned: &Turned) -> bool {
+        let report = &turned.report;
+        turned.live == 1 && report.reads_submitted > report.reads_done + report.reads_failed
+    }
+    let statuses = staged(|mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            status_us: ROUND_US,
+            ..linked(link)
+        });
+        let mut sent = None;
+        let held = |turned: &[Turned]| turned.iter().filter(|turned| holding(turned)).count();
+        let script = |rounds: &Rounds<'_>, turned: &[Turned]| {
+            if held(turned) < HELD {
+                read_held(rounds, &mut sent);
+            } else if rounds.frozen.get() {
+                let read = rounds.control.held()[0].token;
+                let failed = Fault::Status(DeviceStatus::Kernel(-5));
+                rounds.control.fault(read, failed);
+                rounds.frozen.set(false);
+            }
+        };
+        let enough = |turned: &[Turned]| {
+            (turned.last()).is_some_and(|last| last.report.reads_failed > 0 && last.live == 0)
+        };
+        turned(&mut stage, &mut duties, link, script, enough)
+    });
+    for turned in &statuses {
+        assert_eq!(
+            turned.status.pending,
+            outstanding(&turned.report) + u64::from(turned.live),
+            "the commands at the device and the live requests, and no Report: {turned:?}"
+        );
+    }
+    let held: Vec<&Turned> = statuses.iter().filter(|turned| holding(turned)).collect();
+    let (earlier, later) = (held[0], held[held.len() - 1]);
+    assert!(
+        later.reports >= earlier.reports + 2,
+        "a Report ended between the two statuses: {earlier:?} then {later:?}"
+    );
+    assert_eq!(
+        ended(&later.report),
+        ended(&earlier.report),
+        "no payload or metadata command ended between them"
+    );
+    assert_eq!(
+        (later.status.io, later.status.completions),
+        (earlier.status.io, earlier.status.completions),
+        "the Reports that ended moved no count: {earlier:?} then {later:?}"
+    );
+    assert_eq!(
+        (earlier.status.pending, later.status.pending),
+        (2, 2),
+        "each status carries the held read and its one request as work pending: {earlier:?} then {later:?}"
+    );
+    let failed = (statuses.iter()).find(|turned| turned.report.reads_failed > 0);
+    let failed = failed.expect("a status behind the failed read");
+    assert_eq!(
+        (failed.report.reads_failed, later.report.reads_failed),
+        (1, 0),
+        "the held read ended failed: {failed:?}"
+    );
+    assert_eq!(
+        failed.status.io - later.status.io,
+        ended(&failed.report) - ended(&later.report),
+        "a command that ends failed counts as one that ended: {later:?} then {failed:?}"
+    );
+    let drained = statuses.last().expect("a status behind the request's end");
+    assert_eq!(
+        (drained.status.completions, drained.status.pending),
+        (later.status.completions + 1, 0),
+        "the answered request and its ended read leave no work pending: {drained:?}"
+    );
+}
+
+/// The kinds of command that take a slot of the volume's table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Payload,
+    Metadata,
+    Reservation,
+}
+
+/// The statuses a tenure published, one a turn, across refused submits of `command`. Once the tenure serves (for a
+/// payload command with the client's session active, for a metadata command with a command of its capture pass at
+/// the device), the device refuses every reservation submit, which holds back the tenure's Reports. For a payload
+/// or a metadata command it also refuses the next three payload or metadata submits: a payload tenure's client
+/// then sends one GET, whose read the device refuses, and a metadata tenure's capture pass goes on staging its unit
+/// commands. The tenure ends twelve statuses later.
+fn turned_across_refusals(command: Command) -> Vec<Turned> {
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    };
+    crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let link = leaked();
+            let duties = match command {
+                Command::Metadata => capture_duties_under(&stage, policy_every(1_000_000)),
+                Command::Payload | Command::Reservation => unlinked_duties(&stage),
+            };
+            let mut duties = duties.linked(Linked {
+                status_us: ROUND_US,
+                ..linked(link)
+            });
+            let registry = stage.registry.clone();
+            let refusing_from = Cell::new(None);
+            let script = |rounds: &Rounds<'_>, turned: &[Turned]| {
+                let Some(last) = turned.last() else {
+                    return;
+                };
+                let ready = last.status.phase == Phase::Serving
+                    && match command {
+                        Command::Payload => rounds.client.borrow().state() == SessionState::Active,
+                        Command::Metadata => outstanding(&last.report) > 0,
+                        Command::Reservation => true,
+                    };
+                if !ready || refusing_from.get().is_some() {
+                    return;
+                }
+                refusing_from.set(Some(turned.len()));
+                // A Report the device's queue refuses as full ends the turn's submits, the payload and metadata ones
+                // behind it among them, so a tenure whose payload or metadata submit the device is to refuse holds its
+                // Reports back by a refusal the queue does not give.
+                registry.borrow_mut().refuse = Some(match command {
+                    Command::Payload | Command::Metadata => RefusalReason::InvalidRange,
+                    Command::Reservation => RefusalReason::QueueFull,
+                });
+                if command != Command::Reservation {
+                    for _ in 0..3 {
+                        rounds.control.refuse_next(full);
+                    }
+                }
+                if command == Command::Payload {
+                    rounds.get(1);
+                }
+            };
+            let enough = |turned: &[Turned]| {
+                (refusing_from.get()).is_some_and(|from| turned.len() >= from + 12)
+            };
+            turned(&mut stage, &mut duties, link, script, enough)
+        })
+    })
+}
+
+/// A refused submit stays out of both counts. For each kind of command, two statuses of a tenure stand on either
+/// side of a submit the device refused, with nothing else between them: no command accepted, none ended, and no
+/// request arrived or answered. The later status carries the earlier one's `io` and `pending`, and every status of
+/// the tenure reads `pending` at the payload and metadata commands the volume's report counts at the device beside
+/// the live requests. With its Reports refused, a payload or a metadata tenure shows a status over a command at the
+/// device and no reservation command in the table.
+#[test]
+fn a_refused_submit_of_each_kind_moves_neither_io_nor_pending() {
+    for command in [Command::Payload, Command::Metadata, Command::Reservation] {
+        let statuses = turned_across_refusals(command);
+        let refused = |turned: &Turned| match command {
+            Command::Payload => turned.report.reads_refused,
+            Command::Metadata => turned.report.metadata_refused,
+            Command::Reservation => turned.unreserved as u64,
+        };
+        let apart = statuses
+            .windows(2)
+            .find(|pair| still(&pair[0], &pair[1]) && refused(&pair[1]) > refused(&pair[0]));
+        let apart = apart.unwrap_or_else(|| {
+            panic!(
+                "{command:?}: two statuses with only a refused submit between them: {statuses:?}"
+            )
+        });
+        let (earlier, later) = (&apart[0].status, &apart[1].status);
+        assert_eq!(
+            (later.io, later.pending),
+            (earlier.io, earlier.pending),
+            "{command:?}: {apart:?}"
+        );
+        for turned in &statuses {
+            assert_eq!(
+                turned.status.pending,
+                outstanding(&turned.report) + u64::from(turned.live),
+                "{command:?}: the commands at the device and the live requests: {turned:?}"
+            );
+        }
+        // With the tenure's Reports refused, a payload or metadata command stands at the device beside no
+        // reservation command.
+        let alone = |turned: &Turned| {
+            let held = outstanding(&turned.report);
+            held > 0 && held == u64::from(turned.commands)
+        };
+        assert!(
+            command == Command::Reservation || statuses.iter().any(alone),
+            "{command:?}: a status over a command at the device and no reservation command: {statuses:?}"
+        );
+    }
 }
 
 /// What a churned tenure published: its exit, the entries of its statuses in order, and the duties' suffix signal on
@@ -600,6 +1656,7 @@ struct Churned {
     open: Open,
     published: u32,
     refused: Vec<crate::storage::FillPublishError>,
+    unreserved: u32,
     captured: u64,
 }
 
@@ -610,11 +1667,20 @@ fn churned(
     unnamed: bool,
     limit: usize,
 ) -> Churned {
+    churned_each((false, VIEW_US, 0), policy, (rolling, unnamed), limit)
+}
+
+fn churned_each(
+    (periodic, status_us, rest): (bool, u64, usize),
+    policy: Option<crate::storage::CapturePolicy>,
+    (rolling, unnamed): (bool, bool),
+    limit: usize,
+) -> Churned {
     let volume = warm_volume_certified(1);
     if unnamed {
         crate::failover::takeover::tests::designate(&volume.0, None);
     }
-    churned_over(volume, policy, rolling, limit)
+    churned_over_each(volume, policy, rolling, (limit, periodic, status_us, rest))
 }
 
 /// Runs a churned tenure over the store and media of `volume`, a same-host restart of the tenure before it, until
@@ -629,14 +1695,28 @@ fn churned_over(
     rolling: bool,
     limit: usize,
 ) -> Churned {
+    churned_over_each(volume, policy, rolling, (limit, false, VIEW_US, 0))
+}
+
+fn churned_over_each(
+    volume: (Shared, crate::storage::device::sim::Media),
+    policy: Option<crate::storage::CapturePolicy>,
+    rolling: bool,
+    (limit, periodic, status_us, rest): (usize, bool, u64, usize),
+) -> Churned {
     use super::step_tests::{Churn, step_duties};
     staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&layout());
         let link = leaked();
         let mut duties = step_duties(&stage, policy);
+        duties.period_only = periodic;
         if rolling {
-            duties = duties.rolling(super::roll_tests::deadline());
+            duties = duties.rolling(super::roll_tests::deadline(), 0);
         }
-        let mut duties = duties.linked(linked(link));
+        let mut duties = duties.linked(Linked {
+            status_us,
+            ..linked(link)
+        });
         let storage = stage.storage;
         let mut churn = Churn::new();
         let mut entries = Vec::new();
@@ -663,7 +1743,7 @@ fn churned_over(
                 if entries.len() >= limit {
                     return Some(Exit::Stopped);
                 }
-                if matches!(duties.open(), Open::Opened | Open::Stopped) {
+                if matches!(duties.open(), Open::Opened | Open::Stopped) && entries.len() >= rest {
                     churn.step(owner, storage, now);
                 }
                 None
@@ -677,6 +1757,7 @@ fn churned_over(
             open: duties.open(),
             published: churn.published,
             refused: churn.refused,
+            unreserved: churn.unreserved,
             captured: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
         }
     })
@@ -698,7 +1779,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: stuck,
         raised_by,
         ..
-    } = churned(policy(), true, true, 2 * window + 4);
+    } = churned_each((true, VIEW_US, 0), policy(), (true, true), 2 * window + 4);
     assert_eq!(exit, Exit::Stopped, "the unnamed tenure keeps serving");
     assert!(
         raised_by.is_some_and(|due| due.handoff),
@@ -718,7 +1799,12 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: rolled,
         raised_by,
         ..
-    } = churned(policy(), true, false, 2 * window + 4);
+    } = churned_each(
+        (false, 4 * VIEW_US, 2),
+        policy(),
+        (true, false),
+        2 * window + 4,
+    );
     assert_eq!(
         exit,
         Exit::Rerun(crate::host::Rerun::Planned),
@@ -741,7 +1827,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         fault: stuck.last().unwrap().roll_due,
         clean: sampled.unwrap().roll_due,
     };
-    assert_eq!(twin, controls::handoff_due(), "handoff-due");
+    assert_eq!(twin, controls::handoff_due(), "handoff-due: {rolled:?}");
     assert_eq!(fired_on_entries("handoff-due", &stuck), 1, "{stuck:?}");
     assert_eq!(fired_on_entries("handoff-due", &rolled), 0, "{rolled:?}");
 }
@@ -884,7 +1970,7 @@ fn a_settled_publish_clears_the_owed_publication_before_the_next_step_samples() 
 
 /// Why a tenure's suffix reservation refuses `Chain`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Refused {
+pub(super) enum Refused {
     /// The record's chain holds `MAX_CHAIN` suffixes.
     Cap,
     /// The record's required history fills the delta region, with the chain below its cap.
@@ -895,8 +1981,11 @@ enum Refused {
 /// written suffix the record names, for [`Refused::Cap`], a one-block reservation of each of three later tenures, and
 /// for [`Refused::Region`], one later tenure's reservation that ends at the region's bound over the cut. The later
 /// tenures wrote no block.
-fn refusing_volume(refused: Refused) -> (Shared, Media) {
-    let (store, media) = warm_volume_certified(0);
+pub(super) fn refusing_volume(refused: Refused) -> (Shared, Media) {
+    refusing(warm_volume_certified(0), refused)
+}
+
+pub(super) fn refusing((store, media): (Shared, Media), refused: Refused) -> (Shared, Media) {
     let record = shard_record(&store);
     let first = record.ancestry.as_slice()[0];
     let ends: Vec<u64> = match refused {
@@ -927,6 +2016,96 @@ struct Owing {
     closed: bool,
     published: u64,
     ended: (Open, bool, usize),
+    held: Option<(
+        Option<crate::storage::FillReserveError>,
+        Option<crate::storage::HeldCause>,
+    )>,
+    taken: Option<bool>,
+    waits: Option<(String, u64, Option<u64>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    GetUnderTheHold,
+    GetBehindIt,
+    PutAlone,
+}
+
+fn lines_of(sent: Sent) -> (Vec<String>, String) {
+    let serve = || staged(|mut stage| lines_on(&mut stage, sent));
+    crate::host::serve::tests::inline(serve)
+}
+
+fn lines_on(stage: &mut Stage<'_>, sent: Sent) -> (Vec<String>, String) {
+    let mut duties = linked_duties(stage, leaked());
+    let storage = stage.storage;
+    let open = || storage.with_suffix(|log| log.is_open()) == Ok(true);
+    let (released, mut request, mut left) = (Cell::new(false), None, 8);
+    let (mut prepared, mut published) = (false, false);
+    let mut opened = None;
+    let (served, record) = stage.serve_until(
+        |rounds, turn, stop| {
+            let lines = rounds.lines().len();
+            let mut client = rounds.client.borrow_mut();
+            let active = client.state() == SessionState::Active;
+            match (sent, request) {
+                (Sent::PutAlone, Some(id)) => {
+                    prepared = prepared || client.prepare(id, 0, 0, 60_000).is_ok();
+                    published |= client.put_outcome(id) == Some(UploadOutcome::Published);
+                }
+                (Sent::PutAlone, None) if active => {
+                    let now = turn * ROUND_US;
+                    let put = client.put(object_key(200), CacheVersion(0), now, 30_000_000);
+                    request = put.ok();
+                }
+                (_, None) if active && open() == (sent == Sent::GetBehindIt) => {
+                    drop(client);
+                    request = Some(rounds.get(1));
+                }
+                _ => {}
+            }
+            let (due, ended) = match sent {
+                Sent::GetUnderTheHold => (lines > 0, lines == 2),
+                Sent::GetBehindIt => (true, lines == 2),
+                Sent::PutAlone => (request.is_some(), published),
+            };
+            released.set(due);
+            left -= u32::from(ended);
+            stop.store(left == 0 || turn > 4_000, Ordering::Release);
+        },
+        |owner, now| {
+            let exit = released.get().then(|| duties.turn(owner, now));
+            if opened.is_none() && open() {
+                let (g, a) = owner.authority_report().tenure;
+                opened = Some(format!("fills-open g {} a {} at {now}", g.get(), a.get()));
+            }
+            exit.flatten()
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    assert_eq!(published, sent == Sent::PutAlone);
+    let lines = record.lines().map(str::to_owned).collect();
+    (lines, opened.expect("the log opened"))
+}
+
+#[test]
+fn a_hold_on_the_fills_ends_in_one_line_at_its_turn_ahead_of_a_get_behind_it_and_with_none() {
+    let (lines, opened) = lines_of(Sent::GetUnderTheHold);
+    let [recovery, open] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(recovery.contains(" until-log-opens "), "{recovery}");
+    assert_eq!(*open, opened);
+
+    let (lines, opened) = lines_of(Sent::GetBehindIt);
+    let [open, recovery] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(*open, opened);
+    assert!(recovery.contains(" fills-held 0 none "), "{recovery}");
+
+    let (lines, opened) = lines_of(Sent::PutAlone);
+    assert_eq!(lines, [opened]);
 }
 
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the
@@ -934,43 +2113,70 @@ struct Owing {
 /// takes the same turns in every run.
 fn owing(refused: Refused, policy: Option<crate::storage::CapturePolicy>, limit: usize) -> Owing {
     let volume = refusing_volume(refused);
-    let serve = || {
-        staged_over(volume, |mut stage| {
-            let link = leaked();
-            let duties = super::step_tests::step_duties(&stage, policy);
-            let mut duties = duties.linked(linked(link));
-            let (storage, store) = (stage.storage, stage.store.clone());
-            let mut entries = Vec::new();
-            let mut closed = false;
-            let (served, _) = stage.serve_until(
-                |_, _, _| {},
-                |owner, now| {
-                    let exit = duties.turn(owner, now);
-                    closed |= duties.open_again;
-                    if let Some(status) = link.status.take() {
-                        entries.extend(status.entry);
-                    }
-                    if exit.is_some() {
-                        return exit;
-                    }
-                    (entries.len() >= limit).then_some(Exit::Stopped)
-                },
-            );
-            let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
-            Owing {
-                exit: served.exit,
-                entries,
-                closed,
-                published: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
-                ended: (
-                    duties.open(),
-                    open,
-                    shard_record(&store).ancestry.as_slice().len(),
-                ),
-            }
-        })
-    };
+    let serve = || staged_over(volume, |stage| owed_on(stage, policy, limit));
     crate::host::serve::tests::inline(serve)
+}
+
+fn owed_on(
+    mut stage: Stage<'_>,
+    policy: Option<crate::storage::CapturePolicy>,
+    limit: usize,
+) -> Owing {
+    let link = leaked();
+    let duties = super::step_tests::step_duties(&stage, policy);
+    let mut duties = duties.linked(linked(link));
+    let (storage, store) = (stage.storage, stage.store.clone());
+    let mut entries = Vec::new();
+    let mut closed = false;
+    let (mut held, mut taken, mut waits) = (None, None, None);
+    let (served, _) = stage.serve_until(
+        |_, _, _| {},
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            closed |= duties.open_again;
+            let key = object_key(60);
+            let fill = || {
+                let version = CacheVersion(0);
+                crate::storage::owner_fixture::reserve_at(storage, &key, version, 4, 40)
+            };
+            let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
+            if duties.open_again && !open && held.is_none() {
+                held = Some((fill().err(), owner.fills_held().map(|held| held.cause)));
+                let ended = (owner.recovery_report())
+                    .phase(crate::storage::RecoveryPhase::Initialization)
+                    .end;
+                waits = crate::host::serve::fills_wait(owner).map(|wait| {
+                    let units = owner.fills_held().map_or(0, |held| held.units);
+                    (wait.to_string(), units, ended)
+                });
+            }
+            if closed && open && taken.is_none() {
+                taken = Some(fill().is_ok());
+            }
+            if let Some(status) = link.status.take() {
+                entries.extend(status.entry);
+            }
+            if exit.is_some() {
+                return exit;
+            }
+            (entries.len() >= limit).then_some(Exit::Stopped)
+        },
+    );
+    let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
+    Owing {
+        exit: served.exit,
+        entries,
+        closed,
+        published: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
+        ended: (
+            duties.open(),
+            open,
+            shard_record(&store).ancestry.as_slice().len(),
+        ),
+        held,
+        taken,
+        waits,
+    }
 }
 
 /// `publication-stuck` after a suffix reservation refused for `refused`. A capturing tenure whose reservation
@@ -992,6 +2198,30 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
     let entries = &stuck.entries;
     assert_eq!(stuck.exit, Exit::Stopped, "{refused:?}");
     assert!(stuck.closed, "{refused:?}: the open settled closed");
+    assert_eq!(
+        (stuck.held, stuck.taken),
+        (
+            Some((
+                Some(crate::storage::FillReserveError::Bootstrapping),
+                Some(crate::storage::HeldCause::Tail)
+            )),
+            None
+        ),
+        "{refused:?}: behind an open that settled with the log closed a FILL is refused its reservation"
+    );
+    let (line, units, ended) = stuck
+        .waits
+        .clone()
+        .expect("the held tenure states its hold");
+    let tick = ended.expect("the load ended");
+    assert!(
+        units > 0
+            && line
+                == format!(
+                    "fills: {units} units held until the log opens, since the load ended at tick {tick}"
+                ),
+        "{refused:?}: {line}"
+    );
     assert_eq!(
         fired_on_entries("publication-stuck", entries),
         1,
@@ -1025,6 +2255,11 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
     let entries = &commits.entries;
     assert_eq!(commits.exit, Exit::Stopped, "{refused:?}");
     assert!(commits.closed, "{refused:?}: the open settled closed");
+    assert_eq!(
+        commits.taken,
+        Some(true),
+        "{refused:?}: behind the Publish and the log's open the FILL reserves"
+    );
     assert!(commits.published >= 1, "{refused:?}: the Publish commits");
     assert_eq!(
         commits.ended,
@@ -1061,6 +2296,154 @@ fn a_held_publication_at_a_chain_at_its_cap_gives_the_publication_stuck_row() {
 #[test]
 fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
     a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(Refused::Region);
+}
+
+/// A wire PUT under a tenure whose suffix reservation was refused. The record's required history fills the delta
+/// region, so the open settles with the log closed and the capture owes the Publish that reopens it. Every capture
+/// start is refused, so the Publish stays owed and the owner's entry reads `publication_due` true, the value the
+/// row `publication-stuck` fires on. The log is required and never opened, and the client's PUT of an empty object
+/// waits for the open ahead of its grant: the owner counts one PREPARE that began a wait for journal room and no
+/// reservation refused under a cause of the log, so the PUT reached its PREPARE and was granted nothing, and from
+/// its start to its end the volume submits no payload write, where a granted PUT of an empty object submits the
+/// write of its record's header. The owner answers each PREPARE that comes again with the PUT's AUTHORITY, so the
+/// client's resend count stands and its upload ends `Unknown` at its own deadline.
+#[test]
+fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_publish_is_owed() {
+    use super::capture_tests::policy_bounded;
+    use super::step_tests::NEVER;
+    /// Rounds the upload gets from its start.
+    const ROUNDS: u64 = 4_000;
+    /// The upload's wait. The owner's deadline counts whole milliseconds from the BEGIN, so it follows the client's.
+    const WAIT_US: u64 = 200_500;
+    let volume = refusing_volume(Refused::Region);
+    let serve = || {
+        staged_over(volume, |mut stage| {
+            let link = leaked();
+            let duties = super::step_tests::step_duties(&stage, Some(policy_bounded(NEVER, 1)));
+            let mut duties = duties.linked(linked(link));
+            let storage = stage.storage;
+            // What each turn of the owner shows the client's side: whether the open settled closed with its
+            // Publish owed, the payload writes the volume submitted, the PREPAREs that began a wait for journal
+            // room and the reservations the owner refused under a cause of the log so far, the log's requirement
+            // and opening, and the entry's `publication_due`.
+            let (owed, counts) = (Cell::new(false), Cell::new((0_u64, 0_u64, 0_u64)));
+            let (log, due) = (Cell::new(None), Cell::new(None));
+            // The upload, with whether it is prepared, its first round and the three counts at its start.
+            let mut upload = None;
+            let mut ended = None;
+            let mut waited = None;
+            let (served, _) = stage.serve_until(
+                |rounds, turn, stop| {
+                    let mut client = rounds.client.borrow_mut();
+                    if !owed.get() || client.state() != SessionState::Active {
+                        return;
+                    }
+                    let (id, prepared, from, before) = upload.get_or_insert_with(|| {
+                        let begun =
+                            client.put(object_key(200), CacheVersion(0), turn * ROUND_US, WAIT_US);
+                        let id = begun.expect("premise: the client starts its PUT");
+                        (id, false, turn, counts.get())
+                    });
+                    *prepared = *prepared || client.prepare(*id, 0, 0, 60_000).is_ok();
+                    if let Some(outcome) = client.put_outcome(*id) {
+                        let (writes, waits, causes) = counts.get();
+                        let rose = (writes - before.0, waits - before.1, causes - before.2);
+                        ended = Some((outcome, rose, owed.get(), log.get(), due.get()));
+                        waited = Some(turn - *from);
+                        stop.store(true, Ordering::Release);
+                    }
+                    assert!(turn < *from + ROUNDS, "the client decides its PUT");
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let owes = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);
+                    owed.set(duties.open_again && owes);
+                    let puts = owner.put_report();
+                    counts.set((
+                        owner.volume_report().writes_submitted,
+                        puts.journal_waits,
+                        puts.reserve_refused_history_unready + puts.reserve_refused_history_full,
+                    ));
+                    log.set((storage.with_suffix(|log| (log.required(), log.is_open()))).ok());
+                    let entry = owner.report_entry(now, &duties.observed());
+                    due.set(entry.and_then(|entry| entry.publication_due));
+                    exit
+                },
+            );
+            (served.exit, ended, waited)
+        })
+    };
+    let (exit, ended, waited) = crate::host::serve::tests::inline(serve);
+    assert_eq!(exit, Exit::Stopped);
+    let deadline = WAIT_US.div_ceil(ROUND_US);
+    assert!(
+        waited.is_some_and(|rounds| (deadline..=deadline + 2).contains(&rounds)),
+        "the owner answers each PREPARE that comes again, so the upload ends at its own deadline, {deadline} rounds \
+         from its start; the wrong form leaves them unanswered and the upload ends at the client's resend budget, \
+         63 ms: {waited:?}"
+    );
+    assert_eq!(
+        ended,
+        Some((
+            UploadOutcome::Unknown,
+            (0, 1, 0),
+            true,
+            Some((true, false)),
+            Some(true)
+        )),
+        "the PUT's outcome, its payload writes, its wait for journal room and its refusals under a cause of the log, the owed Publish, the log required and unopened, and the entry's publication_due"
+    );
+}
+
+#[test]
+fn a_refused_capture_start_pages_over_a_lost_unit_beside_a_damaged_one_and_not_over_the_damage_alone()
+ {
+    use super::capture_tests::{policy_bounded, staged_losing_a_unit};
+    use super::step_tests::NEVER;
+    use crate::failover::report::Damage;
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::storage::warm_sim::layout;
+    for (lost, account) in [
+        (true, (Some(Damage::Unread), 1, 1)),
+        (false, (Some(Damage::Header), 1, 0)),
+    ] {
+        let volume = refusing(crate::host::serve::tests::warm_volume_wide(), Refused::Cap);
+        let named = shard_record(&volume.0).checkpoint.expect("a checkpoint");
+        let counts = layout()
+            .prefix_unit(named.slot, 0)
+            .expect("the slot's unit 0");
+        volume.1.borrow_mut()[counts as usize * crate::storage::IO_UNIT] ^= 0xff;
+        let policy = Some(policy_bounded(NEVER, 1));
+        let owing = crate::host::serve::tests::inline(|| match lost {
+            true => staged_losing_a_unit(volume, |stage| owed_on(stage, policy, 6)),
+            false => staged_over(volume, |stage| owed_on(stage, policy, 6)),
+        });
+        let entries = &owing.entries;
+        assert_eq!(
+            (&owing.exit, owing.published),
+            (&Exit::Stopped, 0),
+            "lost {lost}"
+        );
+        let refused: Vec<_> = entries.iter().map(|entry| entry.captures.refused).collect();
+        assert!(
+            refused.last() > refused.first(),
+            "lost {lost}, premise: a capture start is refused between two reports: {refused:?}"
+        );
+        assert_eq!(
+            ["retention-damage", "replacement-refused"].map(|id| fired_on_entries(id, entries)),
+            [1, usize::from(lost)],
+            "lost {lost}: {refused:?}"
+        );
+        for entry in entries {
+            let kept = entry.retention.expect("the load's account");
+            assert_eq!(
+                (kept.first_damage, kept.failed_units, kept.unread_units),
+                account,
+                "lost {lost}"
+            );
+            assert_eq!(entry.publication_due, Some(true), "lost {lost}");
+        }
+    }
 }
 
 /// The `publication_due` a tenure's entry reads in each of `states`: whether the capture holds a publication due,
@@ -1138,12 +2521,16 @@ fn the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled() {
 /// An owner with no capture policy cannot publish, so a chain at its cap stops its open: no suffix step runs, every
 /// status reads `publication_due` and `roll_due` unavailable, and `publication-stuck` stays silent through twice its
 /// window. `chain-at-cap` fires once and is the one row that reports the tenure: every other row of the shipped
-/// catalog that reads an entry signal stays silent over these statuses. `store-unknown-rate`, the one such row whose
-/// window is a time and not a count of reports, reads the gain of `entries.store.unknown`, and every status reads
-/// that count the same.
+/// catalog that reads an entry signal stays silent over these statuses. The rows are judged for a monitor whose
+/// first report of the writer boot carries the tenure's first status, so each tenure count's first reading is its
+/// baseline. `store-unknown-rate`, `store-refused-rate` and `store-unavailable-rate` measure gains in
+/// `entries.store.unknown`, `entries.store.refused` and `entries.store.unavailable` over time windows. All three
+/// counters stay constant across status entries, so each rate is zero. A
+/// monitor that holds the writer's report one sequence below with no entry of the tenure counts that first reading
+/// from zero, and this case does not judge it.
 #[test]
 fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alone() {
-    use crate::failover::report::alarm_tests::{catalog, fired_on_entries, window_of};
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, window_of};
     let limit = 2 * window_of("publication-stuck") + 4;
     let stopped = owing(Refused::Cap, None, limit);
     let entries = &stopped.entries;
@@ -1158,30 +2545,32 @@ fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alon
         let flags = (entry.publication_due, entry.roll_due);
         assert_eq!(flags, (None, None), "{entry:?}");
     }
-    let catalog = catalog();
-    let mut fired = Vec::new();
-    let mut timed = Vec::new();
-    for row in catalog["rows"].as_array().expect("the catalog's rows") {
-        let id = row["id"].as_str().expect("a row's id");
-        let signal = row["signal"].as_str().expect("a row's signal");
-        if row["source"] != "report" || !signal.starts_with("entries.") {
-            continue;
-        }
-        if !row["window"]["reports"].is_u64() {
-            timed.push((id, signal));
-            continue;
-        }
-        fired.push((id, fired_on_entries(id, entries)));
-    }
+    let (counted, timed) = entry_rows();
+    let mut fired: Vec<(&str, usize)> = (counted.iter())
+        .map(|id| (id.as_str(), fired_on_entries(id, entries)))
+        .collect();
     for row in ["publication-stuck", "chain-at-cap"] {
         assert!(fired.iter().any(|(id, _)| *id == row), "{row} is judged");
     }
     fired.retain(|(_, count)| *count != 0);
     assert_eq!(fired, [("chain-at-cap", 1)]);
-    assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
-    let unknown = entries[0].store.unknown;
+    let timed: Vec<(&str, &str)> = (timed.iter())
+        .map(|(id, signal)| (id.as_str(), signal.as_str()))
+        .collect();
+    assert_eq!(
+        timed,
+        [
+            ("store-unknown-rate", "entries.store.unknown"),
+            ("store-refused-rate", "entries.store.refused"),
+            ("store-unavailable-rate", "entries.store.unavailable"),
+        ]
+    );
+    let counts = |entry: &VolumeEntry| {
+        let store = entry.store;
+        (store.unknown, store.refused, store.unavailable)
+    };
     for entry in entries {
-        assert_eq!(entry.store.unknown, unknown, "{entry:?}");
+        assert_eq!(counts(entry), counts(&entries[0]), "{entry:?}");
     }
 }
 
@@ -1209,13 +2598,6 @@ fn standby_wave(
     (gate, world, first)
 }
 
-/// Rolling duties with no capture policy end no bound by themselves. Over a record that names a standby, the
-/// suffix's handoff bound raises their `roll_due` as it does under a capture policy, and ROLL-START then starts no
-/// roll: the tenure keeps serving, every status from the bound on reads `roll_due` raised and `roll_active` clear,
-/// and `handoff-due` fires once. A deploy gate whose report of that owner reads those flags refuses the restart of
-/// the standby's host `Roll` on every tick, past its progress bound; with `roll_due` alone read clear it admits the
-/// host's first shard on the first tick. The same churn under a capture policy rolls at the bound, so the stall
-/// belongs to the missing policy and not to the churn.
 #[test]
 fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart()
  {
@@ -1238,8 +2620,8 @@ fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_t
         "the tenure serves until the fixture stops it"
     );
     assert!(
-        raised_by.is_some_and(|due| due.handoff),
-        "the suffix's handoff signal raised roll_due: {raised_by:?}"
+        raised_by.is_some_and(|due| due.handoff || due.publication),
+        "a signal of the suffix at its bound raised roll_due: {raised_by:?}"
     );
     let raised = (stuck.iter()).position(|entry| entry.roll_due == Some(true));
     let raised = raised.expect("a status reads roll_due raised");
@@ -1304,7 +2686,6 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
  {
     use crate::failover::report::alarm_tests::window_of;
     use crate::failover::rollout::tests::admitted_pairs;
-    use crate::storage::FillPublishError;
     let limit = 2 * window_of("handoff-due") + 4;
     let volume = warm_volume_certified(1);
     let restarted =
@@ -1341,9 +2722,9 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
         "the bound stands: no FILL is acknowledged"
     );
     assert!(
-        !second.refused.is_empty()
-            && (second.refused.iter()).all(|refused| *refused == FillPublishError::History),
-        "the storage refuses each FILL History: {:?}",
+        second.unreserved > 0 && second.refused.is_empty(),
+        "the storage refuses each FILL at its reservation, since the stopped open left the log closed: {} refused there, {:?} at their publication",
+        second.unreserved,
         second.refused
     );
     let (_, _, freed) = standby_wave(roll_flags(second.entries.last().unwrap()));
@@ -1365,3 +2746,6 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
         "the capturing tenure rolls at its own bound"
     );
 }
+
+#[path = "duties_store_window_tests.rs"]
+mod store_window_tests;

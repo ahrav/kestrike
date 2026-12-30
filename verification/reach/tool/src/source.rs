@@ -11,7 +11,7 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 
-use crate::cfg::{gated, sets_path};
+use super::cfg::{gated, sets_path};
 
 pub const FAMILIES: [&str; 3] = ["storage", "net", "failover"];
 
@@ -384,7 +384,11 @@ fn path_attribute(attributes: &[syn::Attribute]) -> Option<String> {
         else {
             return None;
         };
-        pair.path.is_ident("path").then(|| text.value())
+        let named = pair
+            .path
+            .get_ident()
+            .is_some_and(|name| name.unraw() == "path");
+        named.then(|| text.value())
     })
 }
 

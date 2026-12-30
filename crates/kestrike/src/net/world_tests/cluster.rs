@@ -11,6 +11,12 @@
 //! read, so competing GETs and PUTs meet on shared keys, and each client's
 //! requests cross owners as the keys they name route.
 //!
+//! A profile stands its partitions on the fixture's geometry, or names an
+//! attach shape: each partition's storage then holds the shape's members
+//! over room for whole extents, its scene's buffers, device and command
+//! table the shape's buffer length and depth, and the scene's attach
+//! requires the shape's own admission, the one a serving gate asks.
+//!
 //! A run alternates fault phases and healthy phases on one retained world.
 //! A fault phase turns on the profile's link faults, device faults and
 //! delayed transmit returns and issues its budget of generated operations,
@@ -25,7 +31,9 @@
 //! phase that follows turns the faults off, drains every outstanding
 //! operation, then probes every owner: client 0 publishes a fresh version
 //! of a key the owner holds and the other client must read exactly that
-//! version. A
+//! version. An owner whose storage stopped its fills behind a failed write
+//! refuses that upload with `StoragePressure`, and the other client's read
+//! must then end complete or with `Missing`. A
 //! client keeps an upload's source slot while a link holds a device
 //! reference to it, so once the owner's links hold none, no source slot or
 //! upload may remain held. A probe that fails three times, or a healed
@@ -98,7 +106,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::oracle::{Label, Obligation};
+use crate::oracle::{Label, Obligation, RuleText};
 use crate::sim::action::{ActionKind, Profile};
 use crate::sim::choice::{CANDIDATE_LEN, Candidate, ChoiceError, Chooser, Domain, Site};
 use crate::sim::entropy::{DrawRefusal, draw, key_pair, key_pair_site, nonce_site};
@@ -110,17 +118,18 @@ use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::seeded_under;
 use crate::storage::{
-    AllocationId, CacheVersion, CommandToken, DeviceStatus, Operation, SECTOR, SlotIndex,
-    WorkBudget,
+    AllocationId, AttachShape, CacheVersion, CommandToken, DeviceStatus, EXTENT_PAYLOAD, Operation,
+    SECTOR, SlotIndex, WorkBudget,
 };
 
 use super::super::audit::{Audit, Class, Verdict};
 use super::super::client::SessionState;
 use super::super::fetch::Outcome as Fetched;
+use super::super::frame::Status;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
 use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
-use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
 use super::super::put_tests::{Drawn, Scene, fenced_coverage, scenes_drawn};
 use super::super::requests::RequestId;
 use super::super::rules::MANIFEST;
@@ -349,6 +358,15 @@ pub(crate) struct Shape {
     /// The upload bound the shape declares in place of its own: a member of
     /// a drawn family declares the bound of the family's envelope.
     uploads: Option<u64>,
+    /// The attach shape every partition stands on: its storage holds the
+    /// shape's members over room for whole extents
+    /// ([`storage_of_extents`](crate::storage::owner_fixture::storage_of_extents)),
+    /// its buffers and its device's largest transfer the shape's buffer
+    /// length, and its device's queue and command table the shape's depth;
+    /// each scene asks the shape's admission ahead of its attach, and its
+    /// client 0 holds a source slot for each fragment of the shape's
+    /// buffer. `None` stands every partition on the fixture's geometry.
+    attach: Option<AttachShape>,
 }
 
 /// Faults of `loss`, `duplicate` and `reorder` percent and at most `delay`
@@ -405,6 +423,7 @@ const BROAD: Shape = Shape {
     first_version: 0,
     compact: true,
     uploads: None,
+    attach: None,
     minima: Minima {
         published: 4,
         hits: 1,
@@ -424,9 +443,9 @@ const PRESSURE: Shape = Shape {
     keys: (6, 8),
     sizes: &[2 * FRAGMENT_LEN, 3 * FRAGMENT_LEN - 100],
     hot: 2,
-    concurrency: 1,
+    concurrency: 2,
     phases: 2,
-    phase_ops: 40,
+    phase_ops: 160,
     faults: link_faults(5, 5, 5, 1),
     device: SOUND,
     sustained: false,
@@ -441,6 +460,7 @@ const PRESSURE: Shape = Shape {
     first_version: 0,
     compact: true,
     uploads: None,
+    attach: None,
     minima: Minima {
         published: 10,
         hits: 4,
@@ -449,6 +469,33 @@ const PRESSURE: Shape = Shape {
         healthy: 2,
         reused: 1,
     },
+};
+
+/// The extent profile: the pressure profile's sibling on the `ebs` attach
+/// shape. It runs the pressure profile's owners, keys, phases and faults,
+/// with every partition on the shape and every upload one whole extent's
+/// payload, 31 fragments, which a partition on the shape writes and reads
+/// with one command each. Its property is the cluster checker's rule "a
+/// GET returned bytes no upload of its key wrote" (`CLUSTER` of
+/// `narrate::rules`), which also judges the pressure profile's runs: a
+/// complete GET's bytes are exactly one upload of its key at its uploaded
+/// length.
+const EXTENT: Shape = Shape {
+    name: "cluster-extent",
+    sizes: &[EXTENT_PAYLOAD as u32],
+    attach: Some(AttachShape {
+        write_join: 262_144,
+        ..AttachShape::EBS
+    }),
+    minima: Minima {
+        published: 6,
+        hits: 8,
+        cross: 4,
+        faults: 1,
+        healthy: 2,
+        reused: 2,
+    },
+    ..PRESSURE
 };
 
 /// A virtual day.
@@ -492,8 +539,8 @@ const LATE: Shape = Shape {
 /// Every cluster profile admission accepts: the broad, pressure and long
 /// profiles, the controls whose planted wrong behavior the checks must
 /// fail, the swarm family's envelope and the envelope of each swarm
-/// control.
-pub(crate) const PROFILES: [Shape; 20] = [
+/// control, and the extent profile.
+pub(crate) const PROFILES: [Shape; 21] = [
     BROAD,
     PRESSURE,
     Shape {
@@ -555,6 +602,7 @@ pub(crate) const PROFILES: [Shape; 20] = [
     ordered("cluster-order-1", Plant::Depth1),
     ordered("cluster-order-2", Plant::Depth2),
     ordered("cluster-order-3", Plant::Depth3),
+    EXTENT,
 ];
 
 const fn ordered(name: &'static str, plant: Plant) -> Shape {
@@ -590,10 +638,18 @@ impl Shape {
         self.sizes.iter().copied().max().unwrap_or(0)
     }
 
+    /// The depth of each partition's device queue and command table: the
+    /// attach shape's, or the fixture's.
+    pub(crate) fn disk_depth(&self) -> u16 {
+        let fixture = crate::storage::owner_fixture::DEPTH;
+        self.attach.map_or(fixture, |attach| attach.table_depth)
+    }
+
     /// Client 0's source-byte bound: the larger of its source slot pool and
     /// its largest upload object.
     pub(crate) fn source_bytes(&self) -> u64 {
-        let pool = u64::from(super::super::put_tests::SOURCES) * u64::from(FRAGMENT_LEN);
+        let slots = super::super::put_tests::sources_on(self.attach);
+        let pool = u64::from(slots) * u64::from(FRAGMENT_LEN);
         u64::from(self.largest()).max(pool)
     }
 
@@ -933,7 +989,7 @@ struct Invalidating {
 const UNTAKEN: u8 = KEY_BASE - 1;
 
 /// The fixture key index logical key 0 takes.
-const KEY_BASE: u8 = 100;
+pub(crate) const KEY_BASE: u8 = 100;
 
 /// The registry label of the upload of `key` at `version`.
 fn upload_label(key: u8, version: u32) -> Label {
@@ -1053,6 +1109,8 @@ struct Checker {
     /// The owner, key and version the last decided GET read exactly, `None`
     /// when it missed, was refused or failed a check.
     last: Option<(u8, u8, u32)>,
+    /// Whether the last decided GET ended complete or with `Missing`.
+    answered: bool,
     first: FirstFailure,
     /// The most uploads the checker carried at once.
     carried: usize,
@@ -1243,14 +1301,18 @@ impl Checker {
                 published, removed, ..
             } = *upload;
             if published {
-                self.violation("an owner reported a version a GET read as not published");
+                self.violation(rule!(
+                    "an owner reported a version a GET read as not published"
+                ));
             }
             if removed {
-                self.violation(REMOVED_UNPUBLISHED);
+                self.violation(rule!(REMOVED_UNPUBLISHED));
             }
         }
         if bound == Some(version) {
-            self.violation("an owner reported a version it binds as not published");
+            self.violation(rule!(
+                "an owner reported a version it binds as not published"
+            ));
         }
     }
 
@@ -1267,19 +1329,23 @@ impl Checker {
     /// invalidation reported the removal.
     fn invalidated(&mut self, key: u8, removed: u32, bound: bool) {
         if bound {
-            self.violation("an owner reported a removal while its index binds the key");
+            self.violation(rule!(
+                "an owner reported a removal while its index binds the key"
+            ));
         }
         let Some(upload) = self.keys[usize::from(key)].uploads.get_mut(&removed) else {
-            self.foreign("an invalidation removed bytes no upload of its key wrote");
+            self.foreign(rule!(
+                "an invalidation removed bytes no upload of its key wrote"
+            ));
             return;
         };
         let (again, no_effect) = (upload.removed, upload.no_effect);
         upload.removed = true;
         if again {
-            self.violation(REMOVED_REBOUND);
+            self.violation(rule!(REMOVED_REBOUND));
         }
         if no_effect {
-            self.violation(REMOVED_UNPUBLISHED);
+            self.violation(rule!(REMOVED_UNPUBLISHED));
         }
         let state = &mut self.keys[usize::from(key)];
         let newest = state
@@ -1343,7 +1409,9 @@ impl Checker {
     /// whether the owner's index bound the key when the call began.
     fn unremoved(&mut self, bound: bool) {
         if bound {
-            self.violation("an owner reported no removal while its index bound the key");
+            self.violation(rule!(
+                "an owner reported no removal while its index bound the key"
+            ));
         }
     }
 
@@ -1354,7 +1422,9 @@ impl Checker {
     /// may end another key's mapping of the same fingerprint.
     fn removal(&self, before: Option<AllocationId>, removed: AllocationId) {
         if before.is_some_and(|before| before != removed) {
-            self.violation("an owner reported removing an allocation its index did not bind");
+            self.violation(rule!(
+                "an owner reported removing an allocation its index did not bind"
+            ));
         }
     }
 
@@ -1384,17 +1454,19 @@ impl Checker {
     /// older than an upload of the key to the same owner whose publication
     /// was collected or read. `None` for a binding no rule refuses and for
     /// a version no upload took.
-    fn binding_rule(&self, key: u8, version: u32, owner: u8) -> Option<&'static str> {
+    fn binding_rule(&self, key: u8, version: u32, owner: u8) -> Option<RuleText> {
         let uploads = &self.keys.get(usize::from(key))?.uploads;
         let upload = uploads.get(&version)?;
         if upload.no_effect {
-            return Some("an owner binds a version it reported as not published");
+            return Some(rule!(
+                "an owner binds a version it reported as not published"
+            ));
         }
         if upload.removed {
-            return Some(REMOVED_REBOUND);
+            return Some(rule!(REMOVED_REBOUND));
         }
         if upload.covered {
-            return Some(COVERED_REBOUND);
+            return Some(rule!(COVERED_REBOUND));
         }
         uploads
             .range((
@@ -1402,7 +1474,9 @@ impl Checker {
                 std::ops::Bound::Unbounded,
             ))
             .any(|(_, newer)| newer.published && newer.owner == owner)
-            .then_some("an owner binds a version older than one it published")
+            .then_some(rule!(
+                "an owner binds a version older than one it published"
+            ))
     }
 
     /// Judges `owner`'s index binding of `key`, `bound`, as the upload of
@@ -1414,9 +1488,9 @@ impl Checker {
         match bound {
             None => false,
             Some(bound) if bound != Some(version) => {
-                self.violation(
-                    "an owner reported a publication while its index binds another version",
-                );
+                self.violation(rule!(
+                    "an owner reported a publication while its index binds another version"
+                ));
                 false
             }
             Some(_) => {
@@ -1434,12 +1508,12 @@ impl Checker {
         read.map_err(|failure| self.first.record(failure)).ok()
     }
 
-    fn violation(&self, rule: &'static str) {
+    fn violation(&self, rule: RuleText) {
         self.first
             .record(Failure::Violation(Obligation::History, rule));
     }
 
-    fn foreign(&self, rule: &'static str) {
+    fn foreign(&self, rule: RuleText) {
         self.first
             .record(Failure::Violation(Obligation::Bytes, rule));
     }
@@ -1464,9 +1538,11 @@ impl Checker {
 
     /// Judges a decided GET, and keeps what it read exactly as `last`.
     fn decided(&mut self, get: Judged, outcome: Fetched, bytes: &[u8]) {
+        let answered = matches!(outcome, Fetched::Complete | Fetched::Missing);
         self.last = self
             .judged(get, outcome, bytes)
             .map(|version| (get.owner, get.key, version));
+        self.answered = answered;
     }
 
     /// Whether `bytes` are a prefix of one upload of `key` its owner did
@@ -1528,7 +1604,7 @@ impl Checker {
         match outcome {
             Fetched::Complete => {}
             Fetched::Incomplete(_) if bytes.is_empty() => {
-                self.foreign("an incomplete GET exposed no bytes");
+                self.foreign(rule!("an incomplete GET exposed no bytes"));
                 return None;
             }
             Fetched::Incomplete(_) if !self.prefix_of_one(key, bytes) => {
@@ -1542,20 +1618,24 @@ impl Checker {
                         && !state.uploads.contains_key(&version)
                 });
                 if retired {
-                    self.violation(
-                        "an incomplete GET exposed bytes of a version or owner it could not read",
-                    );
+                    self.violation(rule!(
+                        "an incomplete GET exposed bytes of a version or owner it could not read"
+                    ));
                 } else if self.starting(key, bytes).next().is_some() {
-                    self.violation("a GET returned a version its owner reported as not published");
+                    self.violation(rule!(
+                        "a GET returned a version its owner reported as not published"
+                    ));
                 } else {
-                    self.foreign("an incomplete GET exposed bytes no one upload of its key wrote");
+                    self.foreign(rule!(
+                        "an incomplete GET exposed bytes no one upload of its key wrote"
+                    ));
                 }
                 return None;
             }
             Fetched::Incomplete(_) if self.readable(get, bytes).next().is_none() => {
-                self.violation(
-                    "an incomplete GET exposed bytes of a version or owner it could not read",
-                );
+                self.violation(rule!(
+                    "an incomplete GET exposed bytes of a version or owner it could not read"
+                ));
                 return None;
             }
             Fetched::Incomplete(_) => {
@@ -1573,7 +1653,9 @@ impl Checker {
                 return None;
             }
             Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_) if !bytes.is_empty() => {
-                self.foreign("a GET exposed bytes under an outcome that hands none out");
+                self.foreign(rule!(
+                    "a GET exposed bytes under an outcome that hands none out"
+                ));
                 return None;
             }
             Fetched::Missing => {
@@ -1591,29 +1673,33 @@ impl Checker {
                 && !state.uploads.contains_key(&version)
                 && version < state.retired_below
             {
-                self.violation(
-                    "a GET returned a version older than one collected or removed before it",
-                );
+                self.violation(rule!(
+                    "a GET returned a version older than one collected or removed before it"
+                ));
                 return None;
             }
         }
         let Some(version) = self.recorded(key, bytes) else {
-            self.foreign("a GET returned bytes no upload of its key wrote");
+            self.foreign(rule!("a GET returned bytes no upload of its key wrote"));
             return None;
         };
         let upload = self.keys[usize::from(key)].uploads[&version];
         if upload.no_effect {
-            self.violation("a GET returned a version its owner reported as not published");
+            self.violation(rule!(
+                "a GET returned a version its owner reported as not published"
+            ));
             return None;
         }
         if upload.owner != self.route(key) || upload.owner != owner {
-            self.violation("a key was served from an owner its routing contract does not name");
+            self.violation(rule!(
+                "a key was served from an owner its routing contract does not name"
+            ));
             return None;
         }
         if version < floor {
-            self.violation(
-                "a GET returned a version older than one collected or removed before it",
-            );
+            self.violation(rule!(
+                "a GET returned a version older than one collected or removed before it"
+            ));
             return None;
         }
         self.keys[usize::from(key)].learned(version);
@@ -1809,6 +1895,7 @@ trait Cell {
     fn reclaimed(&self) -> bool;
     /// Takes a decided probe upload's outcome.
     fn take_probe(&mut self) -> Option<UploadOutcome>;
+    fn fills_stopped(&self) -> bool;
     /// Takes what the partition collected since the last call.
     fn take_collected(&mut self) -> Collected;
     fn audits(&mut self, out: &mut Vec<Event>);
@@ -2542,7 +2629,7 @@ impl Cell for Part<'_, '_> {
             return REFUSED;
         };
         if let Some((_, None)) = before {
-            checker.foreign("an owner binds bytes no upload of its key wrote");
+            checker.foreign(rule!("an owner binds bytes no upload of its key wrote"));
             return REFUSED;
         }
         let mut budget = WorkBudget::new(1 << 20);
@@ -2645,6 +2732,10 @@ impl Cell for Part<'_, '_> {
         let outcome = self.put.as_ref().filter(|put| put.probe)?.outcome?;
         self.put = None;
         Some(outcome)
+    }
+
+    fn fills_stopped(&self) -> bool {
+        self.scene.owner.storage().kept_units() != 0
     }
 
     fn take_collected(&mut self) -> Collected {
@@ -2787,10 +2878,11 @@ enum Probe {
     Start,
     /// The fresh upload of this version runs.
     Uploading(u32),
-    /// The upload of this version published; its read is not yet issued.
-    Published(u32),
-    /// The read of this version runs.
-    Reading(u32),
+    /// The upload of this version published, or a stopped owner refused it
+    /// (`None`); the read is not yet issued.
+    Decided(Option<u32>),
+    /// The read behind that upload runs.
+    Reading(Option<u32>),
 }
 
 /// Where a run stands in its phases.
@@ -3131,7 +3223,7 @@ impl Cluster<'_> {
         let cell = &self.cells[usize::from(owner)];
         let ready = match probe {
             Probe::Start => cell.active(0) && !cell.uploading(),
-            Probe::Published(_) => cell.active(READER) && cell.pending(READER) == 0,
+            Probe::Decided(_) => cell.active(READER) && cell.pending(READER) == 0,
             Probe::Uploading(_) | Probe::Reading(_) => false,
         };
         if ready && !self.stalled {
@@ -3245,7 +3337,7 @@ impl Cluster<'_> {
                 let outcome = self.upload(owner, key, self.shape.sizes[0], true, now);
                 (ActionKind::PutInvoke, outcome, Probe::Uploading(version))
             }
-            Probe::Published(version) => {
+            Probe::Decided(version) => {
                 let floor = (self.checker.floor(key), self.checker.windows);
                 let outcome = self.cells[cell].get(READER, key, floor, true, now);
                 (ActionKind::Get, outcome, Probe::Reading(version))
@@ -3316,23 +3408,34 @@ impl Cluster<'_> {
                     owner,
                     attempt,
                     probe: Probe::Uploading(version),
-                } => match self.cells[usize::from(owner)].take_probe() {
-                    Some(UploadOutcome::Published) => {
-                        self.phase = Phase::Probing {
-                            owner,
-                            attempt,
-                            probe: Probe::Published(version),
-                        };
-                    }
-                    Some(_) => self.retry(owner, attempt, now),
-                    None => return,
-                },
+                } => {
+                    let cell = &mut self.cells[usize::from(owner)];
+                    let refused = UploadOutcome::Failed(Status::StoragePressure);
+                    let decided = match cell.take_probe() {
+                        Some(UploadOutcome::Published) => Some(version),
+                        Some(outcome) if outcome == refused && cell.fills_stopped() => None,
+                        Some(_) => {
+                            self.retry(owner, attempt, now);
+                            continue;
+                        }
+                        None => return,
+                    };
+                    self.phase = Phase::Probing {
+                        owner,
+                        attempt,
+                        probe: Probe::Decided(decided),
+                    };
+                }
                 Phase::Probing {
                     owner,
                     attempt,
                     probe: Probe::Reading(version),
                 } if self.cells[usize::from(owner)].pending(READER) == 0 => {
-                    if self.checker.last != Some((owner, owner, version)) {
+                    let passed = match version {
+                        Some(version) => self.checker.last == Some((owner, owner, version)),
+                        None => self.checker.answered,
+                    };
+                    if !passed {
                         self.retry(owner, attempt, now);
                         continue;
                     }
@@ -3396,7 +3499,8 @@ impl Cluster<'_> {
 
     /// The topology and every profile field that shapes the run's actions,
     /// as the configuration record's bytes. The minima judge the finished
-    /// run and stay out; the profile name and `GENERATOR` fix them.
+    /// run and stay out, as does the attach shape; the profile name and
+    /// `GENERATOR` fix them.
     fn record(&self) -> Vec<u8> {
         let shape = self.shape;
         let mut out = vec![GENERATOR];
@@ -3721,13 +3825,16 @@ impl<H: Hook> Hook for Streaming<'_, H> {
     }
 }
 
-/// One partition's drawn setup: its owner's and two clients' boot nonces
-/// and its index key pair.
+/// One partition's setup: its owner's and two clients' boot nonces and its
+/// index key pair, each drawn, and the attach shape its profile stands it
+/// on.
 struct Setup {
     nonces: [[u8; 16]; 3],
     hasher: crate::index::KeyHasher,
     /// The incarnation of the partition's storage key-pair actor.
     incarnation: u32,
+    /// [`Shape::attach`] of the run's profile.
+    attach: Option<AttachShape>,
 }
 
 /// Draws the topology inside `shape`'s ranges and every partition's setup
@@ -3752,6 +3859,7 @@ fn drawn_setup(draws: &Draws, shape: &Shape) -> Result<(Topology, Vec<Setup>), D
             nonces,
             hasher,
             incarnation,
+            attach: shape.attach,
         });
     }
     Ok((topology, setups))
@@ -3777,8 +3885,13 @@ fn nest<'c>(
     let numbered = || setups.iter().enumerate().skip(at);
     let drawn = numbered()
         .map(|(cell, setup)| {
-            let (shape, chunk_len) = Geometry::Fixture.shape();
-            let mut storage = crate::storage::owner_fixture::storage_shaped_as(shape, chunk_len);
+            let mut storage = match setup.attach {
+                None => {
+                    let (shape, chunk_len) = Geometry::Fixture.shape();
+                    crate::storage::owner_fixture::storage_with_read_share(shape, chunk_len, 8, 3)
+                }
+                Some(attach) => crate::storage::owner_fixture::storage_of_extents(attach),
+            };
             storage.install_hasher(setup.hasher.clone());
             let (_, _, links) = actors(cell as u8);
             let drawn = Drawn {
@@ -3786,10 +3899,11 @@ fn nest<'c>(
                 draws,
                 links,
             };
-            (storage, drawn)
+            (storage, setup.attach, drawn)
         })
         .collect();
-    scenes_drawn(drawn, OWNER, &PRINCIPALS, |scenes| {
+    // Partitions run under `FOUR_SLOTS`, on the fixture's storage and on an attach shape's alike: a profile's minima need two requests of one client live beside its setup GET.
+    scenes_drawn(drawn, FOUR_SLOTS, &PRINCIPALS, |scenes| {
         let mut cells: Vec<Box<dyn Cell + '_>> = cells;
         for ((cell, setup), mut scene) in numbered().zip(scenes) {
             // `install_coverage` accepts a fencing only before the owner's
@@ -3881,6 +3995,7 @@ pub(crate) fn run(
                     nonces: actors(cell).1.map(|actor| [actor as u8; 16]),
                     hasher: crate::index::KeyHasher::with_key_pair(0, 0),
                     incarnation: 0,
+                    attach: shape.attach,
                 })
                 .collect();
             (topology, setups, Some(refusal))
@@ -3914,6 +4029,7 @@ pub(crate) fn run(
                     served: [0; CLIENTS].map(|_| vec![false; usize::from(topology.owners)]),
                     reached: Reached::default(),
                     last: None,
+                    answered: false,
                     first: first.clone(),
                     carried: 0,
                     windows: 0,

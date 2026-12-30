@@ -8,10 +8,12 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 use super::{
-    COMMAND_MAX_BYTES, COMMANDS_MAX, DATA_BYTES, Flight, Grounded, HeldRead, LINE_MAX_BYTES,
-    LOST_US, Opened, Part, QUEUE, QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS,
-    SPAN_GIB_MAX, SPAN_MAX_US, STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
+    COMMAND_MAX_BYTES, COMMANDS_MAX, Counters, DATA_BYTES, Flight, Grounded, HeldRead,
+    LINE_MAX_BYTES, LOST_US, Look, Opened, PAGE_BINS, PAGE_BOUND_US, Page, Pages, Part, QUEUE,
+    QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STATELESS,
+    STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
+use super::{COUNTER_NAMES, COUNTERS, Snapshot, bounded};
 use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::reader::{Value, parse};
@@ -28,7 +30,23 @@ use crate::tools::measure_raw_pair::schedule::Schedule;
 /// 2,211 reads (472, 577, 690 and 472 by class) and 789 writes, so each p99 row counts 368 rows or more.
 pub(crate) const WORKLOAD: &str = r#"{"kind":"io2","inputs":[],"sizes":{"object_bytes":[8192,15743,241011,8076],"metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"volume_gib":1,"population_objects":64,"keys":"uniform"},"rates":{"concurrency":4,"requests_per_second":500,"miss_share":0.25,"raw_flush":false},"durations":{"steady_s":6,"saturation_s":1,"restart_span_s":2,"refill_cap_s":1},"seeds":[3,5]}"#;
 pub(crate) const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The patch set of the fixture headers: a file states one digest as its install's and as its commit's.
+pub(crate) const PATCHES: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+/// The two patch sets as a fixture header's `facts` hold them, ahead of the plan's digest.
+pub(crate) const PATCHED: &str = r#""install_patches":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","commit_patches":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08""#;
 pub(crate) const BEGIN_US: u64 = 1000;
+
+/// The refusal of a header of `which` whose `facts` are not its form's members in their order, where the
+/// header states the fixture's two patch sets.
+fn other_facts(which: Which) -> String {
+    let form = match which {
+        Which::Volume => "the volume's three, those of its arm",
+        Which::Wire => "the wire's datagram counts",
+    };
+    format!(
+        "holds other facts than {form}, install_patches, commit_patches and the digests of its plan and its tape; it states install_patches \"{PATCHES}\" and commit_patches \"{PATCHES}\""
+    )
+}
 
 pub(crate) fn workload() -> Workload {
     workload_for(1)
@@ -80,11 +98,25 @@ pub(crate) fn tape_sha256(workload: &Workload, seed: u64) -> String {
     sha256::hex(&bytes)
 }
 
-/// A row as an accepted file holds it, for the cases of the modules that read an accepted file.
+/// A row as an accepted file holds it, for the cases of the modules that read an accepted file: one that
+/// started at its intended send, so its span is its latency.
 pub(crate) fn sample(end_us: u64, latency_us: u64, class: u8, above: bool, ok: bool) -> Sample {
+    started(end_us - latency_us, end_us, latency_us, (class, above, ok))
+}
+
+/// A row as an accepted file holds it that started at `start_us`, at or behind its intended send, and ended at
+/// `end_us`, `latency_us` behind that send.
+pub(crate) fn started(
+    start_us: u64,
+    end_us: u64,
+    latency_us: u64,
+    (class, above, ok): (u8, bool, bool),
+) -> Sample {
     Sample {
         end_us,
         latency_us,
+        span_us: u32::try_from(end_us - start_us)
+            .expect("a row lasts no longer than a stamp holds"),
         class,
         above,
         ok,
@@ -106,7 +138,43 @@ pub(crate) fn part(
         end_us,
         samples,
         lag_us: 0,
+        counters: None,
+        pages: None,
     }
+}
+
+/// [`part`] as a rate part of the wire's file holds it: with the snapshots of both ports' counters `ahead` of
+/// it and `behind` it.
+pub(crate) fn counted(part: Part, [ahead, behind]: [Snapshot; 2]) -> Part {
+    Part {
+        counters: Some([ahead, behind]),
+        ..part
+    }
+}
+
+/// What a line of a rate part of the fixture file of `which` holds behind its stamp: on the wire both ports'
+/// counters, which stand still through the fixture's parts, and nothing on the volume.
+pub(crate) fn bound(which: Which) -> &'static str {
+    match which {
+        Which::Volume => "",
+        Which::Wire => r#","counters":{"client":[0,0,0,0,0],"owner":[0,0,0,0,0]}"#,
+    }
+}
+
+/// The closing line of the rate part `name` of the fixture file of `which`, which ends at `end_us`.
+fn closing_line(which: Which, name: &str, end_us: u64) -> String {
+    let bound = bound(which);
+    format!("{{\"part\":\"{name}\",\"end_us\":{end_us}{bound}}}\n")
+}
+
+/// A part's line of a fixture file as its text up to the colon ahead of its stamp, its stamp, and what stands
+/// behind the stamp: the closing brace, behind the counters on a line of a rate part of the wire's.
+pub(crate) fn stamped(line: &str) -> (&str, u64, &str) {
+    let behind = line.find(",\"counters\"").unwrap_or(line.len() - 1);
+    let (stamps, behind) = line.split_at(behind);
+    let (held, stamp) = stamps.rsplit_once(':').expect("a part's line");
+    let stamp = stamp.parse().expect("a part's stamp is a number");
+    (held, stamp, behind)
 }
 
 /// The tape's rows as this file reads them from the tape's text: the open section's `(offset, above, class)` for
@@ -188,20 +256,25 @@ fn spread(k: usize, n: usize) -> u64 {
 /// `1000 + 1000 * c + j` microseconds from their intended send and its writes `9000 + j`; the wire's hits last
 /// `100 + 2000 * c + 2 * j` and its fills `5000 + 2 * j`, `j` counting the rows of the operation and class from
 /// 0. The two files differ in their steps, so a sum of one file's quantile and the other's median tells which
-/// file gave which. Each rate part holds its rows at equal gaps over exactly one second: 250 at depth 1; at
-/// depth 4 the volume holds 1,000 reads and 400 writes, the wire 500 hits and 800 fills.
+/// file gave which. Each rate part holds its rows over exactly one second: 250 at depth 1; at depth 4 the
+/// volume holds 1,000 reads and 400 writes, the wire 500 hits and 800 fills. The wire's rows stand at equal
+/// gaps, each in flight for half its gap. The volume's start in batches of the part's depth, as the raw volume
+/// case starts them: a batch starts where its first row stands at equal gaps and is in flight for half of its
+/// rows' gaps, so at depth 4 the 250 batches of reads start 4,000 microseconds apart and last 2,000, and the
+/// 100 batches of writes start 10,000 apart and last 5,000.
 pub(crate) fn samples(which: Which, seed: u64) -> String {
     samples_for(which, seed, 1)
 }
 
 /// [`samples`] for the workload whose rate parts span `saturation_s` seconds: each rate part holds the same
-/// rows at equal gaps over exactly that span.
+/// rows over exactly that span.
 pub(crate) fn samples_for(which: Which, seed: u64, saturation_s: u64) -> String {
     samples_at(which, seed, (4, saturation_s))
 }
 
-/// [`samples_for`] for the workload whose rate parts have the depth `concurrency`: the parts hold the same rows,
-/// of which no two are in flight together, under that depth.
+/// [`samples_for`] for the workload whose rate parts have the depth `concurrency`: the parts hold the same
+/// rows under that depth. No two of the wire's are in flight together. The volume's start in batches of the
+/// depth, and the last batch of a part whose rows the depth does not divide holds the rows left.
 pub(crate) fn samples_at(
     which: Which,
     seed: u64,
@@ -220,7 +293,7 @@ pub(crate) fn samples_at(
     };
     let planned = sha256::hex(plan_text(concurrency, saturation_s).as_bytes());
     let mut text = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{taped_by}\"}}}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},{PATCHED},\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{taped_by}\"}}}}\n",
         workload.sha256()
     );
     let slot_of = |above: bool, class: usize| if above { 4 } else { class };
@@ -267,20 +340,59 @@ pub(crate) fn samples_at(
         };
         let (begin_us, op) = (end_us + 10, if index < 3 { below } else { above });
         let gap = saturation_s * 1_000_000 / rows[index - 1];
+        // The rows that start together: the part's depth on the volume, and one on the wire.
+        let batch = match which {
+            Which::Volume => depth,
+            Which::Wire => 1,
+        };
+        let bound = bound(which);
         text.push_str(&format!(
-            "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}}}\n"
+            "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}{bound}}}\n"
         ));
         for k in 0..rows[index - 1] {
-            let (start, class) = (begin_us + k * gap, section[k as usize % section.len()]);
+            // The batch's first row and its count of rows: the depth's, or the rows left.
+            let first = k / batch * batch;
+            let together = batch.min(rows[index - 1] - first);
+            let (start, class) = (begin_us + first * gap, section[k as usize % section.len()]);
             text.push_str(&format!(
                 "[{start},{start},{},\"{op}\",{class},\"ok\"]\n",
-                start + gap / 2
+                start + together * gap / 2
             ));
         }
         end_us = begin_us + saturation_s * 1_000_000;
-        text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":{end_us}}}\n"));
+        text.push_str(&closing_line(which, name, end_us));
     }
     text
+}
+
+/// Where the part `name` of the depth `depth` stands in the fixture file `text`: the places of its opening line
+/// and of its closing line among the file's lines, counted from 0, and its begin.
+pub(crate) fn part_of(text: &str, name: &str, depth: u64) -> (usize, usize, u64) {
+    let opening = format!("{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":");
+    let closing = format!("{{\"part\":\"{name}\",\"end_us\":");
+    let place = |head: &str| text.lines().position(|line| line.starts_with(head));
+    let at = place(&opening).expect("the part's opening line");
+    let closed = place(&closing).expect("the part's closing line");
+    let begin = stamped(text.lines().nth(at).expect("the part's opening line")).1;
+    (at, closed, begin)
+}
+
+/// The volume's fixture file of seed 3 with the rows of its part `name`, a part at depth 4, one behind
+/// another, as a wire's part holds them: row `k` starts `k` gaps behind the part's begin and ends half a gap
+/// behind its start, the gap being the part's second over its rows. No two of the rows are in flight
+/// together: the trace of a run that kept one row in flight, whatever depth the part states.
+pub(crate) fn serial(name: &str) -> String {
+    let text = samples(Which::Volume, 3);
+    let (at, closed, begin_us) = part_of(&text, name, 4);
+    let gap = 1_000_000 / (closed - at - 1) as u64;
+    let relaid = |(index, line): (usize, &str)| match index.checked_sub(at + 1) {
+        Some(k) if index < closed => {
+            let start = begin_us + k as u64 * gap;
+            with_stamps(line, [start, start, start + gap / 2]).expect("a row") + "\n"
+        }
+        _ => format!("{line}\n"),
+    };
+    text.lines().enumerate().map(relaid).collect()
 }
 
 /// The volume's fixture file of seed 3 with `extra` rows more in its last part, each started a microsecond
@@ -292,25 +404,41 @@ pub(crate) fn drained(extra: usize, lasting_us: u64, end_us: u64) -> String {
 
 /// [`drained`] for the file of `which`, whose last part holds 400 rows on the volume and 800 on the wire.
 pub(crate) fn drained_of(which: Which, extra: usize, lasting_us: u64, end_us: u64) -> String {
-    let text = samples(which, 3);
+    drained_for(which, 1, extra, lasting_us, end_us)
+}
+
+/// [`drained_of`] for the fixture file whose rate parts span `saturation_s` seconds: each further row starts
+/// a microsecond ahead of the end of the last part's span.
+fn drained_for(
+    which: Which,
+    saturation_s: u64,
+    extra: usize,
+    lasting_us: u64,
+    end_us: u64,
+) -> String {
+    let text = samples_for(which, 3, saturation_s);
     let (name, op, rows) = match which {
         Which::Volume => ("write", "write", 400),
         Which::Wire => ("fill", "fill", 800),
     };
-    let closing = format!("{{\"part\":\"{name}\",\"end_us\":10021040}}\n");
+    // The open part closes at 6,021,000, and each of the four rate parts begins 10 microseconds behind the
+    // part before it and closes at its span's end: at 10,021,040 for a span of one second.
+    let span_end_us = BEGIN_US + 6_020_000 + 4 * (10 + saturation_s * 1_000_000);
+    let closing = closing_line(which, name, span_end_us);
     let mut text = text
         .strip_suffix(closing.as_str())
         .expect("the last part's closing line")
         .to_owned();
-    let load = taped(3).load;
+    let load = taped_for(3, saturation_s).load;
+    let started = span_end_us - 1;
     for k in 0..extra {
         let class = load[(rows + k) % load.len()];
-        let ended = 10_021_039 + lasting_us;
+        let ended = started + lasting_us;
         text.push_str(&format!(
-            "[10021039,10021039,{ended},\"{op}\",{class},\"ok\"]\n"
+            "[{started},{started},{ended},\"{op}\",{class},\"ok\"]\n"
         ));
     }
-    text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":{end_us}}}\n"));
+    text.push_str(&closing_line(which, name, end_us));
     text
 }
 
@@ -396,9 +524,8 @@ fn shifted(text: &str, from: usize, by: u64) -> String {
             (false, _) => line.to_owned(),
             (true, true) => with_stamps(line, stamps(line).map(|stamp| stamp + by)).expect("a row"),
             (true, false) => {
-                let (held, stamp) = line.trim_end_matches('}').rsplit_once(':').expect("a part");
-                let stamp: u64 = stamp.parse().expect("a part's line ends with its stamp");
-                format!("{held}:{}}}", stamp + by)
+                let (held, stamp, behind) = stamped(line);
+                format!("{held}:{}{behind}", stamp + by)
             }
         };
         out.push_str(&format!("{moved}\n"));
@@ -418,17 +545,15 @@ fn delayed(which: Which, wait_us: u64, span_us: u64) -> String {
 }
 
 /// The fixture file of `which` and seed 3 for the workload at `concurrency`, with its first `rows` open rows,
-/// from line 3, ended at the open part's end, lost on the wire by that length, and each open row behind them
-/// but the last ended at the next row's start. The first `rows` rows stay in flight to the part's end, and of
-/// the rows behind them none is in flight at the start of the next.
+/// from line 3, held in flight, and each open row behind them but the last ended at the next row's start. On
+/// the volume the held rows end at the open part's end. On the wire they are a burst: they start together,
+/// at the start of the last of them, and each ends 999,999 microseconds behind that start, inside the second
+/// behind which the raw wire case ends an exchange as lost, so each is `ok`, a trace a pinger can write. The
+/// held rows are in flight at the start of each row behind them, on the wire of each that starts inside
+/// that second, and of the rows behind them none is in flight at the start of the next.
 pub(crate) fn held_open(which: Which, concurrency: u64, rows: usize) -> String {
     let text = samples_at(which, 3, (concurrency, 1));
-    let far = BEGIN_US + 6_020_000;
-    let outcome = match which {
-        Which::Wire => "\"lost\"",
-        Which::Volume => "\"ok\"",
-    };
-    // Each line's start where it is a row, for the row ahead of it.
+    // Each line's start where it is a row, for the burst and for the row ahead of it.
     let starts: Vec<u64> = text
         .lines()
         .map(|row| match row.starts_with('[') {
@@ -436,12 +561,17 @@ pub(crate) fn held_open(which: Which, concurrency: u64, rows: usize) -> String {
             false => 0,
         })
         .collect();
+    // The start and the end of a held row that the fixture starts at `started`.
+    let held = |started: u64| match which {
+        Which::Volume => (started, BEGIN_US + 6_020_000),
+        Which::Wire => (starts[rows + 1], starts[rows + 1] + LOST_US - 1),
+    };
     let rewritten = |(index, row): (usize, &str)| {
         let at = index + 1;
         if (3..3 + rows).contains(&at) {
             let [intended, started, _] = stamps(row);
-            let row = with_stamps(row, [intended, started, far]).expect("a row");
-            row.replace("\"ok\"", outcome) + "\n"
+            let (started, ended) = held(started);
+            with_stamps(row, [intended, started, ended]).expect("a row") + "\n"
         } else if (3 + rows..3002).contains(&at) {
             let [intended, started, _] = stamps(row);
             with_stamps(row, [intended, started, starts[index + 1]]).expect("a row") + "\n"
@@ -513,11 +643,15 @@ fn the_reader_takes_the_fixture_files_of_the_tape() {
         let expected = Sample {
             end_us: BEGIN_US + latency,
             latency_us: latency,
+            span_us: latency as u32 - 2,
             class: 1,
             above: false,
             ok: true,
         };
-        assert_eq!(open[0], expected, "1000 + 1000 * 1, and 100 + 2000 * 1");
+        assert_eq!(
+            open[0], expected,
+            "1000 + 1000 * 1, and 100 + 2000 * 1, from a start 2 behind the intended send"
+        );
         assert_eq!(
             (raw.open(), raw.rate(false), raw.rate(true)),
             (&raw.parts[0], &raw.parts[2], &raw.parts[4])
@@ -624,6 +758,7 @@ fn a_file_of_another_workload_or_form_is_refused() {
             &changed(&volume, 1, |line| Some(line.replacen(from, to, 1))),
         )
     };
+    let other = other_facts(Which::Volume);
     let reasons = [
         (
             header("\"raw\":\"volume\"", "\"raw\":\"wire\""),
@@ -685,20 +820,17 @@ fn a_file_of_another_workload_or_form_is_refused() {
             header("\"large_commands\":1", "\"large_commands\":2"),
             "states 2 commands for the longest object, and the derivation gives 1",
         ),
-        (
-            header(",\"large_commands\":1", ""),
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
-        ),
+        (header(",\"large_commands\":1", ""), other.as_str()),
         (
             header("\"large_commands\":1", "\"large_commands\":\"1\""),
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
+            other.as_str(),
         ),
         (
             header(
                 "\"sector_bytes\":512,\"transfer_bytes\":262144",
                 "\"transfer_bytes\":262144,\"sector_bytes\":512",
             ),
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
+            other.as_str(),
         ),
         (
             header(",\"facts\"", ",\"run\":1,\"facts\""),
@@ -728,8 +860,7 @@ fn a_file_of_another_workload_or_form_is_refused() {
     let worded = changed(&wire, 1, |line| {
         Some(line.replace("[2,2,30,1]", "[2,2,\"30\",1]"))
     });
-    let reason = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
-    assert_eq!(refusal(Which::Wire, &worded), (1, reason.to_owned()));
+    assert_eq!(refusal(Which::Wire, &worded), (1, other_facts(Which::Wire)));
     assert_eq!(
         refusal(Which::Wire, &volume).1,
         "is no header of the wire's samples"
@@ -988,7 +1119,10 @@ fn a_rate_part_of_the_limit_s_rows_is_refused_at_its_last_row() {
 /// part's rows where those are more, or, on the volume, the commands of the queue where those are more. A
 /// case ends a rate part that filled that storage with no line of the part written. For the fixture workload
 /// of one second the storage holds 300,000 rows: a last part of 300,000 rows is refused at its last row, on
-/// the volume and on the wire, and one of 299,999 rows is read.
+/// the volume and on the wire, and one of 299,999 rows is read. The storage follows the workload's
+/// `saturation_s`: for the workload of two seconds it holds 600,000 rows, so a last part of 300,000 rows,
+/// each further row started a microsecond ahead of the end of the part's two seconds at 14,021,040, is read
+/// on both, where a reader that hands `storage` one second refuses it at its last row.
 #[test]
 fn a_rate_part_of_the_rows_a_raw_case_stores_is_refused_at_its_last_row() {
     assert_eq!(ROWS_PER_SECOND, 300_000);
@@ -1021,6 +1155,14 @@ fn a_rate_part_of_the_rows_a_raw_case_stores_is_refused_at_its_last_row() {
             "the part {name} holds the 300000 rows of a part's storage, and a raw case writes no rate part that filled them"
         );
         assert_eq!(part(300_000 - rows), Err((first + 300_000, reason)));
+        let long = drained_for(which, 2, 300_000 - rows, 0, 14_021_040);
+        let read = read_for(which, &long, &workload_for(2));
+        let read = read.map(|raw| raw.rate(true).samples().len());
+        assert_eq!(
+            read.map_err(|refused| (refused.line, refused.reason)),
+            Ok(300_000),
+            "half the storage of two seconds"
+        );
     }
 }
 
@@ -1213,7 +1355,7 @@ fn sized_at(which: Which, concurrency: u64, body: u64, facts: &str) -> Result<()
         Which::Wire => "wire",
     };
     let header = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":3,\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":3,\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},{PATCHED},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}\n",
         workload.sha256(),
         sha256::hex(plan.as_bytes()),
         tape_sha256(&workload, 3)
@@ -1280,9 +1422,10 @@ fn an_accepted_file_gives_each_part_by_its_role() {
             assert_eq!(role(raw.rate(false)), (names[2], concurrency, rows[2]));
             assert_eq!(role(raw.rate(true)), (names[4], concurrency, rows[4]));
             let begun = format!(
-                "{{\"part\":\"{}\",\"depth\":{concurrency},\"begin_us\":{}}}",
+                "{{\"part\":\"{}\",\"depth\":{concurrency},\"begin_us\":{}{}}}",
                 names[4],
-                raw.rate(true).begin_us()
+                raw.rate(true).begin_us(),
+                bound(which)
             );
             assert!(text.lines().any(|line| line == begun), "{begun}");
             assert_eq!(raw.rate(true).end_us(), 10_021_040);
@@ -1366,14 +1509,18 @@ fn a_file_is_read_against_the_tape_of_its_header_s_workload_and_seed() {
 /// that ends as the next starts is read, and one that ends a microsecond later is refused at that next row.
 /// At depth 4 four rows in flight together that end out of the order they started are read, and a fifth row
 /// that starts with those four in flight is refused. A row that ended leaves its room while an older row is
-/// still in flight: one slow row among rows that end is read, and four slow rows, each started behind a row
-/// that ended, refuse the row that starts with the four in flight. Line 3,005 is the first row of the part at
-/// depth 1 and line 3,257 the first of the part at depth 4.
+/// still in flight. On the wire, whose rows start one behind another, one slow row among rows that end is
+/// read, and four slow rows, each started behind a row that ended, refuse the row that starts with the four
+/// in flight, at line 3,264. On the volume the rows start in batches of four. A slow row of the first batch is
+/// still in flight when the second batch starts, so that batch's fourth row, at line 3,264, starts with four
+/// in flight and is refused. Of the four slow rows the last, the second batch's third row at line 3,263,
+/// starts with the three before it and the batch's second row in flight and is refused. Line 3,005 is the
+/// first row of the part at depth 1 and line 3,257 the first of the part at depth 4.
 #[test]
 fn a_rate_part_holds_at_most_its_depth_of_rows_in_flight() {
-    for (which, single, rate) in [
-        (Which::Volume, "read-1", "read"),
-        (Which::Wire, "hit-1", "hit"),
+    for (which, single, rate, slowed_at) in [
+        (Which::Volume, "read-1", "read", [Some(3264), Some(3263)]),
+        (Which::Wire, "hit-1", "hit", [None, Some(3264)]),
     ] {
         let text = samples(which, 3);
         let second = stamps(line(&text, 3006))[1];
@@ -1400,39 +1547,139 @@ fn a_rate_part_holds_at_most_its_depth_of_rows_in_flight() {
             (3261, reason.clone())
         );
         // A slow row ends as the eighth row behind it starts, so it stays in flight while the seven rows
-        // between start and end, each ahead of the next: more rows than the depth take the room the rows
-        // that ended left, with the oldest row still in flight.
+        // between start. On the wire each of the seven ends ahead of the next: more rows than the depth take
+        // the room the rows that ended left, with the oldest row still in flight.
         let slow = |rows: &[usize]| {
             rows.iter().fold(text.clone(), |text, &at| {
                 let eighth = stamps(line(&text, at + 8))[1];
                 ended(&text, at, eighth)
             })
         };
-        assert!(
-            read(which, &slow(&[3257])).is_ok(),
-            "one slow row and seven rows that end behind it"
-        );
-        let slowed = slow(&[3257, 3259, 3261, 3263]);
+        let full = |at: Option<usize>| at.map(|at| (at, reason.clone()));
+        let refused = |text: &str| {
+            let refused = read(which, text).err();
+            refused.map(|refused| (refused.line, refused.reason))
+        };
         assert_eq!(
-            refusal(which, &slowed),
-            (3264, reason),
-            "four slow rows in flight, each started behind a row that ended"
+            refused(&slow(&[3257])),
+            full(slowed_at[0]),
+            "one slow row and the seven rows behind it"
+        );
+        assert_eq!(
+            refused(&slow(&[3257, 3259, 3261, 3263])),
+            full(slowed_at[1]),
+            "four slow rows in flight"
         );
     }
 }
 
+/// A volume's rate part holds none of its first rows, the part's depth of them, ended ahead of the start of
+/// the last of them: the raw volume case starts the depth's rows ahead of the part's first pick of
+/// completions. The fixture's part `read`, at depth 4, starts its first four rows at its begin, at the lines
+/// 3,257 to 3,260, and ends them 2,000 microseconds behind it. With the fourth row started as the three
+/// before it end, the file is read: a row that ends in the microsecond of the depth-th start is one the case
+/// can write. With one of the three rows ahead of it ended a microsecond sooner, each of them in turn, the
+/// file is refused at the fourth row's line, where the reader first holds that start.
+#[test]
+fn a_volume_s_rate_part_ends_no_row_ahead_of_the_start_of_its_depth_th_row() {
+    let text = samples(Which::Volume, 3);
+    let [_, begin, end] = stamps(line(&text, 3257));
+    assert_eq!(stamps(line(&text, 3260)), [begin, begin, end]);
+    // The fourth row starts as the first three end, and ends as the second batch starts.
+    let next = stamps(line(&text, 3261))[1];
+    let edge = changed(&text, 3260, |line| with_stamps(line, [end, end, next]));
+    let read = read(Which::Volume, &edge);
+    assert!(read.is_ok(), "three ends at the fourth start: {read:?}");
+    let reason = "starts behind the end of a row of the part read as one of its first 4 rows, which the raw volume case starts ahead of the part's first pick of completions";
+    for early in 3257..=3259 {
+        assert_eq!(
+            refusal(Which::Volume, &ended(&edge, early, end - 1)),
+            (3260, reason.to_owned()),
+            "the row at line {early} ends ahead of the fourth start"
+        );
+    }
+}
+
+/// The trace of a run that kept one row in flight is no part of a volume at depth 4: the fixture's part
+/// `read` with its rows one behind another, each ended ahead of the next one's start, is refused at its
+/// fourth row, line 3,260, the first line at which the reader holds the start of the depth-th row, and so is
+/// its part `write`, at line 4,514. The
+/// part's rows keep their count, their classes and the part's span, and no two of them are in flight, so
+/// no other rule of the reader refuses the file. The same trace is a part the reader takes at depth 1, as
+/// the fixture's part `read-1` holds it, and on the wire at depth 4, as the fixture's part `hit` holds it:
+/// the wire's pinger may leave fewer rows than its depth in flight.
+#[test]
+fn a_volume_s_rate_part_of_rows_one_behind_another_is_refused_at_its_depth_th_row() {
+    let text = serial("read");
+    let (first, second) = (stamps(line(&text, 3257)), stamps(line(&text, 3258)));
+    assert!(
+        first[2] < second[1],
+        "the first row ends ahead of the second"
+    );
+    let reason = "starts behind the end of a row of the part read as one of its first 4 rows, which the raw volume case starts ahead of the part's first pick of completions";
+    assert_eq!(refusal(Which::Volume, &text), (3260, reason.to_owned()));
+    let reason = reason.replace("the part read", "the part write");
+    assert_eq!(refusal(Which::Volume, &serial("write")), (4514, reason));
+    for (which, at) in [(Which::Volume, 3005), (Which::Wire, 3257)] {
+        let text = samples(which, 3);
+        let (first, second) = (stamps(line(&text, at)), stamps(line(&text, at + 1)));
+        assert!(
+            first[2] < second[1],
+            "the fixture's rows one behind another"
+        );
+        assert!(read(which, &text).is_ok());
+    }
+}
+
+/// `text` without its lines `dropped`, counted from 1.
+fn without(text: &str, dropped: std::ops::RangeInclusive<usize>) -> String {
+    let kept = text.lines().enumerate();
+    let kept = kept.filter(|(index, _)| !dropped.contains(&(index + 1)));
+    kept.map(|(_, line)| format!("{line}\n")).collect()
+}
+
+/// A volume's rate part that holds a row holds its depth of rows or more: the raw volume case starts the
+/// depth's rows ahead of the part's first pick of completions. The fixture's part `read`, at depth 4, with
+/// its first three rows alone is refused at its closing line, which then stands at line 3,260; with its
+/// first four rows alone, its depth, and with no row it is read. A part with no row is one whose first turn
+/// began at or behind its span's end. The wire's part `hit` with its first three rows alone is read: the
+/// wire's parts have no floor.
+#[test]
+fn a_volume_s_rate_part_of_fewer_rows_than_its_depth_is_refused_at_its_closing_line() {
+    // The part's rows stand from line 3,257 on, 1,000 of them on the volume and 500 on the wire.
+    let first = |which: Which, rows: usize, held: usize| {
+        let text = without(&samples(which, 3), 3257 + held..=3256 + rows);
+        let read = read(which, &text).map(|raw| raw.rate(false).samples().len());
+        read.map_err(|refused| (refused.line, refused.reason))
+    };
+    let reason = "closes the part read with 3 rows, and the raw volume case starts the part's depth of 4 ahead of its first pick of completions";
+    assert_eq!(
+        first(Which::Volume, 1000, 3),
+        Err((3260, reason.to_owned()))
+    );
+    assert_eq!(first(Which::Volume, 1000, 4), Ok(4));
+    assert_eq!(first(Which::Volume, 1000, 0), Ok(0));
+    assert_eq!(first(Which::Wire, 500, 3), Ok(3));
+}
+
 /// The wire's open part holds at most 1,024 rows in flight at a row's start, the exchanges a pinger holds at
-/// once. The fixture's first open rows are made to end at the part's end, lost by that length, and each row
-/// behind them ends as the next starts. With the first 1,023 rows made so, each row behind them starts with
-/// 1,023 in flight, and the file is read. With the first 1,024 made so, the 1,025th, at line 1,027, starts
-/// with 1,024 in flight, and the file is refused at that line.
+/// once. The fixture's first open rows are made a burst that starts together and ends 999,999 microseconds
+/// later, inside the wire case's loss second, so no row of it is lost, and each row behind them ends as the
+/// next starts. With the first 1,023 rows made so, the row behind them starts with 1,023 in flight, and the
+/// file is read. With the first 1,024 made so, the 1,025th, at line 1,027, starts with 1,024 in flight, and
+/// the file is refused at that line.
 #[test]
 fn the_wire_s_open_part_holds_at_most_a_pinger_s_slots_of_rows_in_flight() {
     assert_eq!(SLOTS, 1024);
     let read = read(Which::Wire, &held_open(Which::Wire, 4, 1023));
-    assert!(
-        read.is_ok(),
-        "1,023 rows in flight at the start of each row behind them: {read:?}"
+    let read = read.expect("a burst of 1,023 rows is read");
+    let rows = read.open().samples();
+    let behind = rows[1023].start_us();
+    let flying = |row: &&Sample| row.ok() && row.start_us() <= behind && behind < row.end_us();
+    assert_eq!(
+        rows[..1023].iter().filter(flying).count(),
+        1023,
+        "1,023 exchanges that end ok are in flight at the start of the row behind them"
     );
     assert_eq!(
         refusal(Which::Wire, &held_open(Which::Wire, 4, 1024)),
@@ -1516,21 +1763,23 @@ fn a_row_of_the_volume_s_open_part_takes_its_class_s_commands_of_the_queue() {
 }
 
 /// The rows of a part stand in the order they started. Two rows of a part at depth 4 that exchange their stamps,
-/// with no two rows in flight together, are refused at the second. An open row that starts in the microsecond
+/// the first ended ahead of the second's start, are refused at the second: the part's eighth and ninth rows,
+/// at the lines 3,264 and 3,265, which on the volume are the last row of its second batch and the first of
+/// its third. An open row that starts in the microsecond
 /// of the row behind it is read, and one that starts a microsecond later is refused at the row behind it.
 #[test]
 fn the_rows_of_a_part_stand_in_the_order_they_started() {
     let reason = "starts ahead of the row before it";
     for which in [Which::Volume, Which::Wire] {
         let text = samples(which, 3);
-        let (first, second) = (stamps(line(&text, 3257)), stamps(line(&text, 3258)));
+        let (first, second) = (stamps(line(&text, 3264)), stamps(line(&text, 3265)));
         assert!(
             first[2] < second[1],
             "the first row ends ahead of the second"
         );
-        let exchanged = changed(&text, 3257, |line| with_stamps(line, second));
-        let exchanged = changed(&exchanged, 3258, |line| with_stamps(line, first));
-        assert_eq!(refusal(which, &exchanged), (3258, reason.to_owned()));
+        let exchanged = changed(&text, 3264, |line| with_stamps(line, second));
+        let exchanged = changed(&exchanged, 3265, |line| with_stamps(line, first));
+        assert_eq!(refusal(which, &exchanged), (3265, reason.to_owned()));
         let [intended, _, end] = stamps(line(&text, 3));
         let next = stamps(line(&text, 4))[1];
         let started = |start: u64| {
@@ -1672,7 +1921,7 @@ fn a_rate_part_reads_the_rows_its_last_turn_started_at_and_behind_its_span() {
     for (which, rows) in [(Which::Volume, 400), (Which::Wire, 800)] {
         let (names, [_, op]) = words(which);
         let name = names[4];
-        let closing = format!("{{\"part\":\"{name}\",\"end_us\":10021040}}\n");
+        let closing = closing_line(which, name, 10_021_040);
         let text = samples(which, 3);
         let whole = text.strip_suffix(closing.as_str());
         let mut text = whole.expect("the last part's closing line").to_owned();
@@ -1683,7 +1932,7 @@ fn a_rate_part_reads_the_rows_its_last_turn_started_at_and_behind_its_span() {
                 "[{start},{start},10021050,\"{op}\",{class},\"ok\"]\n"
             ));
         }
-        text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":10021050}}\n"));
+        text.push_str(&closing_line(which, name, 10_021_050));
         let raw = read(which, &text).unwrap();
         let part = raw.rate(true);
         assert_eq!(part.begin_us() + 1_000_000, 10_021_040);
@@ -1703,7 +1952,7 @@ fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
     };
     let (names, [_, op]) = words(which);
     let name = names[4];
-    let closing = format!("{{\"part\":\"{name}\",\"end_us\":10021040}}\n");
+    let closing = closing_line(which, name, 10_021_040);
     let text = samples(which, 3);
     let whole = text.strip_suffix(closing.as_str());
     let mut text = whole.expect("the last part's closing line").to_owned();
@@ -1715,7 +1964,7 @@ fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
         ));
     }
     let end_us = late.iter().map(|(_, end)| *end).max().unwrap_or(10_021_040);
-    text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":{end_us}}}\n"));
+    text.push_str(&closing_line(which, name, end_us));
     text
 }
 
@@ -1726,9 +1975,13 @@ fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
 /// starts as they end, so that none is in flight at its start, is refused at its line: four rows end at or
 /// behind the span, and it does too. A fifth row that starts a microsecond behind their end is refused as a
 /// start behind such an end, and so is the second of two rows where the first ends behind the span and the
-/// second starts behind that end, though the part holds one row in flight at a time. Two rows that start in
-/// the first one's last microsecond are read on the wire, whose pinger may leave fewer than its depth in
-/// flight.
+/// second starts behind that end, though the two rows are not in flight together. The end that bounds the
+/// starts is the earliest of those ends and not the last one read: of three rows whose first two start in
+/// the span's last microsecond and end five and nine microseconds behind the span, the third, started six
+/// microseconds behind it, is refused at its line on both files. A reader that keeps the last such end takes
+/// that start, reads the wire's file and refuses the volume's at the part's closing line alone, for its
+/// three such rows. Two rows that start in the first one's last microsecond are read on the wire, whose
+/// pinger may leave fewer than its depth in flight.
 ///
 /// The volume's file is held from below as well where its last row starts at or behind the span's end: the raw
 /// volume case's turn that starts a row leaves the depth in flight ahead of its one pick of completions. So
@@ -1779,7 +2032,16 @@ fn a_rate_part_holds_its_depth_of_rows_that_end_at_or_behind_its_span() {
         ];
         assert_eq!(
             refusal(which, &drained_by(which, &pair)),
-            (last(&pair), behind)
+            (last(&pair), behind.clone())
+        );
+        let tail = [
+            (SPAN_END_US - 1, SPAN_END_US + 5),
+            (SPAN_END_US - 1, SPAN_END_US + 9),
+            (SPAN_END_US + 6, SPAN_END_US + 9),
+        ];
+        assert_eq!(
+            refusal(which, &drained_by(which, &tail)),
+            (last(&tail), behind)
         );
         let touching = [
             (SPAN_END_US - 1, SPAN_END_US + 5),
@@ -1911,14 +2173,15 @@ fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
 }
 
 /// The reader opens the headers the two raw cases' own fixtures hold for the small workload and its seed 1,
-/// literal for literal: the volume's at a transfer that takes the large object whole and at half of it, and
+/// literal for literal but for the two patch sets, which a raw case's fixture takes from its build and this
+/// case from [`PATCHED`]: the volume's at a transfer that takes the large object whole and at half of it, and
 /// the wire's. It refuses each of them where the digest is that of the small plan with its objects at a
 /// payload's edge, 16,336, 8,145, 241,011 and 8,192 bytes, which give the same datagrams and commands: the
 /// header a case writes where it ran by that plan under the small workload's tape.
 #[test]
 fn the_reader_opens_the_headers_the_raw_cases_fixtures_hold() {
     let small = Workload::read(SMALL.as_bytes()).unwrap();
-    let members = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759""#;
+    let members = r#""kind":"io2-served","seed":1,"workload_sha256":"af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8""#;
     let planned =
         r#""plan_sha256":"e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5""#;
     let edged =
@@ -1938,17 +2201,17 @@ raw_flush false
         assert_eq!(format!("\"plan_sha256\":\"{digest}\""), member);
     }
     let taped =
-        r#""tape_sha256":"c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f""#;
+        r#""tape_sha256":"f97fa1e13ce1cb544b0c9b17ad03fc85a3e875b998031a300ef51b4e0448a32a""#;
     let written = tape_sha256(&small, 1);
     assert_eq!(format!("\"tape_sha256\":\"{written}\""), taped);
     assert_eq!(Schedule::of(&small, 1).unwrap().tape_sha256(), written);
     let volume = |transfer: u64, large: u64| {
         format!(
-            "{{\"raw\":\"volume\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{planned},{taped}}}}}\n"
+            "{{\"raw\":\"volume\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{PATCHED},{planned},{taped}}}}}\n"
         )
     };
     let wire = format!(
-        "{{\"raw\":\"wire\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],{planned},{taped}}}}}\n"
+        "{{\"raw\":\"wire\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],{PATCHED},{planned},{taped}}}}}\n"
     );
     for (which, header) in [
         (Which::Volume, volume(262_144, 1)),
@@ -1982,7 +2245,9 @@ const GEOMETRY: &str = include_str!("../../../../kestrike/src/net/geometry.rs");
 /// in, and `PLAN` of both cases holds the names of [`NAMES`] in their order. So a limit that changes in a case
 /// alone, or in the reader alone, fails here and not as a file refused behind a run on the pair. The suffix
 /// under which `lines` refuses a samples path, [`PENDING`], is held the same way: each case declares it once,
-/// as the suffix of its samples file's second name.
+/// as the suffix of its samples file's second name. So are the two patch sets of a header: each case formats
+/// them by one line under the names and in the order of the fixture headers' [`PATCHED`], so a member renamed
+/// or moved in a case alone fails here.
 #[test]
 fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
     let views = [code(RAW_VOLUME), code(RAW_WIRE), code(GEOMETRY)];
@@ -2026,6 +2291,12 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
             ROWS_PER_SECOND,
         ),
         (
+            volume,
+            "const PAGE_BOUND_US: u64 = 1_000_000;",
+            1_000_000,
+            PAGE_BOUND_US,
+        ),
+        (
             wire,
             "const ROWS_PER_SECOND: u64 = 300_000;",
             300_000,
@@ -2034,6 +2305,7 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         (wire, "const SLOTS: u32 = 1024;", 1024, SLOTS),
         (wire, "const LOST_US: u64 = 1_000_000;", 1_000_000, LOST_US),
         (wire, "const STRIPE: u32 = 64;", 64, STRIPE_DATAGRAMS),
+        (wire, "const COUNTERS: usize = 5;", 5, COUNTERS as u64),
         (wire, "const PART_ROWS: u64 = 1 << 25;", 1 << 25, COUNT_MAX),
         (wire, "span_us: u32,", u64::from(u32::MAX), SPAN_MAX_US),
         (
@@ -2101,8 +2373,19 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         .collect();
     let plan = format!("const PLAN: [&str; {}] = [\n{names}];\n", NAMES.len());
     let suffix = format!("\nconst PENDING: &str = \"{PENDING}\";\n");
+    // The two patch sets of a header: each case formats them by one line, under the names and in the order
+    // of the fixture headers.
+    let members =
+        r#"format!("\"install_patches\":{installed},\"commit_patches\":\"{committed}\"")"#;
+    let fixture = format!("\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\"");
+    assert_eq!(PATCHED, fixture, "the fixture headers' two members");
     for (file, source) in [(volume.0, RAW_VOLUME), (wire.0, RAW_WIRE)] {
         let kept = code_text(source, Path::new(file)).expect("each comment closes");
+        assert_eq!(
+            kept.matches(members).count(),
+            1,
+            "{file} holds `{members}` once"
+        );
         assert_eq!(
             kept.matches(&plan).count(),
             1,
@@ -2114,6 +2397,234 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
             "{file} declares the suffix of its samples file's second name once, the one `lines` refuses"
         );
     }
+}
+
+/// The source of the native port, which declares the allowance counters its read gives and their order.
+const PORT: &str = include_str!("../../../../kestrike/src/native/ena.rs");
+
+/// The reader's names of a port's counters are the names the native port declares for its read, in the port's
+/// order, which is the order a raw wire case writes a port's counts in: the regime's rule reads the inbound
+/// bandwidth count at the first place and the outbound at the second.
+#[test]
+fn the_reader_names_a_port_s_counters_in_the_order_of_the_port_s_read() {
+    let names: String = COUNTER_NAMES
+        .iter()
+        .map(|name| format!("    c\"{name}\",\n"))
+        .collect();
+    let read = format!("pub const ALLOWANCES: [&CStr; {COUNTERS}] = [\n{names}];\n");
+    let port = "crates/kestrike/src/native/ena.rs";
+    let kept = code_text(PORT, Path::new(port)).expect("each comment closes");
+    assert_eq!(
+        kept.matches(&read).count(),
+        1,
+        "{port} declares the counters of the port's read once, in the reader's order"
+    );
+}
+
+/// The source of the raw wire case's cases, which hold the two lines of a rate part as the case writes them.
+const RAW_WIRE_CASES: &str =
+    include_str!("../../../../kestrike/src/net/host_pair_tests/raw_wire_tests.rs");
+
+/// The two lines of a rate part that the raw wire case's row writer is held to, byte for byte, by its own
+/// case are lines the reader takes for a rate part of the wire: its opening line and its closing line, each
+/// with its stamps and the member behind them. So a form that changes in the writer alone, or in the reader
+/// alone, fails here and not as a file refused behind a run on the pair. The same lines with the member cut
+/// off are refused for it.
+#[test]
+fn the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes() {
+    let written = |head: &str| {
+        let mut lines = RAW_WIRE_CASES.lines().filter(|line| line.starts_with(head));
+        let line = lines.next().expect("the wire's cases hold the line");
+        assert!(
+            lines.next().is_none(),
+            "the wire's cases hold `{head}` once"
+        );
+        line
+    };
+    let lacks =
+        "holds no counters of the two ports, which each line of a rate part of the wire holds";
+    let opening = written("{\"part\":\"hit\",\"depth\":2,\"begin_us\":1126060,\"counters\":");
+    let closing = written("{\"part\":\"hit\",\"end_us\":1126300,\"counters\":");
+    let whole = |line: &str| parse(line.as_bytes()).expect("the line is one JSON value");
+    let cut = |line: &str| {
+        let bare = line.split_once(",\"counters\"").expect("the member").0;
+        parse(format!("{bare}}}").as_bytes()).expect("the line without its member")
+    };
+    let opened = ["part", "depth", "begin_us"];
+    assert!(matches!(
+        bounded(&whole(opening), "hit", opened, true),
+        Ok(Some(_))
+    ));
+    assert_eq!(
+        bounded(&cut(opening), "hit", opened, true).err(),
+        Some(lacks)
+    );
+    let closed = ["part", "end_us"];
+    assert!(matches!(
+        bounded(&whole(closing), "hit", closed, true),
+        Ok(Some(_))
+    ));
+    assert_eq!(
+        bounded(&cut(closing), "hit", closed, true).err(),
+        Some(lacks)
+    );
+}
+
+/// A line of a rate part of the wire that names another part is no line of the part, whatever it holds behind
+/// the name: the opening line and the closing line of `hit-1`, each made to name `fill`, are refused in the
+/// part's own words, with the member, with a member out of form and in the stamps' form alone. The member's
+/// faults are for a line that
+/// names the part: the same two lines under their own name and without the member are refused for it.
+#[test]
+fn a_line_of_a_rate_part_that_names_another_part_is_refused_as_no_line_of_the_part() {
+    let text = samples(Which::Wire, 3);
+    let renamed = |line: &str| {
+        let named = line.replace("\"part\":\"hit-1\"", "\"part\":\"fill\"");
+        assert_ne!(named, line, "the line names the part hit-1");
+        named
+    };
+    let bare = |line: &str| {
+        let stamps = line.replace(bound(Which::Wire), "");
+        assert_ne!(stamps, line, "the line holds the member");
+        stamps
+    };
+    let lacks =
+        "holds no counters of the two ports, which each line of a rate part of the wire holds";
+    for (at, own, line) in [
+        (3004, "does not open the part hit-1", "opening"),
+        (
+            3255,
+            "is no row and no closing line of the part hit-1",
+            "closing",
+        ),
+    ] {
+        let other = (at, own.to_owned());
+        let with_member = changed(&text, at, |held| Some(renamed(held)));
+        assert_eq!(refusal(Which::Wire, &with_member), other, "{line}");
+        let out_of_form = changed(&text, at, |held| {
+            let four = r#","counters":{"client":[0,0,0,0],"owner":null}"#;
+            let formed = held.replace(bound(Which::Wire), four);
+            assert_ne!(formed, held, "the line holds the member");
+            Some(renamed(&formed))
+        });
+        assert_eq!(refusal(Which::Wire, &out_of_form), other, "{line}");
+        let stamps_alone = changed(&text, at, |held| Some(bare(&renamed(held))));
+        assert_eq!(refusal(Which::Wire, &stamps_alone), other, "{line}");
+        let named = changed(&text, at, |held| Some(bare(held)));
+        let fault = format!("{lacks}: the {line} line of the part hit-1");
+        assert_eq!(refusal(Which::Wire, &named), (at, fault));
+    }
+}
+
+/// Each line of a rate part of the wire's file holds both ports' counters behind its stamp, and the reader
+/// keeps them: each port's five counts, the greatest count whole, or `None` for a port the line holds
+/// `null` for, also where the line holds `null` for both. `Part::counters` gives the snapshot of the opening
+/// line ahead of the closing line's, and
+/// `None` for the wire's open part and for every part of the volume's file. The fixture's wire file holds
+/// the part `hit-1` from line 3,004 to line 3,255.
+/// A rate part whose opening line or closing line lacks the member is refused at that line; so is a member
+/// of another form, under `client` or under `owner`, a member under another name in its place, and a line
+/// of the open part or of the volume's file that holds one.
+#[test]
+fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them() {
+    let text = samples(Which::Wire, 3);
+    assert_eq!(COUNTERS, 5);
+    let still = Snapshot {
+        client: Some([0; COUNTERS]),
+        owner: Some([0; COUNTERS]),
+    };
+    let raw = read(Which::Wire, &text).unwrap();
+    let held: Vec<_> = raw.parts().iter().map(Part::counters).collect();
+    let bounds = Some(&[still; 2]);
+    assert_eq!(held, [None, bounds, bounds, bounds, bounds]);
+    let volume = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
+    assert!(volume.parts().iter().all(|part| part.counters().is_none()));
+    let with = |text: &str, at: usize, counters: &str| {
+        changed(text, at, |line| {
+            Some(line.replace(bound(Which::Wire), counters))
+        })
+    };
+    let ahead = r#","counters":{"client":[1,2,3,4,18446744073709551615],"owner":null}"#;
+    let behind = r#","counters":{"client":null,"owner":[5,6,7,8,9]}"#;
+    let read_back = read(Which::Wire, &with(&with(&text, 3004, ahead), 3255, behind)).unwrap();
+    assert_eq!(
+        read_back.parts()[1].samples().len(),
+        raw.parts()[1].samples().len()
+    );
+    let expected = [
+        Snapshot {
+            client: Some([1, 2, 3, 4, u64::MAX]),
+            owner: None,
+        },
+        Snapshot {
+            client: None,
+            owner: Some([5, 6, 7, 8, 9]),
+        },
+    ];
+    assert_eq!(read_back.parts()[1].counters(), Some(&expected));
+    assert_eq!(read_back.parts()[2].counters(), bounds);
+    // A line that holds `null` for both ports is taken: neither port gave counts at that bound.
+    let neither = r#","counters":{"client":null,"owner":null}"#;
+    let unread = read(Which::Wire, &with(&text, 3255, neither)).unwrap();
+    let none = Snapshot {
+        client: None,
+        owner: None,
+    };
+    assert_eq!(unread.parts()[1].counters(), Some(&[still, none]));
+    let lacks =
+        "holds no counters of the two ports, which each line of a rate part of the wire holds";
+    for (at, line) in [(3004, "opening"), (3255, "closing")] {
+        let refused = refusal(Which::Wire, &with(&text, at, ""));
+        let reason = format!("{lacks}: the {line} line of the part hit-1");
+        assert_eq!(refused, (at, reason));
+    }
+    let formed = "holds counters that are not each port's five counts or null";
+    for counters in [
+        r#","counters":{"client":[0,0,0,0],"owner":null}"#,
+        r#","counters":{"client":[0,0,0,0,0,0],"owner":null}"#,
+        r#","counters":{"client":[0,0,0,0,"0"],"owner":null}"#,
+        r#","counters":{"client":[0,0,0,0,-1],"owner":null}"#,
+        r#","counters":{"client":0,"owner":null}"#,
+        r#","counters":{"client":null,"owner":[0,0,0,0]}"#,
+        r#","counters":{"client":null}"#,
+        r#","counters":{"owner":null,"client":null}"#,
+        r#","counters":{"client":null,"owner":null,"missed":0}"#,
+        r#","counters":null"#,
+    ] {
+        for (at, line) in [(3004, "opening"), (3255, "closing")] {
+            let refused = refusal(Which::Wire, &with(&text, at, counters));
+            let reason = format!("{formed}: the {line} line of the part hit-1");
+            assert_eq!(refused, (at, reason), "{counters}");
+        }
+    }
+    // The member stands behind the stamp of a rate part's line of the wire, and on no other line.
+    let ahead_of_stamp = changed(&text, 3004, |line| {
+        let (held, stamp, behind) = stamped(line);
+        let (held, begin) = held.rsplit_once(',').expect("the stamp's name");
+        let counters = behind.strip_suffix('}').expect("a line's closing brace");
+        Some(format!("{held}{counters},{begin}:{stamp}}}"))
+    });
+    let opens = (3004, "does not open the part hit-1".to_owned());
+    assert_eq!(refusal(Which::Wire, &ahead_of_stamp), opens);
+    // A member in its form under another name is no line of the part.
+    let named = bound(Which::Wire).replace("counters", "counts");
+    assert_eq!(refusal(Which::Wire, &with(&text, 3004, &named)), opens);
+    let closes = "is no row and no closing line of the part hit-1".to_owned();
+    let renamed = refusal(Which::Wire, &with(&text, 3255, &named));
+    assert_eq!(renamed, (3255, closes));
+    let suffixed = |text: &str, at: usize| {
+        changed(text, at, |line| {
+            let line = line.strip_suffix('}').expect("a part's line");
+            Some(format!("{line}{}}}", bound(Which::Wire)))
+        })
+    };
+    let open = (2, "does not open the part open".to_owned());
+    assert_eq!(refusal(Which::Wire, &suffixed(&text, 2)), open);
+    let closes = "is no row and no closing line of the part open".to_owned();
+    assert_eq!(refusal(Which::Wire, &suffixed(&text, 3003)), (3003, closes));
+    let device = suffixed(&samples(Which::Volume, 3), 3004);
+    let opens = (3004, "does not open the part read-1".to_owned());
+    assert_eq!(refusal(Which::Volume, &device), opens);
 }
 
 /// No volume's file is one of a workload that asks for a flush, whose plan the raw volume case refuses: the
@@ -2305,16 +2816,8 @@ fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
     );
     let wider = sha256::hex(plan.replace("volume_gib 1", "volume_gib 2").as_bytes());
     let other = "was run by another plan than the workload's";
-    for (which, facts) in [
-        (
-            Which::Volume,
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
-        ),
-        (
-            Which::Wire,
-            "holds other facts than the wire's datagram counts and the digests of its plan and its tape",
-        ),
-    ] {
+    for which in [Which::Volume, Which::Wire] {
+        let facts = other_facts(which);
         let text = samples(which, 3);
         let member = format!("\"plan_sha256\":\"{printed}\"");
         assert!(
@@ -2343,12 +2846,12 @@ fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
             let refused = with(&member, &named);
             assert_eq!(refused, (1, formless.to_owned()), "{stated}");
         }
-        assert_eq!(with(&format!(",{member}"), ""), (1, facts.to_owned()));
+        assert_eq!(with(&format!(",{member}"), ""), (1, facts.clone()));
         let first = changed(&text, 1, |line| {
             let line = line.replacen(&format!(",{member}"), "", 1);
             Some(line.replacen("\"facts\":{", &format!("\"facts\":{{{member},"), 1))
         });
-        assert_eq!(refusal(which, &first), (1, facts.to_owned()));
+        assert_eq!(refusal(which, &first), (1, facts));
     }
 }
 
@@ -2394,16 +2897,8 @@ fn a_file_that_was_run_by_another_tape_is_refused_at_its_header() {
     assert_ne!(stale, digest);
     let ran = "was run by another tape than the one of its workload and seed";
     let formless = "names no tape digest of 64 lowercase hexadecimal digits";
-    for (which, facts) in [
-        (
-            Which::Volume,
-            "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape",
-        ),
-        (
-            Which::Wire,
-            "holds other facts than the wire's datagram counts and the digests of its plan and its tape",
-        ),
-    ] {
+    for which in [Which::Volume, Which::Wire] {
+        let facts = other_facts(which);
         let text = samples(which, 3);
         let member = format!("\"tape_sha256\":\"{digest}\"");
         assert!(
@@ -2429,13 +2924,13 @@ fn a_file_that_was_run_by_another_tape_is_refused_at_its_header() {
             let refused = with(&member, &named);
             assert_eq!(refused, (1, formless.to_owned()), "{stated}");
         }
-        assert_eq!(with(&format!(",{member}"), ""), (1, facts.to_owned()));
+        assert_eq!(with(&format!(",{member}"), ""), (1, facts.clone()));
         let ahead = changed(&text, 1, |line| {
             let line = line.replacen(&format!(",{member}"), "", 1);
             let planned = ",\"plan_sha256\"";
             Some(line.replacen(planned, &format!(",{member}{planned}"), 1))
         });
-        assert_eq!(refusal(which, &ahead), (1, facts.to_owned()));
+        assert_eq!(refusal(which, &ahead), (1, facts));
     }
 }
 
@@ -2564,7 +3059,7 @@ fn the_reader_takes_a_volume_s_file_of_each_arm() {
     let held = read(Which::Volume, &armed(Some((7, 2)), false)).unwrap();
     assert_eq!(held.held_read(), Some(HeldRead { ok: 7, failed: 2 }));
     assert_eq!((held.parts(), held.reads_only()), (default.parts(), false));
-    let stated = r#""large_commands":1,"held_read_offset_bytes":1073741824,"plan_sha256":""#;
+    let stated = r#""large_commands":1,"held_read_offset_bytes":1073741824,"install_patches":""#;
     assert!(held.header().contains(stated), "{}", held.header());
     let reads: Vec<Sample> = default.open().samples().to_vec();
     let reads: Vec<Sample> = reads.into_iter().filter(|row| !row.above()).collect();
@@ -2572,11 +3067,11 @@ fn the_reader_takes_a_volume_s_file_of_each_arm() {
     for (counts, facts) in [
         (
             None,
-            r#""large_commands":1,"reads_only":true,"plan_sha256":""#,
+            r#""large_commands":1,"reads_only":true,"install_patches":""#,
         ),
         (
             Some((1, 0)),
-            r#""large_commands":1,"held_read_offset_bytes":1073741824,"reads_only":true,"plan_sha256":""#,
+            r#""large_commands":1,"held_read_offset_bytes":1073741824,"reads_only":true,"install_patches":""#,
         ),
     ] {
         let raw = read(Which::Volume, &armed(counts, true)).unwrap();
@@ -2634,7 +3129,8 @@ fn a_volume_s_file_is_held_to_the_arm_its_header_states() {
     let failed = held.replacen(counted, "{\"held_read\":{\"ok\":0,\"error\":1}}\n", 1);
     let failed = read(Which::Volume, &failed).unwrap().held_read();
     assert_eq!(failed, Some(HeldRead { ok: 0, failed: 1 }));
-    let other = "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape";
+    let other = other_facts(Which::Volume);
+    let other = other.as_str();
     let both = armed(Some((7, 2)), true);
     let (at, only) = (
         "\"held_read_offset_bytes\":1073741824,",
@@ -2697,12 +3193,11 @@ fn a_volume_s_file_is_held_to_the_arm_its_header_states() {
     let behind = "stands behind the last row of the open section's steady span";
     assert_eq!(refused(&long), (2214, behind.to_owned()));
     let wire = samples(Which::Wire, 3).replacen(
-        "\"plan_sha256\"",
-        "\"reads_only\":true,\"plan_sha256\"",
+        "\"install_patches\"",
+        "\"reads_only\":true,\"install_patches\"",
         1,
     );
-    let reason = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
-    assert_eq!(refusal(Which::Wire, &wire), (1, reason.to_owned()));
+    assert_eq!(refusal(Which::Wire, &wire), (1, other_facts(Which::Wire)));
 }
 
 impl Raw {
@@ -2724,4 +3219,1017 @@ fn the_write_s_rate_part_of_a_file_of_three_parts_is_none() {
     assert_eq!(reads.rate_part(false).map(Part::name), Some("read"));
     let default = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
     assert_eq!(default.rate_part(true).map(Part::name), Some("write"));
+}
+
+/// `raw` with `part` in the place of its part `at`, for the cases of the modules that read an accepted file.
+pub(crate) fn with_part(mut raw: Raw, at: usize, part: Part) -> Raw {
+    raw.parts[at] = part;
+    raw
+}
+
+/// The three lines of a reading of the statistics page that returned a page, `at` a part's `open` or `close`,
+/// as the raw volume case writes them: the stamps and the sequence number given, ten counters that differ
+/// from each other, two bins of reads and one of writes.
+pub(crate) fn page_lines(at: &str, (asked_us, returned_us, sequence): (u64, u64, u64)) -> String {
+    format!(
+        "{{\"page\":\"{at}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},\"read\":{{\"ops\":11,\"bytes\":13,\"time_us\":15}},\"write\":{{\"ops\":12,\"bytes\":14,\"time_us\":16}},\"exceeded\":{{\"volume_iops_us\":17,\"volume_throughput_us\":18,\"instance_iops_us\":19,\"instance_throughput_us\":20}}}}\n{{\"page_read_latency\":[[0,128,5],[128,256,7]]}}\n{{\"page_write_latency\":[[256,512,9]]}}\n"
+    )
+}
+
+/// What the reader keeps of [`page_lines`] with those stamps and that sequence number, member for member.
+pub(crate) fn page_read((asked_us, returned_us, sequence): (u64, u64, u64)) -> Page {
+    Ok(Counters {
+        asked_us,
+        returned_us,
+        sequence,
+        read: [11, 13, 15],
+        write: [12, 14, 16],
+        exceeded: [17, 18, 19, 20],
+        read_latency: vec![[0, 128, 5], [128, 256, 7]],
+        write_latency: vec![[256, 512, 9]],
+    })
+}
+
+/// The begin or the end of the part whose opening or closing line is `line`: the number of the line's member
+/// `begin_us` or `end_us`, up to the comma or the brace that ends it, whatever member stands behind it.
+fn part_stamp(line: &str) -> u64 {
+    let named = ["\"begin_us\":", "\"end_us\":"];
+    let (_, stamp) = named
+        .iter()
+        .find_map(|name| line.split_once(name))
+        .expect("a part's line names its stamp");
+    let end = stamp.find([',', '}']).expect("a part's line is an object");
+    stamp[..end].parse().expect("a stamp is a number")
+}
+
+/// A volume's file `text` with both readings of the statistics page at every part, as the raw volume case
+/// writes them: the open reading asked 6 microseconds and returned 5 ahead of the part's begin, the close
+/// reading asked 1 microsecond and returned 2 behind its end, under the sequence numbers 1, 2 and on in the
+/// file's order. `text` holds its parts 10 microseconds apart, as the fixture files do.
+pub(crate) fn paged(text: &str) -> String {
+    let (mut out, mut sequence) = (String::new(), 0);
+    for line in text.lines() {
+        let (opens, closes) = (
+            line.contains(",\"begin_us\":"),
+            line.contains(",\"end_us\":"),
+        );
+        if opens {
+            sequence += 1;
+            let begin_us = part_stamp(line);
+            out.push_str(&page_lines("open", (begin_us - 6, begin_us - 5, sequence)));
+        }
+        out.push_str(&format!("{line}\n"));
+        if closes && line.starts_with("{\"part\":") {
+            sequence += 1;
+            let end_us = part_stamp(line);
+            out.push_str(&page_lines("close", (end_us + 1, end_us + 2, sequence)));
+        }
+    }
+    out
+}
+
+/// The reader takes a volume's file that holds both readings of the statistics page at every part, and one
+/// that holds a page line at none. Of the first it keeps each reading member for member, the open reading
+/// ahead of the part's opening line and the close reading behind its closing line, with no look, and the
+/// parts' rows as the file without page lines holds them; in a run that held a read the line of its counts
+/// stands behind the open part's close reading. Of the second each part holds no reading. A file with a page
+/// line at some parts alone is refused where the mix shows: a reading missing at a part of a file whose first
+/// part holds one, at the line that stands in its place, and a page line at a part of a file whose first part
+/// holds none. The wire's file holds no page line.
+#[test]
+fn a_volume_s_file_holds_both_readings_at_every_part_or_a_page_line_at_none() {
+    let plain = samples(Which::Volume, 3);
+    let (bare, held) = (read(Which::Volume, &plain).unwrap(), paged(&plain));
+    assert!(bare.parts().iter().all(|part| part.pages().is_none()));
+    let raw = read(Which::Volume, &held).unwrap();
+    assert_eq!(raw.parts().len(), 5);
+    for (place, (part, unpaged)) in raw.parts().iter().zip(bare.parts()).enumerate() {
+        let (begin_us, end_us, first) = (part.begin_us(), part.end_us(), 2 * place as u64 + 1);
+        let pages = Pages {
+            open: page_read((begin_us - 6, begin_us - 5, first)),
+            close: page_read((end_us + 1, end_us + 2, first + 1)),
+            look: None,
+            unanswered: false,
+        };
+        assert_eq!(part.pages(), Some(&pages), "the part {}", part.name());
+        assert_eq!(part.samples(), unpaged.samples());
+    }
+    let armed = read(Which::Volume, &paged(&armed(Some((7, 2)), true))).unwrap();
+    assert_eq!(armed.held_read(), Some(HeldRead { ok: 7, failed: 2 }));
+    assert!(armed.parts().len() == 3 && armed.parts().iter().all(|part| part.pages().is_some()));
+    // The open reading of the part `read-1` stands at the lines 3,010 to 3,012 of the file with both
+    // readings: the header and the open part's 3 + 1 + 3,000 + 1 + 3 lines stand ahead of it.
+    let lines: Vec<&str> = held.lines().collect();
+    assert!(
+        lines[3009].starts_with("{\"page\":\"open\"")
+            && lines[3012].starts_with("{\"part\":\"read-1\"")
+    );
+    let unread = |at: &str, name: &str| {
+        format!(
+            "is no {at} reading of the statistics page of the part {name}, and the file holds both readings of every part"
+        )
+    };
+    assert_eq!(
+        refusal(Which::Volume, &without(&held, 3010..=3012)),
+        (3010, unread("open", "read-1"))
+    );
+    // The part `read-1` holds 250 rows, so its closing line is line 3,264 and its close reading follows.
+    assert!(lines[3263].starts_with("{\"part\":\"read-1\",\"end_us\""));
+    assert_eq!(
+        refusal(Which::Volume, &without(&held, 3265..=3267)),
+        (3265, unread("close", "read-1"))
+    );
+    let last = lines.len();
+    assert_eq!(
+        refusal(Which::Volume, &without(&held, last - 2..=last)),
+        (last - 2, unread("close", "write"))
+    );
+    let mix = {
+        "is a page line, and the file holds none at its first part: a volume's file holds both readings of the statistics page at every part or a page line at none".to_owned()
+    };
+    // The same file with no reading at its open part: the first page line stands ahead of the part `read-1`.
+    let later = without(&held, 2..=4);
+    let later = later.replacen(&page_lines("close", (6_021_001, 6_021_002, 2)), "", 1);
+    assert_eq!(refusal(Which::Volume, &later), (3004, mix.clone()));
+    // The file without page lines holds 4,911 lines: a page line behind its last part stands at line 4,912.
+    let closed = format!(
+        "{plain}{}",
+        page_lines("close", (10_021_041, 10_021_042, 1))
+    );
+    assert_eq!(refusal(Which::Volume, &closed), (4912, mix.clone()));
+    // The page line is told by its first member: with white space inside it, it is refused as one.
+    let spaced = closed.replacen("{\"page\":\"close\",", "{ \"page\":\"close\",", 1);
+    assert_eq!(refusal(Which::Volume, &spaced), (4912, mix));
+    let wire = paged(&samples(Which::Wire, 3));
+    assert_eq!(
+        refusal(Which::Wire, &wire),
+        (2, "does not open the part open".to_owned())
+    );
+}
+
+/// The reason the raw volume case writes for a reading it did not ask.
+pub(crate) const UNASKED: &str =
+    "no page is asked behind a reading that did not return or came out of sequence";
+
+/// The one line of a reading that gave no page, `at` a part's `open` or `close`, as the raw volume case
+/// writes it: its state and its reason.
+fn failed_line(at: &str, state: &str, reason: &str) -> String {
+    format!("{{\"page\":\"{at}\",\"state\":\"{state}\",\"failed\":\"{reason}\"}}\n")
+}
+
+/// A volume's file `text` as a run writes it whose reading `from`, counted from 0 in the file's order, did
+/// not return or came out of sequence: each reading ahead of it as [`paged`] writes it, that reading as one
+/// line with the state and the reason of `first`, each later one as `unasked` with [`UNASKED`], and ahead of
+/// the open reading of each part behind that reading the line of a look, 3 microseconds ahead of the part's
+/// begin, with the next word of `commands`.
+pub(crate) fn silent_from(
+    text: &str,
+    from: usize,
+    (state, reason): (&str, &str),
+    commands: &[&str],
+) -> String {
+    let (mut out, mut commands, mut reading) = (String::new(), commands.iter(), 0);
+    let one =
+        |at: &str, reading: usize, (asked_us, returned_us): (u64, u64)| match reading.cmp(&from) {
+            std::cmp::Ordering::Less => page_lines(at, (asked_us, returned_us, reading as u64 + 1)),
+            std::cmp::Ordering::Equal => failed_line(at, state, reason),
+            std::cmp::Ordering::Greater => failed_line(at, "unasked", UNASKED),
+        };
+    for line in text.lines() {
+        if line.contains(",\"begin_us\":") {
+            let begin_us = part_stamp(line);
+            if reading > from {
+                let (at_us, command) = (begin_us - 3, commands.next().unwrap());
+                out.push_str(&format!(
+                    "{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n"
+                ));
+            }
+            out.push_str(&one("open", reading, (begin_us - 6, begin_us - 5)));
+            reading += 1;
+        }
+        out.push_str(&format!("{line}\n"));
+        if line.starts_with("{\"part\":") && line.contains(",\"end_us\":") {
+            let end_us = part_stamp(line);
+            out.push_str(&one("close", reading, (end_us + 1, end_us + 2)));
+            reading += 1;
+        }
+    }
+    out
+}
+
+/// [`silent_from`] the file's first reading: every reading is one line, and each of the four later parts
+/// holds its look.
+pub(crate) fn silent(text: &str, first: (&str, &str), commands: [&str; 4]) -> String {
+    silent_from(text, 0, first, &commands)
+}
+
+/// `text` with the `state` taken out of each failed page line: the form the raw volume case wrote ahead of
+/// that member.
+pub(crate) fn unstated(text: &str) -> String {
+    let line = |line: &str| match line.split_once(",\"state\":\"") {
+        Some((page, rest)) if line.starts_with("{\"page\":") => {
+            let (_, reason) = rest.split_once("\",").expect("a state ahead of its reason");
+            format!("{page},{reason}\n")
+        }
+        _ => format!("{line}\n"),
+    };
+    text.lines().map(line).collect()
+}
+
+/// The reason the raw volume case writes for a reading that did not return, asked at 994.
+const LATE: &str = "the reading asked at 994 did not return inside 1000000 microseconds";
+
+/// The volume's fixture file with every stamp from its open part's begin on moved a second on: the rows of a
+/// run whose first reading, asked at 994, did not return inside the case's bound of a second, so the open
+/// part begins at 1,001,000, behind that reading's deadline at 1,000,994.
+pub(crate) fn overdue() -> String {
+    shifted(&samples(Which::Volume, 3), 2, 1_000_000)
+}
+
+/// A reading that gave no page is kept as its reason, and a look as its stamp and its word. In a file whose
+/// first reading did not return, every reading holds its reason, the first the one of the unanswered reading
+/// and each later one the one of a reading the case did not ask, and each part behind the first holds its
+/// look: `not ended` ahead of `read-1` and `ended` from `read` on. A reading that failed with another reason
+/// stands beside readings that returned a page and is followed by no look. The reader holds a look to the
+/// case's latch: at each part behind a reading that did not return or came out of sequence, at no other
+/// part, and beside no reading that returned a page.
+#[test]
+fn a_reading_that_gave_no_page_holds_its_reason_and_a_look_its_place() {
+    let plain = samples(Which::Volume, 3);
+    let words = ["not ended", "ended", "ended", "ended"];
+    let quiet = silent(&overdue(), ("unanswered", LATE), words);
+    let raw = read(Which::Volume, &quiet).unwrap();
+    let unasked: Page = Err(UNASKED.to_owned());
+    for (place, part) in raw.parts().iter().enumerate() {
+        let look = place.checked_sub(1).map(|at| Look {
+            at_us: part.begin_us() - 3,
+            ended: at > 0,
+        });
+        let open = match place {
+            0 => Err(LATE.to_owned()),
+            _ => unasked.clone(),
+        };
+        let pages = Pages {
+            open,
+            close: unasked.clone(),
+            look,
+            // The open part began behind the reading that did not return, and `read-1` behind a look that
+            // read `not ended`: a page command may stand beside the rows of those two parts alone.
+            unanswered: place < 2,
+        };
+        assert_eq!(part.pages(), Some(&pages), "the part {}", part.name());
+    }
+    // One reading failed, the close reading of the part `read`, the sixth of the file, and no look follows.
+    let held = paged(&plain);
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = held.replacen(&sixth, &failed_line("close", "failed", status), 1);
+    let raw = read(Which::Volume, &failed).unwrap();
+    let closes: Vec<bool> = raw
+        .parts()
+        .iter()
+        .map(|part| part.pages().unwrap().close.is_ok())
+        .collect();
+    assert_eq!(closes, [true, true, false, true, true]);
+    assert_eq!(
+        raw.parts()[2].pages().unwrap().close,
+        Err(status.to_owned())
+    );
+    assert!(
+        raw.parts()
+            .iter()
+            .all(|part| part.pages().unwrap().look.is_none())
+    );
+    // A look behind a close reading that returned a page: ahead of the open reading of the part `read-1`,
+    // line 3,010 of the file with both readings.
+    let look =
+        |at_us: u64| format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"ended\"}}}}\n");
+    let opened = page_lines("open", (6_021_004, 6_021_005, 3));
+    let looked = held.replacen(&opened, &format!("{}{opened}", look(6_021_003)), 1);
+    let reason = "the part read-1 holds a look, and no reading before it did not return or came out of sequence";
+    assert_eq!(refusal(Which::Volume, &looked), (3010, reason.to_owned()));
+    // In the file of the reading that did not return, each reading is one line: the look of the part `read`
+    // stands at line 3,261. Without it the open reading stands in its place.
+    let third = look(8_021_017);
+    assert_eq!(line(&quiet, 3261), third.trim_end());
+    let reason = "the part read holds no look, and a reading before it did not return or came out of sequence";
+    assert_eq!(
+        refusal(Which::Volume, &quiet.replacen(&third, "", 1)),
+        (3261, reason.to_owned())
+    );
+    // A reading that returned a page behind the one that did not return: the close reading of the part
+    // `read-1`, at line 3,260.
+    let closed = format!(
+        "{{\"part\":\"read-1\",\"end_us\":8021010}}\n{}",
+        failed_line("close", "unasked", UNASKED)
+    );
+    let returned = format!(
+        "{{\"part\":\"read-1\",\"end_us\":8021010}}\n{}",
+        page_lines("close", (8_021_011, 8_021_012, 1))
+    );
+    let reason = "the close reading of the part read-1 returned a page behind a reading that did not return or came out of sequence, where the raw volume case asks no page";
+    assert_eq!(
+        refusal(Which::Volume, &quiet.replacen(&closed, &returned, 1)),
+        (3260, reason.to_owned())
+    );
+}
+
+/// Whether the open and the close reading of one part returned a page, with the part's look.
+type Shape = (bool, bool, Option<Look>);
+
+/// What the reader makes of the volume's file `text`, apart from the words of each reason: each part's
+/// [`Shape`], or the refusal's line and sentence.
+fn admitted(text: &str) -> Result<Vec<Shape>, (usize, String)> {
+    let raw = read(Which::Volume, text).map_err(|refused| (refused.line, refused.reason))?;
+    let shape = |part: &Part| {
+        let pages = part.pages().expect("a file with page lines");
+        (pages.open.is_ok(), pages.close.is_ok(), pages.look)
+    };
+    Ok(raw.parts().iter().map(shape).collect())
+}
+
+/// The reader holds the raw volume case's latch by the `state` of each failed line. It takes a file of each
+/// state the case writes into a file it completed: the file above whose first reading did not return and
+/// the one with a reading that `failed` beside pages; a file whose first reading came out of sequence, with
+/// each later reading `unasked` behind its look; and one whose fourth reading, the close reading of `read-1`,
+/// came out of sequence, with the three readings ahead of it as pages and a look from `read` on. A file
+/// that holds a reading that is `lost` is refused at that reading, by the state: the case ends its run
+/// there with no line of the part written, so both the file whose ninth reading is `lost`, the open reading
+/// of `write` with the part's rows behind it, and the file whose last reading is `lost`, behind its part's
+/// closing line, are files the case did not complete, where a reader that took `lost` for another failure
+/// would take both and give their lines. Each other order of lines the case cannot write is
+/// refused at the line that shows it: the first look left out, which no look of an earlier part shows; a
+/// look that reads `not ended` behind one that read `ended`; another state than `unasked` behind the reading
+/// that did not return; `unasked` with no such reading before it; a look behind a reading that `failed`,
+/// which set no latch; and a state outside the closed set, by its word.
+#[test]
+fn the_reader_holds_the_case_s_latch_by_the_state_of_each_failed_line() {
+    let plain = samples(Which::Volume, 3);
+    let stray = "the reading came out of sequence, as number 7 behind number 5";
+    let words = ["not ended", "ended", "ended", "ended"];
+    let looks = |shape: &[Shape]| -> Vec<Option<bool>> {
+        let ended = |(_, _, look): &Shape| look.map(|look| look.ended);
+        shape.iter().map(ended).collect()
+    };
+    let first = admitted(&silent(&plain, ("out-of-sequence", stray), words)).unwrap();
+    assert!(first.iter().all(|(open, close, _)| !open && !close));
+    assert_eq!(
+        looks(&first),
+        [None, Some(false), Some(true), Some(true), Some(true)]
+    );
+    let later = ["not ended", "not ended", "ended"];
+    let middle = silent_from(&plain, 3, ("out-of-sequence", stray), &later);
+    let raw = read(Which::Volume, &middle).unwrap();
+    assert_eq!(raw.parts()[1].pages().unwrap().close, Err(stray.to_owned()));
+    let shape = admitted(&middle).unwrap();
+    let returned: Vec<(bool, bool)> = shape
+        .iter()
+        .map(|(open, close, _)| (*open, *close))
+        .collect();
+    assert_eq!(
+        returned,
+        [
+            (true, true),
+            (true, false),
+            (false, false),
+            (false, false),
+            (false, false)
+        ]
+    );
+    assert_eq!(
+        looks(&shape),
+        [None, None, Some(false), Some(false), Some(true)]
+    );
+    // The latch is taken at a part's begin: `read-1`, whose own close reading set it, began with none, the
+    // two parts behind a look that read `not ended` began behind it, and `write` behind one that read `ended`.
+    let began = |part: &Part| part.pages().unwrap().unanswered;
+    let began: Vec<bool> = raw.parts().iter().map(began).collect();
+    assert_eq!(began, [false, false, true, true, false]);
+    // The file with both readings at every part holds 4,941 lines: the last close reading stands at the
+    // lines 4,939 to 4,941, behind its part's closing line, and the open reading of the part `write` at the
+    // lines 4,534 to 4,536, ahead of the part's opening line and its rows.
+    let held = paged(&plain);
+    assert_eq!(held.lines().count(), 4941);
+    let gone = "the driver's device is gone with the code 6";
+    let lost = |at: &str| {
+        format!(
+            "the {at} reading of the part write holds the state \"lost\", and the raw volume case ends its run at a reading that finds the device lost, with neither reading and no line of that part written"
+        )
+    };
+    let tenth = page_lines("close", (10_021_041, 10_021_042, 10));
+    let last = held.replacen(&tenth, &failed_line("close", "lost", gone), 1);
+    assert_eq!(refusal(Which::Volume, &last), (4939, lost("close")));
+    let ninth = page_lines("open", (9_021_034, 9_021_035, 9));
+    let rows = held.replacen(&ninth, &failed_line("open", "lost", gone), 1);
+    assert_eq!(refusal(Which::Volume, &rows), (4534, lost("open")));
+    // In the file whose first reading did not return each reading is one line: the open part's close reading
+    // stands at line 3,005, the look of `read-1` at line 3,006 and the look of `read` at line 3,261.
+    let late = overdue();
+    let quiet = silent(&late, ("unanswered", LATE), words);
+    let look = |at_us: u64, command: &str| {
+        format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n")
+    };
+    let unasked = failed_line("close", "unasked", UNASKED);
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = held.replacen(&sixth, &failed_line("close", "failed", status), 1);
+    let seventh = page_lines("open", (8_021_024, 8_021_025, 7));
+    let other = |state: &str| {
+        format!(
+            "the close reading of the part open holds the state {state:?} behind a reading that did not return or came out of sequence, where the raw volume case asks no page and writes each reading as unasked"
+        )
+    };
+    for (file, at, reason) in [
+        (
+            quiet.replacen(&look(7_021_007, "not ended"), "", 1),
+            3006,
+            "the part read-1 holds no look, and a reading before it did not return or came out of sequence".to_owned(),
+        ),
+        (
+            silent(&late, ("unanswered", LATE), ["ended", "not ended", "ended", "ended"]),
+            3261,
+            "the part read holds a look that reads not ended, and a look before it read ended".to_owned(),
+        ),
+        (
+            quiet.replacen(&unasked, &failed_line("close", "failed", UNASKED), 1),
+            3005,
+            other("failed"),
+        ),
+        (
+            quiet.replacen(&unasked, &failed_line("close", "unanswered", UNASKED), 1),
+            3005,
+            other("unanswered"),
+        ),
+        (
+            quiet.replacen(&unasked, &failed_line("close", "out-of-sequence", UNASKED), 1),
+            3005,
+            other("out-of-sequence"),
+        ),
+        (
+            held.replacen(&sixth, &unasked, 1),
+            4273,
+            "the close reading of the part read holds the state \"unasked\", and no reading before it did not return or came out of sequence".to_owned(),
+        ),
+        (
+            failed.replacen(&seventh, &format!("{}{seventh}", look(8_021_023, "ended")), 1),
+            4274,
+            "the part write-1 holds a look, and no reading before it did not return or came out of sequence".to_owned(),
+        ),
+        (
+            held.replacen(&sixth, &failed_line("close", "gone", status), 1),
+            4273,
+            "the close reading of the part read holds the state \"gone\", which is none of unanswered, out-of-sequence, unasked, lost and failed".to_owned(),
+        ),
+    ] {
+        assert_eq!(refusal(Which::Volume, &file), (at, reason));
+    }
+}
+
+/// The reader tells the states by `state` and by no word of `failed`. Under each state the words of the
+/// reason are replaced by the words the case writes under another state, and the file is admitted as it
+/// was: taken with the same pages and looks, or, under `lost`, refused at the same line with the same
+/// sentence. A reader that told the states by those words would take the reading that `failed` under the
+/// words of one that did not return for the latch and ask a look behind it, and would take the file whose
+/// reading is `lost` under the words of a failed command.
+#[test]
+fn the_words_of_a_failed_line_change_no_admission() {
+    let plain = samples(Which::Volume, 3);
+    let words = ["not ended", "ended", "ended", "ended"];
+    let stray = "the reading came out of sequence, as number 7 behind number 5";
+    let status = "the page command completed with the status word 0x0004";
+    let gone = "the driver's device is gone with the code 6";
+    let held = paged(&plain);
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let ninth = page_lines("open", (9_021_034, 9_021_035, 9));
+    let quiet = silent(&overdue(), ("unanswered", LATE), words);
+    for (state, file, from, to) in [
+        ("unanswered", quiet.clone(), LATE, UNASKED),
+        (
+            "out-of-sequence",
+            silent(&plain, ("out-of-sequence", stray), words),
+            stray,
+            status,
+        ),
+        ("unasked", quiet, UNASKED, LATE),
+        (
+            "failed",
+            held.replacen(&sixth, &failed_line("close", "failed", status), 1),
+            status,
+            LATE,
+        ),
+        (
+            "lost",
+            held.replacen(&ninth, &failed_line("open", "lost", gone), 1),
+            gone,
+            status,
+        ),
+    ] {
+        let varied = file.replace(from, to);
+        assert_ne!(varied, file, "{state}");
+        assert_eq!(admitted(&file).is_ok(), state != "lost", "{state}");
+        assert_eq!(admitted(&varied), admitted(&file), "{state}");
+    }
+}
+
+/// A file whose failed page lines hold no `state` is of the form the raw volume case wrote ahead of that
+/// member, and the reader takes it for its rows: the parts hold the rows of the file without page lines,
+/// each reading of every part, one that returned a page among them, is stated as [`STATELESS`], no part
+/// holds a look, and the file is named as stateless. So it is with the file whose first reading did not
+/// return and with the one that holds one failed reading beside nine pages. The reader falls back for no
+/// single line. A file that holds failed lines of both forms is refused at the first line of the second
+/// form, here the open part's close reading at line 3,005, the file's second failed line. In a file of the
+/// older form a row that is malformed, at line 4, and a failed line with a member more are refused as in
+/// any file. A file with no page line and a file whose every reading returned a page hold no failed line:
+/// the second reads the same in both forms, and neither is stateless.
+#[test]
+fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
+    let plain = samples(Which::Volume, 3);
+    let late = overdue();
+    let words = ["not ended", "ended", "ended", "ended"];
+    let quiet = silent(&late, ("unanswered", LATE), words);
+    let held = paged(&plain);
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = held.replacen(&sixth, &failed_line("close", "failed", status), 1);
+    let unread = Pages {
+        open: Err(STATELESS.to_owned()),
+        close: Err(STATELESS.to_owned()),
+        look: None,
+        unanswered: false,
+    };
+    for (stated, rows) in [(&quiet, &late), (&failed, &plain)] {
+        let bare = read(Which::Volume, rows).unwrap();
+        let older = unstated(stated);
+        assert!(&older != stated && !older.contains("\"state\""));
+        let raw = read(Which::Volume, &older).unwrap();
+        assert!(raw.stateless() && !read(Which::Volume, stated).unwrap().stateless());
+        assert_eq!(raw.parts().len(), 5);
+        for (part, unpaged) in raw.parts().iter().zip(bare.parts()) {
+            assert_eq!(part.pages(), Some(&unread), "the part {}", part.name());
+            assert_eq!(part.samples(), unpaged.samples());
+        }
+    }
+    assert_eq!(unstated(&held), held);
+    let unpaged = read(Which::Volume, &plain).unwrap();
+    assert!(!unpaged.stateless() && !read(Which::Volume, &held).unwrap().stateless());
+    let older = unstated(&quiet);
+    let with = failed_line("close", "unasked", UNASKED);
+    let without = unstated(&with);
+    let both = "a file states it at each failed line or at none";
+    assert_eq!(
+        refusal(Which::Volume, &quiet.replacen(&with, &without, 1)),
+        (
+            3005,
+            format!(
+                "is a failed page line with no state, and the file holds one with a state: {both}"
+            )
+        )
+    );
+    assert_eq!(
+        refusal(Which::Volume, &older.replacen(&without, &with, 1)),
+        (
+            3005,
+            format!("is a failed page line with a state, and the file holds one with none: {both}")
+        )
+    );
+    let torn = changed(&older, 4, |_| Some("[1,2]".to_owned()));
+    assert_eq!(
+        refusal(Which::Volume, &torn),
+        (4, "is no row of six members".to_owned())
+    );
+    let more = without.replacen("}\n", ",\"sequence\":2}\n", 1);
+    let formless = "is no close reading of the statistics page of the part open, and the file holds both readings of every part";
+    assert_eq!(
+        refusal(Which::Volume, &older.replacen(&without, &more, 1)),
+        (3005, formless.to_owned())
+    );
+}
+
+/// A file whose failed page lines hold no `state` names no reading that set the case's latch, and the
+/// reader holds its looks to what needs no failure's text: the case looks only once the latch is set, and
+/// asks no page from there on. Each of the four broken orders of looks and pages is refused at the line
+/// that shows it, where a reader that holds no look of such a file to a latch takes all four for their rows.
+///
+/// Two of them stand in a file with one failed line, the fixture with both readings at every part and one
+/// reading as a failed line with no state. A look behind a close reading that returned a page: the first
+/// reading is the failed line, at line 2, the open part's close reading holds the lines 3,005 to 3,007 and
+/// a look stands ahead of `read-1`, at line 3,008. A page beside a look: the open part's close reading is
+/// the failed line, at line 3,007, a look stands behind it at line 3,008, and the open reading of `read-1`
+/// returned a page, at line 3,009. The two others need a second look, which stands behind failed lines
+/// alone: in the file whose every reading is one failed line, a part behind a look that holds none, `read`
+/// with its look at line 3,261 taken out, and a look that reads `not ended` behind one that read `ended`,
+/// at that line. The file whose fourth reading is its first failed line holds three pages ahead of its
+/// first look and is taken.
+#[test]
+fn a_file_whose_failed_lines_hold_no_state_holds_its_looks_to_the_case_s_order() {
+    let plain = samples(Which::Volume, 3);
+    let look = |at_us: u64, command: &str| {
+        format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n")
+    };
+    let status = "the page command completed with the status word 0x0004";
+    let held = paged(&plain);
+    let third = page_lines("open", (6_021_004, 6_021_005, 3));
+    let looked = held.replacen(&third, &format!("{}{third}", look(6_021_003, "ended")), 1);
+    assert_ne!(looked, held);
+    let one = |at: &str, stamps: (u64, u64, u64)| {
+        let failed = unstated(&failed_line(at, "failed", status));
+        let file = looked.replacen(&page_lines(at, stamps), &failed, 1);
+        assert_eq!(file.matches("\"failed\"").count(), 1);
+        file
+    };
+    let late = overdue();
+    let quiet = |words| unstated(&silent(&late, ("unanswered", LATE), words));
+    let older = quiet(["not ended", "ended", "ended", "ended"]);
+    assert_eq!(
+        line(&older, 3261),
+        look(8_021_017, "ended").trim_end(),
+        "the look of the part read"
+    );
+    let files = [
+        (
+            one("open", (994, 995, 1)),
+            3008,
+            "the part read-1 holds a look behind a close reading that returned a page, and the raw volume case looks only behind a reading that did not return or came out of sequence, behind which it asks no page",
+        ),
+        (
+            one("close", (6_021_001, 6_021_002, 2)),
+            3009,
+            "the open reading of the part read-1 returned a page behind a reading that did not return or came out of sequence, where the raw volume case asks no page",
+        ),
+        (
+            older.replacen(&look(8_021_017, "ended"), "", 1),
+            3261,
+            "the part read holds no look, and a reading before it did not return or came out of sequence",
+        ),
+        (
+            quiet(["ended", "not ended", "ended", "ended"]),
+            3261,
+            "the part read holds a look that reads not ended, and a look before it read ended",
+        ),
+    ];
+    // The four are judged together, so a reader that takes one of them shows which.
+    let refused = files.iter().map(|(file, ..)| admitted(file).err());
+    let expected = files
+        .iter()
+        .map(|(_, at, reason)| Some((*at, (*reason).to_owned())));
+    assert_eq!(
+        refused.collect::<Vec<_>>(),
+        expected.collect::<Vec<_>>(),
+        "a look behind a page, a page behind a look, a part with no look and a look that reads not ended"
+    );
+    let stray = "the reading came out of sequence, as number 7 behind number 5";
+    let later = ["not ended", "not ended", "ended"];
+    let middle = unstated(&silent_from(&plain, 3, ("out-of-sequence", stray), &later));
+    assert!(read(Which::Volume, &middle).unwrap().stateless());
+}
+
+/// The reader holds each page line to its form and the stamps of a part's page lines to the case's order.
+/// Each file is the fixture with both readings at every part, changed in one place: in the lines 2 to 4, the
+/// open part's open reading, asked at 994 and returned at 995 ahead of the part's begin at 1,000; in its
+/// close reading at the lines 3,007 to 3,009, asked at 6,021,001 behind the part's end at 6,021,000; or in the
+/// open reading of the part `read-1` at line 3,010, asked at 6,021,004. A line of bins holds 64 bins at the
+/// most, and one of 64 bins of the longest figures stands inside the line bound and is read. A stamp out of
+/// its order is refused at the line that holds it and not at a line behind its reading's: the close reading's
+/// request at line 3,007, ahead of the reading's two lines of bins, the open reading's request of `read-1`
+/// at line 3,010, ahead of its bins and the part's opening line, and a look's stamp at the look's line,
+/// 3,006; a begin ahead of the stamp before it is refused at the part's opening line. A page returned
+/// inside the case's bound of a reading, which is strict: the file's last reading, asked at 10,021,041, is
+/// taken where it returned 999,999 microseconds behind and refused where it returned 1,000,000 behind, which
+/// the case writes as a reading that did not return.
+#[test]
+fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
+    let held = paged(&samples(Which::Volume, 3));
+    let last = page_lines("close", (10_021_041, 10_021_042, 10));
+    let inside = held.replacen(&last, &page_lines("close", (10_021_041, 11_021_040, 10)), 1);
+    let raw = read(Which::Volume, &inside).unwrap();
+    let closed = raw.parts()[4].pages().unwrap().close.as_ref();
+    assert_eq!(closed.map(|page| page.returned_us), Ok(11_021_040));
+    let late = held.replacen(&last, &page_lines("close", (10_021_041, 11_021_041, 10)), 1);
+    let bound = "the close reading of the part write returned 1000000 microseconds behind its request, and the raw volume case writes a reading that did not return inside 1000000 as one that gave no page";
+    assert_eq!(refusal(Which::Volume, &late), (4939, bound.to_owned()));
+    // A reading that did not return was written the bound or longer behind its request, so the first stamp
+    // behind it stands that far behind the stamp ahead of it, and the bound is strict here too. The open
+    // part's begin, at line 3 behind the first reading's one line, is taken 1,000,000 behind the clock's
+    // zero and refused 999,999 behind. The look of `read-1`, at line 3,008 behind the open part's close
+    // reading, is taken 1,000,000 behind that part's end and refused 999,999 behind, as it is 7 behind.
+    let plain = samples(Which::Volume, 3);
+    let words = ["not ended", "ended", "ended", "ended"];
+    let waited = |part: &str, what: &str, waited_us: u64| {
+        format!(
+            "the part {part}: {what} stands {waited_us} microseconds behind the stamp ahead of a reading that did not return, and the raw volume case writes that state 1000000 or longer behind the reading's request"
+        )
+    };
+    let first = |by: u64| silent(&shifted(&plain, 2, by), ("unanswered", LATE), words);
+    assert!(read(Which::Volume, &first(999_000)).is_ok());
+    assert_eq!(
+        refusal(Which::Volume, &first(998_999)),
+        (3, waited("open", "its begin", 999_999))
+    );
+    let second = |by: u64| {
+        let late = shifted(&plain, 3004, by);
+        silent_from(&late, 1, ("unanswered", LATE), &words)
+    };
+    assert!(read(Which::Volume, &second(999_993)).is_ok());
+    for (by, waited_us) in [(999_992, 999_999), (0, 7)] {
+        assert_eq!(
+            refusal(Which::Volume, &second(by)),
+            (3008, waited("read-1", "its look", waited_us))
+        );
+    }
+    let refused = |from: &str, to: &str| {
+        assert!(held.contains(from), "{from}");
+        refusal(Which::Volume, &held.replacen(from, to, 1))
+    };
+    let unread = |at: &str, name: &str| {
+        format!(
+            "is no {at} reading of the statistics page of the part {name}, and the file holds both readings of every part"
+        )
+    };
+    let first = "{\"page\":\"open\",\"asked_us\":994,\"returned_us\":995,\"sequence\":1,";
+    for (from, to) in [
+        (
+            first,
+            "{\"page\":\"close\",\"asked_us\":994,\"returned_us\":995,\"sequence\":1,",
+        ),
+        (
+            first,
+            "{\"page\":\"open\",\"returned_us\":995,\"asked_us\":994,\"sequence\":1,",
+        ),
+        (
+            first,
+            "{\"page\":\"open\",\"asked_us\":\"994\",\"returned_us\":995,\"sequence\":1,",
+        ),
+        (
+            first,
+            "{\"page\":\"open\",\"asked_us\":994,\"returned_us\":995,",
+        ),
+        (
+            "\"read\":{\"ops\":11,\"bytes\":13,\"time_us\":15}",
+            "\"read\":{\"ops\":11,\"bytes\":13}",
+        ),
+        (
+            "\"instance_throughput_us\":20}}",
+            "\"instance_throughput_us\":20},\"queue_length\":21}",
+        ),
+    ] {
+        assert_eq!(refused(from, to), (2, unread("open", "open")), "{to}");
+    }
+    let failed = "{\"page\":\"open\",\"failed\":\"\"}\n";
+    let empty = held.replacen(&page_lines("open", (994, 995, 1)), failed, 1);
+    assert_eq!(refusal(Which::Volume, &empty), (2, unread("open", "open")));
+    // A failed line with its state is held to its form as well: a reason of a character or more, a state
+    // that is a text, and no member more or under another name.
+    for failed in [
+        "{\"page\":\"open\",\"state\":\"failed\",\"failed\":\"\"}\n",
+        "{\"page\":\"open\",\"state\":4,\"failed\":\"the page command failed\"}\n",
+        "{\"page\":\"open\",\"failed\":\"the page command failed\",\"state\":\"failed\"}\n",
+        "{\"page\":\"open\",\"status\":\"failed\",\"failed\":\"the page command failed\"}\n",
+        "{\"page\":\"close\",\"state\":\"failed\",\"failed\":\"the page command failed\"}\n",
+    ] {
+        let changed = held.replacen(&page_lines("open", (994, 995, 1)), failed, 1);
+        let refused = refusal(Which::Volume, &changed);
+        assert_eq!(refused, (2, unread("open", "open")), "{failed}");
+    }
+    let early = "the open reading of the part open returns ahead of its request or holds the sequence number 0";
+    for to in [
+        "{\"page\":\"open\",\"asked_us\":996,\"returned_us\":995,\"sequence\":1,",
+        "{\"page\":\"open\",\"asked_us\":994,\"returned_us\":995,\"sequence\":0,",
+    ] {
+        assert_eq!(refused(first, to), (2, early.to_owned()), "{to}");
+    }
+    let bins =
+        |name: &str| format!("is no line {name} of at most 64 bins behind a reading's counters");
+    let (reads, writes) = (
+        "{\"page_read_latency\":[[0,128,5],[128,256,7]]}\n",
+        "{\"page_write_latency\":[[256,512,9]]}\n",
+    );
+    let crowded = format!(
+        "{{\"page_read_latency\":[{}]}}\n",
+        vec!["[0,1,2]"; 65].join(",")
+    );
+    for to in [
+        "{\"page_read_latency\":[[0,128],[128,256,7]]}\n",
+        "{\"page_read_latency\":[[0,128,4294967296]]}\n",
+        "{\"page_read_latency\":[0,128,5]}\n",
+        "{\"page_read_latency\":{}}\n",
+        "{\"page_write_latency\":[[0,128,5],[128,256,7]]}\n",
+        crowded.as_str(),
+        "",
+    ] {
+        assert_eq!(refused(reads, to), (3, bins("page_read_latency")), "{to}");
+    }
+    assert_eq!(refused(writes, ""), (4, bins("page_write_latency")));
+    let longest =
+        vec!["[18446744073709551615,18446744073709551615,4294967295]"; PAGE_BINS].join(",");
+    let longest = format!("{{\"page_write_latency\":[{longest}]}}\n");
+    assert_eq!(longest.len() - 1, 3544);
+    assert!(longest.len() - 1 <= LINE_MAX_BYTES);
+    let raw = read(Which::Volume, &held.replacen(writes, &longest, 1)).unwrap();
+    let Some(Ok(page)) = raw.open().pages().map(|pages| &pages.open) else {
+        panic!("the open part's open reading returned a page");
+    };
+    assert_eq!(
+        page.write_latency,
+        vec![[u64::MAX, u64::MAX, u64::from(u32::MAX)]; PAGE_BINS]
+    );
+    for (from, to, at, fault) in [
+        (
+            first,
+            "{\"page\":\"open\",\"asked_us\":994,\"returned_us\":1001,\"sequence\":1,",
+            5,
+            "the part open: its begin stands ahead of its open reading's return",
+        ),
+        (
+            "{\"page\":\"close\",\"asked_us\":6021001,\"returned_us\":6021002,",
+            "{\"page\":\"close\",\"asked_us\":6020999,\"returned_us\":6021002,",
+            3007,
+            "the part open: its close reading's request stands ahead of its end",
+        ),
+        (
+            "{\"page\":\"open\",\"asked_us\":6021004,",
+            "{\"page\":\"open\",\"asked_us\":6021001,",
+            3010,
+            "the part read-1: its open reading's request stands ahead of the part before it and its close reading",
+        ),
+    ] {
+        assert_eq!(refused(from, to), (at, fault.to_owned()), "{to}");
+    }
+    // A look is held to its form, and its stamp to its place between the part before and its own part's
+    // open reading: here in the file whose first reading came out of sequence, ahead of the part `read-1`,
+    // which begins at 6,021,010 behind the open part's end at 6,021,000.
+    let quiet = silent(
+        &samples(Which::Volume, 3),
+        ("out-of-sequence", "the reading came out of sequence"),
+        ["ended"; 4],
+    );
+    let look = "{\"page_look\":{\"at_us\":6021007,\"command\":\"ended\"}}\n";
+    // A page line and a look are told by their first member and not by their opening bytes: with white
+    // space inside the first page line, and inside a look, the file reads as it did.
+    let first_page = "{\"page\":\"open\",\"asked_us\":994,";
+    let spaced = held.replacen(first_page, "{ \"page\" : \"open\", \"asked_us\":994,", 1);
+    assert!(spaced != held);
+    assert_eq!(
+        read(Which::Volume, &spaced).unwrap(),
+        read(Which::Volume, &held).unwrap()
+    );
+    let wide = "{ \"page_look\" : {\"at_us\":6021007, \"command\":\"ended\"}}\n";
+    assert!(quiet.contains(look));
+    assert_eq!(
+        read(Which::Volume, &quiet.replacen(look, wide, 1)).unwrap(),
+        read(Which::Volume, &quiet).unwrap()
+    );
+    let formless = "is no look at a page command ahead of the part read-1";
+    for (to, at, fault) in [
+        (
+            "{\"page_look\":{\"at_us\":6021007,\"command\":\"unknown\"}}\n",
+            3006,
+            formless,
+        ),
+        (
+            "{\"page_look\":{\"command\":\"ended\",\"at_us\":6021007}}\n",
+            3006,
+            formless,
+        ),
+        (
+            "{\"page_look\":{\"at_us\":6021007,\"command\":\"ended\"},\"part\":\"read-1\"}\n",
+            3006,
+            formless,
+        ),
+        (
+            "{\"page_look\":{\"at_us\":6020999,\"command\":\"ended\"}}\n",
+            3006,
+            "the part read-1: its look stands ahead of the part before it and its close reading",
+        ),
+        (
+            "{\"page_look\":{\"at_us\":6021011,\"command\":\"ended\"}}\n",
+            3008,
+            "the part read-1: its begin stands ahead of its look",
+        ),
+    ] {
+        assert!(quiet.contains(look));
+        let changed = quiet.replacen(look, to, 1);
+        assert_eq!(
+            refusal(Which::Volume, &changed),
+            (at, fault.to_owned()),
+            "{to}"
+        );
+    }
+}
+
+/// A close reading that did not return was written the case's bound of a second or longer behind its
+/// request, which stands at or behind its part's end, so that part ended a second or more below the last
+/// microsecond a stamp holds. Behind the file's last part no stamp follows that a wait could be read from.
+/// The fixture with both readings at every part, its part `write` moved to end at a given microsecond and
+/// its last reading, at line 4,939, unanswered, is taken where that end stands 1,000,000 below the last
+/// microsecond, the latest end behind which the case could write that state, and refused at the reading
+/// where the end stands 999,999 below it. A reader that holds the wait at the next part alone takes both.
+#[test]
+fn an_unanswered_close_reading_stands_the_case_s_bound_below_the_last_microsecond() {
+    let plain = samples(Which::Volume, 3);
+    let opened = "{\"part\":\"write\",\"depth\":";
+    let at = plain.lines().position(|line| line.starts_with(opened));
+    let from = 1 + at.expect("the fixture holds the part write");
+    // The part `write` ends at 10,021,040 in the fixture.
+    let last = |end_us: u64| {
+        let moved = shifted(&plain, from, end_us - 10_021_040);
+        silent_from(&moved, 9, ("unanswered", LATE), &[])
+    };
+    let latest = u64::MAX - PAGE_BOUND_US;
+    assert_eq!(latest, 18_446_744_073_708_551_615);
+    let raw = read(Which::Volume, &last(latest)).unwrap();
+    assert_eq!(raw.parts()[4].end_us(), latest);
+    assert_eq!(raw.parts()[4].pages().unwrap().close, Err(LATE.to_owned()));
+    let reason = "the close reading of the part write is unanswered behind the part's end at 18446744073708551616, and the raw volume case writes that state 1000000 or longer behind the reading's request, behind the last microsecond a stamp holds";
+    assert_eq!(
+        refusal(Which::Volume, &last(latest + 1)),
+        (4939, reason.to_owned())
+    );
+}
+
+/// A stamp is held against the one before it as its line is read, so a stamp out of its order is refused at
+/// the line that holds it, also where the file ends inside its reading. The fixture with both readings at
+/// every part is cut behind the counters of its last reading, at line 4,939. Where that reading is asked at
+/// 10,021,039, ahead of its part's end at 10,021,040, the refusal names the stamp at line 4,939, the first
+/// line out of order, where a reader that holds a reading's stamps behind its two lines of bins names the
+/// missing line of bins, at line 4,940. Where the reading is asked behind the part's end, the first line the
+/// cut file lacks is that line of bins.
+///
+/// A look's stamp is held at the look's own line as well. The file whose second reading, the open part's
+/// close reading, did not return holds the look of `read-1` at line 3,008 and is cut behind that line. A
+/// look at 6,020,999, ahead of the open part's end at 6,021,000, is refused there as out of its order, and
+/// a look at 6,021,007, 7 microseconds behind that end, as too soon behind a reading that did not return,
+/// where a reader that holds a look's stamp once the part's open reading is read names the missing
+/// reading, at line 3,009, for both. A look a second behind the end stands in its order and waited out
+/// the bound, so the first line that cut file lacks is that reading.
+#[test]
+fn a_stamp_out_of_its_order_is_refused_at_its_line_where_the_file_ends_inside_its_reading() {
+    let held = paged(&samples(Which::Volume, 3));
+    let last = page_lines("close", (10_021_041, 10_021_042, 10));
+    let cut = |asked_us: u64| {
+        let reading = page_lines("close", (asked_us, 10_021_042, 10));
+        let counters = reading.lines().next().expect("a reading's counters");
+        let cut = held.replacen(&last, &format!("{counters}\n"), 1);
+        assert_eq!(cut.lines().count(), 4939);
+        refusal(Which::Volume, &cut)
+    };
+    let early = "the part write: its close reading's request stands ahead of its end";
+    assert_eq!(cut(10_021_039), (4939, early.to_owned()));
+    let bins = "is no line page_read_latency of at most 64 bins behind a reading's counters";
+    assert_eq!(cut(10_021_041), (4940, bins.to_owned()));
+    let later = ["not ended", "ended", "ended", "ended"];
+    let silent = silent_from(&samples(Which::Volume, 3), 1, ("unanswered", LATE), &later);
+    let look = line(&silent, 3008);
+    assert!(look.starts_with("{\"page_look\":{\"at_us\":6021007,"));
+    let ahead: Vec<&str> = silent.lines().take(3007).collect();
+    let looked = |at_us: u64| {
+        let look = look.replacen("6021007", &at_us.to_string(), 1);
+        refusal(Which::Volume, &format!("{}\n{look}\n", ahead.join("\n")))
+    };
+    let early =
+        "the part read-1: its look stands ahead of the part before it and its close reading";
+    assert_eq!(looked(6_020_999), (3008, early.to_owned()));
+    let soon = "the part read-1: its look stands 7 microseconds behind the stamp ahead of a reading that did not return, and the raw volume case writes that state 1000000 or longer behind the reading's request";
+    assert_eq!(looked(6_021_007), (3008, soon.to_owned()));
+    let unread = "is no open reading of the statistics page of the part read-1, and the file holds both readings of every part";
+    assert_eq!(looked(7_021_000), (3009, unread.to_owned()));
+}
+
+/// The driver numbers its readings upward, so a returned page's sequence number rises above that of the
+/// returned page before it in the file. The fixture with both readings at every part numbers them 1 to 10:
+/// its third reading, the open reading of `read-1` at line 3,010, stands behind the open part's close
+/// reading under the number 2 and is refused at its line under that number again and under the falling
+/// number 1, where a reader that holds a number to be no 0 alone takes both. A failed line holds no number
+/// of its own, and the driver numbered its reading as well: with the sixth reading as one failed line, at
+/// line 4,273, the seventh at line 4,274 is taken under its own number 7, refused under the fifth's number
+/// 5, which a reader that begins again behind a failed line takes, and refused under the number 6, the
+/// failed reading's own, which a reader that holds a page against the returned page before it alone takes.
+#[test]
+fn a_returned_page_s_sequence_number_rises_above_that_of_the_page_before_it() {
+    let held = paged(&samples(Which::Volume, 3));
+    let low = |at: &str, part: &str, sequence: u64, before: u64| {
+        format!(
+            "the {at} reading of the part {part} holds the sequence number {sequence}, which does not rise above the {before} of the returned page before it: the driver numbers its readings upward"
+        )
+    };
+    let third = |sequence: u64| page_lines("open", (6_021_004, 6_021_005, sequence));
+    for sequence in [2, 1] {
+        let numbered = held.replacen(&third(3), &third(sequence), 1);
+        assert_eq!(
+            refusal(Which::Volume, &numbered),
+            (3010, low("open", "read-1", sequence, 2))
+        );
+    }
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = held.replacen(&sixth, &failed_line("close", "failed", status), 1);
+    assert!(read(Which::Volume, &failed).is_ok());
+    let seventh = |sequence: u64| page_lines("open", (8_021_024, 8_021_025, sequence));
+    let again = failed.replacen(&seventh(7), &seventh(5), 1);
+    assert_eq!(
+        refusal(Which::Volume, &again),
+        (4274, low("open", "write-1", 5, 5))
+    );
+    let own = failed.replacen(&seventh(7), &seventh(6), 1);
+    let counted = "the open reading of the part write-1 holds the sequence number 6, which rises above the 5 of the returned page before it by no more than the count of the failed lines between the two, 1: the driver numbers a failed reading as well";
+    assert_eq!(refusal(Which::Volume, &own), (4274, counted.to_owned()));
 }

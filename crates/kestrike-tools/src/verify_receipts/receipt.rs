@@ -12,18 +12,21 @@ use std::path::{Path, PathBuf};
 
 use super::completion::{Completion, interrupted};
 use super::controls::control_runs;
-use super::evidence::{named, opened, read_committed, read_open};
+use super::envelope::ARCHIVE_ROWS;
+use super::evidence::{bytes_of, named, read_committed, recorded};
 use super::fault::Fault;
 use super::fuzz::{Logs, count, fuzz_completion_through};
 use super::lane_evidence::lane_evidence;
-use super::shared::{READ_LIMIT, dict_of, positive, read_json, same_json};
+use super::shared::{
+    NUMBER_BYTES, READ_LIMIT, dict_of, json_of, pin_lines, positive, read_json, same_json,
+};
 use super::values::{holds, listed, member};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::text::{newlines, text};
 use crate::{ownership, python, selector};
 
 /// The receipt binds the digest of each listed file present in the lane's evidence directory.
-const INPUTS: [&str; 16] = [
+const INPUTS: [&str; 17] = [
     "list.txt",
     "ignored.txt",
     "run.txt",
@@ -40,7 +43,11 @@ const INPUTS: [&str; 16] = [
     "unheld.txt",
     "contract.txt",
     "peak-rss.txt",
+    ARCHIVE_ROWS,
 ];
+
+/// The evidence file that names the commit a lane ran on: the commit's id and one line feed.
+pub(crate) const COMMIT_RECORD: &str = "commit.txt";
 
 /// The members of a selection report in which a saved report can differ from the judged one.
 const VERDICT_FIELDS: [&str; 6] = ["code", "credited", "cfg", "module", "rows", "targets"];
@@ -202,14 +209,33 @@ pub fn selection_args(
     Ok(Some(vec![text!("--cfg=", cfg)]))
 }
 
-/// `bytes_of` returns the bytes of the evidence file `name`, or `None` where no entry stands at
-/// the name.
-fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
-    let path = named(evidence, name);
-    match opened(evidence, name)? {
-        Some(file) => read_open(file, &path, limit).map(Some),
-        None => Ok(None),
+/// `other_commit` returns `None` when `record` is `revision` followed by one line feed, and
+/// otherwise returns `Some` containing up to 80 bytes from the start of `record`,
+/// ASCII-escaped and enclosed in double quotes.
+pub(super) fn other_commit(record: &[u8], revision: &[u8]) -> Option<String> {
+    if record.strip_suffix(b"\n") == Some(revision) {
+        return None;
     }
+    let head = &record[..record.len().min(80)];
+    Some(format!("\"{}\"", head.escape_ascii()))
+}
+
+pub(super) fn recorded_commit(
+    evidence: &Path,
+    commit: &[u8],
+) -> Result<Result<String, String>, Fault> {
+    let Some(record) = recorded(evidence, COMMIT_RECORD)? else {
+        return Ok(Err(format!(
+            "its evidence holds no {COMMIT_RECORD}, which the lane writes ahead of its first build in a checkout at one commit"
+        )));
+    };
+    Ok(match other_commit(&record, commit) {
+        None => Ok(python::hexdigest(&record)),
+        Some(stated) => Err(format!(
+            "its {COMMIT_RECORD} holds {stated}, and the judged commit is {}",
+            commit.escape_ascii()
+        )),
+    })
 }
 
 /// `Selected` holds the text the selector derives from a file's bytes or the error it returns
@@ -222,6 +248,8 @@ type Selected = Result<Text, selector::Error>;
 /// [`Held::selected`], the digest the receipt binds is the digest of the bytes that one read
 /// returned. [`Held::bytes`] reads a name once, so a later read replaces no recorded digest.
 /// For a name with no record, [`Held::digest`] reads the file to hash it alone.
+/// [`Held::record`] parses the bytes whose digest [`Held::bytes`] records, so the receipt binds
+/// each embedded record to the digest of the same bytes.
 struct Held<'a> {
     evidence: &'a Path,
     /// `digests` maps each name read to the SHA-256 of its bytes or to null if the read found
@@ -287,6 +315,26 @@ impl<'a> Held<'a> {
         let path = named(self.evidence, name);
         let bytes = self.bytes(name)?;
         Ok(bytes.map(|bytes| selector::read_bytes(&path, bytes)))
+    }
+
+    /// `record` parses the bytes from [`Held::bytes`] with [`json_of`] and the `NUMBER_BYTES`
+    /// limit. It returns null when `name` is absent or the parse refuses the bytes.
+    ///
+    /// # Errors
+    ///
+    /// `record` returns the faults of [`Held::bytes`], and the crash of [`json_of`] for a parse
+    /// that found no room ([`Fault::found_no_room`]): such a read says nothing of the record,
+    /// so it is no record the parse refuses.
+    fn record(&mut self, name: &str) -> Result<Value, Fault> {
+        let path = named(self.evidence, name);
+        let Some(bytes) = self.bytes(name)? else {
+            return Ok(Value::Null);
+        };
+        match json_of(&path, &bytes, NUMBER_BYTES, json::try_parse) {
+            Ok(record) => Ok(record),
+            Err(crash) if crash.found_no_room() => Err(crash.into()),
+            Err(_) => Ok(Value::Null),
+        }
     }
 
     /// `digest` returns the recorded digest of `name`, or `None` for a recorded absence. A name
@@ -418,7 +466,14 @@ struct Judged {
 /// opens with `-` reads as a path. Where `held.selected` returns `Ok(None)` for `list.txt` or
 /// `ignored.txt`, where `run` or `exit_text` is `None`, or where `exit_text`
 /// is no exit code, no judgment runs and `unbound` names each such input; a judge that refuses
-/// its arguments gives one `unbound` reason with its exit.
+/// its arguments gives one `unbound` reason with its exit. Under `--cfg=ordinary`, `judged_selection`
+/// reads each name of `selector::record_names` through `held.selected` and, where there is one, adds
+/// `--outcomes=` with the evidence directory to the judge's words.
+///
+/// # Errors
+///
+/// `judged_selection` returns the faults of [`Held::selected`] and of [`written`], a parse of
+/// the judge's document that finds no room among them.
 fn judged_selection(
     top: &Path,
     cfg_args: &[Text],
@@ -454,6 +509,18 @@ fn judged_selection(
     if !unbound.is_empty() {
         return Ok(none(unbound));
     }
+    let ordinary = cfg_args.iter().any(|word| *word == "--cfg=ordinary");
+    let names = match ordinary {
+        true => selector::record_names(held.evidence),
+        false => Ok(Vec::new()),
+    };
+    let recorded = !matches!(&names, Ok(names) if names.is_empty());
+    let mut records = Vec::new();
+    for name in names.unwrap_or_default() {
+        if let Some(text) = held.selected(&name)? {
+            records.push((held.evidence.join(&name), text));
+        }
+    }
     let mut words = Vec::new();
     for word in cfg_args {
         words.push(word.to_os().ok_or_else(|| {
@@ -476,7 +543,16 @@ fn judged_selection(
         "--exit={}",
         exit_text.unwrap_or("None")
     )));
-    let inputs = |path: &Path| match served.iter().find(|(served, _)| served == path) {
+    if recorded {
+        let mut word = OsString::from("--outcomes=");
+        word.push(held.evidence);
+        words.push(word);
+    }
+    let served = served.iter().map(|(path, text)| (path, *text));
+    let served: Vec<(&PathBuf, &Selected)> = served
+        .chain(records.iter().map(|(path, text)| (path, text)))
+        .collect();
+    let inputs = |path: &Path| match served.iter().find(|(served, _)| *served == path) {
         Some((_, Ok(text))) => Ok(Cow::Borrowed(text)),
         Some((_, Err(error))) => Err(error.clone()),
         None => Err(selector::Error::Fault(text!(
@@ -494,9 +570,26 @@ fn judged_selection(
             usize::from(exit)
         )]));
     }
+    written(&out)
+}
+
+/// `written` reads the document the selection judge wrote: an object whose `report` is an
+/// object, with the run's `summaries` where they are an object.
+///
+/// # Errors
+///
+/// `written` returns a `ValueError` fault for an output that is no such document, and the
+/// crash `the selection judge wrote a document whose read found no room: <n> more bytes do not
+/// fit in memory` for a parse that the allocator refuses a reservation: such a read says
+/// nothing of the judgment, so it is no output of another form.
+fn written(out: &[u8]) -> Result<Judged, Fault> {
     let unread = || Fault::new("ValueError", "the selection judge wrote no judged document");
-    let document = str::from_utf8(&out).map_err(|_| unread())?;
-    let Ok(Value::Object(mut document)) = json::parse(document.trim_end_matches('\n')) else {
+    let document = str::from_utf8(out).map_err(|_| unread())?;
+    let read = json::try_parse(document.trim_end_matches('\n')).map_err(|unfit| {
+        let room = "the selection judge wrote a document whose read found no room: ";
+        Fault::no_room("Crash", text!(room, unfit.to_string()))
+    })?;
+    let Ok(Value::Object(mut document)) = read else {
         return Err(unread());
     };
     let Some(Value::Object(report)) = document.remove("report") else {
@@ -634,7 +727,9 @@ fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object
 /// cannot be read as JSON, where `report.json` holds no object, where an evidence file is a
 /// symbolic link, exceeds [`READ_LIMIT`] or is no UTF-8 where its text is read, where the exit
 /// code of a lane without [`selection_args`] is no integer, where the inventory lacks a member a
-/// rule reads, and where a committed file cannot be read.
+/// rule reads, where a committed file cannot be read, and, as a `ValueError` fault, where
+/// `pins.txt` holds more than [`super::shared::PINS_LINES`] lines or more than
+/// [`super::shared::PINS_BYTES`] bytes.
 pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault> {
     derived(lane, evidence).map(|(receipt, _)| receipt)
 }
@@ -651,9 +746,12 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
     let (job, module) = (lane.job, lane.module);
     let fuzz = declared_lanes(lane.inventory, false)?.contains(job);
     let report_path = named(evidence, "report.json");
-    let report = match ownership::status(&report_path)? {
+    // The saved report is read once, through the record of the evidence's reads: the receipt
+    // takes the report's verdict and module from the bytes whose digest it binds.
+    let mut held = Held::new(evidence);
+    let report = match held.bytes("report.json")? {
         None => None,
-        Some(_) => match read_json(&report_path)? {
+        Some(bytes) => match json_of(&report_path, &bytes, NUMBER_BYTES, json::try_parse)? {
             Value::Object(report) => Some(report),
             Value::Null => None,
             _ => {
@@ -664,7 +762,21 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
             }
         },
     };
-    let mut held = Held::new(evidence);
+    if matches!(job.to_str(), Some("workspace" | "loom" | "tlc"))
+        && let Some(record) = held.bytes(COMMIT_RECORD)?
+        && let Some(stated) = other_commit(&record, lane.revision.as_bytes())
+    {
+        let reason = text!(
+            "the evidence's ",
+            COMMIT_RECORD,
+            " holds ",
+            stated,
+            ", and the receipt's revision is ",
+            lane.revision.repr(),
+            ": the lane ran on another commit than the receipt would name"
+        );
+        return Err(Fault::new("Refusal", reason));
+    }
     let exit_text = held.text("exit.txt")?;
     let cfg_args = selection_args(lane.inventory, job, module)?;
     let exit_code = match &exit_text {
@@ -733,7 +845,7 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         };
         match names {
             Ok(names) => (passed, failed) = names,
-            Err(refusal) if refusal.contains(&Text::from(CANCELLED)) => {
+            Err(refusal) if refusal.starts_with(&Text::from(CANCELLED)) => {
                 (completion, detail) = (Completion::Timeout, Value::String(refusal));
             }
             Err(refusal) if completion == Completion::Completed => {
@@ -760,13 +872,27 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
     let mut executed: Vec<Text> = passed.iter().flat_map(|(_, names)| names.clone()).collect();
     executed.sort();
     failed.sort();
-    let pins: Vec<Value> = held
-        .text("pins.txt")?
-        .map(|pins| Text::from(pins).splitlines())
-        .unwrap_or_default()
+    let pins = match held.text("pins.txt")? {
+        Some(pins) => pin_lines(&pins, false, |bound| {
+            let path = named(evidence, "pins.txt");
+            Fault::new("ValueError", text!(path, ": it holds ", bound))
+        })?
         .into_iter()
         .map(Value::String)
-        .collect();
+        .collect(),
+        None => Vec::new(),
+    };
+    if *job == "loom" {
+        held.digest("loom-env.txt")?;
+    }
+    let qualified = match job.to_str() {
+        Some(job) if ENVELOPED.contains(&job) => Some(held.record("qualified.json")?),
+        _ => None,
+    };
+    let guest = match job.to_str() {
+        Some("qemu") => Some(held.record("guest.json")?),
+        _ => None,
+    };
     let inputs = digests(lane, &mut held, fuzz)?;
     let name = match (job.to_str(), module) {
         (Some("loom"), Some(module)) => text!("loom ", module),
@@ -800,12 +926,11 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
     }
     let texts = |names: Vec<Text>| Value::Array(names.into_iter().map(Value::String).collect());
     let mut receipt = Object::new();
-    let record = |name: &str| read_json(&named(evidence, name)).unwrap_or(Value::Null);
-    if job.to_str().is_some_and(|job| ENVELOPED.contains(&job)) {
-        receipt.insert("qualified", record("qualified.json"));
+    if let Some(qualified) = qualified {
+        receipt.insert("qualified", qualified);
     }
-    if *job == "qemu" {
-        receipt.insert("guest", record("guest.json"));
+    if let Some(guest) = guest {
+        receipt.insert("guest", guest);
     }
     if *job == "miri" {
         let controls = member(member(lane.inventory, "miri")?, "controls")?;

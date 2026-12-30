@@ -17,7 +17,7 @@ use super::{FormatId, GuardedLoad};
 
 const SECTORS: usize = UNIT_LEN / 512;
 const MIXES: u32 = 3u32.pow(SECTORS as u32);
-const LANDINGS: u32 = MIXES + SECTORS as u32 - 1;
+pub(crate) const LANDINGS: u32 = MIXES + SECTORS as u32 - 1;
 const LAYOUT: Layout = Layout {
     unit: 4096,
     metadata_units: 16,
@@ -87,7 +87,10 @@ fn kept(new: &[u8], sector: usize) -> Vec<u8> {
     bytes
 }
 
-fn landings<'a>(old: &'a [u8], new: &'a [u8]) -> impl Iterator<Item = (u32, Vec<u8>)> + 'a {
+pub(crate) fn landings<'a>(
+    old: &'a [u8],
+    new: &'a [u8],
+) -> impl Iterator<Item = (u32, Vec<u8>)> + 'a {
     (0..MIXES)
         .map(move |mix| (mix, landing(old, new, mix)))
         .chain((1..SECTORS).map(move |sector| (MIXES + sector as u32, kept(new, sector))))
@@ -152,6 +155,7 @@ fn root_matrix(old: &[u8]) -> Result<[u32; 3], String> {
             }
             Ok(decoded) if Some(&decoded) == before.as_ref() && bytes == old => seen[0] += 1,
             Err(Undecodable::Invalid) => seen[2] += 1,
+            Err(Undecodable::Blank) if bytes.iter().all(|&byte| byte == 0) => seen[2] += 1,
             other => {
                 return Err(format!(
                     "a torn root landing decoded as a root: landing {mix}: {other:?}"
@@ -322,6 +326,7 @@ fn first_sector_splits() -> Result<u32, String> {
                     match probe(crc, &sealed, &bytes, Slot::A) {
                         Ok(_) if images.contains(&&bytes) => {}
                         Err(Undecodable::Invalid) => {}
+                        Err(Undecodable::Blank) if bytes.iter().all(|&byte| byte == 0) => {}
                         other => return Err(format!("first sector split at {point}: {other:?}")),
                     }
                     if matches!(
@@ -430,6 +435,10 @@ pub(crate) fn fold_capped() -> Planted {
 
 pub(crate) fn skips_identity() -> Planted {
     Planted::arm(Plant::SkipsIdentity)
+}
+
+pub(crate) fn magic_alone() -> Planted {
+    Planted::arm(Plant::MagicAlone)
 }
 
 impl Drop for Planted {
@@ -722,6 +731,12 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
         "recovery/root.rs:",
         "a continuation is one area unit: block 3\\n  left: 8192\\n right: 4096",
         || begun().feed(crc, &sealed, &whole[8192..]),
+    );
+    panics_at(
+        "a zeroed second half, which fails the crc, fed under the 4,096-byte area",
+        "recovery/root.rs:",
+        "a continuation is one area unit: block 3\\n  left: 8192\\n right: 4096",
+        || begun().feed(crc, &sealed, &[0; 8192]),
     );
     for len in [4096, 8191, 8193, 16_384] {
         let case = format!("a continuation of {len} bytes");

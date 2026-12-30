@@ -235,8 +235,18 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     command.env("STUB_ENV", lane.path("cargo-env.txt"));
     command.env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"));
     configure_corpus(&lane, &mut command, &corpus, false, &run);
+    fs::create_dir_all(lane.path("evidence")).expect("the evidence of an earlier run");
+    for name in ["controls.txt", "control-1.txt", "control-12.txt"] {
+        fs::write(lane.path("evidence").join(name), "an earlier run's\n").expect(name);
+    }
     let got = lane.run(command);
     assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(
+        control_logs(&lane),
+        0,
+        "a run that ends ahead of its controls"
+    );
+    assert!(!lane.path("evidence/controls.txt").exists());
     let dump = lane.read("cargo-env-dump.txt");
     let cleared = [
         "CARGO_RESOLVER_LOCKFILE_PATH=",
@@ -765,17 +775,20 @@ fn a_miri_lane_started_under_noclobber_keeps_it_behind_the_survivor_check() {
     );
 }
 
-const GUARDED: [(&str, &[&str]); 10] = [
+const GUARDED: [(&str, &[&str]); 13] = [
     ("miri", &["miri"]),
     ("summary miri", &["summary", "miri"]),
     ("sweep", &["sweep"]),
     ("summary sweep", &["summary", "sweep"]),
+    ("asan", &["asan"]),
+    ("qemu", &["qemu"]),
     ("summary kani", &["summary", "kani", "pr"]),
     ("summary genmc", &["summary", "genmc", "pr"]),
     ("summary workspace", &["summary", "workspace"]),
     ("summary", &["summary"]),
     ("summary", &["summary", "work\nspace"]),
     ("toolchains", &["toolchains"]),
+    ("herdtools", &["herdtools"]),
 ];
 
 #[test]
@@ -1169,7 +1182,8 @@ fn startup_functions_under_the_names_of_the_lane_s_builtins_never_run_in_the_lan
                 case \" $* \" in *\" KESTRIKE_MEASURE_INSTALL_RUN \"*) return 0 ;; esac; \
                 builtin unset \"$@\"; export BASH_ENV=startup; }\n\
                 exit() { printf 'exit %s\\n' \"$*\" >> \"$STARTUP_RECORD\"; return 0; }\n\
-                export -f unset exit\n\
+                readonly() { printf 'readonly %s\\n' \"$*\" >> \"$STARTUP_RECORD\"; return 0; }\n\
+                export -f unset exit readonly\n\
                 export KESTRIKE_MEASURE_INSTALL_RUN=shipped\n";
     lane.tree()
         .create(Path::new("startup"), text.as_bytes())
@@ -1179,6 +1193,7 @@ fn startup_functions_under_the_names_of_the_lane_s_builtins_never_run_in_the_lan
         "BASH_ENV",
         "BASH_FUNC_unset%%",
         "BASH_FUNC_exit%%",
+        "BASH_FUNC_readonly%%",
         "LANE_DUMMY_SECRET",
     ];
     let mut command = step(&lane, "miri");
@@ -1196,7 +1211,7 @@ fn startup_functions_under_the_names_of_the_lane_s_builtins_never_run_in_the_lan
     assert_eq!(
         lane.read("startup-record.txt"),
         "ran\n",
-        "the startup file runs once and neither of its functions runs"
+        "the startup file runs once and none of its functions runs"
     );
     let left = unexpected(&lane, &absent);
     assert_eq!(
@@ -1225,6 +1240,10 @@ fn a_startup_exit_function_leaves_each_refusal_of_the_lane_at_status_2() {
         (format!("{exit}readonly -f exit\n"), functions),
         (
             format!("unset() {{ return 0; }}\nreadonly -f unset\n{exit}"),
+            functions,
+        ),
+        (
+            format!("readonly() {{ return 0; }}\nbuiltin readonly -f readonly\n{exit}"),
             functions,
         ),
         (format!("{exit}readonly BASH_ENV\n"), shells),
@@ -1332,6 +1351,14 @@ fn refusal(id: &str, exit: &str) -> String {
     }
 }
 
+fn control_logs(lane: &Lane) -> usize {
+    let listed = fs::read_dir(lane.path("evidence")).expect("the evidence lists");
+    let names = listed.map(|entry| entry.expect("an entry").file_name());
+    names
+        .filter(|name| name.to_string_lossy().starts_with("control-"))
+        .count()
+}
+
 #[test]
 fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
     let corpus = Corpus::load("miri");
@@ -1429,6 +1456,7 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
             })
             .collect();
         assert_eq!(lane.read("evidence/controls.txt"), rows);
+        assert_eq!(control_logs(&lane), ran.len(), "an earlier row's log stays");
         if let Some(index) = refused_at {
             let failure = lane.read("evidence/failure.txt");
             assert!(failure.contains(&refusal(&ran[index].0, exit)), "{failure}");

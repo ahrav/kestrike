@@ -21,6 +21,8 @@ use std::io;
 use std::rc::Rc;
 
 use super::dynamo::{Dynamo, Exchange, Fault};
+#[cfg(test)]
+use super::{Ask, Pace};
 use super::{
     Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
@@ -29,6 +31,13 @@ use crate::failover::records::{Namespace, Record, ShardRecord};
 /// The namespace a [`SimStore`] starts with.
 pub(crate) const NAMESPACE: Namespace =
     Namespace::new(*b"simulated-store1").expect("nonzero namespace");
+
+/// [`SimStore::write_asked`] gives the last write this deadline for [`Ask::Short`].
+#[cfg(test)]
+pub(crate) const ASK_US: u64 = 250_000;
+
+/// By default, an [`Arm::Takes`] write returns [`Outcome::Unknown`] when `us >= FULL_US`.
+pub(crate) const FULL_US: u64 = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
@@ -50,6 +59,11 @@ pub(crate) enum Arm {
     Timeout {
         commit: bool,
     },
+    /// The write applies on receipt and its reply takes `us` microseconds: a write whose deadline is longer
+    /// than `us` returns the store's reply, and every other write returns unknown.
+    Takes {
+        us: u64,
+    },
     /// An error reply that may accompany a commit: the write applies when `commit`, and the reply is unknown.
     Failure {
         commit: bool,
@@ -59,6 +73,11 @@ pub(crate) enum Arm {
     /// The exchange returns [`Fault::Unsent`], preserving store state. [`Dynamo`] maps the fault to its production
     /// reply.
     Unsent,
+    /// The exchange returns a throttling code for the write, and the store applies the write only when `commit` is
+    /// true. [`Dynamo`] maps the code to its production reply.
+    Throttled {
+        commit: bool,
+    },
     /// Contract arm: a read that overlaps a write's commit misses it and returns the record's previous version. A
     /// stale arm on a record with fewer than two committed versions panics, so a schedule that tests nothing fails.
     StaleRead,
@@ -82,6 +101,8 @@ pub(crate) struct SimStore {
     held_serials: VecDeque<u64>,
     parked_serials: VecDeque<u64>,
     received: u64,
+    /// The deadline, in microseconds, of the write under way.
+    within_us: u64,
     history: BTreeMap<Key, Vec<Item>>,
     /// `writers[key][i]` is the serial of the write that committed `history[key][i]`.
     writers: BTreeMap<Key, Vec<u64>>,
@@ -98,6 +119,11 @@ pub(crate) struct SimStore {
     pub(crate) flips: Vec<u64>,
     /// The store counts each read and write on receipt, regardless of arm or outcome.
     requests: BTreeMap<Key, u64>,
+    /// While set, the requests of one [`Store::read_all`] or [`Store::write_all`] call reach the store in an order
+    /// drawn from this generator. Each request takes the next scheduled arm on arrival, and the results return in
+    /// the call's order.
+    #[cfg(test)]
+    pub(crate) shuffled: Option<crate::storage::seeded::SplitMix64>,
 }
 
 impl SimStore {
@@ -111,6 +137,7 @@ impl SimStore {
             held_serials: VecDeque::new(),
             parked_serials: VecDeque::new(),
             received: 0,
+            within_us: FULL_US,
             history: BTreeMap::new(),
             writers: BTreeMap::new(),
             drained: Vec::new(),
@@ -118,12 +145,33 @@ impl SimStore {
             acknowledged: BTreeMap::new(),
             flips: Vec::new(),
             requests: BTreeMap::new(),
+            #[cfg(test)]
+            shuffled: None,
         }
+    }
+
+    /// `arrivals` returns the positions `0..count` in the order in which the requests of one call reach the store:
+    /// ascending, or drawn from `shuffled` while it is set.
+    #[cfg(test)]
+    fn arrivals(&mut self, count: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..count).collect();
+        if let Some(drawn) = &mut self.shuffled {
+            for at in (1..count).rev() {
+                order.swap(at, drawn.below(at as u64 + 1) as usize);
+            }
+        }
+        order
     }
 
     #[cfg(test)]
     pub(crate) fn requests(&self, key: &Key) -> u64 {
         self.requests.get(key).copied().unwrap_or(0)
+    }
+
+    /// The requests received on all keys, including keys with no committed version.
+    #[cfg(test)]
+    pub(crate) fn asked(&self) -> u64 {
+        self.requests.values().sum()
     }
 
     /// Every key that holds a committed version.
@@ -312,8 +360,66 @@ impl Store for SimStore {
         outcome
     }
 
+    #[cfg(test)]
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let mut read: Vec<_> = keys.iter().map(|_| Err(Unavailable)).collect();
+        for at in self.arrivals(keys.len()) {
+            read[at] = self.read(&keys[at]);
+        }
+        read
+    }
+
+    #[cfg(test)]
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        let mut written = vec![Outcome::Unknown; writes.len()];
+        for at in self.arrivals(writes.len()) {
+            let (key, write) = &writes[at];
+            written[at] = self.write(key, write);
+        }
+        written
+    }
+
+    /// The writes reach the store in input order. The last write's deadline is [`ASK_US`] for [`Ask::Short`],
+    /// [`FULL_US`] less [`ASK_US`] for [`Ask::Rest`] and [`FULL_US`] for [`Ask::Full`]. A short ask is silent
+    /// under `Delay`, `Reorder`, `Hold`, `Timeout`, and `Takes` of at least its deadline. An unarmed write and
+    /// a `Takes` under half of [`ASK_US`] are brisk.
+    #[cfg(test)]
+    fn write_asked(&mut self, writes: &[(Key, Write)], ask: Ask) -> (Vec<Outcome>, Pace) {
+        let Some(((key, write), beside)) = writes.split_last() else {
+            return (Vec::new(), Pace::Slow);
+        };
+        let mut written: Vec<_> = (beside.iter())
+            .map(|(key, write)| self.write(key, write))
+            .collect();
+        let within_us = match ask {
+            Ask::Short => ASK_US,
+            Ask::Rest => FULL_US - ASK_US,
+            Ask::Full => FULL_US,
+        };
+        let armed = self.arms.front().copied().unwrap_or(Arm::Pass);
+        self.within_us = within_us;
+        written.push(self.write(key, write));
+        self.within_us = FULL_US;
+        let unanswered = match armed {
+            Arm::Takes { us } => us >= within_us,
+            Arm::Delay | Arm::Reorder | Arm::Hold | Arm::Timeout { .. } => true,
+            _ => false,
+        };
+        let pace = match armed {
+            _ if unanswered && ask == Ask::Short => Pace::Silent,
+            Arm::Pass => Pace::Brisk,
+            Arm::Takes { us } if !unanswered && us < ASK_US / 2 => Pace::Brisk,
+            _ => Pace::Slow,
+        };
+        (written, pace)
+    }
+
     fn namespace(&self) -> Namespace {
         self.namespace
+    }
+
+    fn limit(&self, _key: &Key) -> usize {
+        self.limit
     }
 }
 
@@ -347,8 +453,22 @@ impl SimStore {
                 }
                 Outcome::Unknown
             }
+            Arm::Takes { us } => {
+                let reply = self.apply(key, write, serial, false);
+                match us < self.within_us {
+                    true => reply,
+                    false => Outcome::Unknown,
+                }
+            }
             Arm::Unavailable => Outcome::Unknown,
             Arm::Unsent => Dynamo(Faulting(Fault::Unsent)).write(key, write),
+            Arm::Throttled { commit } => {
+                if commit {
+                    self.apply(key, write, serial, false);
+                }
+                let code = "com.amazonaws.dynamodb.v20120810#ThrottlingException";
+                Dynamo(Faulting(Fault::Error(code.to_owned()))).write(key, write)
+            }
             Arm::LostWrite => {
                 let next = self
                     .current(key)
@@ -365,7 +485,7 @@ impl SimStore {
 }
 
 /// `get` and `write` return the configured fault so simulated requests use [`Dynamo`]'s production fault mapping.
-struct Faulting(Fault);
+pub(crate) struct Faulting(pub(crate) Fault);
 
 impl Exchange for Faulting {
     fn get(&mut self, _key: &str) -> Result<Option<Item>, Fault> {
@@ -410,8 +530,151 @@ impl Store for Shared {
         self.0.borrow_mut().write(key, write)
     }
 
+    #[cfg(test)]
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.0.borrow_mut().read_all(keys)
+    }
+
+    #[cfg(test)]
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.0.borrow_mut().write_all(writes)
+    }
+
     fn namespace(&self) -> Namespace {
         self.0.borrow().namespace
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.0.borrow().limit(key)
+    }
+}
+
+/// `Asking` sends the final write of each nonempty batch to [`SimStore::write_asked`] after issuing the preceding
+/// writes individually. Each shard-record write pops and schedules the next arm from `record`. When `record` is
+/// empty, the write schedules `every`'s arm if set, leaving `every` unchanged. For each nonempty `write_asked`
+/// call, `asks` records all keys in order, the supplied `ask`, and the returned `Pace`.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Asking {
+    pub(crate) inner: Shared,
+    pub(crate) record: Rc<RefCell<VecDeque<Arm>>>,
+    pub(crate) every: Rc<Cell<Option<Arm>>>,
+    pub(crate) asks: Rc<RefCell<Vec<Asked>>>,
+    /// The next nonempty `write_asked` call with [`Ask::Rest`] takes and runs the callback before the batch's
+    /// final write.
+    pub(crate) rest: Rc<RefCell<Option<Before>>>,
+    /// `clock` holds the time [`Store::pause`] returns, in microseconds, or `None` for a store with no clock.
+    pub(crate) clock: Rc<Cell<Option<u64>>>,
+    /// A throttled [`Ask::Short`] or [`Ask::Full`] starts the `FULL_US` deadline at `clock`; a throttled
+    /// [`Ask::Rest`] preserves that start time.
+    throttled: Rc<Cell<Option<u64>>>,
+    pub(crate) leads: Rc<RefCell<Vec<Write>>>,
+}
+
+#[cfg(test)]
+pub(crate) type Asked = (Vec<Key>, Ask, Pace);
+
+#[cfg(test)]
+pub(crate) type Before = Box<dyn FnOnce()>;
+
+#[cfg(test)]
+impl Asking {
+    pub(crate) fn over(inner: &Shared) -> Self {
+        Self {
+            inner: inner.clone(),
+            record: Rc::default(),
+            every: Rc::default(),
+            asks: Rc::default(),
+            rest: Rc::default(),
+            clock: Rc::default(),
+            throttled: Rc::default(),
+            leads: Rc::default(),
+        }
+    }
+
+    /// `clocked` starts the clock at zero, so [`Store::pause`] returns a time.
+    pub(crate) fn clocked(self) -> Self {
+        self.clock.set(Some(0));
+        self
+    }
+
+    fn arm(&self, key: &Key) {
+        if !matches!(key, Key::Shard(_)) {
+            return;
+        }
+        let queued = self.record.borrow_mut().pop_front();
+        if let Some(arm) = queued.or(self.every.get()) {
+            self.inner.schedule(arm);
+        }
+    }
+}
+
+#[cfg(test)]
+impl Store for Asking {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.arm(key);
+        self.inner.write(key, write)
+    }
+
+    fn write_asked(&mut self, writes: &[(Key, Write)], ask: Ask) -> (Vec<Outcome>, Pace) {
+        let Some((lead, beside)) = writes.split_last() else {
+            return (Vec::new(), Pace::Slow);
+        };
+        let mut written: Vec<_> = (beside.iter())
+            .map(|(key, write)| self.write(key, write))
+            .collect();
+        let before = (ask == Ask::Rest).then(|| self.rest.borrow_mut().take());
+        if let Some(before) = before.flatten() {
+            before();
+        }
+        let keys: Vec<Key> = writes.iter().map(|(key, _)| *key).collect();
+        self.leads.borrow_mut().push(lead.1.clone());
+        let first = match ask {
+            Ask::Rest => self.throttled.get(),
+            Ask::Short | Ask::Full => None,
+        };
+        let spent = (first.zip(self.clock.get()))
+            .is_some_and(|(first, now)| now.saturating_sub(first) >= FULL_US);
+        if spent {
+            self.throttled.set(None);
+            written.push(Outcome::NotCommitted(Refusal::Unsent));
+            self.asks.borrow_mut().push((keys, ask, Pace::Slow));
+            return (written, Pace::Slow);
+        }
+        self.arm(&lead.0);
+        let asked = std::slice::from_ref(lead);
+        let (outcomes, pace) = self.inner.0.borrow_mut().write_asked(asked, ask);
+        let throttled = matches!(outcomes.last(), Some(Outcome::Throttled));
+        self.throttled
+            .set(first.or(self.clock.get()).filter(|_| throttled));
+        written.extend(outcomes);
+        self.asks.borrow_mut().push((keys, ask, pace));
+        (written, pace)
+    }
+
+    /// If a nonzero pause would end `FULL_US` or more after the first throttled ask began, `pause` returns `None`
+    /// and preserves the clock reading.
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        let now = self.clock.get()?.saturating_add(us);
+        let spent =
+            (self.throttled.get()).is_some_and(|first| now.saturating_sub(first) >= FULL_US);
+        if us > 0 && spent {
+            return None;
+        }
+        self.clock.set(Some(now));
+        Some(now)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.inner.limit(key)
     }
 }
 
@@ -423,6 +686,10 @@ pub(crate) trait Armed: Store {
 
     /// Removes the arm [`Armed::arm_next`] scheduled when no request took it, given the count that call returned.
     fn disarm(&mut self, before: usize);
+
+    /// A wrapper that forwards individual reads from [`Store::read_all`] calls `batch(true)` before the first read
+    /// and `batch(false)` after the last.
+    fn batch(&mut self, _open: bool) {}
 }
 
 #[cfg(test)]
@@ -503,13 +770,11 @@ pub(crate) struct Sent {
 impl Sent {
     /// The requests no outage window stopped, which the [`Faulted`] reach handed to its inner store. A store wrapper
     /// below the reach may still refuse one of them before the shared store.
-    #[cfg(test)]
     pub(crate) fn passed(self) -> u64 {
         (self.reads + self.writes).saturating_sub(self.stopped)
     }
 
     /// The requests sent after `earlier`, a count of the same actor and key.
-    #[cfg(test)]
     pub(crate) fn since(self, earlier: Self) -> Self {
         Self {
             reads: self.reads.saturating_sub(earlier.reads),
@@ -526,7 +791,6 @@ pub(crate) type Counts = BTreeMap<(u32, Key), Sent>;
 #[cfg(test)]
 impl ActorFaults {
     /// Queues `arm` for `actor`'s next request that finds no earlier arm of its own, and returns the arm's ticket.
-    #[cfg(test)]
     pub(crate) fn arm(&mut self, actor: u32, arm: Arm) -> u64 {
         self.tickets += 1;
         let queue = self.arms.entry(actor).or_default();
@@ -536,7 +800,6 @@ impl ActorFaults {
 
     /// Queues `arm` for `actor`'s next write that finds no earlier arm of its own, and returns the arm's ticket;
     /// reads pass the arm by.
-    #[cfg(test)]
     pub(crate) fn arm_write(&mut self, actor: u32, arm: Arm) -> u64 {
         self.tickets += 1;
         let queue = self.writes.entry(actor).or_default();
@@ -547,7 +810,6 @@ impl ActorFaults {
     /// Takes the arm of `ticket` off `actor`'s queue, or off its write arms, when no request took it, and returns
     /// whether it was still queued. A ticket names one arm of one queue, so an equal arm under another ticket stays
     /// queued.
-    #[cfg(test)]
     pub(crate) fn withdraw(&mut self, actor: u32, ticket: u64) -> bool {
         let mut queued = false;
         for queues in [&mut self.arms, &mut self.writes] {
@@ -561,38 +823,32 @@ impl ActorFaults {
     }
 
     /// Stops `actor`'s requests, every actor's for `None`, from `from` until `until`.
-    #[cfg(test)]
     pub(crate) fn outage(&mut self, actor: Option<u32>, from: u64, until: u64) {
         self.outages.push((actor, from, until));
     }
 
     /// Each request of `actor` in `[from, until)` incurs `charge` units of virtual time. `None` matches every actor.
-    #[cfg(test)]
     pub(crate) fn latency(&mut self, actor: Option<u32>, from: u64, until: u64, charge: u64) {
         self.latencies.push((actor, from, until, charge));
     }
 
     /// Each write of `actor` in `[from, until)` that finds no queued arm of its own takes `arm`; reads pass. `None`
     /// matches every actor.
-    #[cfg(test)]
     pub(crate) fn unknown(&mut self, actor: Option<u32>, from: u64, until: u64, arm: Arm) {
         self.unknowns.push((actor, from, until, arm));
     }
 
     /// Returns and clears `actor`'s accumulated latency.
-    #[cfg(test)]
     pub(crate) fn charge(&mut self, actor: u32) -> u64 {
         self.charged.remove(&actor).unwrap_or(0)
     }
 
-    #[cfg(test)]
     pub(crate) fn sent(&self, actor: u32, key: &Key) -> Sent {
         self.counts.get(&(actor, *key)).copied().unwrap_or_default()
     }
 
     /// The requests on `key` that every actor's reach handed to its inner store. Stacked reaches count a request once
     /// a layer: an outer reach's count holds the requests it handed to the inner reach.
-    #[cfg(test)]
     pub(crate) fn passed(&self, key: &Key) -> u64 {
         let counts = self.counts.iter();
         let of_key = counts.filter(|((_, of), _)| of == key);
@@ -600,31 +856,26 @@ impl ActorFaults {
     }
 
     /// `actor`'s counts by key.
-    #[cfg(test)]
     pub(crate) fn sent_by(&self, actor: u32) -> Vec<(Key, Sent)> {
         let counts = self.counts.iter();
         let of_actor = counts.filter(|((of, _), _)| *of == actor);
         of_actor.map(|((_, key), sent)| (*key, *sent)).collect()
     }
 
-    #[cfg(test)]
     pub(crate) fn counts(&self) -> &Counts {
         &self.counts
     }
 
-    #[cfg(test)]
     pub(crate) fn set_now(&mut self, now: u64) {
         self.now = now;
     }
 
     /// The arms `actor` has yet to take, write arms included.
-    #[cfg(test)]
     pub(crate) fn queued(&self, actor: u32) -> usize {
         let arms = self.arms.get(&actor).map_or(0, VecDeque::len);
         arms + self.writes.get(&actor).map_or(0, VecDeque::len)
     }
 
-    #[cfg(test)]
     pub(crate) fn out(&self, actor: u32) -> bool {
         let now = self.now;
         (self.outages.iter()).any(|&(of, from, until)| {
@@ -634,7 +885,6 @@ impl ActorFaults {
 
     /// Counts one request of `actor` on `key`, charges it the latency of every window in force, and returns whether
     /// an outage window stops it.
-    #[cfg(test)]
     fn send(&mut self, actor: u32, key: &Key, write: bool) -> bool {
         let now = self.now;
         let charge: u64 = (self.latencies.iter())
@@ -658,7 +908,6 @@ impl ActorFaults {
 
     /// `actor`'s next queued arm, a write's next write arm when none is queued, and then the arm of the first
     /// unknown-reply window in force for a write.
-    #[cfg(test)]
     fn take(&mut self, actor: u32, write: bool) -> Option<Arm> {
         let taken = self.arms.get_mut(&actor).and_then(VecDeque::pop_front);
         let queued = match (taken, write) {
@@ -689,7 +938,6 @@ pub(crate) struct Faulted<S> {
 impl<S: Armed> Faulted<S> {
     /// Records the request on `key` under the actor, then runs `request` on the inner store under the actor's next
     /// arm, or returns `outage` inside an outage window.
-    #[cfg(test)]
     fn reach<T>(
         &mut self,
         (key, write): (&Key, bool),
@@ -717,6 +965,13 @@ impl<S: Armed> Faulted<S> {
 impl<S: Armed> Store for Faulted<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.reach((key, false), Err(Unavailable), |inner| inner.read(key))
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.inner.batch(true);
+        let reads = keys.iter().map(|key| self.read(key)).collect();
+        self.inner.batch(false);
+        reads
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -749,7 +1004,6 @@ pub(crate) struct Recorder {
 
 #[cfg(test)]
 impl Recorder {
-    #[cfg(test)]
     pub(crate) fn new(inner: &Shared) -> Self {
         Self {
             inner: inner.clone(),
@@ -758,13 +1012,11 @@ impl Recorder {
     }
 
     /// The requests recorded so far, which leaves the record empty.
-    #[cfg(test)]
     pub(crate) fn take(&self) -> Vec<Request> {
         self.requests.take()
     }
 
     /// Traces the device command `name` in order with the store requests.
-    #[cfg(test)]
     pub(crate) fn device(&self, name: &'static str) {
         self.requests.borrow_mut().push(Request::Device(name));
     }
@@ -772,13 +1024,11 @@ impl Recorder {
 
 #[cfg(test)]
 impl Store for Recorder {
-    #[cfg(test)]
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.requests.borrow_mut().push(Request::Read(*key));
         self.inner.read(key)
     }
 
-    #[cfg(test)]
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.requests
             .borrow_mut()
@@ -818,7 +1068,6 @@ pub(crate) struct Hook {
 
 #[cfg(test)]
 impl Hook {
-    #[cfg(test)]
     fn run(&mut self, key: &Key, at: Point) {
         if self.point == at
             && *key == self.key
@@ -835,7 +1084,6 @@ impl Store for Hook {
         self.inner.namespace()
     }
 
-    #[cfg(test)]
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.forward_arm();
         let read = self.inner.read(key);
@@ -843,7 +1091,6 @@ impl Store for Hook {
         read
     }
 
-    #[cfg(test)]
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.run(key, Point::BeforeWrite);
         self.forward_arm();
@@ -855,7 +1102,6 @@ impl Store for Hook {
 
 #[cfg(test)]
 impl Hook {
-    #[cfg(test)]
     fn forward_arm(&mut self) {
         if let Some(arm) = self.armed.take() {
             self.inner.0.borrow_mut().schedule_next(arm);
@@ -905,7 +1151,6 @@ pub(crate) struct Requests {
 
 #[cfg(test)]
 impl Requests {
-    #[cfg(test)]
     pub(crate) fn seen(&self) -> (usize, usize) {
         (self.reads.get(), self.writes.get())
     }
@@ -981,7 +1226,6 @@ pub(crate) struct Journal {
 #[cfg(test)]
 impl Journal {
     /// The writes kept so far, which leaves the journal empty.
-    #[cfg(test)]
     pub(crate) fn take(&self) -> Vec<Entry> {
         self.writes.take()
     }
@@ -1013,13 +1257,41 @@ impl WatermarkLog for Journal {
 pub(crate) struct AsReconciler<S>(pub(crate) S);
 
 #[cfg(test)]
+thread_local! {
+    static PAGE_ZERO_GRANTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) struct PageZeroGranted;
+
+#[cfg(test)]
+impl PageZeroGranted {
+    pub(crate) fn set() -> Self {
+        PAGE_ZERO_GRANTED.set(true);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for PageZeroGranted {
+    fn drop(&mut self) {
+        PAGE_ZERO_GRANTED.set(false);
+    }
+}
+
+#[cfg(test)]
 impl<S: Store> Store for AsReconciler<S> {
+    fn limit(&self, key: &Key) -> usize {
+        self.0.limit(key)
+    }
+
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.0.read(key)
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         match key {
+            Key::Page(_, 0) if PAGE_ZERO_GRANTED.get() => self.0.write(key, write),
             Key::Page(..) => Outcome::NotCommitted(Refusal::Denied),
             Key::Shard(_) | Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => {
                 self.0.write(key, write)
@@ -1032,14 +1304,15 @@ impl<S: Store> Store for AsReconciler<S> {
     }
 }
 
-/// A store as the shard-provisioning principal reaches it under the deployed table policy, which grants it shard
-/// records and coverage pages. A write of a volume record, a standby census or a replacement receipt is denied, and a
-/// read of one returns no value, since [`Store::read`] reports a refusal as unavailability.
 #[cfg(test)]
 pub(crate) struct AsProvisioner<S>(pub(crate) S);
 
 #[cfg(test)]
 impl<S: Store> Store for AsProvisioner<S> {
+    fn limit(&self, key: &Key) -> usize {
+        self.0.limit(key)
+    }
+
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         match key {
             Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => Err(Unavailable),
@@ -1048,11 +1321,13 @@ impl<S: Store> Store for AsProvisioner<S> {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        match key {
-            Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => {
+        match (key, write) {
+            (Key::Volume(_), Write::Exact { .. }) | (Key::Standbys(_) | Key::Replacement(_), _) => {
                 Outcome::NotCommitted(Refusal::Denied)
             }
-            Key::Shard(_) | Key::Page(..) => self.0.write(key, write),
+            (Key::Volume(_), Write::Create(_)) | (Key::Shard(_) | Key::Page(..), _) => {
+                self.0.write(key, write)
+            }
         }
     }
 

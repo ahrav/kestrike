@@ -74,8 +74,17 @@ fn a_page_without_the_magic_or_with_too_many_bins_is_refused() {
 fn readings_are_numbered_from_one_in_publication_order() {
     let handle = StatisticsHandle(std::sync::Arc::default());
     assert_eq!(handle.latest(), None);
-    handle.0.publish(Err(StatisticsFailure::Refused(-12)));
-    handle.0.publish(Err(StatisticsFailure::Status(0x0002)));
+    // Each publication answers a request of its own, by the receipt the request's consumption returned.
+    let answered = || {
+        handle.request();
+        handle.0.take_request().expect("a request to consume")
+    };
+    handle
+        .0
+        .publish(answered(), Err(StatisticsFailure::Refused(-12)));
+    handle
+        .0
+        .publish(answered(), Err(StatisticsFailure::Status(0x0002)));
     let latest = handle.latest().unwrap();
     assert_eq!(latest.sequence, 2);
     assert_eq!(latest.outcome, Err(StatisticsFailure::Status(0x0002)));

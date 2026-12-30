@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-built-from-the-survey-and-authority-free-seventh",
+  "kind": "contract-change",
+  "changed": "The invariant of reconciler-status-built-from-the-survey-and-authority-free adds one class to those that the count of lost owners at unfenced generations leaves out: the blocked class of a replacement that no disk fits, beside the cold class of every other replacement. A plan now gives a row that pair of state and blocker, and its owner is lost at E = 0 where an instance ended ahead of the first bump.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-built-from-the-survey-and-authority-free",
+    "reason": "The count's alarm opens the route on ownership, and such a shard waits for a disk and for no owner."
+  }
+}

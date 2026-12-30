@@ -17,7 +17,9 @@ use crate::fis_support::member;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
 use crate::rust_lane::{Lane, cancelled_workflow_pins};
+use crate::rust_lane_hosts::{lane_copy, uname};
 use crate::rust_lane_loom::{library_test_units, record_lines};
+use crate::rust_lane_text::function;
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -70,11 +72,17 @@ struct Answers {
     fuzz_exit: u8,
     frame_exit: u8,
     doctests_exit: u8,
+    fetch_exit: u8,
     seeds_only: bool,
     /// The lane is `fuzz-smoke` in place of `fuzz`.
     smoke: bool,
     /// A supplied worker sets its own statuses; `worker_exit` and `fuzz_exit` configure the default.
     worker: Option<&'static str>,
+    /// The lane runs a copy of its script whose step `doctests` starts no command. A lane takes one
+    /// such campaign: the copy stands in a directory that the campaign makes.
+    without_doctests: bool,
+    /// [`Lane::over_mount`] bind-mounts `outside` over `held`.
+    held: Option<&'static str>,
 }
 
 /// A missing build record returns an empty string. Each campaign uses the caller's evidence
@@ -109,8 +117,15 @@ case " $* " in
   *" --test sim_worker "*)
     if [ -n "${{CARGO_ENCODED_RUSTFLAGS+set}}" ]; then echo "encoded=[$CARGO_ENCODED_RUSTFLAGS] RUSTFLAGS=[$RUSTFLAGS]"; else echo "encoded unset RUSTFLAGS=[$RUSTFLAGS]"; fi > "$STUB_BUILD_ENV"
     echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}]" >> "$STUB_BUILD_ENV"
+    printf '%s\n' "$@" > "$STUB_BUILD_ENV.args"
     echo '{{"reason": "compiler-artifact", "target": {{"name": "sim_worker"}}, "executable": {path}}}'; exit {} ;;
-  *" fuzz run "*" frame "*) [ -z "${{STUB_FRAME_ARGS:-}}" ] || printf '%s\n' "$@" > "$STUB_FRAME_ARGS"; cat "$STUB_RUN"; exit {} ;;
+  *" fuzz run "*" frame "*)
+    if [ -n "${{STUB_FRAME_ARGS:-}}" ]; then
+      printf '%s\n' "$@" > "$STUB_FRAME_ARGS"
+      printf 'encoded=[%s] RUSTFLAGS=[%s]\n' "${{CARGO_ENCODED_RUSTFLAGS-unset}}" "${{RUSTFLAGS-unset}}" > "$STUB_FRAME_ARGS.env"
+    fi
+    cat "$STUB_RUN"; exit {} ;;
+  *" fetch "*) printf '%s\n' "$*" > "$STUB_BUILD_ENV.fetch"; exit {} ;;
   *" --doc "*)
     if [ -n "${{STUB_DOCTESTS:-}}" ]; then
       printf '%s\n' "$@" > "$STUB_DOCTESTS"
@@ -120,7 +135,7 @@ case " $* " in
   *) cat "$STUB_RUN"; exit 0 ;;
 esac
 "#,
-        answers.build_exit, answers.frame_exit, answers.doctests_exit
+        answers.build_exit, answers.frame_exit, answers.fetch_exit, answers.doctests_exit
     );
     executable(&lane.bin().join("cargo"), &cargo);
     executable(
@@ -129,11 +144,32 @@ esac
     );
     let record = lane.path("campaign-build-env.txt");
     let word = if answers.smoke { "fuzz-smoke" } else { "fuzz" };
-    let mut command = lane.lane(top(), Path::new("scripts/rust-lane.sh"), &[word]);
+    // The copy stands in the lane's directory and reads the checkout from the working directory, as
+    // the script does; `:` in the place of the step's opening words takes the step's command as its
+    // arguments and runs nothing.
+    let script = if answers.without_doctests {
+        let committed = fs::read_to_string(top().join("scripts/rust-lane.sh")).unwrap();
+        let step = "  step doctests deadline ";
+        let live = |line: &&str| line.starts_with(step);
+        assert!(
+            committed.matches(step).count() == 1
+                && function(&committed, "fuzz").lines().filter(live).count() == 1,
+            "premise: the lane script holds the step doctests once, on a line of the function fuzz"
+        );
+        let root = lane.path("root");
+        lane_copy(&root, &[(step, "  : ")]);
+        root.join("scripts/rust-lane.sh")
+    } else {
+        "scripts/rust-lane.sh".into()
+    };
+    let mut command = lane.lane(top(), &script, &[word]);
     command
         .envs(env.iter().copied())
         .env("STUB_RUN", run)
         .env("STUB_BUILD_ENV", &record);
+    if let Some(held) = answers.held {
+        command = lane.over_mount(&command, held);
+    }
     let step = lane.run_within(command, LIMIT);
     let recorded = match fs::read_to_string(&record) {
         Ok(text) => newlines(text),
@@ -216,9 +252,9 @@ fn a_worker_target_credits_only_with_a_generated_pass() {
 /// target directory, whose name ends in `-fuzz`: the directory the lane holds ahead of
 /// `target_dir fuzz` carries no suffix. A failing run ends the lane ahead of the frame run, behind
 /// the pins' record and the seeds-only `fuzz.json`. A pull request runs `fuzz-smoke` and the
-/// schedule runs `fuzz`, so the case holds the step in both.
-#[test]
-fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
+/// schedule runs `fuzz`, so the case holds the step in both. With `without_doctests` a lane runs from
+/// a copy of its script whose step starts no command.
+fn a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(without_doctests: bool) {
     for smoke in [false, true] {
         let doctests = |lane: &Lane, doctests_exit| {
             campaign(
@@ -226,6 +262,7 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
                 Answers {
                     doctests_exit,
                     smoke,
+                    without_doctests,
                     ..Default::default()
                 },
                 &[
@@ -236,16 +273,23 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
         };
         let lane = Lane::new();
         let (step, recorded) = doctests(&lane, 101);
-        assert_eq!(step.code, Some(1), "smoke={smoke}: {step:?}");
         let took = step
             .stdout
             .lines()
             .find(|line| line.starts_with("doctests took "))
-            .unwrap_or_else(|| panic!("smoke={smoke}: the step states no seconds: {step:?}"));
+            .unwrap_or_else(|| {
+                let called = lane.path("doctests-call.txt").exists();
+                let framed = lane.path("frame-args.txt").exists();
+                panic!(
+                    "smoke={smoke}: the step states no seconds, with a doctest call recorded: {called} and \
+                     the frame run started: {framed}: {step:?}"
+                )
+            });
         assert!(
             took.ends_with(" s of its 6m deadline"),
             "smoke={smoke}: {took:?}"
         );
+        assert_eq!(step.code, Some(1), "smoke={smoke}: {step:?}");
         assert_eq!(
             newlines(lane.read("doctests-call.txt")),
             "+nightly-2026-07-27\ntest\n--locked\n--doc\n-p\nkestrike\n-p\ncampaign-supervisor\n-p\nkestrike-reconciler\n-p\nkestrike-aws\n",
@@ -286,10 +330,29 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
     }
 }
 
+#[test]
+fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
+    a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(false);
+}
+
+/// The planted mutation: the lane's text with a command that does nothing in the place of its step
+/// `doctests`. The copy starts no doctest run, so the failing run that the stand-in Cargo holds ready
+/// ends no lane: the lane `fuzz` records no doctest call, goes on to its frame run and prints no line
+/// of the step's seconds. The assertion of
+/// [`a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run`] on the step's line fails with
+/// both facts.
+#[test]
+#[should_panic(
+    expected = "smoke=false: the step states no seconds, with a doctest call recorded: false and the frame run started: true: "
+)]
+fn negative_control_a_lane_script_without_its_doctest_step_runs_on_behind_a_failing_doctest_run() {
+    a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(true);
+}
+
 /// A fuzz lane's receipt reads `fuzz.json` and `exit.txt` of the evidence. The doctest step stands
 /// behind the lane's seeds-only `fuzz.json` and behind the removal of a former `exit.txt`, so a
 /// failing doctest run in an evidence directory that an earlier attempt filled leaves neither that
-/// attempt's runs nor its exit status.
+/// attempt's runs nor its output nor its exit status.
 #[test]
 fn a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence() {
     let lane = Lane::new();
@@ -297,6 +360,7 @@ fn a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the
     let earlier = newlines(lane.read("evidence/fuzz.json"));
     assert!(earlier.contains("\"runs\": "), "{earlier}: {first:?}");
     assert!(lane.path("evidence/exit.txt").exists(), "{first:?}");
+    assert!(lane.path("evidence/run.txt").exists(), "{first:?}");
     let (step, _) = campaign(
         &lane,
         Answers {
@@ -318,6 +382,10 @@ fn a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the
     assert!(
         !lane.path("evidence/exit.txt").exists(),
         "the evidence keeps the exit of the earlier attempt: {step:?}"
+    );
+    assert!(
+        !lane.path("evidence/run.txt").exists(),
+        "the evidence keeps the output of the earlier attempt: {step:?}"
     );
 }
 
@@ -371,6 +439,87 @@ fn the_frame_run_passes_the_tracked_dictionary_and_its_nonzero_exit_fails_the_la
 }
 
 #[test]
+fn a_fuzz_package_whose_tracked_lock_does_not_hold_ends_the_lane_ahead_of_its_runs() {
+    let lock = "crates/kestrike/fuzz/Cargo.lock";
+    let lane = Lane::new();
+    let mut git = lane.command("git");
+    git.current_dir(top())
+        .args(["ls-files", "--error-unmatch", lock]);
+    let tracked = lane.run_within(git, LIMIT);
+    assert_eq!(tracked.code, Some(0), "{lock} is tracked: {tracked:?}");
+    let frame = lane.path("frame-args.txt");
+    let (step, recorded) = campaign(
+        &lane,
+        Answers {
+            fetch_exit: 101,
+            ..Default::default()
+        },
+        &[("STUB_FRAME_ARGS", frame.as_os_str())],
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(
+        newlines(lane.read("campaign-build-env.txt.fetch")),
+        "+nightly-2026-07-27 fetch --locked --manifest-path crates/kestrike/fuzz/Cargo.toml\n"
+    );
+    assert_eq!(
+        newlines(lane.read("evidence/failure.txt")),
+        "fuzz-lock failed; see fuzz-lock.txt in the evidence\n"
+    );
+    assert!(!frame.exists() && recorded.is_empty(), "{step:?}");
+}
+
+/// `rm --one-file-system` enters a bind mount of the evidence's own file system.
+#[test]
+fn a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount() {
+    const ID: &str =
+        "rust_lane_fuzz::a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount";
+    for (held, tree) in [
+        ("evidence/seeds/held", "evidence/seeds"),
+        ("evidence/campaign-control", "evidence/campaign-control"),
+        ("evidence/wire-artifacts/held", "evidence/wire-artifacts"),
+    ] {
+        let lane = Lane::new();
+        let plan = lane.path("plan");
+        fs::DirBuilder::new().mode(0o700).create(&plan).unwrap();
+        for target in ["campaign", "record", "wire"] {
+            let line = format!(
+                "fuzz: {target} executed=500 pass=300 unsuccessful=0 invalid=200 incomplete=0 unsupported=0 failure=0 nonseed_pass=3\n"
+            );
+            fs::write(plan.join(format!("{target}.line")), line).unwrap();
+        }
+        let answers = Answers {
+            worker: Some(PLANNED),
+            held: Some(held),
+            ..Default::default()
+        };
+        let (step, _) = campaign(&lane, answers, &[("STUB_FUZZ_PLAN", plan.as_os_str())]);
+        if !lane.mount_kept(&step, "evidence", held, &lane.path(tree)) {
+            return;
+        }
+    }
+    println!("body ran {ID}");
+}
+
+#[test]
+fn a_second_fuzz_run_in_one_evidence_directory_starts_from_the_tracked_seeds_and_no_crash_input() {
+    let lane = Lane::new();
+    let (first, _) = campaign(&lane, Answers::default(), &[]);
+    let names = |directory: &str| {
+        let entries = fs::read_dir(lane.path(directory)).expect("the directory of the evidence");
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let seeds = names("evidence/seeds");
+    assert!(!seeds.is_empty(), "{first:?}");
+    fs::write(lane.path("evidence/seeds/found-by-the-first-run"), "1").unwrap();
+    fs::write(lane.path("evidence/artifacts/crash-of-the-first-run"), "1").unwrap();
+    let (second, _) = campaign(&lane, Answers::default(), &[]);
+    assert_eq!(names("evidence/seeds"), seeds, "{second:?}");
+    assert_eq!(names("evidence/artifacts").len(), 0, "{second:?}");
+}
+
+#[test]
 fn a_frame_run_with_no_input_past_its_seeds_fails_the_lane() {
     let lane = Lane::new();
     let (step, recorded) = campaign(
@@ -417,6 +566,51 @@ fn the_instrumented_worker_builds_without_ambient_encoded_rustflags() {
         recorded.starts_with("encoded unset RUSTFLAGS=[-Zsanitizer=address "),
         "{recorded}"
     );
+}
+
+/// On aarch64, `RUSTFLAGS` overrides the `rustflags` that enable LSE in `.cargo/config.toml`.
+#[test]
+fn the_frame_run_and_the_worker_build_are_of_the_host_s_machine_and_state_lse_on_aarch64() {
+    let ambient = OsStr::new("--cfg\x1fx");
+    for (machine, frame, worker) in [
+        (
+            "x86_64",
+            "encoded=[--cfg\x1fx] RUSTFLAGS=[-Dwarnings]\n",
+            " -Cdebug-assertions]",
+        ),
+        (
+            "aarch64",
+            "encoded=[unset] RUSTFLAGS=[-C target-feature=+lse]\n",
+            " -Cdebug-assertions -Ctarget-feature=+lse -Clink-arg=-Wl,-z,start-stop-gc]",
+        ),
+    ] {
+        let lane = Lane::new();
+        uname(&lane.bin(), machine);
+        let args = lane.path("frame-args.txt");
+        let (step, recorded) = campaign(
+            &lane,
+            Answers {
+                worker_exit: 1,
+                ..Default::default()
+            },
+            &[
+                ("STUB_FRAME_ARGS", args.as_os_str()),
+                ("CARGO_ENCODED_RUSTFLAGS", ambient),
+                ("RUSTFLAGS", OsStr::new("-Dwarnings")),
+            ],
+        );
+        assert_eq!(step.code, Some(1), "{machine}: {step:?}");
+        assert_eq!(lane.read("frame-args.txt.env"), frame, "{machine}");
+        let flags = recorded.lines().next().unwrap();
+        assert!(flags.ends_with(worker), "{machine}: {recorded}");
+        let build = record_lines(lane.read("campaign-build-env.txt.args"));
+        let target = build.iter().position(|arg| arg == "--target");
+        assert_eq!(
+            target.map(|at| build[at + 1].as_str()),
+            Some(format!("{machine}-unknown-linux-gnu").as_str()),
+            "{build:?}"
+        );
+    }
 }
 
 #[test]

@@ -16,6 +16,9 @@
 //!   In every tenure a complete get past the shape's caps or of another split than its class takes that form
 //!   too, and each other end of a get that is no hit and no miss is an `Error` with no `Verified`.
 //! - BOUNDED: A fill or get still pending when its turn-clock wait expires has `BACKSTOP_US` more to finish.
+//! - ENDING-KEPT: where a fill or an invalidation ends, the wire keeps what the end held ahead of its fold into
+//!   the outcome (its word, a failed put's status, the fill's stage) for the turn whose `settle` hands the
+//!   outcome out, or whose poll failed behind that end.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -23,14 +26,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, Verified, content, key_bytes};
+use super::endings::{Ended, Ending, Phase};
 use crate::failover::route::HighWater;
 use crate::net::link::{LinkEnd, Net};
-use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena};
+use crate::net::owner_tests::{MEASURED_OWNER, OWNER, PRINCIPALS, configured_client, packet_arena};
 use crate::net::ownership::Shard;
 use crate::net::{
-    Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Invalidated, Outcome as Fetched,
-    PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState, ShardRoutes, Status,
-    SupplyRefused, UploadConfig, UploadOutcome,
+    Client, ClientConfig, Datagrams, FRAGMENT_LEN, FetchConfig, FragmentGeometry, GetRefused,
+    Invalidated, Outcome as Fetched, PacketPool, PrepareRefused, PutRefused, Releases, RequestId,
+    SessionState, ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CacheVersion, EngineBudget, PoolKind};
@@ -52,7 +56,7 @@ fn config() -> ClientConfig {
     ClientConfig {
         endpoint: OWNER.endpoint,
         principal: PRINCIPALS[0],
-        caps: OWNER.caps,
+        caps: MEASURED_OWNER.caps,
         fetch: FetchConfig {
             retry_us: 3_000,
             attempts: 30,
@@ -97,6 +101,20 @@ pub(super) enum Seen {
     Refused(Op),
 }
 
+impl Seen {
+    /// The endings record's word for what the end of a fill or of an invalidation shows, and `None` for what
+    /// only a get or no end shows.
+    fn ending(self) -> Option<Ending> {
+        match self {
+            Self::Uploaded(outcome) => Some(Ending::uploaded(outcome)),
+            Self::Late(_) => Some(Ending::Late),
+            Self::Cancelled(_) => Some(Ending::Cancelled),
+            Self::Refused(_) => Some(Ending::Unsent),
+            Self::Fetched(..) | Self::Unmatched(_) => None,
+        }
+    }
+}
+
 thread_local! {
     pub(super) static PLANT: RefCell<Plant> = RefCell::new(Plant::default());
 }
@@ -134,10 +152,99 @@ struct Flight {
     doing: Stage,
 }
 
-enum Stage {
+pub(super) enum Stage {
     Fill(Filling),
     Invalidate(Invalidating),
     Get(Getting),
+}
+
+pub(super) type Limits = ((u32, u32), usize);
+
+pub(super) fn limits(classes: &[Class]) -> Limits {
+    let caps = (classes.iter().copied().filter_map(lengths))
+        .fold((0, 0), |(metadata, body), (m, b)| {
+            (metadata.max(m), body.max(b))
+        });
+    let largest = (classes.iter().map(Class::staged)).max().unwrap_or(0);
+    (caps, largest)
+}
+
+impl Stage {
+    /// The stage of `request` over `classes`. `late` states whether the tenure was given `late`: a get's stage
+    /// judges its end by it ([`ended`]).
+    pub(super) fn of(
+        request: Request,
+        (classes, (caps, largest)): (&[Class], Limits),
+        seed: u64,
+        now_us: u64,
+        late: bool,
+    ) -> Option<Self> {
+        let class = classes.get(request.class).copied();
+        let shaped = class.and_then(|class| Some((class, lengths(class)?)));
+        match (request.op, class, shaped) {
+            (Op::Invalidate, Some(_), _) => Some(Self::Invalidate(Invalidating {
+                key: key_bytes(request.key),
+                high: request.version,
+                sent: Vec::new(),
+                due_us: now_us,
+            })),
+            (Op::Fill, _, Some((class, lengths))) => Some(Self::Fill(Filling {
+                lengths,
+                body: content(seed, request.key, request.version, class.staged()),
+                put: None,
+                prepared: false,
+                next: 0,
+            })),
+            (Op::Get, _, Some((_, split))) => Some(Self::Get(Getting {
+                lengths: caps,
+                split,
+                manifests: (None, false),
+                get: None,
+                taken: Taken::new(largest),
+                late,
+            })),
+            (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => None,
+        }
+    }
+
+    pub(super) fn step<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        request: Request,
+        at: Deadlines,
+        (high_past, deadline_past): (u64, u64),
+    ) -> Step {
+        match self {
+            Self::Fill(filling) => filling.step(client, request, at, deadline_past),
+            Self::Invalidate(asked) => asked.step(client, high_past, at),
+            Self::Get(getting) => getting.step(client, request, at, deadline_past),
+        }
+    }
+
+    /// Whether the client took this operation: a fill's PUT, a GET, or a frame of an INVALIDATE.
+    pub(super) fn offered(&self) -> bool {
+        match self {
+            Self::Invalidate(asked) => !asked.sent.is_empty(),
+            Self::Fill(filling) => filling.put.is_some(),
+            Self::Get(getting) => getting.get.is_some(),
+        }
+    }
+
+    pub(super) fn taken(&self) -> Option<(bool, &[u8])> {
+        match self {
+            Self::Get(getting) => Some((getting.taken.ordered, &getting.taken.bytes)),
+            Self::Fill(_) | Self::Invalidate(_) => None,
+        }
+    }
+
+    pub(super) fn acknowledged(&self, invalidated: &Invalidated) -> bool {
+        match self {
+            Self::Invalidate(asked) => {
+                acknowledges(&asked.key, asked.high, &asked.sent, invalidated)
+            }
+            Self::Fill(_) | Self::Get(_) => false,
+        }
+    }
 }
 
 /// `Deadlines` compares the turn clock's reading `now_us` with an operation's wait. The wait passes at `end_us`,
@@ -163,17 +270,30 @@ impl Deadlines {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Retire {
+pub(super) enum Retire {
     Upload(RequestId),
     Get(RequestId),
 }
 
+impl Retire {
+    pub(super) fn retired<'m, D: Datagrams<'m>>(self, client: &mut Client<'m, D>) -> bool {
+        match self {
+            Self::Upload(id) => {
+                client.abandon(id);
+                client.retire(id)
+            }
+            Self::Get(id) => client.retire(id),
+        }
+    }
+}
+
 #[derive(Default)]
-struct Step {
-    outcome: Option<Outcome>,
+pub(super) struct Step {
+    pub(super) outcome: Option<Outcome>,
     seen: Option<Seen>,
-    retire: Option<Retire>,
-    verified: Option<Verified>,
+    pub(super) retire: Option<Retire>,
+    pub(super) verified: Option<Verified>,
+    pub(super) refused_as: Option<String>,
 }
 
 impl Step {
@@ -183,6 +303,7 @@ impl Step {
             seen: Some(seen),
             retire,
             verified: None,
+            refused_as: None,
         }
     }
 
@@ -193,9 +314,13 @@ impl Step {
             ..Self::default()
         }
     }
+
+    pub(super) fn unsent(&self) -> bool {
+        matches!(self.seen, Some(Seen::Uploaded(UploadOutcome::NotStarted)))
+    }
 }
 
-struct Filling {
+pub(super) struct Filling {
     lengths: (u32, u32),
     body: Vec<u8>,
     put: Option<RequestId>,
@@ -204,7 +329,18 @@ struct Filling {
 }
 
 impl Filling {
-    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines, past: u64) -> Step {
+    /// The fill's stage as the endings record words it.
+    fn phase(&self) -> Option<Phase> {
+        Phase::of(self.put.is_some(), self.prepared, self.next)
+    }
+
+    fn step<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        request: Request,
+        at: Deadlines,
+        past: u64,
+    ) -> Step {
         let Some(id) = self.put else {
             if at.passed() {
                 return Step::ended(Outcome::Error, Seen::Late(Op::Fill), None);
@@ -213,7 +349,13 @@ impl Filling {
             match client.put(key, version, at.now_us, at.left().saturating_add(past)) {
                 Ok(id) => self.put = Some(id),
                 Err(PutRefused::RequestPressure) => {}
-                Err(PutRefused::NoSession | PutRefused::Unrouted | PutRefused::Interval) => {
+                // A put's call never returns the spent request numbers; they stand with the refusals that end the fill.
+                Err(
+                    PutRefused::NoSession
+                    | PutRefused::Unrouted
+                    | PutRefused::Interval
+                    | PutRefused::RequestNumbersSpent,
+                ) => {
                     return Step::ended(Outcome::Error, Seen::Refused(Op::Fill), None);
                 }
             }
@@ -221,7 +363,10 @@ impl Filling {
         };
         let retire = Some(Retire::Upload(id));
         if let Some(outcome) = client.put_outcome(id) {
-            return Step::ended(uploaded(outcome), Seen::Uploaded(outcome), retire);
+            return Step {
+                refused_as: refused_as(outcome, self.phase()),
+                ..Step::ended(uploaded(outcome), Seen::Uploaded(outcome), retire)
+            };
         }
         if at.late() {
             client.cancel(id);
@@ -250,14 +395,22 @@ impl Filling {
 
     /// Each call allows `SOURCES + 1` supply attempts, including attempts that redirect `next` to a requested
     /// prefix.
-    fn supplied(&mut self, client: &mut Wired<'_>, id: RequestId) -> Result<(), SupplyRefused> {
-        let fragment = FRAGMENT_LEN as usize;
+    fn supplied<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        id: RequestId,
+    ) -> Result<(), SupplyRefused> {
+        // The engine gives the first fragment's length once the owner's READY arrived, and takes no fragment before.
+        let Some(first) = client.put_first(id) else {
+            return Err(SupplyRefused::NotReady);
+        };
+        let total = self.body.len() as u64;
         for _ in 0..=SOURCES {
-            let from = (self.next as usize).saturating_mul(fragment);
-            if from >= self.body.len() {
+            if u64::from(self.next) >= FragmentGeometry::cut_fragments(first, total) {
                 return Ok(());
             }
-            let to = from.saturating_add(fragment).min(self.body.len());
+            let range = FragmentGeometry::cut_fragment(first, self.next, total);
+            let (from, to) = (range.start as usize, range.end as usize);
             match client.supply(id, self.next, &self.body[from..to]) {
                 Ok(_) | Err(SupplyRefused::Index) => self.next = self.next.saturating_add(1),
                 Err(SupplyRefused::Prefix(wanted)) if wanted != self.next => self.next = wanted,
@@ -268,7 +421,7 @@ impl Filling {
     }
 }
 
-struct Invalidating {
+pub(super) struct Invalidating {
     key: [u8; 32],
     high: u64,
     sent: Vec<u64>,
@@ -276,7 +429,12 @@ struct Invalidating {
 }
 
 impl Invalidating {
-    fn step(&mut self, client: &mut Wired<'_>, past: u64, at: Deadlines) -> Step {
+    fn step<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        past: u64,
+        at: Deadlines,
+    ) -> Step {
         if at.passed() {
             return Step::ended(Outcome::Error, Seen::Late(Op::Invalidate), None);
         }
@@ -287,7 +445,13 @@ impl Invalidating {
         match client.invalidate(self.key, 1, self.high.saturating_add(past)) {
             Ok(request) => self.sent.push(request),
             Err(PutRefused::RequestPressure) => {}
-            Err(PutRefused::NoSession | PutRefused::Unrouted | PutRefused::Interval) => {
+            // A client whose request numbers are spent sends no later INVALIDATE, so the step ends refused in place of a resend.
+            Err(
+                PutRefused::NoSession
+                | PutRefused::Unrouted
+                | PutRefused::Interval
+                | PutRefused::RequestNumbersSpent,
+            ) => {
                 return Step::ended(Outcome::Error, Seen::Refused(Op::Invalidate), None);
             }
         }
@@ -295,7 +459,7 @@ impl Invalidating {
     }
 }
 
-struct Getting {
+pub(super) struct Getting {
     lengths: (u32, u32),
     split: (u32, u32),
     manifests: (Option<(u32, u32)>, bool),
@@ -340,7 +504,13 @@ impl Taken {
 }
 
 impl Getting {
-    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines, past: u64) -> Step {
+    fn step<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        request: Request,
+        at: Deadlines,
+        past: u64,
+    ) -> Step {
         let Some(id) = self.get else {
             if at.passed() {
                 return Step::ended(Outcome::Error, Seen::Late(Op::Get), None);
@@ -360,11 +530,7 @@ impl Getting {
         while let Some(fragment) = client.take(id) {
             let manifest = fragment.manifest();
             let split = (manifest.metadata_len, manifest.body_len);
-            match self.manifests.0 {
-                None => self.manifests.0 = Some(split),
-                Some(seen) => self.manifests.1 |= seen != split,
-            }
-            self.taken.add(fragment.offset(), fragment.bytes());
+            self.took(split, fragment.offset(), fragment.bytes());
         }
         let Some(fetched_as) = client.outcome(id) else {
             if at.late() {
@@ -373,16 +539,33 @@ impl Getting {
             }
             return Step::default();
         };
+        self.ended(fetched_as, retire)
+    }
+
+    pub(super) fn took(&mut self, split: (u32, u32), offset: u64, bytes: &[u8]) {
+        match self.manifests.0 {
+            None => self.manifests.0 = Some(split),
+            Some(seen) => self.manifests.1 |= seen != split,
+        }
+        self.taken.add(offset, bytes);
+    }
+
+    pub(super) fn ended(&mut self, fetched_as: Fetched, retire: Option<Retire>) -> Step {
         let taken = &mut self.taken;
+        let outcome = fetched(fetched_as, taken.ordered);
         let seen = Seen::Fetched(
             fetched_as,
             usize::try_from(taken.consumed).unwrap_or(usize::MAX),
         );
         let split = self.manifests == (Some(self.split), false);
+        let bytes = match outcome {
+            Outcome::Hit => std::mem::take(&mut taken.bytes),
+            _ => Vec::new(),
+        };
         let (outcome, verified) = ended(
             (fetched_as, self.late),
             (taken.ordered, taken.over || !split),
-            std::mem::take(&mut taken.bytes),
+            bytes,
         );
         Step {
             verified,
@@ -403,6 +586,25 @@ pub(super) fn uploaded(outcome: UploadOutcome) -> Outcome {
         UploadOutcome::Published => Outcome::Acked,
         UploadOutcome::Failed(_) => Outcome::Refused,
         UploadOutcome::NotStarted | UploadOutcome::Unknown => Outcome::Error,
+    }
+}
+
+/// The word the owner's reply states beside a fill it refused: the failed put's status, at every stage the put
+/// had reached, so the caller of a fill reads the cause of each refusal. A put that ended at its BEGIN, with no
+/// PREPARE taken by the client, states the status alone, as `Covered`: the owner reads a version's coverage
+/// at the BEGIN, and the check of a covered fill passes that bare word alone. A put that failed behind its
+/// BEGIN, at the owner's reservation or later, states the status with a mark, as `Contended behind the BEGIN`:
+/// a reservation is refused `Contended` for other causes than coverage, a suffix log that cannot record the
+/// fill among them. A failed put with no stage states none, since the client admitted no such put, and so does
+/// every other end.
+pub(super) fn refused_as(outcome: UploadOutcome, phase: Option<Phase>) -> Option<String> {
+    match (outcome, phase) {
+        (UploadOutcome::Failed(status), Some(Phase::Begin)) => Some(format!("{status:?}")),
+        (UploadOutcome::Failed(status), Some(Phase::Reserve | Phase::Data)) => {
+            Some(format!("{status:?} behind the BEGIN"))
+        }
+        (UploadOutcome::Failed(_), None) => None,
+        (UploadOutcome::Published | UploadOutcome::NotStarted | UploadOutcome::Unknown, _) => None,
     }
 }
 
@@ -479,11 +681,7 @@ pub(super) struct Wire<'m, 'c> {
     shard: Shard,
     seed: u64,
     classes: &'c [Class],
-    /// The largest metadata length and the largest body length among the shape's classes; every get uses them as
-    /// its caps.
-    caps: (u32, u32),
-    /// `largest` limits accepted hits to the maximum combined metadata and body length of any class.
-    largest: usize,
+    limits: Limits,
     plant: Plant,
     /// Whether the tenure that runs on the wire's thread was given `late`, read from the thread's watch when the
     /// wire is built. The watch is installed ahead of the tenure and stays for its length.
@@ -496,7 +694,11 @@ pub(super) struct Wire<'m, 'c> {
     flight: Option<Flight>,
     last: Option<Request>,
     ended: Option<(u64, Outcome)>,
+    /// What the last fill or invalidation to end held at its end, until [`Wire::take_ending`] takes it. A
+    /// tenure with no endings record never takes it, and the next end replaces it.
+    ending: Option<Ended>,
     verified: Option<Verified>,
+    refused_as: Option<String>,
     retiring: Vec<Retire>,
     /// The fills and invalidations the wire took, and those of them the owner acknowledged.
     taken: u64,
@@ -537,14 +739,6 @@ impl<'m, 'c> Wire<'m, 'c> {
         })
         .map_err(|_| "the client's initialization panicked".to_owned())?;
         let plant = PLANT.with(|plant| std::mem::take(&mut *plant.borrow_mut()));
-        let caps = (classes.iter().copied().filter_map(lengths))
-            .fold((0, 0), |(metadata, body), (m, b)| {
-                (metadata.max(m), body.max(b))
-            });
-        let largest = (classes.iter())
-            .map(|class| class.metadata.saturating_add(class.body))
-            .max()
-            .unwrap_or(0);
         Ok(Self {
             client,
             net,
@@ -552,8 +746,7 @@ impl<'m, 'c> Wire<'m, 'c> {
             shard,
             seed,
             classes,
-            caps,
-            largest,
+            limits: limits(classes),
             wait_us: plant.wait_us.unwrap_or(WAIT_US),
             plant,
             late: super::instants::given_late(),
@@ -564,7 +757,9 @@ impl<'m, 'c> Wire<'m, 'c> {
             flight: None,
             last: None,
             ended: None,
+            ending: None,
             verified: None,
+            refused_as: None,
             retiring: Vec::new(),
             taken: 0,
             acked: 0,
@@ -606,33 +801,51 @@ impl<'m, 'c> Wire<'m, 'c> {
         self.verified.take()
     }
 
+    /// What the last fill or invalidation to end held at its end, ahead of its fold into the outcome. An armed
+    /// serving turn takes it in the turn that settles that end, or that returns the wire's failure ahead of
+    /// the settle, so it finds none of an earlier end; a get leaves nothing to take.
+    pub(super) fn take_ending(&mut self) -> Option<Ended> {
+        self.ending.take()
+    }
+
+    pub(super) fn take_refused_as(&mut self) -> Option<String> {
+        self.refused_as.take()
+    }
+
     fn note(&self, seen: Seen) {
         if let Some(log) = &self.plant.seen {
             log.borrow_mut().push(seen);
         }
     }
 
-    fn end(&mut self, outcome: Outcome) {
+    fn end(&mut self, outcome: Outcome, ending: Option<Ending>) {
         if let Some(flight) = self.flight.take() {
             if outcome == Outcome::Acked {
                 self.acked += 1;
             }
-            self.last = Some(flight.request);
+            let phase = match &flight.doing {
+                Stage::Fill(filling) => filling.phase(),
+                Stage::Invalidate(_) | Stage::Get(_) => None,
+            };
+            let request = flight.request;
+            self.ending = ending
+                .filter(|_| request.op != Op::Get)
+                .map(|ending| Ended {
+                    request,
+                    ending,
+                    phase,
+                });
+            self.last = Some(request);
             self.ended = Some((flight.id, outcome));
         }
     }
 
     fn acknowledged(&mut self) {
         while let Some(invalidated) = self.client.take_invalidated() {
-            let acked = match &self.flight {
-                Some(Flight {
-                    doing: Stage::Invalidate(asked),
-                    ..
-                }) => acknowledges(&asked.key, asked.high, &asked.sent, &invalidated),
-                _ => false,
-            };
+            let acked = (self.flight.as_ref())
+                .is_some_and(|flight| flight.doing.acknowledged(&invalidated));
             match acked {
-                true => self.end(Outcome::Acked),
+                true => self.end(Outcome::Acked, Some(Ending::Acked)),
                 false => self.note(Seen::Unmatched(invalidated)),
             }
         }
@@ -640,13 +853,7 @@ impl<'m, 'c> Wire<'m, 'c> {
 
     fn retired(&mut self) {
         let client = &mut self.client;
-        self.retiring.retain(|retire| match *retire {
-            Retire::Upload(id) => {
-                client.abandon(id);
-                !client.retire(id)
-            }
-            Retire::Get(id) => !client.retire(id),
-        });
+        self.retiring.retain(|retire| !retire.retired(client));
     }
 
     /// A flight expires when the turn clock reaches its bound: the backstop for an admitted fill or get, the wait
@@ -675,18 +882,18 @@ impl<'m, 'c> Wire<'m, 'c> {
             now_us: self.now_us,
             end_us: flight.end_us,
         };
-        let step = match &mut flight.doing {
-            Stage::Fill(filling) => filling.step(client, flight.request, at, deadline_past),
-            Stage::Invalidate(asked) => asked.step(client, past, at),
-            Stage::Get(getting) => getting.step(client, flight.request, at, deadline_past),
-        };
+        let past = (past, deadline_past);
+        let step = (flight.doing).step(client, flight.request, at, past);
         self.retiring.extend(step.retire);
         if let Some(seen) = step.seen {
             self.note(seen);
         }
         if let Some(outcome) = step.outcome {
             self.verified = step.verified;
-            self.end(outcome);
+            // A step that ends with nothing seen is a fill whose prepare or supply the client refused.
+            let ending = step.seen.map_or(Some(Ending::Shape), Seen::ending);
+            self.refused_as = step.refused_as;
+            self.end(outcome, ending);
         }
     }
 }
@@ -697,36 +904,18 @@ impl Ops for Wire<'_, '_> {
             return Some(Outcome::Error);
         }
         self.verified = None;
+        self.refused_as = None;
         let end_us = self.now_us.saturating_add(self.wait_us);
-        let class = self.classes.get(request.class).copied();
-        let shaped = class.and_then(|class| Some((class, lengths(class)?)));
-        let doing = match (request.op, class, shaped) {
-            (Op::Invalidate, Some(_), _) => Stage::Invalidate(Invalidating {
-                key: key_bytes(request.key),
-                high: request.version,
-                sent: Vec::new(),
-                due_us: self.now_us,
-            }),
-            (Op::Fill, _, Some((class, lengths))) => Stage::Fill(Filling {
-                lengths,
-                body: content(self.seed, request.key, request.version, class.staged()),
-                put: None,
-                prepared: false,
-                next: 0,
-            }),
-            (Op::Get, _, Some((_, split))) => Stage::Get(Getting {
-                lengths: self.caps,
-                split,
-                manifests: (None, false),
-                get: None,
-                taken: Taken::new(self.largest),
-                late: self.late,
-            }),
-            (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => {
-                self.last = Some(request);
-                self.ended = Some((id, Outcome::Error));
-                return None;
-            }
+        let shape = (self.classes, self.limits);
+        let Some(doing) = Stage::of(request, shape, self.seed, self.now_us, self.late) else {
+            self.last = Some(request);
+            self.ended = Some((id, Outcome::Error));
+            self.ending = (request.op != Op::Get).then_some(Ended {
+                request,
+                ending: Ending::Unstarted,
+                phase: None,
+            });
+            return None;
         };
         if request.op != Op::Get {
             self.taken += 1;

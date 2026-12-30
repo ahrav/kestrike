@@ -27,6 +27,28 @@ use crate::storage::{
     Admission, QuiesceProgress, RefusalReason, ReportError, ReservationCommand, Terminal,
 };
 
+/// The stamped writes a writer keeps in flight are the count `KESTRIKE_FENCE_DEPTH` names, and 64 where the
+/// variable is unset. A count from 1 to 1,024 is taken as written, 188 among them, the open writes of a table
+/// of 192 commands. A zero, a count past 1,024, an empty value, a count with a space, a sign below zero, a
+/// fraction and bytes that are no text are each refused in words that name the variable: a reader that fell
+/// back to 64 on a value it could not read would run the case at another count than its operator set.
+#[test]
+fn the_writers_depth_is_the_variable_s_count_and_64_where_the_variable_is_unset() {
+    use super::super::cases::depth_of;
+    assert_eq!(depth_of(None), Ok(64));
+    for (text, count) in [("1", 1), ("64", 64), ("188", 188), ("1024", 1024)] {
+        assert_eq!(depth_of(Some(OsString::from(text))), Ok(count), "{text}");
+    }
+    let refused = Err("KESTRIKE_FENCE_DEPTH is a whole number from 1 to 1024".to_owned());
+    for text in ["0", "1025", "", "64 ", "-1", "6.4", "4294967296"] {
+        assert_eq!(depth_of(Some(OsString::from(text))), refused, "{text:?}");
+    }
+    assert_eq!(
+        depth_of(Some(OsString::from_vec(vec![0x36, 0xFF]))),
+        refused
+    );
+}
+
 /// The inputs a lookup holds: the three with no default, then `extra`, whose entries stand ahead of them.
 fn inputs(extra: &[(&str, OsString)]) -> Result<Inputs, String> {
     let named =
@@ -553,7 +575,10 @@ fn a_line_the_output_refuses_leaves_the_record_its_lines_through_the_stop_and_th
 /// Runs `body` with `target` standing at descriptor 1, or with the descriptor closed, and puts the descriptor
 /// back behind it, whatever `body` returned or panicked with. Its case runs alone in its child, which reserves
 /// the process-wide descriptor.
-fn at_descriptor_1<R>(target: Option<std::os::fd::BorrowedFd<'_>>, body: impl FnOnce() -> R) -> R {
+pub(super) fn at_descriptor_1<R>(
+    target: Option<std::os::fd::BorrowedFd<'_>>,
+    body: impl FnOnce() -> R,
+) -> R {
     use std::os::fd::{AsFd, AsRawFd};
     let kept = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
     // SAFETY: descriptor 1 and `target` are open, and the calls repoint or close descriptor 1 alone.
@@ -837,9 +862,10 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
 /// The holder starts no further trial behind a landing. Of a run of two trials the first trial's fence is
 /// scripted past the twentieth millisecond: one of its two writes at the device ends with the preempt's abort
 /// status and the other with success in the same poll, so the round that meets the fence replaces the success,
-/// the double serves the replacement, and the trial reads `landing`. The loop returns at once, with no wait for
-/// a next trial: the record holds that one trial and the end, the holder has sent the four commands of its one
-/// take, and the side ends at a status other than 0.
+/// the double serves the replacement, and the trial reads `landing`. The loop looks for no word and returns
+/// behind the wait it keeps behind every meeting, the window and five seconds, since the stop that follows
+/// writes a controller disable: the record holds that one trial and the end, the holder has sent the four
+/// commands of its one take, and the side ends at a status other than 0.
 #[test]
 fn a_holder_whose_trial_read_landing_starts_no_further_trial() {
     let (rig, [holder, _]) = Rig::new();
@@ -859,10 +885,7 @@ fn a_holder_whose_trial_read_landing_starts_no_further_trial() {
         owed.is_none(),
         "every command of the trial has its terminal"
     );
-    assert!(
-        rig.pace.now() < 1_000 * MS,
-        "the loop waits for no next trial"
-    );
+    let returned = rig.pace.now();
     assert!(
         !side.end(),
         "a landing ends the side at a status other than 0"
@@ -874,6 +897,12 @@ fn a_holder_whose_trial_read_landing_starts_no_further_trial() {
     assert_eq!(
         (&line["trial"], &line["word"]),
         (&json!(0), &json!("landing"))
+    );
+    let met = line["writes"]["fence_met"]["at"].as_u64();
+    assert_eq!(
+        met.map(|met| returned - met),
+        Some(PLAN.0 + 5_000 * MS),
+        "the loop waits out the window and looks for no word"
     );
     assert!(line["writes"]["fence_met"].is_object(), "{line}");
     assert_eq!(

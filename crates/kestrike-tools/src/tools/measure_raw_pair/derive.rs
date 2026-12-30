@@ -26,10 +26,22 @@
 //! A throughput line is the smaller of the volume's and the wire's body bytes a second in the rate part at
 //! depth `concurrency`, with `low` and `high` the least and greatest of ten equal parts of that part: all three
 //! figures come from the file whose part counts fewer bytes, and from the volume's where both count the same.
-//! The raw cases hold a rate part at its depth for its first `saturation_s` and then start no row, so that span
-//! is what a rate and its ten parts are taken over: a row that ends at or behind the span's end counts for no
-//! rate. The reader holds a part to that span or longer and to at most its depth of rows in flight; that the
-//! depth was held throughout the span is the cases' rule and no check of the tool. A part holds at most
+//! Each of the three prints as the smaller of that figure and the row's cap, the body bytes a second that the
+//! client class's sustained rate carries in the row's direction, as `allowance` derives it from the rate an
+//! order gives and the workload's byte costs: nothing above the wire's limit at the sustained rate is
+//! credited to the raw path, whichever file's part is the slower. A note names a row with a figure above its
+//! cap, with the three figures and the cap.
+//! The raw cases start the rows of a rate part only on turns that begin inside its first `saturation_s`, and no
+//! row on a later turn, so that
+//! span is what a rate and its ten parts are taken over: a row that ends at or behind the span's end counts for no
+//! rate. The raw volume case holds a part at its depth through that span. On the wire the depth is a target
+//! and an upper bound that the pinger refills toward: a send that the transport refuses leaves that turn
+//! below it, in a part of fills and in a part of hits. A part of hits has a rule more: its pinger starts no
+//! exchange on a turn on which a receipt still waits for the transport, and
+//! starts toward the depth again on the first turn on which none waits. The reader holds a part to that span or
+//! longer and to at most its depth of rows in flight, and a volume's part from below as well at its first rows
+//! and at its last, by the two rules `raw` states; how far the
+//! depth was held between them is the cases' rule and no check of the tool. A part holds at most
 //! `bounds::COUNT_MAX` rows, 33,554,432, so above a span of 111 seconds those rows, and not the raw cases'
 //! reserve of 300,000 rows a second, bound the rate a part can hold: 33,554,432 rows divided by the span.
 //!
@@ -63,12 +75,25 @@
 //! time than the bound allows, or where either file's part at depth `concurrency` holds no
 //! counting row that ends inside the span.
 //!
+//! [`occupancy`] states one observation more of the wire's four rate parts, for standard error alone: the
+//! slot time each part's rows occupied inside its span, of its declared depth times the span, as
+//! [`occupied_slots`] sums it. On the wire the depth is a target, so the figure shows how far a part held it.
+//! No line, no bound and no refusal reads it, and it stands in no record.
+//!
 //! The lines are derived from a volume's file of either arm of the raw volume case as from the default run's:
 //! the held reads of a run that held one are no rows and count for no line. The file of a run that wrote
 //! nothing holds no write: `fill-latency-p99` has no counting row of the volume and `fill-throughput` no part,
 //! so neither has a line, each with its note. The record names the arm of the volume's run, and a line carries
 //! no mark of it: the first note, on standard error, names the arm of such a file.
+//!
+//! A list that holds a figure for each row of a part, the latencies of [`latencies`] and [`by_class`] and the
+//! sums of a latency line, takes its room as it grows, by a reservation that can fail, as the reader's rows of
+//! a rate part do. Where one finds no memory, [`derive`] ends with [`Roomless`], which the command prints as
+//! its refusal at exit status 1, where a growth that cannot fail would end the process.
 
+use std::fmt;
+
+use super::allowance::{Given, Mix};
 use super::raw::{LOST_US, Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
@@ -95,39 +120,82 @@ pub const LOST_SLOT_SHARE: (u128, u128) = (1, 20);
 // only where the bound is a whole count of thousandths.
 const _: () = assert!((LOST_SLOT_SHARE.0 * 1_000).is_multiple_of(LOST_SLOT_SHARE.1));
 
+/// A list of the rows' figures finds no memory for more members than the count it holds: the latencies or the
+/// sums of a part's rows, or the spans and lags of the arrival's form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Roomless(pub usize);
+
+impl std::error::Error for Roomless {}
+
+impl fmt::Display for Roomless {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let held = self.0;
+        write!(
+            f,
+            "a list of the rows' figures finds no memory for more rows than its {held}"
+        )
+    }
+}
+
+/// Adds `member` to `list`, whose room grows by a reservation that can fail: a list holds a member for a row
+/// of a part, and a part up to `bounds::COUNT_MAX` rows.
+///
+/// # Errors
+///
+/// [`Roomless`] with the members the list holds, where it finds no memory for one more. The list holds what
+/// it held.
+pub fn kept<T>(list: &mut Vec<T>, member: T) -> Result<(), Roomless> {
+    list.try_reserve(1).map_err(|_| Roomless(list.len()))?;
+    list.push(member);
+    Ok(())
+}
+
 /// The latencies, in ascending order, of the counting rows of `part` that `above` and `counts` select. `above`
 /// selects the operation: `true` the write or the fill, which the open part gives a key above the population,
 /// and `false` the read or the hit. A rate part holds one operation over keys of the population, so there
 /// `above` names the part's operation and no side of a key.
-pub fn latencies(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool) -> Vec<u64> {
+///
+/// # Errors
+///
+/// [`Roomless`] where the list finds no memory for a row's latency.
+pub fn latencies(
+    part: &Part,
+    above: bool,
+    counts: impl Fn(&Sample) -> bool,
+) -> Result<Vec<u64>, Roomless> {
     let counting = |sample: &&Sample| sample.ok() && sample.above() == above && counts(sample);
-    let mut sorted: Vec<u64> = part
-        .samples()
-        .iter()
-        .filter(counting)
-        .map(|sample| sample.latency_us())
-        .collect();
+    let mut sorted = Vec::new();
+    for sample in part.samples().iter().filter(counting) {
+        kept(&mut sorted, sample.latency_us())?;
+    }
     sorted.sort_unstable();
-    sorted
+    Ok(sorted)
 }
 
 /// The latencies, in ascending order for each class, of the counting rows of `part` of the operation `above`
 /// selects, as [`latencies`] states it: entry `c` holds those of class `c`, of `classes` classes.
 ///
+/// # Errors
+///
+/// [`Roomless`] where a class's list finds no memory for a row's latency.
+///
 /// # Panics
 ///
 /// If a counting row of the operation holds a class at or above `classes`; a file accepted against a workload
 /// of `classes` classes holds none.
-pub fn by_class(part: &Part, above: bool, classes: usize) -> Vec<Vec<u64>> {
+pub fn by_class(part: &Part, above: bool, classes: usize) -> Result<Vec<Vec<u64>>, Roomless> {
     let mut sorted = vec![Vec::new(); classes];
     let counting = |sample: &&Sample| sample.ok() && sample.above() == above;
     for sample in part.samples().iter().filter(counting) {
-        sorted[usize::from(sample.class())].push(sample.latency_us());
+        kept(
+            &mut sorted[usize::from(sample.class())],
+            sample.latency_us(),
+        )?;
     }
     for latencies in &mut sorted {
         latencies.sort_unstable();
     }
-    sorted
+    Ok(sorted)
 }
 
 /// Whether a row carries the workload's large object: the one selection by size that a line and the record
@@ -157,17 +225,19 @@ pub fn quantile<T: Copy>(sorted: &[T], q: Quantile) -> Option<[T; 3]> {
 }
 
 /// The body bytes of the counting rows of `part` that end inside its first `window_us` microseconds, the span in
-/// which the raw cases hold a rate part at its depth, and with them those bytes a second and the least and the
-/// greatest rate of ten equal parts of that window, each row counted in the tenth its end falls in. A row that
-/// ends at or behind the window's end belongs to the part's drain and counts for no rate. `None` where the
-/// window has no length or no counting row ends in it.
+/// which the turns begin on which the raw cases start a rate part's rows, at its depth on the volume and, on
+/// the wire, toward a depth that is a target and an upper bound in a part of fills and in a part of hits, as
+/// the module's text states it, and with them the rate of each of ten equal parts of
+/// that window in the window's order, in body bytes a second, each row counted in the tenth its end falls in.
+/// A row that ends at or behind the window's end belongs to the part's drain and counts for no rate. `None`
+/// where the window has no length or no counting row ends in it.
 ///
 /// # Panics
 ///
 /// If a counting row that ends inside the window holds a class `bodies` has no entry for, or, where overflow
 /// checks are on, a counting row ends ahead of the part's begin; a file accepted against the workload whose
 /// sizes `bodies` are holds neither.
-pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128; 3])> {
+pub fn tenths(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128; 10])> {
     let window = u128::from(window_us);
     let (mut tenths, mut total) = ([0u128; 10], 0u128);
     for sample in part.samples().iter().filter(|sample| sample.ok()) {
@@ -179,12 +249,29 @@ pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128;
         tenths[(offset * 10 / window) as usize] += bytes;
         total += bytes;
     }
-    if total == 0 {
-        return None;
-    }
-    let rates = tenths.map(|bytes| bytes * MICROS * 10 / window);
+    (total > 0).then(|| (total, tenths.map(|bytes| bytes * MICROS * 10 / window)))
+}
+
+/// `total` body bytes counted over `window_us` microseconds, in whole bytes a second, rounded down.
+///
+/// # Panics
+///
+/// If `window_us` is 0. Each caller reaches this behind [`tenths`], which gives none for a window of no
+/// length.
+pub fn per_second(total: u128, window_us: u64) -> u128 {
+    total * MICROS / u128::from(window_us)
+}
+
+/// The body bytes [`tenths`] counts of `part`, and with them those bytes a second and the least and the
+/// greatest of the ten rates. `None` where [`tenths`] gives none.
+///
+/// # Panics
+///
+/// As [`tenths`] states.
+pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128; 3])> {
+    let (total, rates) = tenths(part, bodies, window_us)?;
     let (least, greatest) = (rates.iter().min()?, rates.iter().max()?);
-    Some((total, [total * MICROS / window, *least, *greatest]))
+    Some((total, [per_second(total, window_us), *least, *greatest]))
 }
 
 /// The three figures of a throughput line from the volume's and the wire's rate part: the bytes a second, the
@@ -207,8 +294,10 @@ pub fn over_bound(ended: usize, read: usize) -> bool {
     ended as u128 * 1000 > read as u128
 }
 
-/// The rows of the rate `part` that started inside its first `window_us` microseconds, the span in which the raw
-/// cases hold it at its depth, by class: entry `c` holds the count of those rows of class `c` that ended
+/// The rows of the rate `part` that started inside its first `window_us` microseconds, the span in which the
+/// turns begin on which the raw
+/// cases start its rows, at its depth or, in a part of hits of the wire, at its depth at the most, by class:
+/// entry `c` holds the count of those rows of class `c` that ended
 /// otherwise than well, and the count of all of them. A rate part's row is intended at its start, so a row
 /// started at its end less its latency.
 ///
@@ -277,7 +366,9 @@ pub fn stands(counts: &[[usize; 2]], weights: &[u64], bodies: &[u64]) -> bool {
 }
 
 /// The slot time of `part`, a rate part of the wire's file, over its first `window_us` microseconds, the span
-/// in which the raw wire case holds it at its depth, and ahead of it the slot time its lost exchanges held
+/// in which the turns begin on which the raw wire case starts its exchanges, a part of fills at its depth and a
+/// part of hits at its depth
+/// at the most, and ahead of it the slot time its lost exchanges held
 /// there, both in microseconds. The slot time is the part's depth times the window. A lost row holds
 /// [`LOST_US`] from its start, the time the case waits before it ends an exchange as lost, cut at the window's
 /// end: the row's own end stands at or behind that time, at the turn that found the loss, so the figure is the
@@ -297,6 +388,42 @@ pub fn lost_slots(part: &Part, window_us: u64) -> (u128, u128) {
     (held.sum(), u128::from(part.depth()) * u128::from(window_us))
 }
 
+/// The slot time of `part`, a rate part of the wire's file, over its first `window_us` microseconds, as
+/// [`lost_slots`] takes it, the part's declared depth times the window, and ahead of it the slot time its
+/// rows occupied there, both in microseconds: the sum over the part's rows, of either outcome, of the length
+/// of each row's interval from its start to its end inside the window, which runs from the part's begin to
+/// `window_us` behind it. A row is cut at the window's two ends, so a row that crosses one counts for its
+/// time inside alone and a row outside counts for none. The figure is one sum over rows the file holds and
+/// reads a file of any run alike: it is an observation, which no line, bound or refusal reads.
+pub fn occupied_slots(part: &Part, window_us: u64) -> (u128, u128) {
+    let (begin_us, end_us) = (part.begin_us(), part.begin_us().saturating_add(window_us));
+    let inside = |sample: &Sample| {
+        let (from_us, to_us) = (sample.start_us().max(begin_us), sample.end_us().min(end_us));
+        u128::from(to_us.saturating_sub(from_us))
+    };
+    let occupied = part.samples().iter().map(inside).sum();
+    (occupied, u128::from(part.depth()) * u128::from(window_us))
+}
+
+/// The sentences of the slot time that the rows of the wire's four rate parts occupied, for standard error
+/// alone: one for each rate part of `wire`, in the file's order, which states the two figures of
+/// [`occupied_slots`] over the workload's `saturation_s`, the slot time as its two factors, the part's
+/// declared depth and the window in microseconds.
+pub fn occupancy(workload: &Workload, wire: &Raw) -> Vec<String> {
+    let window_us = saturation_us(workload);
+    let sentence = |part: &Part| {
+        let (occupied, _) = occupied_slots(part, window_us);
+        format!(
+            "slots: the wire's part {}: {occupied} of {} times {window_us} slot-microseconds occupied inside \
+             its saturation_s, the time its rows were in flight there, an observation that enters no line \
+             and no record",
+            part.name(),
+            part.depth()
+        )
+    };
+    wire.parts().iter().skip(1).map(sentence).collect()
+}
+
 /// Holds the two files of a ceiling run to their places, ahead of any figure read from them.
 ///
 /// # Panics
@@ -314,13 +441,23 @@ pub fn placed(volume: &Raw, wire: &Raw) {
 
 /// The lines of `workload`'s kind from the volume's file and the wire's, in that order, with a note for each
 /// line that has no value and one for each file's rows that count for no measure. The two files are a pair the
-/// reader accepted against `workload` and one schedule of it.
+/// reader accepted against `workload` and one schedule of it. A throughput line prints no figure above its
+/// row's cap at the sustained rate that `given` holds.
+///
+/// # Errors
+///
+/// [`Roomless`] where a list of latencies or of a line's sums finds no memory for a row's figure.
 ///
 /// # Panics
 ///
 /// If the files stand out of their places, as [`placed`] states, or hold a class the workload has no size for,
 /// which no file accepted against `workload` does.
-pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
+pub fn derive(
+    workload: &Workload,
+    volume: &Raw,
+    wire: &Raw,
+    given: &Given,
+) -> Result<Verdict, Roomless> {
     placed(volume, wire);
     let bodies = workload.object_bytes();
     let large = large(workload);
@@ -339,14 +476,14 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
         ));
     }
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
-    let medians = |above: bool| -> Vec<Option<u64>> {
-        let sorted = by_class(wire.open(), above, bodies.len());
-        sorted.iter().map(|sorted| ranked(sorted, P50)).collect()
+    let medians = |above: bool| -> Result<Vec<Option<u64>>, Roomless> {
+        let sorted = by_class(wire.open(), above, bodies.len())?;
+        Ok(sorted.iter().map(|sorted| ranked(sorted, P50)).collect())
     };
-    let (hits, fills) = (medians(false), medians(true));
+    let (hits, fills) = (medians(false)?, medians(true)?);
     // The large object's hits are one record size: each class of its body size takes one median, over the hits
     // of all such classes.
-    let pooled = ranked(&latencies(wire.open(), false, &large), P50);
+    let pooled = ranked(&latencies(wire.open(), false, &large)?, P50);
     let pooled = |body: &u64| pooled.filter(|_| *body == workload.large_object_bytes());
     let large_hits: Vec<Option<u64>> = bodies.iter().map(pooled).collect();
     // Writes the lines of `rows`, which count the volume's rows that `above` and `counts` select and add the
@@ -356,12 +493,16 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     let mut latency = |rows: &[(&'static str, Quantile)],
                        above: bool,
                        counts: &dyn Fn(&Sample) -> bool,
-                       medians: &[Option<u64>]| {
+                       medians: &[Option<u64>]|
+     -> Result<(), Roomless> {
         let counting = |sample: &&Sample| sample.ok() && sample.above() == above && counts(sample);
         let (mut sums, mut bare) = (Vec::new(), vec![0usize; medians.len()]);
         for sample in volume.open().samples().iter().filter(counting) {
             match medians[usize::from(sample.class())] {
-                Some(median) => sums.push(u128::from(sample.latency_us()) + u128::from(median)),
+                Some(median) => {
+                    let sum = u128::from(sample.latency_us()) + u128::from(median);
+                    kept(&mut sums, sum)?;
+                }
                 None => bare[usize::from(sample.class())] += 1,
             }
         }
@@ -412,10 +553,11 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
                 None => notes.push(format!("{name}: no line: {}", causes.join("; "))),
             }
         }
+        Ok(())
     };
-    latency(&[(p50, P50), (p90, P90), (p99, P99)], false, &every, &hits);
-    latency(&[(large_p99, P99)], false, &large, &large_hits);
-    latency(&[(fill_p99, P99)], true, &every, &fills);
+    latency(&[(p50, P50), (p90, P90), (p99, P99)], false, &every, &hits)?;
+    latency(&[(large_p99, P99)], false, &large, &large_hits)?;
+    latency(&[(fill_p99, P99)], true, &every, &fills)?;
     let window_us = saturation_us(workload);
     for (name, above) in [(hit_rate, false), (fill_rate, true)] {
         // The volume's file of a run that wrote nothing holds no write part; a wire's file holds each part.
@@ -467,6 +609,17 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
         }
         match slower(device, transport, bodies, window_us) {
             Some([value, low, high]) => {
+                // The cap is taken ahead of the line, which holds no figure above it. The greatest tenth is
+                // the greatest of the three figures.
+                let cap = Mix::of(workload, above).carried(given.sustained_bits);
+                if high > cap {
+                    notes.push(format!(
+                        "{name}: the value {value}, the low {low} and the high {high} bytes a second are \
+                         the part's figures, and each one above the cap of {cap}, the wire's limit at the \
+                         sustained rate, prints as the cap"
+                    ));
+                }
+                let [value, low, high] = [value, low, high].map(|figure| figure.min(cap));
                 lines.push(Line::clamped(name, Unit::Count, value, low, high));
             }
             None => notes.push(format!(
@@ -488,7 +641,7 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
             counts.join(", ")
         ));
     }
-    Verdict::new(workload.kind(), &ROWS, lines, notes)
+    Ok(Verdict::new(workload.kind(), &ROWS, lines, notes))
 }
 
 #[cfg(test)]

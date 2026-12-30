@@ -5,6 +5,10 @@
 //! table holds an input and, under `script`, the recorded result: a value, a refusal's code and reason,
 //! or the class of the exception raised. A row's `stated` names the difference between the recorded
 //! result and the result of the function under test.
+//!
+//! The recording predates the situation names and the digest rows of the `fleet-scenarios` row, so
+//! the cases read each fixture lane with that row, and each run of such a lane, as `head_form` writes
+//! them. A row whose verdict then differs holds the library's result under `library`.
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
@@ -18,6 +22,7 @@ use super::{
 };
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::fleet_scenarios::tests::head_form;
 use crate::selector::{Error, TOOL_FAILURE, parse_summaries};
 use crate::text::Text;
 
@@ -31,19 +36,22 @@ const SURROGATE: &str = "the library returns a fault in its own words for a line
 const UNASSIGNED: &str = "the library writes a code point that Unicode 13.0 leaves unassigned as it is, where the script escapes it";
 const DEPTH: &str = "the library reads a gap list nested to 1000 levels, where the script reads to the interpreter s recursion limit, which its call met below that";
 const NUL: &str = "custom_harnesses passes on the refusal of read for a path with a NUL byte, where the script raises";
+const TYPED: &str = "custom_harnesses reads the test table as TOML declares it, where the script s line patterns miss it";
+const UNTAKEN: &str = "custom_harnesses refuses a manifest that is no TOML or whose test table Cargo takes no target from, with the manifest s path, where the script reads its lines";
 const GRAMMAR: &str = "the library returns a fault for a pattern outside the matcher s grammar, where the script searches with it";
 const PATTERN_SURROGATE: &str = "the library returns a fault for a pattern that holds a lone surrogate, where the script searches with it";
 const STEPS: &str = "the library returns a fault for a search past the matcher s bound of steps, where the script searches without a bound";
 const MEMBERS: &str = "the library returns a fault for members that are no list of strings, where the script reads the string s characters";
+const NAMES: &str = "the library compares the situations line with the runs name by name, where the script compares one sum";
 
 /// Each tuple gives the table name, total row count, and count of rows with `stated`.
 const TABLES: [(&str, usize, usize); 6] = [
-    ("custom_harnesses", 52, 7),
+    ("custom_harnesses", 52, 24),
     ("libtest_lane", 29, 14),
     ("test_outputs", 114, 6),
     ("judge_fleet_cycles", 97, 4),
     ("judge_fleet_cycle_set", 120, 15),
-    ("judge_rows", 127, 40),
+    ("judge_rows", 127, 41),
 ];
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -102,8 +110,32 @@ fn stated(entry: &Value) -> Option<&str> {
     member(entry, "stated").map(str_of)
 }
 
+/// The recorded lanes, each with its `fleet-scenarios` row as the head's rules read it: the recording
+/// predates the situation names, and [`head_form`] writes them.
+static LANES: LazyLock<Value> = LazyLock::new(|| {
+    let scenarios = Value::String(Text::from("fleet-scenarios"));
+    let mut lanes = Object::new();
+    for (name, lane) in object(at(at(&RECORDED, "fixtures"), "lanes")).iter() {
+        let rows = array(at(lane, "rows")).iter().map(|row| {
+            if member(row, "id") == Some(&scenarios) {
+                head_form(row, &[]).0
+            } else {
+                row.clone()
+            }
+        });
+        let rows = Value::Array(rows.collect());
+        let mut lane = object(lane).clone();
+        lane.insert("rows", rows);
+        lanes.insert(name.clone(), Value::Object(lane));
+    }
+    Value::Object(lanes)
+});
+
 fn fixture(kind: &str, key: &str) -> &'static Value {
-    at(at(at(&RECORDED, "fixtures"), kind), key)
+    match kind {
+        "lanes" => at(&LANES, key),
+        _ => at(at(at(&RECORDED, "fixtures"), kind), key),
+    }
 }
 
 /// `Top` stores each fixture manifest at `crates/<crate>/Cargo.toml` in a scratch checkout.
@@ -417,20 +449,38 @@ fn run_of(text: &Value) -> Text {
     Text::from(lines.join("\n"))
 }
 
+/// `digested` is the run `text` of `lane` with the digest rows that [`head_form`] writes ahead of the
+/// digests line for the lane's `fleet-scenarios` row. The text of a lane without that row, and a text
+/// that holds a lone surrogate, stay as they are.
+fn digested(lane: &Value, text: Text) -> Text {
+    let scenarios = Value::String(Text::from("fleet-scenarios"));
+    let row = match lane {
+        Value::Object(lane) => match lane.get("rows") {
+            Some(Value::Array(rows)) => rows
+                .iter()
+                .find(|row| matches!(row, Value::Object(row) if row.get("id") == Some(&scenarios))),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (Some(row), Some(run)) = (row, text.to_str()) else {
+        return text;
+    };
+    let lines: Vec<Text> = run.split('\n').map(Text::from).collect();
+    let (_, lines) = head_form(row, &lines);
+    Text::join("\n", &lines)
+}
+
 fn judged(entry: &Value) -> Value {
     let top = Top::new();
-    let text = run_of(at(entry, "text"));
+    let declared = declared_of(at(entry, "declared"));
+    let text = digested(&declared, run_of(at(entry, "text")));
     let summaries = match member(entry, "summaries") {
         Some(run) => parse_summaries(text_of(run)),
         None => parse_summaries(&text),
     };
     let summaries = summaries.unwrap_or_else(|error| panic!("{}: {error}", name(entry)));
-    let found = judge_rows(
-        top.path(),
-        &declared_of(at(entry, "declared")),
-        &text,
-        &summaries,
-    );
+    let found = judge_rows(top.path(), &declared, &text, &summaries);
     written(found.map(Value::Array), "verdicts", Some(&top))
 }
 
@@ -502,7 +552,7 @@ fn each_table_holds_its_rows_under_names_of_their_own_with_one_recorded_result()
 
 #[test]
 fn custom_harnesses_names_the_test_tables_that_declare_harness_false() {
-    assert_eq!(compared("custom_harnesses"), 52 - 7);
+    assert_eq!(compared("custom_harnesses"), 52 - 24);
     let committed = at(
         row("custom_harnesses", "the committed manifest of kestrike"),
         "script",
@@ -518,6 +568,87 @@ fn the_checkout_s_manifest_declares_the_worker_s_target_a_custom_harness() {
     let found = custom_harnesses(&top, &Text::from("kestrike")).expect("the manifest reads");
     assert!(found.contains(&Text::from("sim_worker")), "{found:?}");
     assert!(!found.contains(&Text::from("kestrike")), "{found:?}");
+    let custom = [
+        ("campaign-supervisor", &["custody", "sim_launch"][..]),
+        ("kestrike", &["sim_worker"][..]),
+        ("sim-host", &["host"][..]),
+    ];
+    let mut crates = 0;
+    for entry in std::fs::read_dir(top.join("crates")).expect("the crates list") {
+        let entry = entry.expect("the crates list");
+        if !entry.path().join("Cargo.toml").is_file() {
+            continue;
+        }
+        let krate = entry.file_name();
+        let krate = krate.to_str().expect("a crate name of scalar values");
+        let found = custom_harnesses(&top, &Text::from(krate)).expect("the manifest reads");
+        let declared = custom.iter().find(|(name, _)| *name == krate);
+        let declared = declared.map_or(&[][..], |(_, targets)| *targets);
+        let named: Vec<Text> = declared.iter().map(|target| Text::from(*target)).collect();
+        assert_eq!(found.into_iter().collect::<Vec<Text>>(), named, "{krate}");
+        crates += 1;
+    }
+    assert!(crates > custom.len(), "{crates} crates");
+}
+
+fn composed(manifest: &[u8]) -> (Top, Result<Vec<Text>, Error>) {
+    let top = Top::new();
+    top.write("composed", manifest);
+    let found = custom_harnesses(top.path(), &Text::from("composed"));
+    (top, found.map(|names| names.into_iter().collect()))
+}
+
+#[test]
+fn a_custom_harness_is_a_test_table_of_the_parsed_manifest_and_no_line_of_a_string() {
+    let named = |manifest: &str| composed(manifest.as_bytes()).1.expect("the manifest reads");
+    let table = "[[test]]\nname = \"a\"\nharness = false\n";
+    for quote in ["\"\"\"", "'''"] {
+        let quoted = format!("[package]\nname = \"p\"\ndescription = {quote}\n{table}{quote}\n");
+        assert_eq!(named(&quoted), Vec::<Text>::new(), "{quoted}");
+        let beside = format!("{quoted}\n[[test]]\nname = \"b\"\nharness = false # its own\n");
+        assert_eq!(named(&beside), [Text::from("b")], "{beside}");
+    }
+    assert_eq!(named(table), [Text::from("a")]);
+    let inline = "test = [{ name = \"a\", harness = false }, { name = \"b\" }]\n";
+    assert_eq!(named(inline), [Text::from("a")]);
+    let returned = table.replace('\n', "\r\n");
+    assert_eq!(named(&returned), [Text::from("a")]);
+    let refused = [
+        ("test = 5\n", "test is no array of tables"),
+        ("test = [5]\n", "test is no array of tables"),
+        ("[test]\nname = \"a\"\n", "test is no array of tables"),
+        (
+            "[[test]]\nname = 5\nharness = false\n",
+            "a [[test]] table holds no name that is a string",
+        ),
+        (
+            "[[test]]\nharness = false\n",
+            "a [[test]] table holds no name that is a string",
+        ),
+        (
+            "[[test]]\nname = \"a\"\nharness = \"false\"\n",
+            "the [[test]] table a holds a harness that is no boolean",
+        ),
+        (
+            "[[test]]\nname = \"a\"\rharness = false\n",
+            "line 2: a carriage return with no line feed behind it",
+        ),
+        ("[[test]\nname = \"a\"\n", ""),
+    ];
+    for (manifest, words) in refused {
+        let (top, found) = composed(manifest.as_bytes());
+        let Err(Error::Refused(refusal)) = found else {
+            panic!("{manifest:?} gives {found:?}");
+        };
+        assert_eq!(refusal.code(), TOOL_FAILURE, "{manifest:?}");
+        let reason = top.named(refusal.reason());
+        let reason = reason.to_str().expect("a reason of scalar values");
+        let start = "unreadable input <top>/crates/composed/Cargo.toml: ";
+        let rest = reason.strip_prefix(start);
+        let rest = rest.unwrap_or_else(|| panic!("{manifest:?}: {reason}"));
+        assert!(!rest.is_empty(), "{manifest:?}");
+        assert!(words.is_empty() || rest == words, "{manifest:?}: {rest}");
+    }
 }
 
 #[test]
@@ -530,6 +661,35 @@ fn libtest_lane_is_false_for_a_target_among_its_crate_s_custom_harnesses() {
     assert_eq!(
         *returns("the committed lane search-nightly"),
         Value::Bool(true)
+    );
+}
+
+#[test]
+fn a_lane_s_target_and_a_hyphenated_custom_harness_match_by_the_executable_key() {
+    let top = Top::new();
+    let tables = "[[test]]\nname = \"pro-be\"\nharness = false\n\n[[test]]\nname = \"plain\"\n";
+    top.write(
+        "composed",
+        format!("[package]\nname = \"composed\"\n\n{tables}").as_bytes(),
+    );
+    let libtest = |target: &str| {
+        let lane = format!(r#"{{"crate": "composed", "target": "{target}"}}"#);
+        let lane = json::parse(&lane).expect("the lane is JSON");
+        libtest_lane(top.path(), &lane).expect("the manifest reads")
+    };
+    for (target, expected) in [
+        ("pro-be", false),
+        ("pro_be", false),
+        ("plain", true),
+        ("probe", true),
+        ("pro", true),
+    ] {
+        assert_eq!(libtest(target), expected, "{target}");
+    }
+    let custom = custom_harnesses(top.path(), &Text::from("composed")).expect("the manifest reads");
+    assert_eq!(
+        custom.into_iter().collect::<Vec<Text>>(),
+        [Text::from("pro-be")]
     );
 }
 
@@ -598,7 +758,7 @@ fn judge_fleet_cycle_set_gives_the_recorded_reasons_of_each_set() {
 
 #[test]
 fn judge_rows_gives_each_row_its_recorded_verdict() {
-    assert_eq!(compared("judge_rows"), 127 - 40);
+    assert_eq!(compared("judge_rows"), 127 - 41);
     for lane in object(at(at(&RECORDED, "fixtures"), "lanes"))
         .iter()
         .map(|(lane, _)| lane)
@@ -639,6 +799,9 @@ fn unescaped(value: &Value) -> Value {
 /// `UNASSIGNED` compares against `unescaped(script)`. `DEPTH` checks that the last reason ends with
 /// `lists gaps ` followed by 1,000 opening and 1,000 closing brackets where the recorder printed
 /// `None`. `FAULT` checks that the recorder raised an exception and accepts any fault text.
+/// `TYPED` checks that the recorder returned an empty list and `custom_harnesses` returns only
+/// `a`. `UNTAKEN` checks for a `TOOL_FAILURE` refusal that names the composed manifest when the
+/// recorder returned a list.
 #[test]
 fn each_stated_row_differs_from_its_recorded_result_as_it_states() {
     let mut seen = 0;
@@ -681,6 +844,21 @@ fn each_stated_row_differs_from_its_recorded_result_as_it_states() {
                     let code = index(at(at(&found, "refused"), "code"));
                     assert_eq!(code, TOOL_FAILURE as usize, "{place}");
                 }
+                TYPED => {
+                    assert_eq!(*at(script, "returns"), texts([]), "{place}");
+                    let named = texts([Text::from("a")]);
+                    assert_eq!(*at(&found, "returns"), named, "{place}");
+                }
+                UNTAKEN => {
+                    assert!(member(script, "returns").is_some(), "{place}");
+                    let ours = at(&found, "refused");
+                    assert_eq!(index(at(ours, "code")), TOOL_FAILURE as usize, "{place}");
+                    let start = "unreadable input <top>/crates/composed/Cargo.toml: ";
+                    assert!(
+                        text_of(at(ours, "reason")).starts_with(&Text::from(start)),
+                        "{place}: {ours:?}"
+                    );
+                }
                 SURROGATE | PATTERN_SURROGATE => {
                     assert!(member(script, "raised").is_none(), "{place}");
                     fault("it holds a lone surrogate");
@@ -700,6 +878,11 @@ fn each_stated_row_differs_from_its_recorded_result_as_it_states() {
                 GRAMMAR => fault("the pattern holds "),
                 STEPS => fault("the search took more than "),
                 MEMBERS => fault("members are no list"),
+                NAMES => {
+                    let library = at(entry, "library");
+                    assert_ne!(library, script, "{place}");
+                    assert_eq!(found, *library, "{place}");
+                }
                 other => panic!("{place} states {other}"),
             }
             seen += 1;

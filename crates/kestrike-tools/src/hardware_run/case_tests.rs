@@ -14,7 +14,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -190,7 +190,9 @@ impl Bench {
         };
         let mut execution = Execution::new(&self.args, host, prepared, &self.interrupt);
         let facts = test_run::Host {
-            uname: Text::from("uname"),
+            kernel: Text::from("kernel"),
+            architecture: Text::from("architecture"),
+            processors: Some(2),
             cpu: Text::from("cpu"),
         };
         let opened = execution.prepared.run.open(&Text::from("local-1-2"), facts);
@@ -331,9 +333,15 @@ fn text(value: &str) -> Value {
 
 /// The outputs the tool states in its own words for a recorded row, each under the mark of the
 /// head's `in_source` that gives the reason. A name `entry.<member>` is a member the tool's entry
-/// holds beside the recorded ones.
-const OWN: [(&str, &[&str], &str); 4] = [
+/// holds beside the recorded ones, and a name `entry.<member>.<inner>` a member that the object
+/// under `<member>` of the tool's entry holds beside the recorded ones.
+const OWN: [(&str, &[&str], &str); 5] = [
     ("evidence-closed", &["failure"], "evidence-closed"),
+    (
+        "mappings-bound",
+        &["entry.end.mappings_unchanged"],
+        "mappings-unchanged",
+    ),
     ("witnesses-number", &["failure"], "witnesses-number"),
     ("deadline-contained", &["entry.reaped"], "reaped"),
     ("kill-stopped", &["entry.reaped"], "reaped"),
@@ -357,6 +365,36 @@ fn a_listing_that_counts_another_number_than_the_declared_one_fails_the_case_uns
     each(&["listing-ignored-none", "listing-fails", "listing-twice"]);
 }
 
+/// The stand-in prints a listing of the case's line and one line of filler behind it. At exactly
+/// the lane's bound on a listing the lane counts the case's line and runs the case. One byte past
+/// the bound the lane refuses the listing: the role's first failure names the listing's file and
+/// the bound, whose digits stand here as a literal, and the case's entry records neither count
+/// and no command. A lane that reads a listing to its end runs both cases.
+#[test]
+fn a_listing_one_byte_past_the_lane_s_bound_fails_the_case_unstarted_and_names_its_file() {
+    let listed = |length: usize| {
+        let line = "the::case: test\n";
+        format!("{line}{}\n", "x".repeat(length - line.len() - 1))
+    };
+    let at = went("listing-at-bound", plain(), &[], |bench| {
+        bench.set("listed", &listed(super::LISTING_BYTES));
+    });
+    assert_eq!((at.halt, at.failure.as_deref()), (None, None));
+    assert_eq!(at.get("listed"), integer(1));
+    assert_eq!(at.get("exit"), integer(0));
+    let past = went("listing-past-bound", plain(), &[], |bench| {
+        bench.set("listed", &listed(super::LISTING_BYTES + 1));
+    });
+    past.failed(
+        "the::case has a listing at '{root}/artifacts/ci-7-1-hardware-host-pair-owner/the-case.listed' \
+         that is longer than 1048576 bytes",
+    );
+    assert_eq!(
+        past.names(),
+        ["expected", "id", "registry_cause", "restoration"]
+    );
+}
+
 #[test]
 fn an_input_the_environment_lacks_fails_the_case_unstarted() {
     each(&["inputs-lacking", "inputs-given"]);
@@ -367,6 +405,41 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
     each(&["evidence-unnamed", "evidence-directory", "evidence-pipe"]);
     let ran = replayed("evidence-file");
     assert!(matches!(ran.get("evidence"), Value::Object(_)));
+}
+
+/// With the variable that the profile names for the abrupt-death evidence unset, the case is
+/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. A lane that
+/// opens a path of its own for the unset variable leaves the same entry where no regular file
+/// stands there, so the case shows the absence of that open by the source: outside its comments
+/// the module spells no path from the root, the literal closing behind each `"/` of it, as in
+/// its test of an absolute path input. A run that counts the lane's opens could show it as well,
+/// as the fixture `answering` of the crate's integration cases reports each call of one system
+/// call number; this case attempts none, since that count is of every open of the thread and
+/// names no path. The case observes no open, and the gate has no seam through which a case
+/// could hand it an opener to count, so the check lets through each of these, which leave the
+/// same entry: a default text in the variable's place, which opens the working directory; a
+/// relative literal; the root itself, whose literal closes behind its `/` and which is no
+/// regular file; a path that the code joins from parts; and a path that another file of the
+/// lane spells. It also fails for a path from the root that the module would spell for
+/// another use than this gate's.
+#[test]
+fn an_unset_evidence_variable_leaves_the_case_unrun_and_the_module_spells_no_path_to_open() {
+    let ran = replayed("evidence-unnamed");
+    assert_eq!(ran.entry.get("evidence"), None);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hardware_run/case.rs");
+    let file = fs::read_to_string(&source).expect("the module's file reads");
+    let code = crate::rust_text::code_text(&file, &source).expect("the file's comments close");
+    let spelled: Vec<&str> = code
+        .split("\"/")
+        .skip(1)
+        .filter(|behind| !behind.starts_with('"'))
+        .map(|behind| behind.lines().next().unwrap_or_default())
+        .collect();
+    assert!(
+        spelled.is_empty(),
+        "{} spells a path from the root: {spelled:?}",
+        source.display()
+    );
 }
 
 #[test]
@@ -385,6 +458,88 @@ fn a_regular_evidence_file_that_does_not_open_ends_the_role_as_a_fault() {
     assert!(failure.starts_with(&cannot), "{failure}");
 }
 
+const STREAMED: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_CASE_STREAMED";
+const LONG_EVIDENCE: &str =
+    "the_digest_of_a_long_evidence_file_is_of_its_every_byte_and_is_taken_in_a_fixed_memory";
+
+/// The length of the hole in the long evidence file: 64 times the block of 1 MiB that the digest
+/// reads through.
+const HOLE: u64 = 64 << 20;
+
+/// The SHA-256 of the long evidence file's 67,108,893 bytes: the line `sha256sum` printed for a
+/// file made of the line `the owner died`, the hole that `truncate -s 67108879` left behind it,
+/// which is [`HOLE`] bytes long, and the line `its last line` appended.
+const LONG_SHA256: &str = "0d29a0f0479367118c49bb9dee5dd9b3bc0e16b310deab10f29a8c38f523f718";
+
+/// The peak resident memory of this process in bytes, `VmHWM` of `/proc/self/status`.
+fn peak() -> u64 {
+    let status = fs::read_to_string("/proc/self/status").expect("the process's status reads");
+    let kilobytes: u64 = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|count| count.parse().ok())
+        .expect("the status names VmHWM");
+    kilobytes * 1024
+}
+
+/// The evidence file is a first line, a hole of [`HOLE`] bytes that reads as zeros and costs no
+/// disk, and a last line. The entry's `evidence` holds the digest of every byte, [`LONG_SHA256`],
+/// which another program printed for the same bytes, so a lane that digests the first block it
+/// reads records another digest. The case runs in a process of its own, first over a file with
+/// no hole, so that the process's peak resident memory, `VmHWM`, holds what a case's run takes of
+/// itself, and then over the long file. Over that second run the peak grows by less than a quarter
+/// of the hole; a second reading below the first counts as no growth. A lane that reads the file
+/// whole holds the hole at once.
+#[test]
+fn the_digest_of_a_long_evidence_file_is_of_its_every_byte_and_is_taken_in_a_fixed_memory() {
+    if started_again(STREAMED).is_none() {
+        let executable = std::env::current_exe().expect("the test executable is named");
+        rerun(
+            Command::new(executable),
+            module_path!(),
+            LONG_EVIDENCE,
+            STREAMED,
+        );
+        return;
+    }
+    let (first, last) = ("the owner died\n", "its last line\n");
+    let mut gated = plain();
+    gated.insert("evidence", text("KESTRIKE_ABRUPT_DEATH_EVIDENCE"));
+    let named = [("KESTRIKE_ABRUPT_DEATH_EVIDENCE", "{root}/evidence")];
+    let over = |label: &str, hole: u64| {
+        let mut before = 0;
+        let ran = went(label, gated.clone(), &named, |bench| {
+            let evidence = File::create(bench.at("evidence")).expect("the evidence file is made");
+            let behind = u64::try_from(first.len()).expect("a length fits 64 bits") + hole;
+            let length = behind + u64::try_from(last.len()).expect("a length fits 64 bits");
+            crate::hit_gate::test_support::sparse(&evidence, length);
+            let written = evidence
+                .write_all_at(first.as_bytes(), 0)
+                .and_then(|()| evidence.write_all_at(last.as_bytes(), behind));
+            assert!(written.is_ok(), "{written:?}");
+            before = peak();
+        });
+        assert_eq!((ran.halt, ran.failure.as_deref()), (None, None), "{label}");
+        (ran, before)
+    };
+    over("evidence-short", 0);
+    let (ran, before) = over("evidence-long", HOLE);
+    let grown = peak().saturating_sub(before);
+    let Value::Object(evidence) = ran.get("evidence") else {
+        panic!("the entry records its evidence: {:?}", ran.entry)
+    };
+    assert_eq!(
+        evidence.get("path"),
+        Some(&text(&format!("{}/evidence", ran.root)))
+    );
+    assert_eq!(evidence.get("sha256"), Some(&text(LONG_SHA256)));
+    assert!(
+        grown < HOLE / 4,
+        "the lane's peak resident memory grew by {grown} bytes"
+    );
+}
+
 #[test]
 fn a_channel_case_with_no_controller_is_unrun() {
     each(&["channel-no-controller", "channel-empty-controller"]);
@@ -401,14 +556,118 @@ fn a_path_input_that_is_relative_fails_the_case_unstarted() {
     each(&["relative-mappings", "relative-state"]);
 }
 
+fn pathed(label: &str, input: &str, tail: &str, record: Option<&str>) -> Ran {
+    let declared = format!(r#"{{"inputs":["{input}"]}}"#);
+    let bench = Bench::new(label, profile("{}", &declared));
+    let value = format!("{}{tail}", bench.root());
+    if let Some(record) = record {
+        bench.set("mappings", record);
+    }
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[(input, &value)], Path::new("/proc"));
+    run(&mut execution, &bench)
+}
+
 #[test]
-fn a_mappings_file_that_is_absent_or_of_another_format_fails_the_case_unstarted() {
-    each(&["mappings-absent", "mappings-older", "mappings-state"]);
+fn a_mappings_file_that_is_absent_or_of_a_format_outside_4_and_5_fails_the_case_unstarted() {
+    let refused = "the::case names no readable mappings file of format 4 or 5 at '{root}/mappings'";
+    pathed("format-absent", "KESTRIKE_MAPPINGS", "/mappings", None).failed(refused);
+    for format in [3, 6] {
+        let record = format!("format={format}\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\n");
+        let label = format!("format-{format}");
+        pathed(&label, "KESTRIKE_MAPPINGS", "/mappings", Some(&record)).failed(refused);
+    }
+    pathed("format-state", "KESTRIKE_RELEASE_STATE_DIR", "/state", None).failed(
+        "the::case names no readable mappings file of format 4 or 5 at '{root}/state/mappings'",
+    );
+}
+
+#[test]
+fn a_mappings_file_of_format_5_that_binds_the_platform_row_s_function_runs_its_case() {
+    let record = "format=5\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\nnvme.mark=41\n";
+    let ran = pathed("format-5", "KESTRIKE_MAPPINGS", "/mappings", Some(record));
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    let Value::Object(mappings) = ran.get("mappings") else {
+        panic!("the entry records its mappings file: {:?}", ran.entry)
+    };
+    assert_eq!(mappings.get("format"), Some(&text("5")));
 }
 
 #[test]
 fn a_mappings_file_runs_its_case_only_where_it_binds_functions_of_the_platform_row() {
     each(&["mappings-unbound", "mappings-outside", "mappings-bound"]);
+}
+
+/// [`went`] for a role whose `env` pins `KESTRIKE_MAPPINGS` at `value`, with no path input declared
+/// by its case and the same value in the lane's environment; each `{root}` of `value` reads as the
+/// scratch directory's path. `mappings` is the text of the file `mappings` under that directory,
+/// where one is written.
+fn pinned(label: &str, value: &str, mappings: Option<&str>) -> Ran {
+    let mut bench = Bench::new(label, plain());
+    let value = value.replace("{root}", bench.root());
+    let mut env = Object::new();
+    env.insert("KESTRIKE_MAPPINGS", text(&value));
+    let mut role = Object::new();
+    role.insert("env", Value::Object(env));
+    let Some(Value::Object(profiles)) = bench.manifest.get_mut("profiles") else {
+        panic!("the bench's manifest holds its profiles")
+    };
+    profiles.insert(
+        "host-pair",
+        Value::Object(profile(&json::text(&Value::Object(role)), "{}")),
+    );
+    if let Some(mappings) = mappings {
+        bench.set("mappings", mappings);
+    }
+    let host = bench.host();
+    let mut execution =
+        bench.execution(&host, &[("KESTRIKE_MAPPINGS", &value)], Path::new("/proc"));
+    run(&mut execution, &bench)
+}
+
+/// The lane gives a case the names of its role's `env` beside its own inputs and reads the case's
+/// mappings file from them, so a path input that the role alone names comes under the lane's path
+/// checks as a declared one does: a relative path, a file that does not read and a file that binds
+/// a function outside the platform row each fail the case unstarted with the sentence a declared
+/// input gets, and a file of the row's function runs the case, with its digest recorded ahead of
+/// the case and behind it. A lane that reads the case's inputs alone starts all four cases.
+#[test]
+fn a_path_input_that_the_role_s_env_alone_names_comes_under_the_lane_s_path_checks() {
+    pinned("pinned-relative", "relative/mappings", None).failed(
+        "the::case names a relative KESTRIKE_MAPPINGS 'relative/mappings'; the lane takes an \
+         absolute path",
+    );
+    pinned("pinned-absent", "{root}/mappings", None)
+        .failed("the::case names no readable mappings file of format 4 or 5 at '{root}/mappings'");
+    pinned(
+        "pinned-outside",
+        "{root}/mappings",
+        Some("format=4\nnvme.bdf=0000:00:1f.0\n"),
+    )
+    .failed(
+        "the::case binds PCI functions ['0000:00:1f.0'] outside platform row row's envelope \
+         devices ['0000:00:1e.0']",
+    );
+    let ran = pinned(
+        "pinned-bound",
+        "{root}/mappings",
+        Some("format=4\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\n"),
+    );
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    // The SHA-256 of the file's 49 bytes, which `sha256sum` gives for them and the recorded row
+    // `mappings-bound` holds.
+    let digest = text("e3212a87731d8fd2a080644d617e39e9210c1a9124170ec47dca21a042c309d4");
+    let Value::Object(mappings) = ran.get("mappings") else {
+        panic!("the entry records its mappings file: {:?}", ran.entry)
+    };
+    assert_eq!(mappings.get("sha256"), Some(&digest));
+    assert_eq!(ran.get("mappings_after"), digest);
+    // Both reads gave that digest, so the exit event holds it, and no word of a second one.
+    let Value::Object(end) = ran.get("end") else {
+        panic!("the entry records its exit event: {:?}", ran.entry)
+    };
+    let held = ["mappings_unchanged", "mappings_changed"].map(|member| end.get(member));
+    assert_eq!(held, [Some(&digest), None]);
 }
 
 #[test]
@@ -577,6 +836,163 @@ fn a_signal_recorded_during_the_wait_for_the_predecessor_fails_the_case_ahead_of
     }
 }
 
+/// A mappings record of the release state's directory that binds the platform row's function.
+const RECORD: &str = "format=4\nnvme.bdf=0000:00:1e.0\nnvme.kind=ebs\n";
+
+/// The SHA-256 of [`RECORD`]'s bytes, as `sha256sum` gives it.
+const RECORD_DIGEST: &str = "3ce86b42c12d8078c16f6813508b6e414390d675984c614bc299ff01de07da21";
+
+/// The bytes of another record, which take [`RECORD`]'s place behind the lane's read of it.
+const OTHER: &str = "format=4\nnvme.bdf=0000:00:1f.0\nnvme.kind=ebs\n";
+
+/// The SHA-256 of [`OTHER`]'s bytes, as `sha256sum` gives it.
+const OTHER_DIGEST: &str = "a92b3254b33ea492969dfa34efd20863289fe63879c58c278d391cb447426a04";
+
+/// The lane hands a case the digest it recorded of the case's mappings file ahead of the case, under
+/// [`super::RECORD_SHA256`], and records it as no input. The case waits for its predecessor's
+/// readiness, the lane's first use of the log, behind the lane's read of the file; the test holds
+/// the log's lock until a second thread sees the lane's descriptor of the log, and that thread puts
+/// other bytes in the file's place before it releases the lock. The lane's own environment holds
+/// another value under the name.
+///
+/// The stand-in writes the value it starts with into a file: it is the digest of the first bytes,
+/// which the entry's `mappings` records, while `mappings_after` is the digest of the bytes put in
+/// their place. A lane that sets no such variable leaves the stand-in without one, a lane that
+/// reads the file again at the start hands over the second digest, a lane that passes its own
+/// environment's value through hands over that one, and a lane that takes the value as an input
+/// records it among the entry's `inputs`.
+#[test]
+fn a_case_starts_with_the_digest_the_lane_recorded_of_its_mappings_file_ahead_of_it() {
+    let declared = profile(
+        r#"{"after":"first"}"#,
+        r#"{"inputs":["KESTRIKE_RELEASE_STATE_DIR"]}"#,
+    );
+    let bench = Bench::new("case-record-digest", declared);
+    fs::create_dir(bench.at("state")).expect("the state directory is made");
+    let record = bench.at("state/mappings");
+    fs::write(&record, RECORD).expect("the record is written");
+    let handed = format!(
+        "printf '%s\\n' \"${{KESTRIKE_RECORD_SHA256-unset}}\" > '{}/handed'\nexit 0\n",
+        bench.root()
+    );
+    bench.set("then", &handed);
+    publish(&bench, "first", "ready");
+    let host = bench.host();
+    let ambient = [
+        ("KESTRIKE_RELEASE_STATE_DIR", "{root}/state"),
+        ("KESTRIKE_RECORD_SHA256", "the lane's own environment"),
+    ];
+    let mut execution = bench.execution(&host, &ambient, Path::new("/proc"));
+    let (lock, log) = (locked(&bench), log(&bench));
+    let ran = thread::scope(|scope| {
+        scope.spawn(move || {
+            until("the lane waits for the log's lock", || opened_twice(&log));
+            fs::write(&record, OTHER).expect("the record is replaced");
+            drop(lock);
+        });
+        run(&mut execution, &bench)
+    });
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    let Value::Object(mappings) = ran.get("mappings") else {
+        panic!("the entry records its mappings file: {:?}", ran.entry)
+    };
+    let value = fs::read_to_string(bench.at("handed")).expect("the case wrote its value");
+    let (first, inputs) = (
+        text(RECORD_DIGEST),
+        format!(r#"{{"KESTRIKE_RELEASE_STATE_DIR":"{}/state"}}"#, ran.root),
+    );
+    assert_eq!(
+        (
+            value,
+            mappings.get("sha256"),
+            ran.get("mappings_after"),
+            json::text(&ran.get("inputs")),
+        ),
+        (
+            format!("{RECORD_DIGEST}\n"),
+            Some(&first),
+            text(OTHER_DIGEST),
+            inputs,
+        ),
+        "(the value the case starts with, the digest recorded ahead of the case, the digest \
+         recorded behind it, the entry's inputs)"
+    );
+}
+
+/// The hardware release case reads the digest of its record under the name the lane sets it under:
+/// outside its comments, the case's file reads the variable [`super::RECORD_SHA256`] on exactly one
+/// line. A case that read another name would start without the lane's digest on a hardware host
+/// alone, where no case of a worker runs it.
+#[test]
+fn the_release_case_reads_the_record_s_digest_under_the_name_the_lane_sets() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/bind/group_hardware_tests.rs");
+    let file = fs::read_to_string(&source).expect("the release case's file reads");
+    let code = crate::rust_text::code_text(&file, &source).expect("the file's comments close");
+    let read = format!("std::env::var(\"{}\")", super::RECORD_SHA256);
+    let lines = code.lines().filter(|line| line.contains(&read)).count();
+    assert_eq!(lines, 1, "{} reads {read} on one line", source.display());
+}
+
+/// `declared` adds `name` to the `inputs` of each case of `manifest` whose `id` is `id`, at any depth,
+/// and returns the count of those cases.
+fn declared(manifest: &mut Value, id: &str, name: &str) -> usize {
+    let members = match manifest {
+        Value::Array(items) => return items.iter_mut().map(|item| declared(item, id, name)).sum(),
+        Value::Object(members) => members,
+        _ => return 0,
+    };
+    if members.get("id") == Some(&text(id)) {
+        let Some(Value::Array(inputs)) = members.get_mut("inputs") else {
+            return 0;
+        };
+        inputs.push(text(name));
+        return 1;
+    }
+    let names: Vec<String> = members.iter().map(|(name, _)| name.to_string()).collect();
+    let mut cases = 0;
+    for member in names {
+        cases += members
+            .get_mut(&member)
+            .map_or(0, |inner| declared(inner, id, name));
+    }
+    cases
+}
+
+/// The manifest check refuses a case that names the variable of the record's digest, under the name
+/// the lane sets that variable by. The committed manifest passes the check, and the same document
+/// with [`super::RECORD_SHA256`] among the inputs of its one release case is refused with the
+/// sentence that names the case and the variable. The check holds the name as a text of its own:
+/// where that text and the lane's constant differ, the check passes the changed document, and a
+/// case could declare as an input the variable that the lane sets.
+#[test]
+fn the_manifest_check_refuses_the_name_under_which_the_lane_sets_the_record_s_digest() {
+    const RELEASE: &str = "bind::group_hardware_tests::a_device_only_holder_refuses_release";
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let committed = fs::read_to_string(crate::hardware_lane::manifest_path(&top))
+        .expect("the committed manifest reads");
+    let mut manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
+    let checked = crate::hardware_lane::check_manifest(&manifest).map(drop);
+    assert!(
+        checked.is_ok(),
+        "the committed manifest passes: {checked:?}"
+    );
+    assert_eq!(
+        declared(&mut manifest, RELEASE, super::RECORD_SHA256),
+        1,
+        "the committed manifest holds the release case once, with a list of inputs"
+    );
+    let refused = crate::hardware_lane::check_manifest(&manifest).map(drop);
+    let sentence = format!(
+        "malformed hardware manifest: case {RELEASE} names {}, which the lane sets itself",
+        super::RECORD_SHA256
+    );
+    assert!(
+        matches!(&refused, Err(crate::hardware_lane::Error::Refused(said)) if *said == sentence.as_str()),
+        "the check refuses the lane's own name: {refused:?}"
+    );
+}
+
 /// `waits` returns one shell command for the stand-in's `then`: it blocks reading from the bench's
 /// `cue`.
 pub(crate) fn waits(bench: &Bench) -> String {
@@ -599,6 +1015,109 @@ fn a_case_stopped_at_its_deadline_fails_with_its_stop_and_records_no_exit() {
 fn a_closing_line_in_the_output_of_a_passing_case_fails_the_case() {
     let ran = replayed("closing");
     assert_eq!(ran.get("exit"), integer(0));
+}
+
+const CLOSING: &str = "close requested by SIGTERM";
+
+/// A profile whose role declares [`CLOSING`] as its closing line.
+fn closing() -> Object {
+    profile(&format!(r#"{{"closing":"{CLOSING}"}}"#), "{}")
+}
+
+/// The stand-in prints the role's closing line on one stream and the passing summary on the
+/// other, puts a directory in the place of the first stream's transcript and exits 0. The lane's
+/// read of that transcript behind the case gives no text, for the superuser as well, and the case
+/// fails by a sentence that names the transcript. Its entry holds its exit and its exit event and
+/// none of `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed`. A lane that
+/// takes the unread stream as an empty one records `closed` as null and fails nothing here.
+#[test]
+fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_none_of_the_five_members() {
+    for (stream, printed, other) in [("stdout", "out", "err"), ("stderr", "err", "out")] {
+        let ran = went(&format!("unread-{stream}"), closing(), &[], |bench| {
+            let run = format!("{}/artifacts/ci-7-1-hardware-host-pair-owner", bench.root());
+            let transcript = format!("{run}/the-case.{stream}");
+            bench.set(printed, &format!("{CLOSING}\n"));
+            bench.set(other, PASSED);
+            let replace = format!(
+                "/usr/bin/unlink '{transcript}' && /usr/bin/mkdir '{transcript}'\nexit 0\n"
+            );
+            bench.set("then", &replace);
+        });
+        ran.failed(&format!(
+            "the::case has a transcript at \
+             '{{root}}/artifacts/ci-7-1-hardware-host-pair-owner/the-case.{stream}' that cannot be read"
+        ));
+        let members = [
+            "command",
+            "end",
+            "exit",
+            "expected",
+            "id",
+            "ignored",
+            "inputs",
+            "listed",
+            "mappings",
+            "mappings_after",
+            "registry_cause",
+            "restoration",
+            "seconds",
+            "start",
+        ];
+        assert_eq!(ran.names(), members, "{stream}");
+        assert_eq!(ran.get("exit"), integer(0), "{stream}");
+        let Value::Object(end) = ran.get("end") else {
+            panic!("{stream}: the entry records its exit event");
+        };
+        let exited = (Some(&text("exit")), Some(&integer(0)));
+        assert_eq!((end.get("kind"), end.get("status")), exited, "{stream}");
+        assert_eq!(ran.kinds, ["start", "exit"], "{stream}");
+    }
+}
+
+/// The read of the transcripts stands ahead of the kill's and the stop's verdicts. Each row calls
+/// `after_case` with a directory in the place of standard error's transcript: for a role with a
+/// `kill` whose entry holds no `killed`, and for an entry with a `stop` and no exit status. The
+/// role's failure is the transcript's sentence, and the entry keeps what it held, gains its
+/// `exit` and its `end`, and holds no `summary`, `executed`, `witness_counts`,
+/// `missing_witnesses` or `closed`. A lane that gives the kill's or the stop's verdict first
+/// fails the first row's role by `was not killed at its declared point` and the second's by
+/// `stopped by deadline`.
+#[test]
+fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdicts() {
+    let killing = r#"{"ready":"READY","kill":0}"#;
+    for (role, status, before, after) in [
+        (
+            killing,
+            Some(0),
+            r#"{"id":"the::case"}"#,
+            r#"{"id":"the::case","exit":0}"#,
+        ),
+        (
+            "{}",
+            None,
+            r#"{"id":"the::case","stop":"deadline"}"#,
+            r#"{"id":"the::case","stop":"deadline","exit":null}"#,
+        ),
+    ] {
+        let bench = Bench::new("unread-ahead", profile(role, "{}"));
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let case = object(&cases(execution.role())[0]).clone();
+        let mut entry = parsed(before);
+        let id = Text::from("the::case");
+        let (out, err) = (bench.at("out"), bench.at("unread"));
+        fs::create_dir(&err).expect("the directory is made");
+        let ended = execution.after_case(&case, &id, &mut entry, status, &out, &err, false);
+        assert!(ended.is_ok(), "{role}");
+        let failure = execution.first_failure().map(ToString::to_string);
+        let unread = format!(
+            "the::case has a transcript at '{}/unread' that cannot be read",
+            bench.root()
+        );
+        assert_eq!(failure, Some(unread), "{role}");
+        assert!(entry.remove("end").is_some(), "{role}");
+        assert_eq!(entry, parsed(after), "{role}");
+    }
 }
 
 #[test]
@@ -694,6 +1213,46 @@ fn a_member_left_in_the_group_of_a_passing_case_fails_the_case_and_is_contained(
     assert_eq!(waited.err(), Some(Some(libc::ECHILD)), "{printed}");
     assert!(printed.contains("test result: ok. 1 passed"), "{printed}");
     start.expect_taken();
+}
+
+/// The lane's hold writes `stopped` into the entry of a case whose leader has ended, where the
+/// census of the ending step finds a member in its group. Where the group is gone behind the
+/// hold's stop, the entry gains no `custody` and holds every member of a passing case beside.
+/// The judge turns that entry down, and so does the lane: `after_case` fails the role with the
+/// proof's line, in a role that holds no `kill` and in one that holds it. The same entry without
+/// the member fails nothing.
+///
+/// The case rejects a lane that calls such a role credited, in either kind of role.
+#[test]
+fn a_case_whose_group_the_lane_stopped_behind_its_end_fails_the_role() {
+    let proof = "every member stopped before custody was reported";
+    let mut failures = Vec::new();
+    for (role, status) in [("{}", 0), (r#"{"ready":"READY","kill":0}"#, -libc::SIGKILL)] {
+        for stopped in [None, Some(proof)] {
+            let bench = Bench::new("case-stopped", profile(role, "{}"));
+            let host = bench.host();
+            let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+            let case = object(&cases(execution.role())[0]).clone();
+            let mut entry = parsed(r#"{"id":"the::case"}"#);
+            if status != 0 {
+                let killed = parsed(r#"{"kind":"killed","ordinal":1}"#);
+                entry.insert("killed", Value::Object(killed));
+            }
+            if let Some(proof) = stopped {
+                entry.insert("stopped", text(proof));
+            }
+            let id = Text::from("the::case");
+            let (out, err) = (bench.at("out"), bench.at("err"));
+            let ended =
+                execution.after_case(&case, &id, &mut entry, Some(status), &out, &err, false);
+            assert!(ended.is_ok(), "{role}");
+            failures.push(execution.first_failure().map(ToString::to_string));
+        }
+    }
+    let failed = Some(format!(
+        "the::case's process group was stopped by the lane: {proof}"
+    ));
+    assert_eq!(failures, [None, failed.clone(), None, failed]);
 }
 
 #[test]
@@ -1103,7 +1662,7 @@ fn text_of(words: &str) -> Value {
 
 const FAMILIES: [Family; 1] = [Family {
     name: "cases",
-    rows: 50,
+    rows: 47,
     outputs: &[
         "name", "halt", "failure", "entry", "kinds", "markers", "held",
     ],
@@ -1111,11 +1670,12 @@ const FAMILIES: [Family; 1] = [Family {
 
 /// The marks of the head's `in_source`, one for each value this file holds in the place of a
 /// recorded one.
-const MARKS: [&str; 7] = [
+const MARKS: [&str; 8] = [
     "after-signal",
     "evidence-closed",
     "integer-bound",
     "listing-signal",
+    "mappings-unchanged",
     "outlived",
     "reaped",
     "witnesses-number",
@@ -1258,7 +1818,8 @@ fn leveled(value: &Value, root: &str, group: Option<&str>) -> Value {
 
 /// `agrees` compares what the tool left with each recorded output of `row` but those of `own`,
 /// which the tool states in its own words. A name `entry.<member>` of `own` is a member that the
-/// tool's entry holds and the comparison leaves out.
+/// tool's entry holds and the comparison leaves out, and `entry.<member>.<inner>` one that the
+/// object under `<member>` of that entry holds.
 fn agrees(row: &Object, ran: &Ran, own: &[&str]) {
     let name = said(output(row, "name"));
     let asked = match ran.entry.get("containment") {
@@ -1278,7 +1839,14 @@ fn agrees(row: &Object, ran: &Ran, own: &[&str]) {
         entry.insert("seconds", Value::Null);
     }
     for member in own.iter().filter_map(|own| own.strip_prefix("entry.")) {
-        assert!(entry.remove(member).is_some(), "{name}: {member}");
+        let removed = match member.split_once('.') {
+            None => entry.remove(member),
+            Some((holder, inner)) => match entry.get_mut(holder) {
+                Some(Value::Object(holder)) => holder.remove(inner),
+                _ => None,
+            },
+        };
+        assert!(removed.is_some(), "{name}: {member}");
     }
     let texts = |items: Vec<String>| Value::Array(items.iter().map(|item| text(item)).collect());
     let left = [

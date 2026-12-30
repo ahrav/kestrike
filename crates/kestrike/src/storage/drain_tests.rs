@@ -25,10 +25,10 @@ use super::release::SERVICE_MINIMUM;
 use super::tables::SlotIndex;
 use super::test_platform::TestPlatform;
 use super::word::SlotState;
-use crate::index::{IndexConfig, KeyHasher, PAIRS, ShardIndex};
+use crate::index::{IndexConfig, KeyHasher, PAIRS, Ratio, ShardIndex};
 
-/// Index shard limits: shard 0 is disabled, the others hold sixteen keys each.
-const LIMITS: [usize; 4] = [0, 16, 16, 16];
+/// A zero key limit disables the shard.
+const LIMITS: [usize; 4] = [0, 51, 51, 51];
 /// Fill records per shard.
 const FILLS: [usize; 4] = [0, 2, 2, 2];
 const DISABLED: usize = 0;
@@ -49,7 +49,11 @@ const PAIR: (u64, u64) = (0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210);
 fn fixture() -> Storage<TestPlatform> {
     let index = IndexConfig {
         fills: &FILLS,
-        ..index_config(&LIMITS, (1, 1), 1)
+        load: Ratio {
+            numerator: 13,
+            denominator: 14,
+        },
+        ..index_config(&LIMITS, (1, 2), 1)
     };
     let mut storage = storage_from(&storage_config(SLOTS), &index, TestPlatform::heap(PAGE));
     storage.install_hasher(KeyHasher::with_key_pair(PAIR.0, PAIR.1));

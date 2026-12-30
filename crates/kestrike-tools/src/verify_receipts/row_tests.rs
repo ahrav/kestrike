@@ -2,15 +2,46 @@
 //! reports the target a judge names, the refusal of a commit that lists an entry the
 //! comparison does not read, the refusal of a checkout that holds, among a package's
 //! sources, an entry Git does not track or an entry of a kind that Git lists in no form, the
-//! arms' list and the files each arm declares.
+//! arms' list and the files each arm declares, the module that the command's words name for a
+//! keyed job and for no other, and the hand-over of the judge's module to the read-only path
+//! of `credit`.
 
+use std::ffi::OsString;
 use std::fs;
+use std::path::Path;
 
+use super::super::admit::{Checkout, INVENTORY, WORKFLOW};
+use super::super::arguments::{KEYED, parse};
 use super::super::checker::{Checker, QUINT};
+use super::super::command::judged;
+use super::super::credit::Refused;
+use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
-use super::{ARMS, commit, reported, unnamed};
-use crate::json::{self, Value};
+use super::super::pointer_links::{Judge, Selection, judge_of};
+use super::super::pointer_sides::Tree;
+use super::super::quint_cases::Runner;
+use super::super::quint_declaration::QuintDeclaration;
+use super::super::receipt::COMMITTED;
+use super::super::row_copy::Scratch as Copy;
+use super::super::row_copy_tests::Temporary;
+use super::super::row_loom::LOOM;
+use super::super::row_receipt::Outcome;
+use super::super::row_tlc::{TLC, Tlc};
+use super::super::row_workspace::Workspace;
+use super::super::starts::Starts;
+use super::super::unheld::LANE_SCRIPT;
+use super::super::values::said;
+use super::{
+    ARMS, Arm, Fault, Mutant, Run, Verdict, asked, commit, live, ran_on, refusal, reported,
+    searched, stated, unnamed,
+};
+use crate::args::{Parsed, Values};
+use crate::environ::{self as environment, Environ};
+use crate::json::{self, Text, Value};
 use crate::measurement_frame::tracked_tree::{self, environ, git, repository};
+use crate::ownership::foreign_toolchain_paths;
+use crate::paths::tests::Scratch;
+use crate::temp_dir::make_temp_dir;
 
 /// An inventory of three packages: one with a library, a binary and an integration test, one
 /// whose name holds a `-`, and one that lists an integration test of the first one's name.
@@ -109,14 +140,69 @@ fn an_unknown_or_ambiguous_target_is_refused() {
     }
 }
 
-/// Each lane whose records a row links through the pointer rule has one arm, so a row of the
-/// lane is judged by that lane's own judge and by no other. A job of another lane has none,
-/// and the command refuses it with no fallback judge.
+/// Each arm routes a pointer-linked row to its lane's judge. The command refuses jobs
+/// outside all arms.
 #[test]
 fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
-    for (job, arms) in [(WORKSPACE, 1), (QUINT, 1), ("loom", 0), ("", 0)] {
+    let served = [(WORKSPACE, 1), (QUINT, 1), (LOOM, 1), (TLC, 1), ("", 0)];
+    let unserved = KEYED.into_iter().filter(|job| ![LOOM, TLC].contains(job));
+    for (job, arms) in served.into_iter().chain(unserved.map(|job| (job, 0))) {
         let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
         assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
+    }
+}
+
+#[test]
+fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build() {
+    let scratch = Scratch::new("row-bound");
+    let evidence = scratch.0.as_path();
+    let ran = "89abcdef0123456789abcdef0123456789abcdef";
+    let judged = "0123456789abcdef0123456789abcdef01234567";
+    let unbound = "the stored lane run is held to no commit that its tests ran on: ";
+    let digest = "3d51eb31d2eaa0c0163e0e6e240f4370d06d484c91f4db87d14778c6140c67e3";
+    let held = |job: &str, record: Option<&str>, ends: Result<(), String>| {
+        if let Some(text) = record {
+            fs::write(evidence.join("commit.txt"), text).expect("the lane's record");
+        }
+        let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
+        let bound = arm.expect("the lane's arm").bound(judged, evidence);
+        let bound = bound.map_err(|refused| refused.reason().to_string());
+        let ends = ends.map(|()| Some(digest.to_owned()));
+        let ends = ends.map_err(|why| format!("{unbound}{why}"));
+        assert_eq!(bound, ends, "{job}: {record:?}");
+    };
+    let absent = "its evidence holds no commit.txt, which the lane writes ahead of its first build in a checkout at one commit";
+    let other = |stated: &str| {
+        format!("its commit.txt holds \"{stated}\", and the judged commit is {judged}")
+    };
+    for job in [WORKSPACE, LOOM, TLC] {
+        held(job, None, Err(absent.to_owned()));
+    }
+    for job in [WORKSPACE, LOOM, TLC] {
+        held(
+            job,
+            Some(&format!("{ran}\n")),
+            Err(other(&format!("{ran}\\n"))),
+        );
+        held(job, Some(judged), Err(other(judged)));
+        let twice = format!("{judged}\n{judged}\n");
+        let shown = format!("{judged}\\n{}", &judged[..39]);
+        held(job, Some(&twice), Err(other(&shown)));
+        let spaced = format!(" {judged}\n");
+        held(job, Some(&spaced), Err(other(&format!(" {judged}\\n"))));
+        held(job, Some(""), Err(other("")));
+        held(job, Some(&format!("{judged}\n")), Ok(()));
+        let record = evidence.join("commit.txt");
+        fs::rename(&record, evidence.join("elsewhere")).expect("the record moves");
+        std::os::unix::fs::symlink("elsewhere", &record).expect("the record is a link");
+        let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
+        let linked = arm.expect("the lane's arm").bound(judged, evidence);
+        let linked = linked.expect_err("a linked record").to_string();
+        assert!(
+            linked.contains("'commit.txt' is a symbolic link"),
+            "{job}: {linked}"
+        );
+        fs::remove_file(&record).expect("the link leaves");
     }
 }
 
@@ -351,4 +437,735 @@ fn a_fifo_among_a_package_s_sources_is_refused_by_its_kind_with_no_open() {
     assert!(said.starts_with(opening), "{said}");
     fs::remove_file(among).expect("the FIFO is taken away");
     assert_eq!(held(), Ok(()));
+}
+
+/// `values` is the command line `words` as the tool's reader takes it.
+fn values(words: &[&str]) -> Values {
+    let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+    match parse(&words) {
+        Parsed::Run(values) => values,
+        other => panic!("the reader refuses {words:?}: {other:?}"),
+    }
+}
+
+/// The command takes one module for a keyed job and none for another, ahead of the ledger's
+/// read: for
+/// each keyed job, words with no module, with an empty one and with two are refused, each by
+/// a line that names `--module`, the first two with the job; the words with one module are
+/// the judge, the module behind the job in the judge's one order, for a record and for exact
+/// tests; a module that is an absolute path is refused as each word of the judge that is
+/// one; and a row whose judge names another module is refused by the standing line on a
+/// judge that differs from the command's words, where the words with the row's own module
+/// are the row's judge. For a job that no module keys, a record's judge and one of exact
+/// tests of a lane an arm serves, a record's of a lane none serves and one of a job whose
+/// name only opens with a keyed job's, a module is refused by a line that names `--module`
+/// and the job, an empty one and one that is an absolute path among them: the module's
+/// refusal stands ahead of the path's.
+#[test]
+fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
+    const OPENING: [&str; 5] = ["row", "--ledger", "l.json", "--row", "r"];
+    const EXACT: [&str; 6] = ["--package", "p", "--target", "lib", "--test", "a"];
+    let read = |words: &[&[&str]]| {
+        let values = values(&[&OPENING[..], &words.concat()].concat());
+        let judge = asked(&values).map(|judge| judge.words()[3..].join(" "));
+        judge.map_err(|refused| refused.reason().to_string())
+    };
+    let record = ["--record", "m"];
+    for job in KEYED {
+        let lacked = format!(
+            "row takes --module by the job: the job {job:?} takes --module with a value, the module that keys its records, and the command's words name none"
+        );
+        let named = ["--job", job];
+        assert_eq!(read(&[&named, &record]), Err(lacked.clone()), "{job}");
+        let empty = ["--module", ""];
+        assert_eq!(read(&[&named, &empty, &record]), Err(lacked), "{job}");
+        let (one, other) = (["--module", "a_model"], ["--module", "b_model"]);
+        let twice = Err("row takes --module once".to_owned());
+        assert_eq!(read(&[&named, &one, &other, &record]), twice, "{job}");
+        let own = format!("--ledger l.json --row r --job {job} --module a_model");
+        // The command line names the module ahead of the job: the judge holds its one order.
+        let judge = read(&[&one, &named, &record]);
+        assert_eq!(judge, Ok(format!("{own} --record m")), "{job}");
+        let exact = read(&[&named, &one, &EXACT]);
+        let tests = format!("{own} --package p --target lib --test a");
+        assert_eq!(exact, Ok(tests), "{job}");
+        let rooted = read(&[&named, &["--module", "/a_model"], &record]);
+        let path =
+            "the command's words hold an absolute path, /a_model, which no receipt's key holds";
+        assert_eq!(rooted, Err(path.to_owned()), "{job}");
+        // The command's own words are read whole, as a judge's value is: a value that is a
+        // slash alone, or holds one directly behind a colon, is an absolute path, which the
+        // reading of a detail line passes; a slash behind no colon and at no start is none.
+        for value in ["/", "/:x", "a:/"] {
+            let refused = read(&[&named, &one, &["--record", value]]);
+            let path = format!(
+                "the command's words hold an absolute path, {value}, which no receipt's key holds"
+            );
+            assert_eq!(refused, Err(path), "{job} {value}");
+        }
+        let plain = read(&[&named, &one, &["--record", "a/b:c"]]);
+        assert_eq!(plain, Ok(format!("{own} --record a/b:c")), "{job}");
+        let ledger = format!(
+            r#"{{"rows": [{{"id": "r", "judge": "scripts/tool.sh verify-receipts row {own} --record m",
+                "statement": {{"path": "s.md"}},
+                "mutant": {{"path": "m.rs", "old": "a", "new": "b", "expect": "c"}}}}]}}"#
+        );
+        let ledger = json::parse(&ledger).expect("the ledger is JSON");
+        let held = |module: [&str; 2]| {
+            let values = values(&[&OPENING[..], &named, &module, &record].concat());
+            let asked = asked(&values).expect("the words are a judge");
+            let stated = stated(&ledger, &asked).map(|_| ());
+            stated.map_err(|refused| refused.reason().to_string())
+        };
+        let differs = format!(
+            "the judge of the row r is `scripts/tool.sh verify-receipts row {own} --record m`, not the command's words"
+        );
+        assert_eq!(held(other), Err(differs), "{job}");
+        assert_eq!(held(one), Ok(()), "{job}");
+    }
+    for (job, selection) in [
+        (WORKSPACE, &record[..]),
+        (WORKSPACE, &EXACT[..]),
+        (QUINT, &record[..]),
+        ("miri", &record[..]),
+        ("loom-nightly", &record[..]),
+    ] {
+        let named = ["--job", job];
+        for module in ["a_model", "", "/a_model"] {
+            let spare = format!(
+                "row takes --module by the job: the job {job:?} takes no --module, which keys the records of another job, and the command's words name the module {module:?}"
+            );
+            let refused = read(&[&named, &["--module", module], selection]);
+            assert_eq!(refused, Err(spare), "{job} {selection:?}");
+        }
+        assert!(read(&[&named, selection]).is_ok(), "{job} {selection:?}");
+    }
+    // A job and a module of the command's words may hold any text, since the misfit is said
+    // ahead of the words' form: each stands in the refusal quoted on one line and cut behind
+    // 256 characters with the count of the bytes left out. A refusal that printed the job as
+    // it is written would hold the line feed, and one that printed either whole would grow by
+    // the 44 bytes each leaves out here.
+    let long = format!("a\nb{}", "c".repeat(297));
+    let cut = format!("\"a\\nb{}\" and 44 more bytes", "c".repeat(253));
+    let spare = format!(
+        "row takes --module by the job: the job {cut} takes no --module, which keys the records of another job, and the command's words name the module {cut}"
+    );
+    let refused = read(&[&["--job", &long], &["--module", &long], &record]);
+    assert_eq!(refused, Err(spare));
+}
+
+/// The judge's module reaches the read-only path of `credit`. Over a stored run of a Loom
+/// module with its saved receipt and no report, the judgment of a row whose judge names that
+/// module ends at the run's own refusal: a run with no report was not judged. The same
+/// judgment handed no module reads `unbound-input`: the receipt derived from the evidence
+/// for no module differs from the saved one. So the first verdict fails where the command
+/// hands the module on to no one. A judge of another module reads `unbound-input` as well,
+/// so a row is judged on a run of its own module alone. The run holds its output, its exit
+/// and, among its pins, the line of the judged commit, by which the workspace arm takes a
+/// stored run, and the lane's receipt step, `receipt` under the module, saves its receipt
+/// beside them; no step of the judgment reads the record the judge names, so the case names
+/// one of no catalog. Whether the job and the module cover the record stays `credit`'s rule,
+/// which its own cases hold. Each verdict is a tool failure, and no incomplete run, which
+/// gives the same two texts. Over a stored run whose directory is absent the judgment fails
+/// and makes no directory: the arm's binding of a stored run refuses it ahead of `credit`.
+#[test]
+fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
+    const MODEL: &str = "credit_model";
+    const JUDGED: &str = "0123456789abcdef0123456789abcdef01234567";
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let scratch = Scratch::new("row-module-hand-over");
+    let evidence = scratch.0.as_path();
+    let ran_on = format!("{JUDGED}\n");
+    for (name, text) in [
+        ("run.txt", "running 0 tests\n"),
+        ("exit.txt", "0\n"),
+        ("commit.txt", &ran_on),
+    ] {
+        fs::write(evidence.join(name), text).expect("the run's file is written");
+    }
+    let environ = Environ::new();
+    let (job, module, revision) = (Text::from("loom"), Text::from(MODEL), Text::from(JUDGED));
+    let step = ("receipt", &job, Some(&module), evidence, None, false);
+    let saved = judged(&checkout, step, Vec::new(), &revision, &environ);
+    saved.expect("the lane's receipt step saves the run's receipt");
+    let judge = |module| Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: "loom",
+        module: Some(module),
+        selection: Selection::Record("a-record"),
+    };
+    let judged_on = |arm: &dyn Arm, judge: &Judge<'_>, stored: &Path| {
+        let run = Run {
+            top: &top,
+            environ: &environ,
+            checkout: &checkout,
+            commit: JUDGED,
+            side: Tree::new(&top, &environ).at(JUDGED),
+            judge,
+            mutant: Mutant {
+                path: "",
+                old: "",
+                new: "",
+                expect: "",
+            },
+            reported: None,
+        };
+        live(&run, arm, Some(stored), &[], false)
+    };
+    let absent = evidence.join("absent");
+    let accepting = Between(|_, _| Ok(None));
+    let unread = judged_on(&accepting, &judge(MODEL), &absent);
+    let unread = unread.err().expect("an absent run is no judged one");
+    let unread = unread.reason().to_string();
+    assert!(!unread.contains("commit.txt"), "{unread}");
+    assert!(!absent.exists(), "the judgment made its evidence directory");
+    let verdict = |judge: &Judge<'_>| {
+        let verdict = judged_on(&Workspace, judge, evidence).expect("the run is judged");
+        assert!(verdict.outcome == Outcome::Failure, "{}", verdict.detail);
+        format!("{}: {}", verdict.detail, verdict.said)
+    };
+    assert_eq!(
+        verdict(&judge(MODEL)),
+        "a-record: loom tool-failure: the run was not judged"
+    );
+    let differs = "the imported receipt differs from the receipt derived from the evidence";
+    assert_eq!(
+        verdict(&judge("another_model")),
+        format!("a-record: loom unbound-input: {differs}")
+    );
+    let saved = named(evidence, "receipt.json");
+    let unhanded = (
+        "credit",
+        &job,
+        None,
+        evidence,
+        Some(saved.as_os_str()),
+        true,
+    );
+    let lane = judged(&checkout, unhanded, Vec::new(), &revision, &environ);
+    let lane = lane.expect("the run is judged");
+    let first = lane.refusals.first();
+    let first = first.map(|refused| (refused.code, said(&refused.reason).to_string()));
+    assert_eq!(first, Some(("unbound-input", differs.to_owned())));
+}
+
+struct Between(fn(&str, &Path) -> Result<Option<String>, Fault>);
+
+impl Arm for Between {
+    fn jobs(&self) -> &'static [&'static str] {
+        &[LOOM]
+    }
+
+    fn bound(&self, commit: &str, evidence: &Path) -> Result<Option<String>, Fault> {
+        (self.0)(commit, evidence)
+    }
+
+    fn entry(&self, _checkout: &Checkout<'_>, _name: &str) -> Result<String, Fault> {
+        Err(refusal("no case credits a test"))
+    }
+
+    fn recipe(
+        &self,
+        _run: &Run<'_>,
+        _copy: &Copy<'_>,
+        _evidence: &Path,
+    ) -> Result<Option<String>, Fault> {
+        Err(refusal("no case runs a lane"))
+    }
+
+    fn planned(
+        &self,
+        _run: &Run<'_>,
+        _mutant: bool,
+    ) -> Result<Result<Option<String>, String>, Fault> {
+        Ok(Ok(None))
+    }
+
+    fn mutant(&self, _run: &Run<'_>) -> Result<Result<Verdict, String>, Fault> {
+        Err(refusal("no case applies a mutant"))
+    }
+}
+
+#[test]
+fn a_verdict_of_a_stored_run_is_held_to_the_digest_of_the_record_that_row_read() {
+    const JUDGED: &str = "0123456789abcdef0123456789abcdef01234567";
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let scratch = Scratch::new("row-record-digest");
+    let evidence = scratch.0.as_path();
+    let environ = Environ::new();
+    let (job, module) = (Text::from(LOOM), Text::from("credit_model"));
+    let revision = Text::from(JUDGED);
+    let record = evidence.join("commit.txt");
+    let recorded = || fs::write(&record, format!("{JUDGED}\n")).expect("the lane's record");
+    let saved = || {
+        let step = ("receipt", &job, Some(&module), evidence, None, false);
+        let saved = judged(&checkout, step, Vec::new(), &revision, &environ);
+        saved.expect("the lane's receipt step saves the run's receipt");
+    };
+    let judge = Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: LOOM,
+        module: Some("credit_model"),
+        selection: Selection::Record("a-record"),
+    };
+    let run = Run {
+        top: &top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: JUDGED,
+        side: Tree::new(&top, &environ).at(JUDGED),
+        judge: &judge,
+        mutant: Mutant {
+            path: "",
+            old: "",
+            new: "",
+            expect: "",
+        },
+        reported: None,
+    };
+    let ended = |bound: fn(&str, &Path) -> Result<Option<String>, Fault>, mutated: bool| {
+        live(&run, &Between(bound), Some(evidence), &[], mutated)
+            .map(|verdict| (verdict.outcome.exit(), verdict.detail))
+            .map_err(|refused| refused.reason().to_string())
+    };
+    let leaves = |commit: &str, evidence: &Path| {
+        let read = ran_on(commit, evidence)?;
+        fs::remove_file(evidence.join("commit.txt")).expect("the record leaves");
+        Ok(Some(read))
+    };
+    let another = |_: &str, _: &Path| {
+        let digest = "f115fcdc49d923ceceba36368c9987e8f5c898adbd9e4dd139d33968bed4ce46";
+        Ok(Some(digest.to_owned()))
+    };
+    let standing = |commit: &str, evidence: &Path| ran_on(commit, evidence).map(Some);
+    fs::write(evidence.join("run.txt"), "running 0 tests\n").expect("the run's output");
+    fs::write(evidence.join("exit.txt"), "124\n").expect("the run's exit");
+    let stopped = Ok((3, "a-record: loom timeout".to_owned()));
+    let unheld = |why: &str| {
+        Err(format!(
+            "the stored lane run is held to no commit that its tests ran on: the lane's receipt binds {why}"
+        ))
+    };
+    for mutated in [false, true] {
+        let _ = fs::remove_file(&record);
+        saved();
+        recorded();
+        assert_eq!(
+            ended(leaves, mutated),
+            unheld("no digest of commit.txt, which the evidence held where row read it"),
+            "under --mutant: {mutated}"
+        );
+        assert!(!record.exists(), "the derivation read no record");
+        recorded();
+        saved();
+        assert_eq!(
+            ended(another, mutated),
+            unheld("another digest of commit.txt than the record that row read gives"),
+            "under --mutant: {mutated}"
+        );
+        assert_eq!(
+            ended(standing, mutated),
+            stopped,
+            "under --mutant: {mutated}"
+        );
+    }
+    fs::write(evidence.join("exit.txt"), "0\n").expect("the run's exit");
+    let _ = fs::remove_file(&record);
+    saved();
+    recorded();
+    let unjudged = Ok((2, "a-record: loom tool-failure".to_owned()));
+    assert_eq!(
+        ended(leaves, false),
+        unjudged,
+        "a tool failure keeps its reason"
+    );
+    fs::write(&record, "89abcdef0123456789abcdef0123456789abcdef\n").expect("another record");
+    let beside = Scratch::new("row-record-linked");
+    let link = beside.0.join("linked");
+    std::os::unix::fs::symlink(evidence, &link).expect("the evidence is a link");
+    let refused = live(&run, &Between(standing), Some(&link), &[], false).err();
+    let refused = refused.expect("a linked evidence directory is refused");
+    let refused = refused.reason().to_string();
+    assert!(
+        refused.contains("row-record-linked") && !refused.contains("89abcdef"),
+        "the refusal names the link and quotes nothing behind it: {refused}"
+    );
+}
+#[test]
+fn a_credited_or_mismatched_verdict_states_the_arm_s_search_and_no_other_outcome_asks_for_it() {
+    let verdict = |outcome, detail: &str| Verdict {
+        outcome,
+        detail: detail.to_owned(),
+        said: String::new(),
+    };
+    let stated = |outcome, detail: &str, assumed: &[&str]| {
+        let judged = searched(verdict(outcome, detail), assumed, || {
+            Ok(Some("search s".into()))
+        });
+        judged
+            .map(|judged| judged.detail)
+            .map_err(|fault| fault.reason().to_string())
+    };
+    let credited = "r: loom credited at c; t ... ok";
+    assert_eq!(
+        stated(
+            Outcome::Credited,
+            &format!("{credited}; assumes a; assumes b"),
+            &["a", "b"]
+        ),
+        Ok(format!("{credited}; search s; assumes a; assumes b"))
+    );
+    assert_eq!(
+        stated(Outcome::Credited, credited, &[]),
+        Ok(format!("{credited}; search s"))
+    );
+    assert_eq!(
+        stated(
+            Outcome::Mismatch,
+            "r: loom missing-result: t has no ok outcome; assumes a",
+            &["a"]
+        ),
+        Ok("r: loom missing-result: t has no ok outcome; assumes a; search s".to_owned())
+    );
+    for outcome in [Outcome::Incomplete, Outcome::Failure] {
+        let unasked = || -> Result<Option<String>, Fault> { panic!("the search is not asked") };
+        let judged = searched(verdict(outcome, "r: loom timeout"), &[], unasked);
+        assert_eq!(
+            judged.ok().map(|judged| judged.detail).as_deref(),
+            Some("r: loom timeout")
+        );
+    }
+    let silent = searched(verdict(Outcome::Credited, credited), &[], || Ok(None));
+    assert_eq!(
+        silent.ok().map(|judged| judged.detail).as_deref(),
+        Some(credited)
+    );
+    for outcome in [Outcome::Credited, Outcome::Mismatch] {
+        let unstated = || Err(refusal("the lane run states no effective search"));
+        let refused = searched(verdict(outcome, credited), &[], unstated);
+        let reason = refused.err().expect("no verdict").reason().to_string();
+        assert_eq!(reason, "the lane run states no effective search");
+    }
+}
+
+/// The refusal names the missing row member or identifies `mutant.old` or `mutant.new` as
+/// the field containing a line feed.
+#[test]
+fn a_row_is_refused_with_the_name_of_each_member_it_lacks_or_that_holds_two_lines() {
+    let judge = "scripts/tool.sh verify-receipts row --ledger l.json --row r --job workspace --record unit-one";
+    let asked = judge_of(judge).expect("a judge of the form");
+    let row = |members: &str| {
+        let doc = format!(r#"{{"rows": [{{"id": "r", "judge": "{judge}"{members}}}]}}"#);
+        json::parse(&doc).expect("the ledger is JSON")
+    };
+    let refused = |members: &str| match stated(&row(members), &asked) {
+        Ok(_) => panic!("a row with the members `{members}` was read"),
+        Err(refused) => refused.reason().to_string(),
+    };
+    let mutant = r#""mutant": {"path": "t.rs", "old": "a", "new": "b", "expect": "c"}"#;
+    let whole = format!(r#", "statement": {{"path": "s.md"}}, {mutant}"#);
+    let form = "a row holds statement.path and mutant.path, each a path below the top with no white space in it, and the texts mutant.old, mutant.new and mutant.expect";
+    for (members, lacked) in [
+        (
+            String::new(),
+            "statement.path, mutant.path, mutant.old, mutant.new, mutant.expect",
+        ),
+        (
+            r#", "statement": {"path": "s.md"}"#.to_owned(),
+            "mutant.path, mutant.old, mutant.new, mutant.expect",
+        ),
+        (
+            format!(r#", "statement": "s.md", {mutant}"#),
+            "statement.path",
+        ),
+        (
+            format!(r#", "statement": {{"path": "/s.md"}}, {mutant}"#),
+            "statement.path",
+        ),
+        (
+            format!(r#", "statement": {{"path": "my s.md"}}, {mutant}"#),
+            "statement.path",
+        ),
+        (whole.replace(r#""t.rs""#, r#""../t.rs""#), "mutant.path"),
+        (
+            whole.replace(r#""expect""#, r#""expected""#),
+            "mutant.expect",
+        ),
+        (whole.replace(r#""c""#, "7"), "mutant.expect"),
+        (
+            whole.replace(r#""old": "a", "new": "b""#, r#""old": 1"#),
+            "mutant.old, mutant.new",
+        ),
+    ] {
+        assert_eq!(
+            refused(&members),
+            format!("the row r lacks {lacked}: {form}")
+        );
+    }
+    for (member, two_lines) in [
+        ("mutant.old", whole.replace(r#""a""#, r#""a\nA""#)),
+        ("mutant.new", whole.replace(r#""b""#, r#""b\n""#)),
+    ] {
+        assert_eq!(
+            refused(&two_lines),
+            format!(
+                "the row r holds a mutant whose {member} holds a line feed: a mutant is one line"
+            )
+        );
+    }
+    for (slip, said) in [
+        (
+            whole.replace(r#""a""#, r#""""#),
+            "mutant.old is empty, which stands once in no file",
+        ),
+        (
+            whole.replace(r#""b""#, r#""a""#),
+            "mutant.new is its mutant.old, so it changes nothing",
+        ),
+    ] {
+        assert_eq!(
+            refused(&slip),
+            format!("the row r holds a mutant whose {said}")
+        );
+    }
+    let doc = row(&whole);
+    let Ok((statement, mutant, assumed)) = stated(&doc, &asked) else {
+        panic!("a row that holds the five members was refused");
+    };
+    let read = (
+        statement,
+        mutant.path,
+        mutant.old,
+        mutant.new,
+        mutant.expect,
+    );
+    assert_eq!(read, ("s.md", "t.rs", "a", "b", "c"));
+    assert!(assumed.is_empty(), "{assumed:?}");
+}
+
+#[test]
+fn a_tlc_run_with_no_receipt_and_no_report_says_how_its_first_step_ended() {
+    const PINS: &[u8] = b"env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\"\n";
+    const LANE: &[u8] =
+        b"mkdir -p \"$EVIDENCE\"\necho 'tlc: the cache holds no tla2tools.jar' >&2\nexit 1\n";
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let inventory = fs::read(own.join(INVENTORY)).expect("the checkout's inventory reads");
+    let files: [(&str, &[u8]); 3] = [
+        (WORKFLOW, PINS),
+        (LANE_SCRIPT, LANE),
+        (INVENTORY, &inventory),
+    ];
+    let repository = repository("row-tlc-no-receipt", &files);
+    let top = repository.0.as_path();
+    let head = tracked_tree::commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = make_temp_dir("row-tlc-tmp-", beside).expect("a directory beside it");
+    let scratch = Temporary(scratch);
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let programs = Scratch::new("row-tlc-programs");
+    let cargo = programs.0.join("cargo");
+    fs::write(&cargo, "#!/bin/sh\necho '{}'\n").expect("the stand-in Cargo is written");
+    let run_by_all = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&cargo, run_by_all).expect("the stand-in Cargo is executable");
+    let mut environ = environ();
+    let mut path = programs.0.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    environment::set(&mut environ, "PATH", path);
+    environment::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let checkout = Checkout {
+        top,
+        quint: Runner::new(Starts::own(top)),
+        declaration: QuintDeclaration::new(top),
+        catalog: Value::Null,
+        inventory: Value::Null,
+        fuzz: Vec::new(),
+        qualified: Vec::new(),
+    };
+    let judge = Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: TLC,
+        module: Some("pr"),
+        selection: Selection::Record("a-record"),
+    };
+    let run = Run {
+        top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: &head,
+        side: Tree::new(top, &environ).at(&head),
+        judge: &judge,
+        mutant: Mutant {
+            path: "",
+            old: "",
+            new: "",
+            expect: "",
+        },
+        reported: None,
+    };
+    let Err(fault) = live(&run, &Tlc, None, &[], false) else {
+        panic!("a run that left no receipt was judged");
+    };
+    let reason = fault.reason().to_string();
+    let first = "receipt.json'; the lane's first step ended its error stream with: \"tlc: the cache holds no tla2tools.jar\"";
+    assert!(
+        fault.class() == "Crash" && reason.starts_with("unreadable ") && reason.ends_with(first),
+        "{fault}"
+    );
+    let copies = fs::read_dir(&scratch.0).expect("the temporary directory lists");
+    assert_eq!(copies.count(), 0, "the run leaves no scratch copy");
+}
+
+const STORED: &str = "search of a stored run";
+const CLEAN: &str = "search of a run in a clean copy";
+
+struct Stating;
+
+fn lane_run(run: &Run<'_>, evidence: &Path) -> Result<(), Fault> {
+    fs::create_dir_all(evidence).expect("the evidence directory is made");
+    let ran_on = format!("{}\n", run.commit);
+    for (name, text) in [
+        ("run.txt", "running 0 tests\n"),
+        ("exit.txt", "0\n"),
+        ("commit.txt", &ran_on),
+    ] {
+        fs::write(evidence.join(name), text).expect("the run's file is written");
+    }
+    let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
+    let module = run.judge.module.map(Text::from);
+    let step = ("receipt", &job, module.as_ref(), evidence, None, false);
+    judged(run.checkout, step, Vec::new(), &revision, run.environ).map(|_| ())
+}
+
+impl Arm for Stating {
+    fn jobs(&self) -> &'static [&'static str] {
+        &[LOOM]
+    }
+
+    fn passed_over(&self, _refused: &Refused, _receipt: &Value) -> bool {
+        true
+    }
+
+    fn search(
+        &self,
+        _evidence: &Path,
+        _receipt: &Value,
+        clean_tree: bool,
+    ) -> Result<Option<String>, Fault> {
+        let road = match clean_tree {
+            true => CLEAN,
+            false => STORED,
+        };
+        Ok(Some(road.to_owned()))
+    }
+
+    fn entry(&self, _checkout: &Checkout<'_>, _name: &str) -> Result<String, Fault> {
+        Err(refusal("no case credits a test"))
+    }
+
+    fn recipe(
+        &self,
+        run: &Run<'_>,
+        _copy: &Copy<'_>,
+        evidence: &Path,
+    ) -> Result<Option<String>, Fault> {
+        lane_run(run, evidence).map(|()| None)
+    }
+
+    fn planned(
+        &self,
+        _run: &Run<'_>,
+        _mutant: bool,
+    ) -> Result<Result<Option<String>, String>, Fault> {
+        Ok(Ok(None))
+    }
+
+    fn mutant(&self, _run: &Run<'_>) -> Result<Result<Verdict, String>, Fault> {
+        Err(refusal("no case applies a mutant"))
+    }
+}
+
+#[test]
+fn a_judgment_asks_the_arm_s_search_and_says_whether_the_run_stood_in_a_clean_copy() {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let committed = COMMITTED.map(|name| {
+        let bytes = fs::read(own.join(name)).expect("the checkout's committed file reads");
+        (name, bytes)
+    });
+    let files = committed
+        .each_ref()
+        .map(|(name, bytes)| (*name, bytes.as_slice()));
+    let repository = repository("row-search-live", &files);
+    let top = repository.0.as_path();
+    let head = tracked_tree::commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = make_temp_dir("row-search-tmp-", beside).expect("a directory beside it");
+    let scratch = Temporary(scratch);
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let mut environ = environ();
+    environment::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let checkout = Checkout::read(top).expect("the fixture's committed files are read");
+    let judge = Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: LOOM,
+        module: Some("credit_model"),
+        selection: Selection::Exact {
+            package: "kestrike",
+            target: "lib",
+            tests: vec!["a::test_the_run_lacks"],
+        },
+    };
+    let run = Run {
+        top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: &head,
+        side: Tree::new(top, &environ).at(&head),
+        judge: &judge,
+        mutant: Mutant {
+            path: "",
+            old: "",
+            new: "",
+            expect: "",
+        },
+        reported: Some("kestrike".to_owned()),
+    };
+    let stated = |stored: Option<&Path>| {
+        live(&run, &Stating, stored, &[], false)
+            .map(|verdict| (verdict.outcome.exit(), verdict.detail))
+            .map_err(|refused| refused.reason().to_string())
+    };
+    let stored = Scratch::new("row-search-stored");
+    lane_run(&run, &stored.0).expect("the lane's receipt step saves the run's receipt");
+    let unmet = "kestrike lib: loom missing-result: a::test_the_run_lacks has no ok outcome under the target \
+                 kestrike of the lane's run";
+    assert_eq!(
+        stated(Some(&stored.0)),
+        Ok((1, format!("{unmet}; {STORED}")))
+    );
+    assert_eq!(stated(None), Ok((1, format!("{unmet}; {CLEAN}"))));
+    let copies = fs::read_dir(&scratch.0).expect("the temporary directory lists");
+    assert_eq!(copies.count(), 0, "the run leaves no scratch copy");
 }

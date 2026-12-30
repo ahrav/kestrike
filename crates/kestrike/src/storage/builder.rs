@@ -106,8 +106,10 @@ impl<P: Platform> std::fmt::Debug for Builder<'_, P> {
 }
 
 impl<P: Platform> Storage<P> {
-    /// A live pool run bound below `units` proves every free run is shorter
-    /// than `units` units.
+    /// A live pool run bound below `units` proves that every free run a
+    /// reservation can take is shorter than `units` units. A bound at or above
+    /// `units` proves no fit: behind an index drop on a volume of several parts
+    /// it can count a stretch across a part's edge.
     #[inline]
     pub(crate) fn proves_no_run(&self, units: u64) -> bool {
         self.live_pool()
@@ -203,6 +205,9 @@ fn promise_locked(
 ) -> Result<(AllocationId, Block), PromiseError> {
     let refused = PromiseError::Reserve;
     budget.debit(WorkKind::Update)?;
+    if live.fills_stopped() {
+        return Err(refused(ReserveError::WritesFailed));
+    }
     if super::reserve::retired_pressure(tables, live) {
         return Err(refused(ReserveError::RetiredPressure));
     }
@@ -318,7 +323,8 @@ impl<'s, P: Platform> Builder<'s, P> {
     /// extent, one visit debited, or the search passes its work limit,
     /// with the search's visits debited; every refusal leaves the storage's
     /// tables and the builder's
-    /// placement unchanged. The promise counts free units in total, so a
+    /// placement unchanged, and `Reserve(PayloadFull)` raises the pool's kept
+    /// run to the units of the refused extent. The promise counts free units in total, so a
     /// fragmented volume can refuse `PayloadFull` with the charge still
     /// promised; the caller retries once extents return, or cancels.
     ///
@@ -352,12 +358,15 @@ impl<'s, P: Platform> Builder<'s, P> {
             if let Some(refusal) = self.storage.readiness.fill_refusal() {
                 return Err(refused(refusal));
             }
+            if live.fills_stopped() {
+                return Err(refused(ReserveError::WritesFailed));
+            }
             let mut tables = access.tables();
-            // The root summary holds the longest free run, so a first pass whose
-            // extent exceeds it refuses before the sequence opens or a search
-            // starts.
+            // No free run that a reservation can take exceeds the allocator's run
+            // bound, so a first pass whose extent exceeds it refuses before the
+            // sequence opens or a search starts.
             let next = self.geometry.extent(self.placed).units;
-            let longest = tables.extents().longest_free_run();
+            let longest = tables.extents().run_bound();
             if longest < next {
                 budget
                     .debit(WorkKind::Visit)
@@ -419,6 +428,8 @@ impl<'s, P: Platform> Builder<'s, P> {
                 }
                 let mut charge = extent.units * u64::from(run.taken);
                 self.placed += run.taken;
+                let kept = live.telemetry().kept_run();
+                (self.storage.maintain).take_runs(kept, extent.units, u64::from(run.taken));
                 if let Some(located) = run.tail {
                     if let Err(error) = sequence.push(located.ending_at(last.record_len())) {
                         panic!("a builder's block refuses its own identity: {error:?}");
@@ -437,6 +448,10 @@ impl<'s, P: Platform> Builder<'s, P> {
             Ok(self.is_complete())
         };
         let placed = place();
+        if placed == Err(refused(ReserveError::PayloadFull)) {
+            live.telemetry()
+                .keep_run(&mut access.tables(), self.wait_units);
+        }
         access.release();
         placed
     }
@@ -488,6 +503,7 @@ impl<'s, P: Platform> Builder<'s, P> {
         let mut tables = access.tables();
         pool.telemetry()
             .settle(&mut tables, std::mem::take(&mut this.remaining));
+        pool.note_room();
         this.stop_waiting();
         // The builder is its slot's only owner, so the slot describes it
         // while the tables are sound; a slot that does not goes to the
@@ -533,6 +549,7 @@ impl<'s, P: Platform> Builder<'s, P> {
             && let Some(pool) = self.storage.live_pool()
         {
             pool.telemetry().refund(remaining);
+            pool.note_room();
         }
     }
 

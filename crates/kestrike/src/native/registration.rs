@@ -13,8 +13,8 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, NativeDma};
-use super::env::Environment;
+use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, NativeDma, OpenRoads, frames_held};
+use super::env::{Environment, Registrations};
 use super::watchdog::Watchdog;
 use crate::storage::{BufferArena, Platform, RegistrationHold};
 
@@ -23,10 +23,15 @@ use crate::storage::{BufferArena, Platform, RegistrationHold};
 pub enum RegistrationStep {
     /// The observed IOVA, IOMMU and VFIO modes admit no posture under the policy.
     Mode,
+    /// The mode's step refused the host by [`frames_held`]: the posture is the
+    /// no-IOMMU one, and the kernel may move a huge page by itself.
+    Frames(OpenRoads),
     /// No external memseg list is free, or the lock limit cannot cover an IOMMU mapping.
-    Capacity,
+    Capacity(Capacity),
     /// A backing page's physical address lookup fails, or its IOVA violates hugepage alignment.
     Address,
+    /// In no-IOMMU mode, registration stops before frame lookup if the process's pin refuses the arena's range.
+    Pin,
     ExtmemRegister,
     SpdkRegister,
     /// `map` ran before, or the container refused the mapping.
@@ -55,6 +60,47 @@ pub struct RegistrationError {
     /// The backing page the step failed on, when it is per page.
     pub page: Option<usize>,
     pub retained: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capacity {
+    NoFreeList,
+    Memlock(Memlock),
+    Both(Memlock),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Memlock {
+    pub limit: u64,
+    pub extent: usize,
+}
+
+impl RegistrationError {
+    pub fn refusal(&self) -> String {
+        let capacity = match self.step {
+            RegistrationStep::Capacity(capacity) => capacity,
+            RegistrationStep::Frames(roads) => return format!("Frames: {roads}"),
+            _ => return format!("{self:?}"),
+        };
+        let list =
+            "DPDK holds no free external memseg list for the arena; no input of this run frees one";
+        let short = |Memlock { limit, extent }| {
+            format!(
+                "in IOMMU mode the memlock limit of {limit} bytes is below the arena's extent of {extent} bytes; raise the limit to at least {extent} bytes"
+            )
+        };
+        let room = "with room beside it for the memory DPDK itself locks for the device, which no run has measured";
+        match capacity {
+            Capacity::NoFreeList => format!("Capacity: {list}, so escalate"),
+            Capacity::Memlock(memlock) => {
+                format!("Capacity: {} and run again, {room}", short(memlock))
+            }
+            Capacity::Both(memlock) => format!(
+                "Capacity: {list}, so escalate; and {}, {room}, and do not run again while no list is free",
+                short(memlock)
+            ),
+        }
+    }
 }
 
 /// `RegistrationId` ties a lease and its stop proof to the registration that leased the device.
@@ -144,19 +190,46 @@ impl DeviceLease {
 
     /// The proof a driver hands back once it observed the device's stop.
     pub(crate) fn stopped(self) -> DeviceStopped {
-        DeviceStopped(self.device)
+        DeviceStopped(self.device, None)
+    }
+
+    /// The caller certifies that the driver completed every command it accepted during `tenure` and ended
+    /// native calls for that tenure. [`ArenaRegistration::device_stopped`] compares `tenure` with the lease's own.
+    pub(crate) fn drained(self, tenure: RangeTenure) -> DeviceStopped {
+        DeviceStopped(self.device, Some(tenure))
     }
 }
 
+/// `range` is a range's index on its drive, and `tenure` is the number of that range's lend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RangeTenure {
+    pub range: usize,
+    pub tenure: u64,
+}
+
+/// Why a refused attach leaves its device attached with its lease counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// The device's stop stays unproven.
+    Unproven,
+    Undetached,
+}
+
 /// Proof that one leased device stopped and can no longer reach the arena.
-/// Only [`DeviceLease`] creates one, and it names that lease's device.
+/// Only [`DeviceLease`] creates one, and it names that lease's device. A proof from
+/// [`DeviceLease::drained`] also names the tenure its maker observed drained.
 #[derive(Debug)]
-pub struct DeviceStopped(DeviceId);
+pub struct DeviceStopped(DeviceId, Option<RangeTenure>);
 
 impl DeviceStopped {
     /// The device whose stop this proves.
     pub(crate) fn device(&self) -> DeviceId {
         self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tenure(&self) -> Option<RangeTenure> {
+        self.1
     }
 }
 
@@ -188,7 +261,7 @@ impl DeviceStopped {
 /// }
 /// ```
 #[derive(Debug)]
-pub struct Unregistered<'a>(RegistrationId, PhantomData<&'a Environment>);
+pub struct Unregistered<'a>(RegistrationId, PhantomData<&'a Registrations>);
 
 impl Unregistered<'_> {
     /// Whether this proof undid `registration`.
@@ -220,6 +293,10 @@ impl fmt::Debug for Retained<'_> {
 }
 
 impl Retained<'_> {
+    pub(crate) fn port_counted(&self) -> bool {
+        self.registration.port_counted()
+    }
+
     pub fn report(&self) -> DmaReport {
         self.registration.report()
     }
@@ -248,12 +325,14 @@ impl Retained<'_> {
 /// [`RegistrationHold`], so release refuses at run time as well.
 pub struct ArenaRegistration<'a> {
     id: RegistrationId,
-    env: &'a Environment,
+    env: &'a Registrations,
     hold: RegistrationHold<'a>,
     port: Box<dyn DmaPort>,
     report: DmaReport,
     iovas: Vec<u64>,
     page_shift: u32,
+    /// Whether this registration's own call pinned the arena's range.
+    pinned: bool,
     mapped: bool,
     /// Whether every page's translation verified and no recheck since found one changed.
     verified: Readiness,
@@ -261,6 +340,10 @@ pub struct ArenaRegistration<'a> {
     devices: u32,
     /// Leases made, which numbers the next one; one per nanosecond takes about 584 years to reach `u64::MAX`.
     leases: u64,
+    /// Each unreturned lease of [`range_attached`](Self::range_attached): its number and its tenure.
+    ranges: Vec<(u64, RangeTenure)>,
+    /// Why the latest refused attach keeps its device's lease counted.
+    kept: Option<Kept>,
 }
 
 impl fmt::Debug for ArenaRegistration<'_> {
@@ -308,11 +391,32 @@ impl<'a> ArenaRegistration<'a> {
         arena: &'a BufferArena<P>,
         policy: DmaPolicy,
     ) -> Result<Self, RegistrationError> {
-        Self::register_with(env, arena.hold_registration(), policy, Box::new(NativeDma))
+        let hold = arena.hold_registration();
+        Self::register_with(env.registrations(), hold, policy, Box::new(NativeDma))
+    }
+
+    /// [`register`](Self::register) on a thread that holds the environment's [`Registrations`].
+    ///
+    /// # Safety
+    ///
+    /// Every other thread keeps DPDK's heap size fixed from this call until the registration's undo returns.
+    /// Growing the DPDK heap to allocate queue pairs or port pools reads the external memory table without
+    /// synchronizing with writes by registration and undo.
+    ///
+    /// # Errors
+    ///
+    /// As for [`register`](Self::register).
+    pub unsafe fn register_in<P: Platform>(
+        registrations: &'a Registrations,
+        arena: &'a BufferArena<P>,
+        policy: DmaPolicy,
+    ) -> Result<Self, RegistrationError> {
+        let hold = arena.hold_registration();
+        Self::register_with(registrations, hold, policy, Box::new(NativeDma))
     }
 
     pub(crate) fn register_with(
-        env: &'a Environment,
+        env: &'a Registrations,
         hold: RegistrationHold<'a>,
         policy: DmaPolicy,
         mut port: Box<dyn DmaPort>,
@@ -336,11 +440,30 @@ impl<'a> ArenaRegistration<'a> {
         let Some(mode) = DmaMode::select(iova_mode, guest_iommu, vfio_no_iommu, policy) else {
             return refuse(hold, RegistrationStep::Mode, None, None);
         };
-        let lockable = u64::try_from(extent).is_ok_and(|extent| port.memlock_limit() >= extent);
-        if port.free_memseg_lists() == 0 || (mode == DmaMode::Iommu && !lockable) {
-            return refuse(hold, RegistrationStep::Capacity, None, None);
+        if let Err(roads) = frames_held(&*port, Some(guest_iommu), vfio_no_iommu) {
+            return refuse(hold, RegistrationStep::Frames(roads), None, None);
+        }
+        let limit = port.memlock_limit();
+        let lockable = u64::try_from(extent).is_ok_and(|extent| limit >= extent);
+        let short = (mode == DmaMode::Iommu && !lockable).then_some(Memlock { limit, extent });
+        // Another thread can claim the last free memseg list after the table guard drops; `extmem_register`
+        // returns an error if the table remains full.
+        let free = {
+            let _table = env.table();
+            port.free_memseg_lists()
+        };
+        let capacity = match (free == 0, short) {
+            (false, None) => None,
+            (true, None) => Some(Capacity::NoFreeList),
+            (false, Some(memlock)) => Some(Capacity::Memlock(memlock)),
+            (true, Some(memlock)) => Some(Capacity::Both(memlock)),
+        };
+        if let Some(capacity) = capacity {
+            return refuse(hold, RegistrationStep::Capacity(capacity), None, None);
         }
         let pages = extent / page;
+        // Whether this call pinned the arena's range: a range that stood in the table is another holder's, as a start's or a live registration's, and stays.
+        let mut pinned = false;
         let (iovas, physical_pages): (Vec<u64>, usize) = match mode {
             DmaMode::Iommu => (
                 (0..pages)
@@ -348,33 +471,55 @@ impl<'a> ArenaRegistration<'a> {
                     .collect(),
                 0,
             ),
-            DmaMode::NoIommu => match port.physical_addresses(base, page, pages) {
-                Ok(addresses) => {
-                    let found = addresses.len();
-                    (addresses, found)
+            DmaMode::NoIommu => {
+                // A frame is the page's device address only while the pin holds the page there.
+                match port.pin(base, extent) {
+                    Ok(own) => pinned = own,
+                    Err(code) => return refuse(hold, RegistrationStep::Pin, Some(code), None),
                 }
-                Err(index) => return refuse(hold, RegistrationStep::Address, None, Some(index)),
-            },
+                match port.physical_addresses(base, page, pages) {
+                    Ok(addresses) => {
+                        let found = addresses.len();
+                        (addresses, found)
+                    }
+                    Err(index) => {
+                        if pinned {
+                            port.unpin(base, extent);
+                        }
+                        return refuse(hold, RegistrationStep::Address, None, Some(index));
+                    }
+                }
+            }
+        };
+        // A refusal behind this call's own pin gives the range back: no device was given a frame of it.
+        let unpinned = |port: &mut Box<dyn DmaPort>| {
+            if pinned {
+                port.unpin(base, extent);
+            }
         };
         if let Some(index) = iovas
             .iter()
             .position(|iova| !iova.is_multiple_of(page as u64))
         {
+            unpinned(&mut port);
             return refuse(hold, RegistrationStep::Address, None, Some(index));
         }
+        let mut table = env.table();
         // SAFETY: the populated hugepage backing stays mapped while `hold` is
         // outstanding, and a hold that never ends keeps it mapped for the
         // process's life; `iovas` has one IOVA per backing page.
         if let Err(code) = unsafe { port.extmem_register(base, extent, &iovas, page) } {
+            unpinned(&mut port);
             return refuse(hold, RegistrationStep::ExtmemRegister, Some(code), None);
         }
         // From here native state may outlive a failure, so the environment counts it.
-        env.registered();
+        table.registered();
         // SAFETY: as above, and DPDK now holds the range as external memory.
         if let Err(code) = unsafe { port.spdk_register(base, extent) } {
             let spdk_undone = code == libc::EBUSY || port.spdk_unregister(base, extent).is_ok();
             if spdk_undone && port.extmem_unregister(base, extent).is_ok() {
-                env.unregistered();
+                table.unregistered();
+                unpinned(&mut port);
                 return refuse(hold, RegistrationStep::SpdkRegister, Some(code), None);
             }
             return Err(error(
@@ -384,6 +529,7 @@ impl<'a> ArenaRegistration<'a> {
                 true,
             ));
         }
+        drop(table);
         let report = DmaReport {
             iova_mode,
             guest_iommu,
@@ -404,10 +550,13 @@ impl<'a> ArenaRegistration<'a> {
             report,
             iovas,
             page_shift: page.trailing_zeros(),
+            pinned,
             mapped: false,
             verified: Readiness::default(),
             devices: 0,
             leases: 0,
+            ranges: Vec::new(),
+            kept: None,
         })
     }
 
@@ -489,6 +638,7 @@ impl<'a> ArenaRegistration<'a> {
         let (base, page, shift) = (self.range().0, self.report.page_size, self.page_shift);
         let iovas = &self.iovas[..];
         let fail = |index| Err(error(RegistrationStep::Verify, None, Some(index), false));
+        let _table = self.env.table();
         let (mut translated, mut start, mut refused) = (0, 0, None);
         while start < iovas.len() {
             let (expected, mut end) = (iovas[start], start + 1);
@@ -536,6 +686,14 @@ impl<'a> ArenaRegistration<'a> {
     /// attached; a refused attach whose rollback detach returned zero returns the lease.
     pub(crate) fn devices(&self) -> u32 {
         self.devices
+    }
+
+    pub(crate) fn port_counted(&self) -> bool {
+        self.devices as usize > self.ranges.len()
+    }
+
+    pub(crate) fn range_leased(&self) -> bool {
+        !self.ranges.is_empty()
     }
 
     /// Whether every page verified, the precondition for any arena command or descriptor.
@@ -616,13 +774,41 @@ impl<'a> ArenaRegistration<'a> {
         }
     }
 
+    /// Leases the device to the driver of `tenure`. [`device_stopped`](Self::device_stopped) retires the
+    /// lease only when its [`DeviceStopped`] proof names `tenure`.
+    pub fn range_attached(&mut self, tenure: RangeTenure) -> DeviceLease {
+        let lease = self.device_attached();
+        self.ranges.push((lease.device.lease, tenure));
+        lease
+    }
+
     /// Retires one leased device whose driver proved its stop.
+    ///
+    /// # Errors
+    ///
+    /// The method returns `DeviceStop` if the proof names another registration, or if its optional tenure
+    /// differs from the tenure [`range_attached`](Self::range_attached) recorded for the lease. The lease
+    /// stays counted.
     pub fn device_stopped(&mut self, stopped: DeviceStopped) -> Result<(), RegistrationError> {
-        if stopped.0.registration != self.id {
+        let DeviceStopped(device, named) = stopped;
+        let leased = (self.ranges.iter()).position(|&(lease, _)| lease == device.lease);
+        if device.registration != self.id || named != leased.map(|at| self.ranges[at].1) {
             return Err(error(RegistrationStep::DeviceStop, None, None, false));
         }
+        leased.map(|at| self.ranges.swap_remove(at));
         self.devices = self.devices.saturating_sub(1);
         Ok(())
+    }
+
+    pub(crate) fn device_kept(&mut self, lease: DeviceLease, why: Kept) {
+        drop(lease);
+        self.kept = Some(why);
+    }
+
+    /// The reason the most recent [`device_kept`](Self::device_kept) call recorded, or `None` before the first
+    /// call.
+    pub(crate) fn kept(&self) -> Option<Kept> {
+        self.kept
     }
 
     /// Undoes the registration: SPDK first, while DPDK's external memory
@@ -634,19 +820,41 @@ impl<'a> ArenaRegistration<'a> {
     ///
     /// [`Retained`] when a device has not proved its stop, a step fails, or
     /// the watchdog expired; the arena stays held.
-    pub fn unregister(mut self, watchdog: &Watchdog) -> Result<Unregistered<'a>, Retained<'a>> {
-        if let Err((step, code)) = self.undo(watchdog) {
+    pub fn unregister(self, watchdog: &Watchdog) -> Result<Unregistered<'a>, Retained<'a>> {
+        self.unregister_within(watchdog, || {})
+    }
+
+    /// Before each native undo step, `undo` runs `gate` and then checks `watchdog.due()`. If `gate` parks
+    /// the caller, the parked frame retains the registration with its remaining undo steps.
+    ///
+    /// # Errors
+    ///
+    /// See [`unregister`](Self::unregister) for the conditions that return [`Retained`].
+    pub(crate) fn unregister_within(
+        mut self,
+        watchdog: &Watchdog,
+        gate: impl Fn(),
+    ) -> Result<Unregistered<'a>, Retained<'a>> {
+        if let Err((step, code)) = self.undo(watchdog, gate) {
             return Err(Retained {
                 error: error(step, code, None, true),
                 registration: Box::new(self),
             });
         }
-        self.env.unregistered();
+        // Every leased device proved its stop ahead of the undo, so the arena's frames are no device's address any more, and the pin this registration made ends.
+        if self.pinned {
+            let (base, extent) = self.range();
+            self.port.unpin(base, extent);
+        }
         self.hold.end();
         Ok(Unregistered(self.id, PhantomData))
     }
 
-    fn undo(&mut self, watchdog: &Watchdog) -> Result<(), (RegistrationStep, Option<i32>)> {
+    fn undo(
+        &mut self,
+        watchdog: &Watchdog,
+        gate: impl Fn(),
+    ) -> Result<(), (RegistrationStep, Option<i32>)> {
         let (base, extent) = self.range();
         let alive = || {
             if watchdog.due() {
@@ -658,21 +866,30 @@ impl<'a> ArenaRegistration<'a> {
         if self.devices > 0 {
             return Err((RegistrationStep::DeviceStop, None));
         }
-        alive()?;
-        self.port
-            .spdk_unregister(base, extent)
-            .map_err(|code| (RegistrationStep::SpdkUnregister, Some(code)))?;
+        gate();
+        {
+            let _table = self.env.table();
+            alive()?;
+            self.port
+                .spdk_unregister(base, extent)
+                .map_err(|code| (RegistrationStep::SpdkUnregister, Some(code)))?;
+        }
         if self.mapped && self.report.mode == DmaMode::Iommu {
+            gate();
             alive()?;
             self.port
                 .container_unmap(base, base as u64, extent)
                 .map_err(|code| (RegistrationStep::Unmap, Some(code)))?;
             self.report.mappings = 0;
         }
+        gate();
+        let mut table = self.env.table();
         alive()?;
         self.port
             .extmem_unregister(base, extent)
             .map_err(|code| (RegistrationStep::ExtmemUnregister, Some(code)))?;
-        alive()
+        alive()?;
+        table.unregistered();
+        Ok(())
     }
 }

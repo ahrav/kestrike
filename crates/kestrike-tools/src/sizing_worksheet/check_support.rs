@@ -133,7 +133,7 @@ pub(crate) fn records_with(overrides: &Object) -> Records {
 /// with the recorded replies in a scratch directory of their own.
 pub(crate) struct Planted {
     _tree: Scratch,
-    stand_ins: Scratch,
+    _stand_ins: Scratch,
     pub(crate) root: PathBuf,
     cargo: PathBuf,
     /// Each start of the replaying lister appends the digest of its input to this file.
@@ -177,7 +177,7 @@ pub(crate) fn planted() -> Planted {
     }
     Planted {
         _tree: tree,
-        stand_ins,
+        _stand_ins: stand_ins,
         root,
         cargo,
         log: replies.join("listed.log"),
@@ -185,14 +185,10 @@ pub(crate) fn planted() -> Planted {
 }
 
 impl Planted {
-    /// The returned `Sources` runs the replaying stand-in as Cargo, and its Python command is an
-    /// absent file of the stand-ins' directory, so a path ending in `.py` faults unless the case
-    /// sets a stand-in by `with_python`.
+    /// The returned `Sources` runs the replaying stand-in as Cargo.
     pub(crate) fn sources(&self) -> (Sources, Constants) {
         (
-            sources(&self.root)
-                .with_cargo(self.cargo.clone().into())
-                .with_python(self.stand_ins.0.join("absent-python").into()),
+            sources(&self.root).with_cargo(self.cargo.clone().into()),
             Constants::new(),
         )
     }

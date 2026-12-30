@@ -2,7 +2,7 @@
 
 use spdk_sys as sys;
 
-use super::wire::{Refused, RxMeta, Station, Wire, WireError};
+use super::wire::{Refused, RxMeta, Station, Wire, WireError, stations_charge};
 use crate::net::{FRAME_OVERHEAD, PeerId};
 use crate::storage::EngineBudget;
 
@@ -778,4 +778,14 @@ fn the_same_ranges_on_two_addresses_are_accepted() {
             "{higher:?} then {lower:?}"
         );
     }
+}
+
+/// The station table's bytes are a count for every count of peers: each peer's one station, and the largest count where the product passes `usize`. A plain product panics at that count under overflow checks and wraps to a small figure without them, which a sum would take for a table that fits.
+#[test]
+fn the_station_table_s_charge_saturates_where_its_bytes_pass_the_largest_count() {
+    assert_eq!(stations_charge(0), 0);
+    assert_eq!(stations_charge(3), 3 * size_of::<Station>());
+    let first_past = usize::MAX / size_of::<Station>() + 1;
+    assert_eq!(stations_charge(first_past), usize::MAX);
+    assert_eq!(stations_charge(usize::MAX), usize::MAX);
 }

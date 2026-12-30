@@ -1,15 +1,15 @@
 //! The ring pass over fixture process tables: its choice of thread tables,
 //! judged with the running kernel's `kcmp` over this process's own threads;
 //! its reading of a process table that several reader threads share; and
-//! its passes over one table, timed by the pass's own reads of a ring's
-//! `fdinfo`, a FIFO for those reads.
+//! its passes over one table, timed by the pass's own opens of a ring's
+//! `fdinfo`, where a listener of system calls holds the reader; and its
+//! reads of a ring's open record, which a listener fails or interrupts in
+//! the kernel's place.
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use super::binder::BindError;
 use super::fixture::{
-    Fixture, RELEASE, Slots, TRACER, hold_ring, listened, make_fifo, release, ring_info,
+    Fixture, RELEASE, Slots, TRACER, held_at_opens, hold_ring, listened_behind_opens, ring_info,
     ring_info_listing,
 };
 use super::host::CHUNK;
@@ -27,8 +27,8 @@ use super::rings::{Kernel, registered_files};
 use super::walk::Unanswered;
 use crate::exact_child;
 
-/// Bounds the case's fresh child, which runs two threads and three ring
-/// passes over a fixture.
+/// Bounds a case's fresh child: each makes a few ring readings or in-use
+/// checks over a fixture, some of them under a listener of system calls.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 // The case runs in a fresh child of the test executable that runs only this
@@ -44,6 +44,7 @@ fn a_thread_kcmp_reports_on_the_leader_s_table_is_left_to_the_reads_of_that_tabl
 }
 
 fn a_thread_on_the_leader_s_table_is_left_to_the_reads_of_that_table() {
+    crate::exact_child::child_only();
     // The fixture's process is this test process, so `kcmp` compares its
     // real threads: one uses the leader's table and one holds its own after
     // `unshare(CLONE_FILES)`. procfs shows a shared table identically under
@@ -526,31 +527,43 @@ fn a_process_whose_link_count_reports_one_task_is_not_listed_for_an_exact_pair()
 
 /// A ring's `fdinfo` that lists fewer slots than its count, as the kernel
 /// prints beside a submission that holds the ring's lock, is read again, and
-/// the reading that lists the table whole decides. The first read of the
-/// ring's `fdinfo`, a FIFO here, returns the count alone; every later read
-/// lists the namespace.
+/// the reading that lists the table whole decides. The record here holds
+/// the count alone when the check first opens it. A listener holds the
+/// reader inside that open while the case puts a record that lists the
+/// namespace at the path, so the first read returns the count alone, from
+/// the file the reader opened, and every later read lists the namespace.
 #[test]
 fn a_ring_table_listed_short_once_is_read_again() {
-    let fixture = Fixture::new(4096);
-    hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
-    let info = fixture.host.proc.join("4242/fdinfo/5");
-    make_fifo(&info);
-    let writer = {
-        let info = info.clone();
-        thread::spawn(move || {
-            let mut sink = fs::OpenOptions::new().write(true).open(&info).unwrap();
-            fs::remove_file(&info).unwrap();
-            fs::write(&info, ring_info(&["nvme1n1"])).unwrap();
-            let _sent = sink.write_all(b"pos:\t0\nUserFiles:\t1\nUserBufs:\t0\n");
-        })
-    };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    let _reader = release(&info);
-    writer.join().unwrap();
-    assert_eq!(
-        checked,
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "a ring whose table one read listed short"
+    exact_child::run(
+        "bind::rings_tests::a_ring_table_listed_short_once_is_read_again",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let short = "pos:\t0\nUserFiles:\t1\nUserBufs:\t0\n";
+            hold_ring(&fixture, "4242", 5, short);
+            let info = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
+            let whole = fixture.root.join("whole");
+            fs::write(&whole, ring_info(&["nvme1n1"])).unwrap();
+            let mut replaced = false;
+            let checked = held_at_opens(
+                || fixture.host.check_unused("nvme1n1").map(drop),
+                |open| {
+                    if open == info && !replaced {
+                        replaced = true;
+                        fs::rename(&whole, &info).unwrap();
+                    }
+                },
+            );
+            assert!(
+                replaced,
+                "premise: the check's first open of the record was held"
+            );
+            assert_eq!(
+                checked,
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "a ring whose table one read listed short"
+            );
+        },
     );
 }
 
@@ -558,12 +571,20 @@ fn a_ring_table_listed_short_once_is_read_again() {
 /// descriptor number during every pass over its table shows a sign of a move
 /// in each pass, so the ring reading goes on to its bound of passes and the
 /// check has no answer. Each pass reads the `fdinfo` of an empty ring listed
-/// first, a FIFO here, and the ring moves while that read waits, to a number
-/// the pass's listing did not return, so its old number reads `ENOENT`. The
-/// refusal shows that each pass that saw a number vanish was followed by
-/// another, up to the bound.
+/// first. A listener holds the reader inside its open of that record, and
+/// the ring moves there, to a number the pass's listing did not return, so
+/// its old number reads `ENOENT`. The refusal shows that each pass that saw
+/// a number vanish was followed by another, up to the bound.
 #[test]
 fn a_ring_that_moves_during_every_pass_leaves_the_check_without_an_answer() {
+    exact_child::run(
+        "bind::rings_tests::a_ring_that_moves_during_every_pass_leaves_the_check_without_an_answer",
+        CHILD_DEADLINE,
+        a_ring_moves_during_every_pass,
+    );
+}
+
+fn a_ring_moves_during_every_pass() {
     let fixture = Fixture::new(4096);
     let table = fixture.root.join("proc/4242/fd");
     let info = fixture.root.join("proc/4242/fdinfo");
@@ -584,61 +605,39 @@ fn a_ring_that_moves_during_every_pass_leaves_the_check_without_an_answer() {
         Err(IdentityError::InUse("nvme1n1".into())),
         "premise: the ring listed last is found"
     );
-    let fifo = info.join(&pause);
-    make_fifo(&fifo);
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = {
-        let (fifo, table, info, pause, stop) = (
-            fifo.clone(),
-            table.clone(),
-            info.clone(),
-            pause.clone(),
-            Arc::clone(&stop),
-        );
-        thread::spawn(move || {
-            let shift = |from: &str, to: &str| {
-                fs::rename(table.join(from), table.join(to)).unwrap();
-                fs::rename(info.join(from), info.join(to)).unwrap();
-            };
-            let mut at = ring;
-            let mut moves = 0u32;
-            loop {
-                let mut sink = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
-                if stop.load(Ordering::SeqCst) {
-                    return (moves, at);
-                }
-                // The ring moves to a number the next listing yields after the empty ring.
-                let mut moved = false;
-                for number in 100 * (moves + 1)..100 * (moves + 2) {
-                    let to = number.to_string();
-                    shift(&at, &to);
-                    if listed(&table) != [pause.clone(), to.clone()] {
-                        fs::rename(table.join(&pause), table.join("renamed")).unwrap();
-                        fs::rename(table.join("renamed"), table.join(&pause)).unwrap();
-                    }
-                    if listed(&table) == [pause.clone(), to.clone()] {
-                        at = to;
-                        moved = true;
-                        break;
-                    }
-                    shift(&to, &at);
-                }
-                assert!(moved, "premise: no number lists after the empty ring");
-                moves += 1;
-                make_fifo(&fifo);
-                let _sent = sink.write_all(ring_info(&[]).as_bytes());
-            }
-        })
+    let paused = fs::canonicalize(info.join(&pause)).unwrap();
+    let shift = |from: &str, to: &str| {
+        fs::rename(table.join(from), table.join(to)).unwrap();
+        fs::rename(info.join(from), info.join(to)).unwrap();
     };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    stop.store(true, Ordering::SeqCst);
-    while !writer.is_finished() {
-        release(&fifo);
-        thread::yield_now();
-    }
-    let (moves, at) = writer.join().unwrap();
-    fs::remove_file(&fifo).unwrap();
-    fs::write(&fifo, ring_info(&[])).unwrap();
+    let mut at = ring;
+    let mut moves = 0u32;
+    let checked = held_at_opens(
+        || fixture.host.check_unused("nvme1n1").map(drop),
+        |open| {
+            if open != paused {
+                return;
+            }
+            // The ring moves to a number the next listing yields after the empty ring.
+            let mut moved = false;
+            for number in 100 * (moves + 1)..100 * (moves + 2) {
+                let to = number.to_string();
+                shift(&at, &to);
+                if listed(&table) != [pause.clone(), to.clone()] {
+                    fs::rename(table.join(&pause), table.join("renamed")).unwrap();
+                    fs::rename(table.join("renamed"), table.join(&pause)).unwrap();
+                }
+                if listed(&table) == [pause.clone(), to.clone()] {
+                    at = to;
+                    moved = true;
+                    break;
+                }
+                shift(&to, &at);
+            }
+            assert!(moved, "premise: no number lists after the empty ring");
+            moves += 1;
+        },
+    );
     assert!(
         moves >= 2,
         "premise: the ring moved during the check, {moves} times"
@@ -663,16 +662,25 @@ fn a_ring_that_moves_during_every_pass_leaves_the_check_without_an_answer() {
 /// A table whose passes each find rings at other numbers than the pass before,
 /// with no descriptor vanishing, is read again until the bound of passes, and
 /// the check then has no answer. The table lists a file, an empty ring, the
-/// ring that holds the namespace and a second empty ring. In each pass, while
-/// the first empty ring's `fdinfo`, a FIFO, is read, the holding ring moves
-/// onto the file's number, which the pass has read, and its old number takes a
-/// file in odd passes and an empty ring in even ones; while the second empty
-/// ring's `fdinfo`, a FIFO, is read, the ring moves back. Every read succeeds,
-/// the ring is a descriptor of the process at every instant, and no pass reads
-/// it. The refusal shows that each pass whose ring numbers differ from the
-/// pass before is followed by another, up to the bound.
+/// ring that holds the namespace and a second empty ring. A listener holds the
+/// reader inside its open of each empty ring's `fdinfo`. In each pass, at the
+/// open of the first empty ring's, the holding ring moves onto the file's
+/// number, which the pass has read, and its old number takes a file in odd
+/// passes and an empty ring in even ones; at the open of the second empty
+/// ring's, the ring moves back. Every read succeeds, the ring is a descriptor
+/// of the process at every instant, and no pass reads it. The refusal shows
+/// that each pass whose ring numbers differ from the pass before is followed
+/// by another, up to the bound.
 #[test]
 fn a_table_whose_rings_change_numbers_in_every_pass_leaves_the_check_without_an_answer() {
+    exact_child::run(
+        "bind::rings_tests::a_table_whose_rings_change_numbers_in_every_pass_leaves_the_check_without_an_answer",
+        CHILD_DEADLINE,
+        a_table_s_rings_change_numbers_in_every_pass,
+    );
+}
+
+fn a_table_s_rings_change_numbers_in_every_pass() {
     let fixture = Fixture::new(4096);
     fixture.file("var/log", "");
     let log = fixture.root.join("var/log");
@@ -717,26 +725,13 @@ fn a_table_whose_rings_change_numbers_in_every_pass_leaves_the_check_without_an_
         Err(IdentityError::InUse("nvme1n1".into())),
         "premise: the ring is found while nothing moves"
     );
-    let (leave, back) = (info.join(&first), info.join(&second));
-    make_fifo(&leave);
-    make_fifo(&back);
-    let stop = Arc::new(AtomicBool::new(false));
-    let leaver = {
-        let (leave, info, log, place, stop) = (
-            leave.clone(),
-            info.clone(),
-            log.clone(),
-            place.clone(),
-            Arc::clone(&stop),
-        );
-        let (file, ring) = (file.clone(), ring.clone());
-        thread::spawn(move || {
-            let mut passes = 0u32;
-            loop {
-                let mut sink = fs::OpenOptions::new().write(true).open(&leave).unwrap();
-                if stop.load(Ordering::SeqCst) {
-                    return passes;
-                }
+    let leave = fs::canonicalize(info.join(&first)).unwrap();
+    let back = fs::canonicalize(info.join(&second)).unwrap();
+    let mut passes = 0u32;
+    let checked = held_at_opens(
+        || fixture.host.check_unused("nvme1n1").map(drop),
+        |open| {
+            if open == leave {
                 passes += 1;
                 // The file's number holds the ring before the ring's old number lets it go.
                 fs::write(info.join(&file), ring_info(&["nvme1n1"])).unwrap();
@@ -747,45 +742,15 @@ fn a_table_whose_rings_change_numbers_in_every_pass_leaves_the_check_without_an_
                 } else {
                     fs::write(info.join(&ring), ring_info(&[])).unwrap();
                 }
-                make_fifo(&leave);
-                let _sent = sink.write_all(ring_info(&[]).as_bytes());
-            }
-        })
-    };
-    let returner = {
-        let (back, info, log, place, stop) = (
-            back.clone(),
-            info.clone(),
-            log.clone(),
-            place.clone(),
-            Arc::clone(&stop),
-        );
-        let (file, ring) = (file.clone(), ring.clone());
-        thread::spawn(move || {
-            loop {
-                let mut sink = fs::OpenOptions::new().write(true).open(&back).unwrap();
-                if stop.load(Ordering::SeqCst) {
-                    return;
-                }
+            } else if open == back {
                 // The ring's old number holds the ring again before the file's number lets it go.
                 fs::write(info.join(&ring), ring_info(&["nvme1n1"])).unwrap();
                 place(&ring, ring_link);
                 place(&file, &log);
                 fs::remove_file(info.join(&file)).unwrap();
-                make_fifo(&back);
-                let _sent = sink.write_all(ring_info(&[]).as_bytes());
             }
-        })
-    };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    stop.store(true, Ordering::SeqCst);
-    while !(leaver.is_finished() && returner.is_finished()) {
-        release(&leave);
-        release(&back);
-        thread::yield_now();
-    }
-    let passes = leaver.join().unwrap();
-    returner.join().unwrap();
+        },
+    );
     assert!(
         passes >= 8,
         "premise: the ring moved in every pass, {passes} passes"
@@ -983,59 +948,25 @@ enum Missing {
     Nothing,
 }
 
-/// Runs `body` as [`listened`] does, with a listener that judges two kinds
-/// of call: a query of an open descriptor's own attributes, and a read of
-/// [`CHUNK`] bytes, the piece a ring's record is read through. The call
-/// `missing` names fails with `ENOENT` where its descriptor is open on
-/// `record`, a path as the kernel shows it; every other reported call
-/// runs. Returns `body`'s value and the count of calls failed so.
+/// Runs `body` under the listener of [`listened_behind_opens`], which
+/// judges two kinds of call: a query of an open descriptor's own
+/// attributes, and a read of the piece a ring's record is read through.
+/// The call `missing` names fails with `ENOENT` where its descriptor is
+/// open on `record`, a path as the kernel shows it; every other reported
+/// call runs. Returns `body`'s value and the count of calls failed so.
 fn missing_behind_its_open<T: Send>(
     record: &Path,
     missing: Missing,
     body: impl FnOnce() -> T + Send,
 ) -> (T, usize) {
-    let word = |value: i64| u32::try_from(value).expect("a word of the filter");
-    let statement = |code: u32, k: u32| libc::sock_filter {
-        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
-        jt: 0,
-        jf: 0,
-        k,
-    };
-    let jump = |test: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
-        jt,
-        jf,
-        ..statement(libc::BPF_JMP | test | libc::BPF_K, k)
-    };
-    let load = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
-    // The system call's number is the first word of `seccomp_data`. The
-    // third argument, the flags of `statx` and the count of `read`, starts
-    // at byte 32, and its low word stands there on a little-endian host.
-    let third = if cfg!(target_endian = "big") { 36 } else { 32 };
-    let piece = i64::try_from(CHUNK).expect("a piece's length");
-    let filter = [
-        load(0),
-        jump(libc::BPF_JEQ, word(libc::SYS_statx), 0, 2),
-        load(third),
-        jump(libc::BPF_JSET, word(libc::AT_EMPTY_PATH.into()), 4, 3),
-        jump(libc::BPF_JEQ, word(libc::SYS_read), 0, 2),
-        load(third),
-        jump(libc::BPF_JEQ, word(piece), 1, 0),
-        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
-    ];
     let named = match missing {
         Missing::Type => Some(libc::SYS_statx),
         Missing::Read => Some(libc::SYS_read),
         Missing::Nothing => None,
     };
     let mut failed = 0;
-    let value = listened(&filter, body, |call| {
-        // Either call names its descriptor as its first argument.
-        let on_record = Some(libc::c_long::from(call.nr)) == named
-            && i32::try_from(call.args[0]).is_ok_and(|fd| {
-                fs::read_link(format!("/proc/self/fd/{fd}")).is_ok_and(|open| open == record)
-            });
-        on_record.then(|| {
+    let value = listened_behind_opens(body, |call, open| {
+        (Some(call) == named && open == record).then(|| {
             failed += 1;
             libc::ENOENT
         })
@@ -1079,6 +1010,105 @@ fn a_ring_whose_open_record_reads_as_missing_refuses_under_the_passes_label() {
             assert_eq!(
                 printed(ring_label(Unanswered::Passes)),
                 "kestrike-bind: identity: unverifiable what=rings-passes"
+            );
+        },
+    );
+}
+
+/// Runs `body` under the listener of [`listened_behind_opens`], which
+/// answers reads of a piece of `record`, a ring's record by its path as
+/// the kernel shows it, with an interrupt in the kernel's place, as a
+/// host's system call policy can: from the record's first read on,
+/// `ahead` reads in a row are interrupted and the next one runs. `at` runs
+/// ahead of each interrupt's answer, with the count of reads interrupted
+/// up to it. Returns `body`'s value and the count of reads interrupted.
+fn interrupted_at_its_reads<T: Send>(
+    record: &Path,
+    ahead: usize,
+    mut at: impl FnMut(usize),
+    body: impl FnOnce() -> T + Send,
+) -> (T, usize) {
+    let (mut reads, mut interrupted) = (0, 0);
+    let value = listened_behind_opens(body, |call, open| {
+        if call != libc::SYS_read || open != record {
+            return None;
+        }
+        reads += 1;
+        (reads % (ahead + 1) != 0).then(|| {
+            interrupted += 1;
+            at(interrupted);
+            libc::EINTR
+        })
+    });
+    (value, interrupted)
+}
+
+/// A read of a ring's record that the host interrupts is made again, and
+/// the eighth interrupt in a row, with no byte read between them, is the
+/// read's error: a policy that answers each read with an interrupt would
+/// otherwise hold the reading for as long as it answers so. While the
+/// ring's task stands the reading refuses as unread, under the rings'
+/// unread label, and reads the ring no further: the listener here
+/// interrupts the first eight reads of the record and would let the ninth
+/// run, and it answers eight. Controls: seven interrupts ahead of each
+/// read that runs, of a record longer than one piece and of its end, cost
+/// the reading nothing, since a read that returns bytes sets the count
+/// back; and where the task has vanished by the eighth interrupt, here as
+/// the listener removes its directory ahead of that answer, the interrupt
+/// reaches the reading as a missing record, as every failed read under a
+/// vanished task does, and the reading, which has read no byte of the
+/// record by then, answers without the ring.
+#[test]
+fn a_ring_s_record_interrupted_at_eight_reads_in_a_row_refuses_as_unread() {
+    exact_child::run(
+        "bind::rings_tests::a_ring_s_record_interrupted_at_eight_reads_in_a_row_refuses_as_unread",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
+            let record = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
+            let reading = || (fixture.host).registered_through(|name| name == "nvme1n1", false);
+            let read = Ok(vec!["nvme1n1".to_owned()]);
+            assert_eq!(
+                interrupted_at_its_reads(&record, 8, |_| {}, reading),
+                (Err(Unanswered::Unread), 8),
+                "the reading and the reads interrupted, eight interrupts in a row"
+            );
+            assert_eq!(
+                printed(ring_label(Unanswered::Unread)),
+                "kestrike-bind: identity: unverifiable what=rings-unread"
+            );
+
+            let mut files = vec!["/srv/files/registered"; 1024];
+            files.push("/dev/nvme1n1");
+            let long = ring_info(&files);
+            assert!(
+                long.len() > CHUNK,
+                "premise: the record, {} bytes, is longer than one piece of the read",
+                long.len()
+            );
+            fixture.file("proc/4242/fdinfo/5", &long);
+            let (answer, interrupts) = interrupted_at_its_reads(&record, 7, |_| {}, reading);
+            assert_eq!(
+                answer, read,
+                "control: seven interrupts ahead of each read that runs"
+            );
+            assert!(
+                interrupts >= 3 * 7 && interrupts % 7 == 0,
+                "premise: seven interrupts stood ahead of each read of the record's two pieces \
+                 and of its end, {interrupts} in all"
+            );
+
+            let process = fixture.host.proc.join("4242");
+            let vanish = |interrupts| {
+                if interrupts == 8 {
+                    fs::remove_dir_all(&process).unwrap();
+                }
+            };
+            assert_eq!(
+                interrupted_at_its_reads(&record, 8, vanish, reading),
+                (Ok(Vec::new()), 8),
+                "control: the task vanished by the eighth interrupt"
             );
         },
     );

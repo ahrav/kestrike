@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
-use super::arguments::parse;
+use super::arguments::{KEYED, parse};
 use super::contract_tests::{blob_id, crash, stand_in};
 use super::fault::Fault;
 use super::pointer::{judgment, shown};
@@ -24,6 +24,7 @@ use super::quint_cases::Runner;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
 use super::starts::Starts;
+use super::test_support::{ROOM, wide};
 use crate::args::Parsed;
 use crate::chaos_contract::yaml_list;
 use crate::environ::Environ;
@@ -42,7 +43,15 @@ fn object(text: &str) -> Object {
 /// A judge names its ledger, row, job and selection in the one form of words, one space apart:
 /// a form without the ledger, a further word, another order, an empty word, a word with a tab
 /// or a control character, a word the command's reader takes as an option and a value that is
-/// no text name nothing. The form a refusal states is a form the reader takes. Each value is a
+/// no text name nothing. The form a refusal states is a form the reader takes, for a job that
+/// no module keys and, with the module's word, for each keyed job it names, which are the jobs
+/// of the options' check. A judge names a module in one place, behind its job, and gives it
+/// back there in its words: a module ahead of the job or behind the selection, a second
+/// module, a module with no value and one that the command's reader takes as an option name
+/// nothing. The reader takes a module behind any job,
+/// and the rule beside it says which fits. The literal words of three standing judges, a
+/// record's and exact tests' of the `workspace` lane and a record's of the `quint` lane, are
+/// the words the reader gives back, which a receipt holds as its `command`. Each value is a
 /// word of `[A-Za-z0-9_./:-]`, so a value that holds a character a shell reads names nothing.
 /// An operand is a value where the command's own reader takes it as one: `-` and a negative
 /// number are values, and an option, a prefix of one, an unknown option and `--` are none. A
@@ -80,6 +89,15 @@ fn a_judge_is_read_in_its_forms_alone() {
         Some(parts.join(" "))
     };
     assert_eq!(read(form).as_deref(), Some("a/l.json - r quint record m m"));
+    for standing in [
+        "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one",
+        "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-units-pass --job workspace --package replay --target lib --test unit::two --test unit::one",
+        "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/models.yaml --row e-release-restores-the-network --job quint --record binder-unlink-only-after-restores-model",
+    ] {
+        let words: Vec<&str> = standing.split(' ').collect();
+        let read = judge_of(standing).map(|named| named.words());
+        assert_eq!(read, Some(words), "{standing}");
+    }
     let opening = "scripts/tool.sh verify-receipts row --ledger a/l.json";
     let tests = format!(
         "{opening} --project a/p.yaml --row r --job workspace --package p --target lib --test a::b --test c_1"
@@ -90,15 +108,50 @@ fn a_judge_is_read_in_its_forms_alone() {
     );
     let stated: Vec<&str> = JUDGE_FORM.split('`').collect();
     let opening = stated[1].replace(" [--project <project path>]", "");
-    let stated = format!("{opening} {}", stated[3])
-        .replace("<ledger path>", "a/l.json")
-        .replace("<row id>", "r")
-        .replace("<lane>", "quint")
-        .replace("<record id>", "m");
+    let filled = |words: String, lane: &str| {
+        words
+            .replace("<ledger path>", "a/l.json")
+            .replace("<row id>", "r")
+            .replace("<lane>", lane)
+            .replace("<module>", "a_model")
+            .replace("<record id>", "m")
+    };
+    let (module, record) = (stated[3], stated[13]);
     assert_eq!(
-        stated, form,
+        filled(format!("{opening} {record}"), "quint"),
+        form,
         "the form a refusal states is a form the reader takes"
     );
+    let keyed = [stated[5], stated[7], stated[9], stated[11]];
+    assert_eq!(keyed, KEYED, "the form names the jobs a module keys");
+    for job in keyed {
+        let stated = filled(format!("{opening} {module} {record}"), job);
+        let named = judge_of(&stated).expect("the stated form of a keyed job reads");
+        assert_eq!((named.job, named.module), (job, Some("a_model")));
+        assert_eq!(
+            named.words().join(" "),
+            stated,
+            "a keyed judge's round trip"
+        );
+        assert_eq!(named.unfit("its judge names"), None, "{job}");
+        let bare = filled(format!("{opening} {record}"), job);
+        let bare = judge_of(&bare).expect("a judge with no module reads");
+        assert!(
+            bare.unfit("its judge names").is_some(),
+            "{job} with no module"
+        );
+    }
+    let spare = filled(format!("{opening} {module} {record}"), "quint");
+    let spare = judge_of(&spare).expect("a judge with a module reads behind any job");
+    assert!(
+        spare.unfit("its judge names").is_some(),
+        "quint with a module"
+    );
+    let fits = judge_of(form).and_then(|named| named.unfit("its judge names"));
+    assert_eq!(fits, None);
+    let exact = "scripts/tool.sh verify-receipts row --ledger a/l.json --project a/p.yaml --row r --job kani --module pr --package p --target lib --test a::b";
+    let named = judge_of(exact).expect("a keyed judge of exact tests reads");
+    assert_eq!(named.words().join(" "), exact);
     for other in [
         "scripts/tool.sh verify-receipts row --row r --job quint --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m --mutant",
@@ -127,6 +180,17 @@ fn a_judge_is_read_in_its_forms_alone() {
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a-b",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --record m --package p --target lib --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --module a_model --job loom --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --module a_model --row r --job loom --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --record m --module a_model",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --package p --target lib --module a_model --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a_model --module a_model --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a_model --module b_model --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module --mutant --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module  --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job loom --module a;id --record m",
     ] {
         assert_eq!(read(other), None, "{other}");
     }
@@ -196,7 +260,8 @@ fn a_check_is_read_in_the_lane_form_alone() {
 }
 
 /// A property links a record where its `intent.ref` opens with the catalog's path, a comma and
-/// the word `record`, and names an id of one word behind them.
+/// the word `record`, and names an id of one word behind them. An id that holds white space or
+/// a control character, a line feed or U+0001 among them, is no one word and links none.
 #[test]
 fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
     let linked_by = |named: &str| {
@@ -209,6 +274,7 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
         "verification/obligations.json, record ",
         "verification/obligations.json, record a record",
         r"verification/obligations.json, record a\nrecord",
+        r"verification/obligations.json, record a\u0001record",
         "verification/obligations.json record a-record",
         "see verification/obligations.json, record a-record",
         "the owner's statement",
@@ -672,8 +738,10 @@ fn unread<'a>(left: &'a Items, right: &'a Items) -> Option<&'a str> {
 }
 
 /// Two lists of items differ at the first place that holds another item or that one of them
-/// lacks, or past the shorter list's end. A pair of files is asked of the two sides only where
-/// the comparison reaches it, so a file behind a differing item is not read.
+/// lacks, or past the shorter list's end. An item is its name with what it holds, so one value
+/// under two names at a place is two items, and the comparison names the lesser name. A pair of
+/// files is asked of the two sides only where the comparison reaches it, so a file behind a
+/// differing item is not read.
 #[test]
 fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
     let item = |name: &str, bytes: &[u8]| (name.to_owned(), Item::Bytes(Some(bytes.to_vec())));
@@ -694,6 +762,10 @@ fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
     );
     let absent = vec![item("one", b"1"), ("other".to_owned(), Item::Bytes(None))];
     assert_eq!(unread(&both(), &absent), Some("other"));
+    assert_eq!(
+        unread(&vec![item("one", b"1")], &vec![item("other", b"1")]),
+        Some("one")
+    );
     assert_eq!(unread(&vec![one], &both()), Some("other"));
     assert_eq!(unread(&both(), &vec![other]), Some("one"));
     let filed = || vec![item("one", b"1"), file("a"), file("b")];
@@ -745,6 +817,75 @@ fn a_row_is_compared_whole_without_its_status_member_by_member() {
     ] {
         assert_eq!(unread(&base, &row(other)), Some(named), "{other}");
         assert_eq!(unread(&row(other), &base), Some(named), "{other}");
+    }
+}
+
+/// A held property's `text`, `form`, `intent.kind` and `statement` are compared items under
+/// their own names, behind its `target`. A member of the four that a property lacks and one
+/// that it writes as `null` are one item, on either side, so a ledger that writes the `null`
+/// out and one that leaves the member out compare equal, and an `intent` that is no object
+/// holds no kind. A member with any other value, an empty text and a value that is no text
+/// among them, is the item named against both and against another value. The reading is the
+/// four members' alone: a `name` that a property lacks differs from one that reads `null`. The
+/// members by which an intent cites its source, `path`, `line` and `quote`, are no items.
+#[test]
+fn the_members_that_state_a_held_property_are_items_and_an_absent_one_reads_as_null() {
+    let scratch = Scratch::new("pointer-stated-members");
+    let environ = environ();
+    let catalog = json::parse(r#"{"records": []}"#).unwrap();
+    let side = Registered::tree(Tree::new(&scratch.0, &environ).side, &catalog);
+    let items = |property: &str| property_items(&side, &Value::Null, &object(property)).unwrap();
+    let absent = items(r#"{"name": "n", "target": "t", "intent": {"ref": "r"}}"#);
+    let stated = [
+        "its intent.ref",
+        "its name",
+        "its target",
+        "its text",
+        "its form",
+        "its intent.kind",
+        "its statement",
+    ];
+    assert_eq!(names(&absent)[..stated.len()], stated);
+    let null = items(
+        r#"{"name": "n", "target": "t", "text": null, "form": null, "statement": null,
+ "intent": {"ref": "r", "kind": null}}"#,
+    );
+    assert_eq!(unread(&absent, &null), None);
+    assert_eq!(unread(&null, &absent), None);
+    let unkinded = [r#"{"intent": "r"}"#, r#"{"intent": {"kind": null}}"#, "{}"];
+    for pair in unkinded.windows(2) {
+        assert_eq!(unread(&items(pair[0]), &items(pair[1])), None, "{pair:?}");
+    }
+    let cited = r#"{"name": "n", "target": "t",
+ "intent": {"ref": "r", "path": "p", "line": 1, "quote": "q"}}"#;
+    assert_eq!(unread(&absent, &items(cited)), None);
+    let (unnamed, nulled) = (r#"{"target": "t"}"#, r#"{"name": null, "target": "t"}"#);
+    assert_eq!(unread(&items(unnamed), &items(nulled)), Some("its name"));
+    let bare = items("{}");
+    for (member, written, other) in [
+        (
+            "text",
+            r#"{"text": "a text"}"#,
+            r#"{"text": "another text"}"#,
+        ),
+        ("form", r#"{"form": "always"}"#, r#"{"form": false}"#),
+        (
+            "intent.kind",
+            r#"{"intent": {"kind": "doc"}}"#,
+            r#"{"intent": {"kind": "owner"}}"#,
+        ),
+        (
+            "statement",
+            r#"{"statement": ""}"#,
+            r#"{"statement": {"a": 1}}"#,
+        ),
+    ] {
+        let (held, other) = (items(written), items(other));
+        let named = format!("its {member}");
+        for (left, right) in [(&bare, &held), (&bare, &other), (&held, &other)] {
+            assert_eq!(unread(left, right), Some(named.as_str()), "{written}");
+            assert_eq!(unread(right, left), Some(named.as_str()), "{written}");
+        }
     }
 }
 
@@ -1323,6 +1464,156 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
     assert_eq!(refused, [format!("{head}{reason}")]);
 }
 
+/// The rule asks the Quint runner for the inputs of a record's cases in one start and judges
+/// that start by its own end. A reply that is a listing of the cases whose parse finds no room
+/// ends the run as the crash of that read, on one refused request, where the same reply read
+/// with room passes the link. A start by which the runner refuses the listing, at exit 2 with
+/// no output and one line on its standard error, refuses the property's link with the runner's
+/// line. An end that is no such refusal is the start's crash: the listing's own status for a
+/// read of a model that found no room, an output
+/// beside the line, two lines, a line no line feed closes, no line, an empty line, a line that
+/// is no UTF-8. A listing that gave that read the refusal's status would refuse the link for
+/// it. A reading that takes an empty line as a sentence, or that reads the standard
+/// error with a replacement for what is no UTF-8, refuses the link for the last two. Each row
+/// makes one start with `--case` pairs behind the fields listing: no second start is asked
+/// which answer the first one gave. The fields listing holds the wide member of the reply and
+/// is read with room ahead of the rule, so the reply to the named start is the one read under
+/// the limit.
+#[test]
+fn the_named_listing_is_judged_by_the_end_of_its_one_start() {
+    use super::quint_cases_tests::{case, start, starts};
+    use super::test_support::no_room;
+    use crate::heap::{limited, refusals};
+    use crate::quint_check::listing::NO_ROOM;
+    const STAND_IN: &str = r#"echo "$*" >> "$0.starts"
+case "$*" in *--case*) . "$0.named" ;; *) cat "$0.cases" ;; esac
+"#;
+    const NAMED: &str = "--case kept --case twice";
+    let scratch = Scratch::new("pointer-named-start");
+    let top = scratch.0.as_path();
+    let files = [
+        (
+            "formal/ledger.json",
+            r#"{"targets": [{"id": "t", "backend": "quint", "artifact": "quint", "bounds": "b",
+              "paths": ["quint/a.qnt", "crates/kestrike-tools/src/quint_check/a.rs"]}],
+             "properties": [{"id": "p", "target": "t", "name": "P", "status": "unchecked",
+              "bounds": null, "check": null,
+              "intent": {"ref": "verification/obligations.json, record m"}}]}"#,
+        ),
+        ("quint/a.qnt", "module a {}\n"),
+        ("crates/kestrike-tools/src/quint_check/a.rs", "\n"),
+    ];
+    for (path, text) in files {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    }
+    let catalog = json::parse(
+        r#"{"records": [{"id": "m", "job": "quint", "tests": ["kept"],
+            "controls": [{"test": "twice"}]}]}"#,
+    )
+    .unwrap();
+    let sampled = format!(r#""samples": {}"#, wide("0", "0"));
+    let (kept, twice) = (case("kept", "a", &sampled), case("twice", "a", ""));
+    let fields = format!("[{kept}, {twice}]");
+    // What the rule says where the stand-in answers a start with `--case` pairs by `named`, a
+    // text of the shell, under `limit` where one is given, with the starts it made.
+    let judged = |named: &str, limit: Option<usize>| {
+        let listed = Scratch::new("pointer-named-start-runner");
+        let file = |name: &str| listed.0.join(format!("supervisor.{name}"));
+        fs::write(file("cases"), &fields).unwrap();
+        fs::write(file("named"), named).unwrap();
+        let quint = Runner::new(super::starts_tests::stand_in(&listed, STAND_IN));
+        assert!(quint.cases().is_ok(), "the fields listing reads with room");
+        let ledgers = [OsString::from("formal/ledger.json")];
+        let environ = Environ::new();
+        let said = || {
+            let pointed = judgment(
+                top,
+                &environ,
+                &catalog,
+                &Value::Null,
+                &quint,
+                &ledgers,
+                None,
+            );
+            let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+            match pointed {
+                Ok(pointed) => Ok(pointed.refusals.iter().map(said).collect::<Vec<_>>()),
+                Err(fault) => Err(fault.to_string()),
+            }
+        };
+        let (said, refused) = match limit {
+            Some(limit) => refusals(|| limited(limit, said)),
+            None => (said(), 0),
+        };
+        (said, refused, starts(&listed))
+    };
+    let one_start = vec![start("--fields"), start(NAMED)];
+
+    // The reply to the named start is the listing the fields form holds.
+    let printed = "cat \"$0.cases\"\n";
+    let no_room = format!(
+        "Crash: quint-check cases {NAMED} printed an output whose read found no room: {}",
+        no_room(&fields)
+    );
+    assert_eq!(
+        judged(printed, Some(ROOM)),
+        (Err(no_room), 1, one_start.clone())
+    );
+    assert_eq!(
+        judged(printed, None),
+        (Ok(Vec::new()), 0, one_start.clone())
+    );
+
+    let head = "ledger-link: formal/ledger.json: property p: ";
+    let line = "quint-check: cannot read quint/gone.qnt";
+    let refusal = format!(
+        r#"{head}the Quint runner refuses to list the inputs of the cases its record names: "{line}""#
+    );
+    let refuses = format!("echo '{line}' >&2; exit 2\n");
+    assert_eq!(
+        judged(&refuses, None),
+        (Ok(vec![refusal]), 0, one_start.clone())
+    );
+
+    let ended = |code: u8, said: &str| {
+        format!("Crash: quint-check cases {NAMED} ended with exit {code} and standard error {said}")
+    };
+    let line_fed = format!(r"'{line}\n'");
+    let others = [
+        (
+            format!("echo '{line}' >&2; exit {NO_ROOM}\n"),
+            ended(NO_ROOM, &line_fed),
+        ),
+        (
+            format!("echo '[]'; echo '{line}' >&2; exit 2\n"),
+            ended(2, &line_fed),
+        ),
+        (
+            format!("echo '{line}' >&2; echo more >&2; exit 2\n"),
+            ended(2, &format!(r"'{line}\nmore\n'")),
+        ),
+        (
+            format!("printf '%s' '{line}' >&2; exit 2\n"),
+            ended(2, &format!("'{line}'")),
+        ),
+        ("exit 2\n".to_owned(), ended(2, "''")),
+        ("echo >&2; exit 2\n".to_owned(), ended(2, r"'\n'")),
+        (
+            "printf '\\377\\n' >&2; exit 2\n".to_owned(),
+            ended(2, "'\u{fffd}\\n'"),
+        ),
+    ];
+    for (named, crash) in others {
+        assert_eq!(
+            judged(&named, None),
+            (Err(crash), 0, one_start.clone()),
+            "{named}"
+        );
+    }
+}
+
 /// `held` makes a repository whose one commit holds a formal ledger with the property `p`,
 /// which reads `unchecked` over the Quint record `m` with the one test `twice`, and whose
 /// working tree holds the property as `held-bounded` with its check at that commit and its
@@ -1362,15 +1653,25 @@ fn held(label: &str) -> (Scratch, Value, String) {
     (scratch, json::parse(CATALOG).unwrap(), base)
 }
 
-/// `held_said` is what the rule says of the ledger of [`held`] under `environ`, where the
-/// Quint runner lists `cases`.
-fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -> Vec<String> {
+/// `held_judged` is what the rule says of the ledger of [`held`] under `environ`, where the
+/// Quint runner lists `cases`: its refusals, or the fault that ended the judgment.
+fn held_judged(
+    top: &Path,
+    catalog: &Value,
+    environ: &Environ,
+    cases: &[String],
+) -> Result<Vec<String>, Fault> {
     let listed = Scratch::new("pointer-held-runner");
     let quint = super::quint_cases_tests::listing(&listed, &format!("[{}]", cases.join(", ")));
     let named = [OsString::from("formal/ledger.json")];
-    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None).unwrap();
+    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None)?;
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
-    pointed.refusals.iter().map(said).collect()
+    Ok(pointed.refusals.iter().map(said).collect())
+}
+
+/// `held_said` is the refusals of [`held_judged`] for a judgment that ends in no fault.
+fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -> Vec<String> {
+    held_judged(top, catalog, environ, cases).unwrap()
 }
 
 /// A held property's test that the Quint runner lists twice, once as an exhaustive check and
@@ -1404,6 +1705,133 @@ fn a_held_property_s_test_that_the_runner_lists_twice_is_refused_in_either_order
         refused.len() == 1 && refused[0].starts_with(&unchecked),
         "{refused:?}"
     );
+}
+
+/// The rule reads a held property's expected outcomes through no link: with the file moved
+/// aside and a link to it in its place, the judgment ends in the rule's own crash, whether or
+/// not the `blocked` mapping of the linked file names the record's case. A reader of the
+/// file's ordinary pathname would pass the held status through the first link, and through the
+/// second refuse it for a blocked case.
+#[test]
+fn a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash() {
+    use std::os::unix::fs::symlink;
+
+    use super::quint_cases_tests::case;
+    let checked = case("twice", "a", r#""invariant": "Inv""#);
+    let gated = r#", "tests": ["twice"], "blocked": {"twice": "a gate"}"#;
+    for gate in ["", gated] {
+        let (scratch, catalog, _) = held("pointer-held-link");
+        let file = scratch.0.join("verification/quint/expected.json");
+        let outcomes = r#""cases": {"twice": {"outcome": "ok Inv", "distinct": 1}}"#;
+        let aside = file.with_file_name("aside");
+        fs::write(aside, format!("{{{outcomes}{gate}}}")).unwrap();
+        fs::remove_file(&file).unwrap();
+        symlink("aside", &file).unwrap();
+        let listed = std::slice::from_ref(&checked);
+        let judged = held_judged(&scratch.0, &catalog, &environ(), listed);
+        let fault = judged.err().map(|fault| fault.to_string());
+        let crash = "Crash: unreadable verification/quint/expected.json in the working tree";
+        assert_eq!(fault.as_deref(), Some(crash), "{gate}");
+    }
+}
+
+/// The rule reads the cases that the lane withholds from a credited row through no link below
+/// the checkout's top, as it
+/// reads a held property's expected outcomes. A verification ledger's row reads `credited` over
+/// the Quint record `m`. With the expected-outcome file in its place the judgment passes the row
+/// where the file's `blocked` mapping is empty and refuses it where the mapping names the
+/// record's case. With the file moved aside and a link to it in its place, both judgments end
+/// in the rule's own crash. A rule that took the `blocked` mapping from the file's ordinary
+/// pathname would refuse the row through the second link for its blocked case; through the
+/// first it would end in the same crash, at its read of the case's pinned outcome.
+#[test]
+fn a_credited_row_s_blocked_cases_behind_a_link_are_the_rule_s_own_crash() {
+    use std::os::unix::fs::symlink;
+
+    use super::quint_cases_tests::{case, listing};
+    const CATALOG: &str =
+        r#"{"records": [{"id": "m", "job": "quint", "tests": ["twice"], "controls": []}]}"#;
+    let catalog = json::parse(CATALOG).unwrap();
+    let listed = Scratch::new("pointer-row-link-runner");
+    let checked = case("twice", "a", r#""invariant": "Inv""#);
+    let quint = listing(&listed, &format!("[{checked}]"));
+    let row = format!(
+        r#"{{"rows": [{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job quint --record m", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}]}}"#
+    );
+    let withheld = format!(
+        r#"ledger-link: {LINE}: row r: its record m holds a blocked case, which the lane withholds from credit: "twice" of 1 such cases"#
+    );
+    let crash = "Crash: unreadable verification/quint/expected.json in the working tree";
+    for (gate, direct) in [
+        ("{}", Vec::new()),
+        (r#"{"twice": "a gate"}"#, vec![withheld]),
+    ] {
+        let scratch = Scratch::new("pointer-row-link");
+        let top = scratch.0.as_path();
+        let file = top.join("verification/quint/expected.json");
+        let declared = format!(
+            r#"{{"tests": ["twice"], "cases": {{"twice": {{"outcome": "ok Inv", "distinct": 1}}}}, "blocked": {gate}}}"#
+        );
+        let written = [
+            (file.clone(), declared.as_str()),
+            (top.join(LINE), row.as_str()),
+            (
+                top.join("verification/e/project.yaml"),
+                "frozen_paths:\n  - a\n",
+            ),
+        ];
+        for (place, text) in written {
+            fs::create_dir_all(place.parent().unwrap()).unwrap();
+            fs::write(place, text).unwrap();
+        }
+        let judged = || {
+            let named = [OsString::from(LINE)];
+            let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+            match judgment(
+                top,
+                &environ(),
+                &catalog,
+                &Value::Null,
+                &quint,
+                &named,
+                None,
+            ) {
+                Ok(pointed) => Ok(pointed.refusals.iter().map(said).collect::<Vec<_>>()),
+                Err(fault) => Err(fault.to_string()),
+            }
+        };
+        assert_eq!(judged(), Ok(direct), "{gate}, the file");
+        fs::rename(&file, file.with_file_name("aside")).unwrap();
+        symlink("aside", &file).unwrap();
+        assert_eq!(judged(), Err(crash.to_owned()), "{gate}, a link");
+    }
+}
+
+/// A held property whose one exhaustive test counts under a step earns no credit where the
+/// rule holds no file that states a step for the test's family: the fields listing states the
+/// search of the case whole, as a site of the family `a` would, and no file is held to the
+/// check's commit for that family, so nothing binds what the runner declared of the case when
+/// the check was made. The control is the same case with no step, which counts by its
+/// declaration alone. A rule that binds the files of the families it knows and passes every
+/// other family's stepped test credits this one.
+#[test]
+fn a_held_property_s_stepped_test_of_a_family_with_no_stating_file_earns_no_credit() {
+    use super::quint_cases_tests::case;
+    const WHOLE: &str = r#"{"step": "rooted", "turns": [], "count": 0, "action": "step", "model_init": true, "reduced": false, "pinned": true}"#;
+    let (scratch, catalog, _) = held("pointer-held-stepped-family");
+    let environ = environ();
+    let said = |members: &str| {
+        held_said(
+            &scratch.0,
+            &catalog,
+            &environ,
+            &[case("twice", "a", members)],
+        )
+    };
+    assert_eq!(said(r#""invariant": "Inv""#), [""; 0]);
+    let stepped = format!(r#""invariant": "Inv", "step": "rooted", "stepped": {WHOLE}"#);
+    let unknown = r#"ledger-held: formal/ledger.json: property p: the rule knows no file of the Quint runner that states the step of the case "twice", of the family "a""#;
+    assert_eq!(said(&stepped), [unknown]);
 }
 
 /// The read of a held property's files at the commit its check names stands under each
@@ -1443,7 +1871,7 @@ fn the_frozen_paths_are_compared_with_a_base_alike_under_each_pathspec_mode() {
     const CATALOG: &str =
         r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
     const FROZEN: &str = "verification/e/statements/one.md";
-    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one"}]}"#;
+    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one", "statement": {"path": "s.md"}, "mutant": {"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}]}"#;
     let files: [(&str, &[u8]); 4] = [
         (LINE, row),
         (
@@ -1498,7 +1926,7 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
     const CATALOG: &str =
         r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
     const NAMES: [&str; 3] = ["one.md", "two words.md", "three.md"];
-    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one"}]}"#;
+    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one", "statement": {"path": "s.md"}, "mutant": {"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}]}"#;
     let frozen = NAMES.map(|name| format!("verification/e/statements/{name}"));
     let mut files: Vec<(&str, &[u8])> = vec![
         (LINE, row),
@@ -1555,15 +1983,6 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
     assert_eq!(said(), (vec![differs], Vec::new()));
 }
 
-/// The count of the numbers in the member that makes a ledger of the case below wide: the
-/// reader keeps them in one array, which it grows by doubling up to this count of values.
-const WIDE: usize = 1 << 14;
-/// The thread's limit under which that reader finds no room: a quarter of the array's last
-/// reservation. A number takes two bytes of the ledger's text and one value of the array, so
-/// the file's bytes are read in requests below the limit, and the array's reservation is the
-/// first request of a read above it.
-const ROOM: usize = WIDE / 4 * size_of::<Value>();
-
 /// A read whose parser finds no room is a fault of the run and never a side with no document:
 /// a standing credit leaves the comparison only where its ledger is truly absent. The base
 /// holds a valid ledger with a credited row and a wide member, and the thread's limit refuses
@@ -1579,26 +1998,23 @@ const ROOM: usize = WIDE / 4 * size_of::<Value>();
 /// member and one that is strict JSON of neither kind read as no ledger under the limit and
 /// without it, on no refused request. One whose fault of form stands behind its wide member
 /// reads as no ledger without the limit and is a crash under it, where the read ended before
-/// it reached the fault. The two standing readers give a refused reservation the sentence
-/// they gave: the parser's error as it writes itself.
+/// it reached the fault.
 #[test]
 fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger() {
-    use super::contract::{held_json, try_held_json};
+    use super::contract::try_held_json;
     use super::pointer_ledgers::{Kind, shaped};
-    use super::register::strict_json;
     use crate::heap::{limited, refusals};
     const CATALOG: &str =
         r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
     const NO_JSON: &str = "verification/e/no-json.json";
     const NO_KIND: &str = "verification/e/no-kind.json";
     const CUT: &str = "verification/e/cut.json";
-    let wide = |first: &str| format!("[{first}{}]", ",0".repeat(WIDE - 1));
     let row = format!(
-        r#"{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job workspace --record unit-one"}}"#
+        r#"{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job workspace --record unit-one", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
     );
-    let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0"));
-    let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN"));
-    let cut = format!(r#"{{"rows": [{row}], "samples": {}"#, wide("0"));
+    let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0", "0"));
+    let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN", "0"));
+    let cut = format!(r#"{{"rows": [{row}], "samples": {}"#, wide("0", "0"));
     let files: [(&str, &[u8]); 6] = [
         (LINE, ledger.as_bytes()),
         (NO_JSON, no_json.as_bytes()),
@@ -1681,7 +2097,7 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
     assert_eq!(said(), Ok(Vec::new()));
     let (judged, refused) = refusals(|| limited(ROOM, said));
     assert_eq!((judged, refused), (Err(working), 1));
-    let rewritten = row.replace(r#""id": "r""#, r#""id": "r", "statement": "another""#);
+    let rewritten = row.replace(r#""path": "s.md""#, r#""path": "another.md""#);
     let heads = [
         (r#"{"rows": []}"#.to_owned(), "the head holds no such row"),
         (
@@ -1698,11 +2114,6 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
         let (judged, refused) = refusals(|| limited(ROOM, said));
         assert_eq!((judged, refused), (Err(crash(&at)), 1), "{gap}");
     }
-
-    // The standing readers' sentence for a refused reservation is the parser's error.
-    let sentence = Err(unfit.to_string());
-    assert_eq!(limited(ROOM, || held_json(&bytes).map(drop)), sentence);
-    assert_eq!(limited(ROOM, || strict_json(&ledger).map(drop)), sentence);
 }
 
 /// A credited row's members are compared under their exact names. A refusal shows a name with
@@ -1791,4 +2202,422 @@ fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
     assert!(passed.is_empty(), "{}", passed.join("\n"));
     let plain = "frozen_paths:\n  - a\nkey-1.b_c: v\n'q \\x': v\n\"q: r\": v\n# c\n\n";
     assert_eq!(frozen_paths(plain), Ok(vec!["a".to_owned()]));
+}
+
+/// No row passes the admission with a module that misfits its job or is not its record's own.
+/// Behind the refusal of a record that is not of the judge's job, which stands first for a
+/// judge whose module misfits as well, the rule refuses a keyed job's judge with no module
+/// and another job's judge with one, for a record and for exact tests, and then a keyed
+/// job's judge whose module is another than its record's own or whose record states none: a
+/// `scheduled` profile over a `pr` record is another module for each profiled checker,
+/// though a run of it would credit the record, and a module that is only the opening of its
+/// record's own is another as well. Each is a link that does not resolve and names the
+/// module, a record's own
+/// quoted, so that a module of two lines in the catalog is one line of the refusal.
+/// Ahead of them all stands the refusal of a judge that holds an absolute
+/// path, which reads the judge's words and so the module's: a module that opens with `/` is
+/// no link, whatever its job and its record. The rule asks the module of a row whatever its
+/// status: each row is refused by the same line where it reads `credited`. So is a row over a
+/// record of the job `quint`, which no module keys: under both statuses its module is the
+/// misfit of its job, in the words the row `spare` holds for the job `workspace`. A rule
+/// whose arm for a credited Quint record stood ahead of the module's would read that row's
+/// record for its withheld and unpinned cases, and refuse the credited row otherwise or
+/// pass it.
+#[test]
+fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s_job() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "model", "job": "loom", "module": "credit_model", "tests": [], "controls": []},
+        {"id": "bare", "job": "loom", "tests": [], "controls": []},
+        {"id": "torn", "job": "loom", "module": "credit\nmodel", "tests": [], "controls": []},
+        {"id": "proof", "job": "kani", "module": "pr", "tests": [], "controls": []},
+        {"id": "weak", "job": "genmc", "module": "pr", "tests": [], "controls": []},
+        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
+        {"id": "paused", "job": "quint", "tests": [], "controls": []},
+        {"id": "unit", "job": "workspace", "tests": [], "controls": []}]}"#;
+    const EXACT: &str = "--package p --target lib --test a";
+    let lacked = |job: &str| {
+        format!(
+            "the job {job:?} takes --module with a value, the module that keys its records, and its judge names none"
+        )
+    };
+    let spare = "the job \"workspace\" takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"";
+    let unread = "the rule reads no link of a row to a record of the job genmc";
+    let tests = |job: &str| format!("--job {job} {EXACT}");
+    let linked = |id: &'static str, words: &str, reason: &str| {
+        (id, words.to_owned(), "ledger-link", reason.to_owned())
+    };
+    let rows = [
+        linked("none", "--job loom --record model", &lacked("loom")),
+        linked("none-of-tests", &tests("tlc"), &lacked("tlc")),
+        linked(
+            "another",
+            "--job loom --module grace_model --record model",
+            "its judge names the module \"grace_model\", and its record model states the module \"credit_model\"",
+        ),
+        linked(
+            "covering",
+            "--job kani --module scheduled --record proof",
+            "its judge names the module \"scheduled\", and its record proof states the module \"pr\"",
+        ),
+        linked(
+            "covering-of-genmc",
+            "--job genmc --module scheduled --record weak",
+            "its judge names the module \"scheduled\", and its record weak states the module \"pr\"",
+        ),
+        linked(
+            "covering-of-tlc",
+            "--job tlc --module scheduled --record trace",
+            "its judge names the module \"scheduled\", and its record trace states the module \"pr\"",
+        ),
+        linked(
+            "opening",
+            "--job loom --module credit --record model",
+            "its judge names the module \"credit\", and its record model states the module \"credit_model\"",
+        ),
+        linked(
+            "torn",
+            "--job loom --module credit_model --record torn",
+            "its judge names the module \"credit_model\", and its record torn states the module \"credit\\nmodel\"",
+        ),
+        linked(
+            "stateless",
+            "--job loom --module credit_model --record bare",
+            "its judge names the module \"credit_model\", and its record bare states no module",
+        ),
+        linked(
+            "spare",
+            "--job workspace --module credit_model --record unit",
+            spare,
+        ),
+        linked(
+            "spare-of-tests",
+            &tests("workspace --module credit_model"),
+            spare,
+        ),
+        linked(
+            "spare-of-quint",
+            "--job quint --module credit_model --record paused",
+            &spare.replace("workspace", "quint"),
+        ),
+        linked("own", "--job genmc --module pr --record weak", unread),
+        linked(
+            "own-of-a-checker",
+            "--job kani --module pr --record proof",
+            "the rule reads no link of a row to a record of the job kani",
+        ),
+        linked(
+            "own-of-tests",
+            &tests("genmc --module pr"),
+            "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
+        ),
+        linked(
+            "own-of-loom-tests",
+            &tests("loom --module credit_model"),
+            "scripts/test-inventory.json declares no Loom module credit_model with a target",
+        ),
+        linked(
+            "elsewhere",
+            "--job workspace --module credit_model --record model",
+            "verification/obligations.json holds no record model of the job workspace, which its judge names",
+        ),
+        linked(
+            "elsewhere-with-none",
+            "--job kani --record model",
+            "verification/obligations.json holds no record model of the job kani, which its judge names",
+        ),
+        (
+            "rooted",
+            "--job workspace --module /credit_model --record model".to_owned(),
+            "ledger-no-link",
+            "its judge holds an absolute path, /credit_model, which no receipt's key holds, so the command row gives no verdict on the row".to_owned(),
+        ),
+    ];
+    let scratch = Scratch::new("pointer-module");
+    let top = scratch.0.as_path();
+    let write = |path: &str, text: &str| {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    };
+    let project = "frozen_paths:\n  - verification/e/statements/\n";
+    write("verification/e/project.yaml", project);
+    let catalog = json::parse(CATALOG).unwrap();
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let environ = Environ::new();
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let expected = |(id, _, code, reason): &(&str, String, &str, String)| {
+        format!("{code}: {LINE}: row {id}: {reason}")
+    };
+    let expected: Vec<String> = rows.iter().map(expected).collect();
+    for status in ["open", "credited"] {
+        let row = |(id, words, ..): &(&str, String, &str, String)| {
+            format!(
+                r#"{{"id": "{id}", "status": "{status}", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
+            )
+        };
+        let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+        write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+        let pointed = judgment(top, &environ, &catalog, &Value::Null, &quint, &named, None);
+        let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+        assert_eq!(said, expected, "rows that read {status}");
+    }
+}
+
+/// A judge's value names an absolute path where it, or a part of it directly behind a `:`,
+/// opens with `/`, whatever follows the `/`: the rule refuses a row by name whose judge holds
+/// such a value as its record's id or as its own, and a row that assumes a record by such an
+/// id. `/:x`, `/`, `a:/` and `/a` are each refused in the three places, and `crates/a`,
+/// `a/b:c` and `a:b/c`, which hold a `/` at no start and directly behind no `:`, pass in each. A rule that read a
+/// value as a detail line is read, cut at each `:` with a `/` that stands alone passed,
+/// would pass the first three values in each place, and one that refused each `/` behind a
+/// `:` would refuse the last.
+#[test]
+fn a_judge_s_value_that_opens_with_a_slash_or_holds_one_behind_a_colon_is_refused_by_name() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "unit", "job": "workspace", "tests": [], "controls": []},
+        {"id": "crates/a", "job": "workspace", "tests": [], "controls": []},
+        {"id": "a/b:c", "job": "workspace", "tests": [], "controls": []},
+        {"id": "a:b/c", "job": "workspace", "tests": [], "controls": []}]}"#;
+    const FORM: &str =
+        "word of [A-Za-z0-9_./:-] that holds no absolute path, at its start or behind a :";
+    let rooted = ["/:x", "/", "a:/", "/a"];
+    let judge = |row: &str, record: &str| {
+        format!(
+            "scripts/tool.sh verify-receipts row --ledger {LINE} --row {row} --job workspace --record {record}"
+        )
+    };
+    let (mut rows, mut expected) = (Vec::new(), Vec::new());
+    for (at, value) in rooted
+        .into_iter()
+        .chain(["crates/a", "a/b:c", "a:b/c"])
+        .enumerate()
+    {
+        let path = format!(
+            "its judge holds an absolute path, {value}, which no receipt's key holds, so the command row gives no verdict on the row"
+        );
+        let assumed = format!(
+            "its assumptions name a record by the id {value:?}, which is no {FORM}, so the rule reads no record of it"
+        );
+        let (record, assumes) = (format!("record-{at}"), format!("assumes-{at}"));
+        let places = [
+            (record.as_str(), judge(&record, value), String::new(), &path),
+            (value, judge(value, "unit"), String::new(), &path),
+            (
+                assumes.as_str(),
+                judge(&assumes, "unit"),
+                format!(
+                    r#", "strength": "sampled", "assumptions": ["verification/obligations.json, record {value}"]"#
+                ),
+                &assumed,
+            ),
+        ];
+        for (id, judge, members, reason) in places {
+            rows.push(format!(
+                r#"{{"id": "{id}", "status": "open", "judge": "{judge}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}{members}}}"#
+            ));
+            if rooted.contains(&value) {
+                expected.push(format!("ledger-no-link: {LINE}: row {id}: {reason}"));
+            }
+        }
+    }
+    let scratch = Scratch::new("pointer-rooted");
+    let top = scratch.0.as_path();
+    let place = top.join(LINE);
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    fs::write(place, format!(r#"{{"rows": [{}]}}"#, rows.join(", "))).unwrap();
+    let project = "frozen_paths:\n  - verification/e/statements/\n";
+    fs::write(top.join("verification/e/project.yaml"), project).unwrap();
+    let catalog = json::parse(CATALOG).unwrap();
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let pointed = judgment(
+        top,
+        &Environ::new(),
+        &catalog,
+        &Value::Null,
+        &quint,
+        &named,
+        None,
+    );
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn the_rule_reads_a_loom_row_s_link_and_holds_its_exact_tests_to_the_module_s_library() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "model", "job": "loom", "module": "credit_model", "tests": [], "controls": []}]}"#;
+    const INVENTORY: &str = r#"{"loom": {"credit_model": {"target": "replay"}},
+        "ordinary": {"replay": {"targets": ["replay"]}, "other": {"targets": ["other"]}}}"#;
+    let rows = [
+        ("linked", "--record model", None),
+        (
+            "of-the-library",
+            "--package replay --target lib --test a",
+            None,
+        ),
+        (
+            "of-another-package",
+            "--package other --target lib --test a",
+            Some("names other lib"),
+        ),
+        (
+            "of-another-target",
+            "--package replay --target replay_it --test a",
+            Some("names replay replay_it"),
+        ),
+    ];
+    let scratch = Scratch::new("pointer-loom");
+    let top = scratch.0.as_path();
+    let write = |path: &str, text: &str| {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    };
+    write(
+        "verification/e/project.yaml",
+        "frozen_paths:\n  - verification/e/statements/\n",
+    );
+    let row = |(id, words, _): &(&str, &str, Option<&str>)| {
+        format!(
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job loom --module credit_model {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
+        )
+    };
+    let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+    write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+    let (catalog, inventory) = (
+        json::parse(CATALOG).unwrap(),
+        json::parse(INVENTORY).unwrap(),
+    );
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let pointed = judgment(
+        top,
+        &Environ::new(),
+        &catalog,
+        &inventory,
+        &quint,
+        &named,
+        None,
+    );
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+    let library = "the lane's run of the module credit_model reports the library of the package replay alone, and its judge";
+    let refused = rows.iter().filter_map(|(id, _, named)| {
+        named.map(|named| format!("ledger-link: {LINE}: row {id}: {library} {named}"))
+    });
+    assert_eq!(said, refused.collect::<Vec<_>>());
+}
+
+#[test]
+fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_tests() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []}]}"#;
+    let rows = [
+        ("linked", "--module pr --record trace", None),
+        (
+            "of-another-profile",
+            "--module scheduled --record trace",
+            Some(
+                "its judge names the module \"scheduled\", and its record trace states the module \"pr\"",
+            ),
+        ),
+        (
+            "of-tests",
+            "--module pr --package p --target lib --test a",
+            Some(
+                "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
+            ),
+        ),
+    ];
+    let scratch = Scratch::new("pointer-tlc");
+    let top = scratch.0.as_path();
+    let write = |path: &str, text: &str| {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    };
+    write(
+        "verification/e/project.yaml",
+        "frozen_paths:\n  - verification/e/statements/\n",
+    );
+    let row = |(id, words, _): &(&str, &str, Option<&str>)| {
+        format!(
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job tlc {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
+        )
+    };
+    let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+    write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+    let catalog = json::parse(CATALOG).unwrap();
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let pointed = judgment(
+        top,
+        &Environ::new(),
+        &catalog,
+        &Value::Null,
+        &quint,
+        &named,
+        None,
+    );
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+    let refused = rows.iter().filter_map(|(id, _, reason)| {
+        reason.map(|reason| format!("ledger-link: {LINE}: row {id}: {reason}"))
+    });
+    assert_eq!(said, refused.collect::<Vec<_>>());
+}
+
+#[test]
+fn a_tlc_record_s_items_hold_the_declared_entry_of_each_of_its_cases_apart_from_a_quint_case() {
+    let scratch = Scratch::new("pointer-tlc-items");
+    let top = &scratch.0;
+    let environ = environ();
+    let row = object(&format!(
+        r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job tlc --module pr --record t", "assumptions": [{}]}}"#,
+        assumption("q")
+    ));
+    let catalog = json::parse(
+        r#"{"records": [
+ {"id": "t", "job": "tlc", "module": "pr", "tests": ["shared"], "controls": [{"test": "killed"}]},
+ {"id": "q", "job": "quint", "tests": ["shared"], "controls": []}]}"#,
+    )
+    .unwrap();
+    let read = |distinct: u64, killed: &str| {
+        let quint =
+            r#"{"tests": ["shared"], "blocked": {}, "cases": {"shared": {"outcome": "ok"}}}"#;
+        let tlc = format!(
+            r#"{{"cases": {{"shared": {{"outcome": "done", "distinct": {distinct}}}{killed}}}}}"#
+        );
+        for (lane, declared) in [("quint", quint), ("tlc", &tlc)] {
+            let place = top.join("verification").join(lane);
+            fs::create_dir_all(&place).unwrap();
+            fs::write(place.join("expected.json"), declared).unwrap();
+        }
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row).map_err(|fault| fault.reason().to_string())
+    };
+    let killed = r#", "killed": {"outcome": "violated"}"#;
+    let shared = "the expected outcome of the case shared";
+    let was = read(7, killed).unwrap();
+    let stated = [
+        LINKED,
+        shared,
+        "the expected outcome of the case killed",
+        r#"the assumed record "q""#,
+        shared,
+        "the block of the case shared",
+    ];
+    assert_eq!(names(&was), stated);
+    assert_eq!(unread(&was, &read(7, killed).unwrap()), None);
+    assert_eq!(unread(&was, &read(8, killed).unwrap()), Some(shared));
+    let other = read(7, r#", "killed": {"outcome": "done"}"#).unwrap();
+    assert_eq!(unread(&was, &other), Some(stated[2]));
+    let undeclared = read(7, "").unwrap_err();
+    assert!(
+        undeclared.contains("no outcome of the case killed"),
+        "{undeclared}"
+    );
 }

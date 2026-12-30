@@ -13,6 +13,7 @@ use std::process::{Command, Output, Stdio};
 
 use kestrike_tools::fixtures::Style;
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::quint_check::forms::opening_end;
 
 use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::started;
@@ -60,7 +61,7 @@ impl Writer {
 
     fn usage(&self) -> String {
         let (before, after) = match self.extra {
-            Some(Extra::Family(_)) => (" --family {detect,route}", ""),
+            Some(Extra::Family(_)) => (" --family {detect,route,restart}", ""),
             Some(Extra::Read { .. }) => ("", " [--deep]"),
             None => ("", ""),
         };
@@ -73,7 +74,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 25] = [
+const WRITERS: [Writer; 31] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -353,12 +354,13 @@ const WRITERS: [Writer; 25] = [
     Writer {
         tool: "watchdog_fixtures",
         style: Style::Record,
-        count: 10,
+        count: 11,
         recipes: &[
             "idle_then_full_deadline",
             "disarm_then_rearm",
             "partial_then_expiry",
             "three_episodes",
+            "disarm_at_deadline",
         ],
         model: "watchdog",
         fixtures: "crates/kestrike/src/native/watchdog_tests/replay_fixtures",
@@ -777,6 +779,36 @@ const WRITERS: [Writer; 25] = [
         extra: None,
     },
     Writer {
+        tool: "prefix_fixtures",
+        style: Style::Record,
+        count: 8,
+        recipes: &[
+            "slotsExhausted",
+            "entriesAboveCap",
+            "cxA2",
+            "cxA2f",
+            "confirmExact",
+            "ceWarm",
+            "ceE4",
+            "unknownLands",
+        ],
+        model: "prefix",
+        fixtures: "crates/kestrike/src/storage/prefix_replay_fixtures",
+        directed: (
+            "ceWarm",
+            concat!(
+                "module prefixCase {\n  import prefix(BOUND = 4).* from \"./prefix\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), capture(1) },\n",
+                "    all { Set(1).contains(turn), applyId(1) },\n",
+                "    all { Set(2).contains(turn), succeedId(1) },\n",
+                "    all { Set(3).contains(turn), recover },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
         tool: "capture_fixtures",
         style: Style::Record,
         count: 4,
@@ -792,6 +824,180 @@ const WRITERS: [Writer; 25] = [
                 "    all { Set(3, 6, 7).contains(turn), scan },\n    all { Set(4).contains(turn), remove(0) },\n",
                 "    all { Set(5).contains(turn), release(0) },\n    all { Set(8).contains(turn), complete },\n",
                 "    all { Set(9).contains(turn), crash },\n    all { Set(10).contains(turn), load },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "suffix_fixtures",
+        style: Style::Record,
+        count: 40,
+        recipes: &[
+            "tombLost",
+            "replaceOther",
+            "replaceWhole",
+            "removeLostInsertRetained",
+            "splitCut",
+            "midRegion",
+            "logFull",
+            "chainABC",
+            "ringReuse",
+            "wrapRefused",
+            "sameLevelDamage",
+            "frontierBehindHole",
+            "crossLevelDamage",
+            "exhaustedSuccessor",
+            "staleUnit",
+            "publishAfterRecordedRemoval",
+            "uncertifiedCap",
+            "damagedTombReused",
+            "splitTombFirstDamaged",
+            "splitTombLastDamaged",
+            "removedAgain",
+            "coldFallback",
+            "coldFallbackRemovedKey",
+            "coldThenWarm",
+            "coldAgain",
+            "fallBackUnnames",
+            "stopBetweenWrites",
+            "splitAtClosedEnd",
+            "damageBelowClosedEnd",
+            "landBeforeRaise",
+            "wholeBehindDamage",
+            "damagedTail",
+            "appenderWrap",
+            "handoffCutExact",
+            "handoffCutDamageReported",
+            "handoffLostDuringDrain",
+            "handoffResumeAdmitsFill",
+            "handoffSealed",
+            "handoffOnEarlierPublish",
+            "handoffPassUnderWay",
+        ],
+        model: "suffix",
+        fixtures: "crates/kestrike/src/storage/suffix_replay_fixtures",
+        directed: (
+            "uncertifiedCap",
+            concat!(
+                "module suffixCase {\n  import suffix(BOUND = 9, UNCERTIFIED = 2).* from \"./suffix\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), fill(1, 1, false) },\n",
+                "    all { Set(1, 4).contains(turn), seal },\n",
+                "    all { Set(2, 5).contains(turn), nondet b = pending.oneOf() complete(b) },\n",
+                "    all { Set(3).contains(turn), fill(2, 2, false) },\n",
+                "    all { Set(6, 8).contains(turn), nondet r = live.filter(x => x.key == 1).oneOf() evict(r) },\n",
+                "    all { Set(7).contains(turn), certify },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "coverage_fixtures",
+        style: Style::Record,
+        count: 15,
+        recipes: &[
+            "successorRefusesAckedFill",
+            "successorRefusesAckedFillsOnBothPages",
+            "coverLosesToSuccessorFence",
+            "confirmAfterFenceTimeout",
+            "newerFenceWithdraws",
+            "saturationCoveredInFlight",
+            "ackBeforeSuccessorFence",
+            "successorFenceBeforeCover",
+            "rereadAfterCondition",
+            "saturateAfterReject",
+            "carryAfterConfirm",
+            "fenceLosesRace",
+            "successorRefusesFillOfAckedResident",
+            "successorAdmitsUncoveredKey",
+            "fencedBeforeFirstFill",
+        ],
+        model: "coverage",
+        fixtures: "crates/kestrike/src/storage/coverage_replay_fixtures",
+        directed: (
+            "confirmAfterFenceTimeout",
+            concat!(
+                "module coverageCase {\n",
+                "  import coverage(BOUND = 6, TENURES = 2, FENCED_FIRST = false).* from \"./coverage\"\n",
+                "  action recipe = any {\n    all { Set(0, 3).contains(turn), fence(1, 0) },\n",
+                "    all { Set(1).contains(turn), applyId(1) },\n    all { Set(2).contains(turn), timeoutId(1) },\n",
+                "    all { Set(4).contains(turn), applyId(2) },\n    all { Set(5).contains(turn), replyId(2) },\n",
+                "  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "preserve_fixtures",
+        style: Style::Record,
+        count: 9,
+        recipes: &[
+            "slotsExhausted",
+            "warmTakeover",
+            "chainABC",
+            "fencedCrash",
+            "tombCompleted",
+            "tombLanded",
+            "tombLost",
+            "faultLocal",
+            "faultRepaired",
+        ],
+        model: "preserve",
+        fixtures: "crates/kestrike/src/net/takeover_history_tests/preserve_replay_fixtures",
+        directed: (
+            "slotsExhausted",
+            concat!(
+                "module preserveCase {\n  import preserve(BOUND = 5).* from \"./preserve\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), fill(0) },\n",
+                "    all { Set(1, 2, 3, 4).contains(turn), capture },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "displaced_fixtures",
+        style: Style::Record,
+        count: 14,
+        recipes: &[
+            "room-at-the-late-success",
+            "resend-beside-its-first-attempt",
+            "no-resend-behind-a-made-up-end",
+            "slot-behind-a-bad-end",
+            "slot-behind-an-unanswered-publication",
+            "slot-behind-the-write-that-settles",
+            "slot-of-a-publication-that-can-land-no-more",
+            "writes-with-no-answer-settle-nothing",
+            "granted-room-behind-the-bad-end-of-an-earlier-block",
+            "granted-room-behind-the-bad-end-of-a-slot",
+            "granted-room-over-an-earlier-tenure-s-place",
+            "bound-and-roll",
+            "hole-ahead-of-a-whole-block",
+            "hole-at-the-tail",
+        ],
+        model: "displaced",
+        fixtures: "crates/kestrike/src/storage/displaced_replay_fixtures",
+        directed: (
+            "no-resend-behind-a-made-up-end",
+            concat!(
+                "module displacedCase {\n  import displaced(END_SELF = false, END_FOREIGN = true, DETACH = true, DISABLE = true, STAYS_LANDED = true, ROADS = Set(\"restart\", \"takeover\", \"attached\"), ",
+                "TENURES = 2, BLOCKS = 4, FILLS = 2, STAGES = 3, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 0, QUEUE = 2, RETRIES = 1, SPLIT = false, HOLDS_GRANTED = true, EARLY_CUTS = false, COUNTED = true).* from \"./displaced\"\n",
+                "  action recipe = any {\n",
+                "    all { Set(0).contains(turn), startFill(1, 1, 1) },\n",
+                "    all { Set(1, 4).contains(turn), succeeds(\"payload\", 1) },\n",
+                "    all { Set(2, 5).contains(turn), insert },\n",
+                "    all { Set(3).contains(turn), startFill(2, 2, 1) },\n",
+                "    all { Set(6).contains(turn), fails(\"block\", 1, \"made up\", true) },\n",
+                "    all { Set(7).contains(turn), lands(\"block\", 0, 1) },\n",
+                "    all { Set(8).contains(turn), ends },\n",
+                "    all { Set(9).contains(turn), starts(\"restart\") },\n",
+                "  }\n}\n",
             ),
         ),
         seeded: None,
@@ -828,6 +1034,29 @@ const WRITERS: [Writer; 25] = [
         )),
         seed: None,
         extra: None,
+    },
+    Writer {
+        tool: "detect_route_fixtures",
+        style: KEPT,
+        count: 3,
+        recipes: &[
+            "Reattempted",
+            "DeclaredAfterReattempt",
+            "NominateAfterReattempt",
+        ],
+        model: "detect",
+        fixtures: "crates/kestrike/src/failover/detect_restart_fixtures",
+        directed: (
+            "DeclaredAfterReattempt",
+            "module coreCase {\n  import detect(BOUND = 10).* from \"./detect\"\n  action recipe = any {\n    all \
+             { Set(0).contains(turn), beat(1, 1, false) },\n    all { Set(1, 3, 5, 8).contains(turn), \
+             closeWindow(true, false) },\n    all { Set(2).contains(turn), beat(2, 1, false) },\n    all { \
+             Set(4).contains(turn), beat(3, 1, false) },\n    all { Set(6).contains(turn), reattempt },\n    all { \
+             Set(7).contains(turn), beat(4, 1, false) },\n  }\n}\n",
+        ),
+        seeded: None,
+        seed: Some("0x1169"),
+        extra: Some(Extra::Family(&["--family", "restart"])),
     },
 ];
 
@@ -1161,8 +1390,9 @@ exec "${0%/*}/quint" "$@"
             writer.tool
         );
         let traces = committed(writer);
-        let model = fs::read(top().join("quint").join(format!("{}.qnt", writer.model)))
+        let mut model = fs::read(top().join("quint").join(format!("{}.qnt", writer.model)))
             .expect("the model reads");
+        model.truncate(opening_end(&model));
         for trace in &traces {
             let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
                 .expect("the trace is written");
@@ -2722,6 +2952,62 @@ fn a_states_value_of_the_right_length_passes_the_count_whatever_its_type() {
     }
 }
 
+/// The prefix writer's hook holds `states` to an array of state objects. A string, an object and an array with
+/// a member that is no object, each of the trace's length, exit 1 at that trace, whose file gets no record
+/// under `#meta.prefix`.
+#[test]
+fn a_prefix_states_value_that_is_no_array_of_objects_exits_1_with_no_record() {
+    let writer = WRITERS
+        .iter()
+        .find(|writer| writer.tool == "prefix_fixtures")
+        .expect("the prefix writer is listed");
+    let name = "ceWarm";
+    let no_array = "'states' is a JSON value other than an array";
+    for (shape, refusal) in [
+        ("string", no_array),
+        ("object", no_array),
+        ("member", "state 1: a JSON value other than an object"),
+    ] {
+        let scratch = Scratch::new("test");
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, |trace| {
+            let mut data = parsed(&reply(trace));
+            if trace.name == name {
+                let Some(Value::Array(mut states)) = data.get("states").cloned() else {
+                    panic!("a committed trace holds states");
+                };
+                let value = match shape {
+                    "string" => Value::String("s".repeat(states.len()).as_str().into()),
+                    "object" => {
+                        let mut members = Object::new();
+                        for at in 0..states.len() {
+                            members.insert(format!("m{at}"), Value::Bool(true));
+                        }
+                        Value::Object(members)
+                    }
+                    _ => {
+                        states[1] = Value::Bool(true);
+                        Value::Array(states)
+                    }
+                };
+                data.insert("states", value);
+            }
+            json::text(&Value::Object(data))
+        });
+        let result = write_traces(writer, &quint, &output);
+        let file = output.join(format!("{name}.itf.json"));
+        assert_eq!(
+            stderr(&result),
+            format!("prefix_fixtures: {}: {refusal}\n", file.display()),
+            "{shape}"
+        );
+        assert_eq!(result.status.code(), Some(1), "{shape}");
+        let left = parsed(&fs::read_to_string(&file).expect("the child's output stays"));
+        let meta = object(left.get("#meta"), "#meta");
+        assert!(meta.get("prefix").is_none(), "{shape}: {meta:?}");
+    }
+}
+
 #[test]
 fn a_read_only_standard_stream_exits_120() {
     let read_only = || fs::File::open("/dev/null").expect("/dev/null opens");
@@ -2829,16 +3115,20 @@ fn kept() -> impl Iterator<Item = &'static Writer> {
         .filter(|writer| matches!(writer.style, Style::Kept { .. }))
 }
 
-fn kept_writer(tool: &str, model: &str) -> &'static Writer {
+fn kept_writer(tool: &str, set: &str) -> &'static Writer {
+    let named = |writer: &&Writer| match writer.args().last() {
+        Some(family) => *family == set,
+        None => writer.model == set,
+    };
     kept()
-        .find(|writer| writer.tool == tool && writer.model == model)
-        .unwrap_or_else(|| panic!("{tool} has a Kept writer for {model}"))
+        .filter(|writer| writer.tool == tool)
+        .find(named)
+        .unwrap_or_else(|| panic!("{tool} has a Kept writer for {set}"))
 }
 
 #[test]
 fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
-    let usage =
-        "usage: detect_route_fixtures [-h] --quint QUINT --family {detect,route} --output OUTPUT";
+    let usage = "usage: detect_route_fixtures [-h] --quint QUINT --family {detect,route,restart} --output OUTPUT";
     for (args, message) in [
         (
             &["--quint", "q", "--output", "o"][..],
@@ -2846,7 +3136,7 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
         ),
         (
             &["--family", "x", "--quint", "q"],
-            "argument --family: invalid choice: 'x' (choose from 'detect', 'route')",
+            "argument --family: invalid choice: 'x' (choose from 'detect', 'route', 'restart')",
         ),
         (
             &[
@@ -2858,7 +3148,7 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
                 "--output",
                 "o",
             ],
-            "argument --family: invalid choice: 'Detect' (choose from 'detect', 'route')",
+            "argument --family: invalid choice: 'Detect' (choose from 'detect', 'route', 'restart')",
         ),
         (
             &["--family", "--quint", "q", "--output", "o"],
@@ -2886,7 +3176,7 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
     assert!(
         text.ends_with(
             "\n  -h, --help            show this help message and exit\n  --quint QUINT\n  --family \
-             {detect,route}\n  --output OUTPUT\n"
+             {detect,route,restart}\n  --output OUTPUT\n"
         ),
         "{text}"
     );

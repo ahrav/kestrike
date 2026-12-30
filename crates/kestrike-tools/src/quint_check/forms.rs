@@ -1,9 +1,12 @@
 //! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
-use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings};
-use crate::json::Integer;
+use super::{
+    Case, CaseFields, Command, Declaration, Depth, Expected, InputTexts, Refusal, Settings, Trace,
+};
+use crate::json::{Integer, Object, Value};
 use crate::{classes, fixtures, paths, python};
 use regex::Regex;
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -23,6 +26,67 @@ fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
         witnesses(model).collect::<Vec<_>>(),
         ["witness²", "witnessα", "witness²"]
     );
+}
+
+pub fn opening_end(model: &[u8]) -> usize {
+    const CLOSE: &[u8] = b"\n}\n";
+    let close = model.windows(CLOSE.len()).position(|at| at == CLOSE);
+    let further = |end: &usize| {
+        let mut lines = model[*end..].split(|&byte| byte == b'\n');
+        lines.any(|line| line.starts_with(b"module "))
+    };
+    close
+        .map(|at| at + CLOSE.len())
+        .filter(further)
+        .unwrap_or(model.len())
+}
+
+pub(crate) fn is_copy(input: &str, file: &str) -> bool {
+    input == file || input == &file[..opening_end(file.as_bytes())]
+}
+
+#[test]
+fn a_model_s_first_module_ends_behind_its_closing_line_only_where_a_further_module_follows() {
+    let one = "/// The head.\nmodule one {\n  val a = {\n  }\n}\n";
+    let ends = |text: &str| opening_end(text.as_bytes());
+    for alone in [one, "", "module one {}\n", "module one {\n}"] {
+        assert_eq!(ends(alone), alone.len(), "{alone:?}");
+    }
+    for behind in ["// a module line\n", "\n  module two {\n}\n"] {
+        let text = format!("{one}{behind}");
+        assert_eq!(ends(&text), text.len(), "{behind:?} opens no module");
+    }
+    let further = "\n/// The next.\nmodule two {\n}\n";
+    let both = format!("{one}{further}");
+    assert_eq!(ends(&both), one.len());
+    assert_eq!(ends(&format!("{both}{further}")), one.len());
+    assert!(is_copy(&both, &both) && is_copy(one, &both));
+    for other in [further, "", one.trim_end()] {
+        assert!(!is_copy(other, &both), "{other:?}");
+    }
+}
+
+/// The committed traces under `directory`, recorded under `key` of their `#meta`: one trace of `model` for each name and
+/// recipe, which binds by the recipe, its count of steps and the model's digest.
+pub(super) fn recipe_traces<'n, R: AsRef<str>>(
+    (directory, key, model): (&str, &str, &str),
+    recipes: impl IntoIterator<Item = (&'n str, impl AsRef<[R]>)>,
+) -> Result<Declaration, Refusal> {
+    let trace = |(name, recipe): (&'n str, _)| {
+        let recipe: &[R] = AsRef::as_ref(&recipe);
+        let actions = recipe
+            .iter()
+            .map(|action| Value::String(action.as_ref().into()));
+        let mut metadata = Object::new();
+        metadata.insert("recipe", Value::Array(actions.collect()));
+        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+        Trace::new(name, model, metadata)
+    };
+    let traces = recipes
+        .into_iter()
+        .map(trace)
+        .collect::<Result<Vec<_>, _>>()?;
+    Declaration::new(directory, key, traces)
 }
 
 pub(super) fn declaration(family: &str, name: String) -> CaseFields {
@@ -161,19 +225,32 @@ pub fn verify_argv(
     argv
 }
 
+pub(super) fn temporal_argv(
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    main: &str,
+    property: &str,
+    step: Option<&str>,
+) -> Vec<OsString> {
+    let mut argv = verify_argv(quint, directory, port, main, property, step);
+    if let Some(flag) = argv.iter_mut().skip(1).find(|arg| *arg == "--invariant") {
+        *flag = "--temporal".into();
+    }
+    argv
+}
+
 pub fn replay_argv(test: &str) -> Vec<OsString> {
+    target_replay_argv(&["--lib"], test)
+}
+
+pub fn target_replay_argv(target: &[&str], test: &str) -> Vec<OsString> {
     [
-        "cargo",
-        "test",
-        "-p",
-        "kestrike",
-        "--lib",
-        "--",
-        "--ignored",
-        "--exact",
-        test,
-        "--nocapture",
+        &["cargo", "test", "-p", "kestrike"],
+        target,
+        &["--", "--ignored", "--exact", test, "--nocapture"],
     ]
+    .concat()
     .into_iter()
     .map(Into::into)
     .collect()
@@ -210,6 +287,55 @@ pub(super) fn checked<'w>(
     for &((row, recipe), outcome) in runs {
         let name = format!("{family}-run-{}", row.replace('_', "-"));
         cases.extend(directed(family, &name, recipe, outcome)?);
+    }
+    Ok(cases)
+}
+
+/// `bounded` selects cases by name. It sets the depth of `<family>-safety` to `Depth::after(bound)`, and the
+/// `after` of `<family>-reach-<witness>` to 1 for each name in `witnesses`. It returns every other case
+/// unchanged and keeps the order of `cases`.
+///
+/// # Errors
+///
+/// `bounded` returns a `Refusal` if a selected name repeats, if `Case::try_from` rejects the updated fields,
+/// or if the count of distinct selected names differs from `1 + witnesses.len()`.
+pub(super) fn bounded(
+    family: &str,
+    bound: &str,
+    witnesses: &[&str],
+    mut cases: Vec<Case>,
+) -> Result<Vec<Case>, Refusal> {
+    let bound: u64 = bound
+        .parse()
+        .expect("a family's bound is a decimal literal");
+    let safety = format!("{family}-safety");
+    let reach = format!("{family}-reach-");
+    let mut given = BTreeSet::new();
+    for case in &mut cases {
+        let mut fields = case.fields().clone();
+        let witness = fields.name.strip_prefix(&reach);
+        if fields.name == safety {
+            fields.depth = Some(Depth::after(&Integer::from(bound)));
+        } else if witness.is_some_and(|witness| witnesses.contains(&witness)) {
+            fields.after = Some(Integer::from(1u64));
+        } else {
+            continue;
+        }
+        if !given.insert(fields.name.clone()) {
+            return Err(Refusal(format!(
+                "{}: the case is listed twice",
+                fields.name
+            )));
+        }
+        *case = Case::try_from(fields)?;
+    }
+    if given.len() != 1 + witnesses.len() {
+        return Err(Refusal(format!(
+            "{family}: {} cases take a bound, not the safety case and the reach case of each of the {} \
+             witnesses",
+            given.len(),
+            witnesses.len()
+        )));
     }
     Ok(cases)
 }
@@ -267,6 +393,25 @@ pub(super) fn framed(
     bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
+    framed_with(
+        case,
+        source,
+        family,
+        bindings,
+        frame,
+        super::dispatch::read_model,
+    )
+}
+
+/// `framed_with` follows [`framed`]'s contract using the supplied model reader.
+pub(super) fn framed_with(
+    case: &Case,
+    source: &Path,
+    family: &str,
+    bindings: &str,
+    frame: fn(Option<&[&str]>) -> String,
+    read: impl FnOnce(&Path) -> Result<String, Refusal>,
+) -> Result<InputTexts, Refusal> {
     instance_as(
         case,
         source,
@@ -274,6 +419,7 @@ pub(super) fn framed(
         &format!("{family}Case"),
         bindings,
         frame,
+        read,
     )
 }
 
@@ -286,16 +432,22 @@ pub(super) fn instance_as(
     main: &str,
     bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
+    read: impl FnOnce(&Path) -> Result<String, Refusal>,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
-    let joined = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
-    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)));
-    let text = mutate(case, super::dispatch::read_model(&path)?)?;
+    let path = pure_joined(source, &file);
+    let text = mutate(case, read(&path)?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));
     let instance = fixtures::case::module(main, family, bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+/// `pure_joined` strips `.` components before the model reader receives the path.
+pub(super) fn pure_joined(base: &Path, tail: impl AsRef<OsStr>) -> PathBuf {
+    let joined = paths::join(base.as_os_str().as_bytes(), tail.as_ref().as_bytes());
+    PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)))
 }
 
 pub(super) fn setting<'c>(case: &'c Case, name: &str, default: &'c str) -> &'c str {

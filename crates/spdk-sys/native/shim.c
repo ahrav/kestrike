@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -62,6 +63,48 @@ uint32_t spdk_sys_nvme_csts_rdy_mask(void)
 	union spdk_nvme_csts_register csts = {.raw = 0};
 	csts.bits.rdy = 1;
 	return csts.raw;
+}
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_pci_device_is_removed),
+					    bool(struct spdk_pci_device *)),
+	       "src/lib.rs declares spdk_pci_device_is_removed as bool(struct spdk_pci_device *)");
+
+_Static_assert(__builtin_types_compatible_p(
+		       __typeof__(spdk_nvme_ns_cmd_writev),
+		       int(struct spdk_nvme_ns *, struct spdk_nvme_qpair *, uint64_t, uint32_t,
+			   spdk_nvme_cmd_cb, void *, uint32_t, void (*)(void *, uint32_t),
+			   int (*)(void *, void **, uint32_t *))),
+	       "src/lib.rs declares spdk_nvme_ns_cmd_writev and its two list callbacks with these types");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_nvme_ctrlr_get_flags),
+					    uint64_t(struct spdk_nvme_ctrlr *)),
+	       "src/lib.rs declares spdk_nvme_ctrlr_get_flags as uint64_t(struct spdk_nvme_ctrlr *)");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_nvme_ctrlr_get_max_sges),
+					    uint16_t(const struct spdk_nvme_ctrlr *)),
+	       "src/lib.rs declares spdk_nvme_ctrlr_get_max_sges as uint16_t(const struct spdk_nvme_ctrlr *)");
+
+_Static_assert(SPDK_NVME_CTRLR_SGL_SUPPORTED == 1,
+	       "src/lib.rs states SPDK_NVME_CTRLR_SGL_SUPPORTED as 1");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(rte_thread_register), int(void)),
+	       "src/lib.rs declares rte_thread_register as int(void)");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(rte_thread_unregister), void(void)),
+	       "src/lib.rs declares rte_thread_unregister as void(void)");
+
+/* An unresolved weak reference to eal_memalloc_set_page_hold evaluates to null. */
+void eal_memalloc_set_page_hold(int (*hold)(void *addr, size_t len),
+				void (*release)(void *addr, size_t len)) __attribute__((weak));
+
+int spdk_sys_page_hold_set(int (*hold)(void *addr, size_t len),
+			   void (*release)(void *addr, size_t len))
+{
+	if (!eal_memalloc_set_page_hold) {
+		return -ENOSYS;
+	}
+	eal_memalloc_set_page_hold(hold, release);
+	return 0;
 }
 
 #include "layout.inc"

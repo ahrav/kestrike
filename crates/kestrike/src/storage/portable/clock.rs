@@ -70,7 +70,7 @@ pub enum Untrusted {
     Suspended,
     /// Every attempt failed and no consistent snapshot was ever read.
     NoSnapshot,
-    /// The snapshot was written before the provider's first bracket: no writer update was observed since construction.
+    /// The snapshot shows no write at or after the provider's floor: its `as_of` is earlier than the floor, or it is the snapshot that a reading last found ahead of the clock.
     NoWriterUpdate,
     /// Every suspend bracket was wider than the provider's validated limit, or a clock read failed.
     UnboundedBracket,
@@ -104,6 +104,29 @@ impl Reading {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartReading {
+    pub sample: Option<u64>,
+    pub reading: Reading,
+    pub waits: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderShape {
+    pub scale: ClockScale,
+    /// `bytes` measures the size of the concrete [`PhysicalClock`] value behind the trait object.
+    pub bytes: usize,
+}
+
+impl ProviderShape {
+    pub fn of(clock: &dyn PhysicalClock) -> Self {
+        Self {
+            scale: clock.scale(),
+            bytes: size_of_val(clock),
+        }
+    }
+}
+
 /// The seal that keeps every provider inside this crate: the volume reads exactly one provider kind in production.
 pub(crate) mod sealed {
     pub trait Sealed {}
@@ -112,6 +135,8 @@ pub(crate) mod sealed {
 /// A bounded physical-clock provider a volume owns on its owner thread; [`SegmentV2`](super::SegmentV2) is its one production implementation.
 ///
 /// [`read`](Self::read) runs on the publication path outside every storage gate; an implementation never blocks, allocates or calls into storage, and does constant work per call.
+///
+/// The contract admits a bounded number of system calls per `read` that the kernel answers from its own memory: clock samples, positioned reads of a memory-backed file or a device page, and opens, reads and stats of memory-backed files such as those under `/proc` and `/run`.
 pub trait PhysicalClock: sealed::Sealed {
     /// The scale every reading of this provider names.
     fn scale(&self) -> ClockScale;

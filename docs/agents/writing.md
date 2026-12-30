@@ -14,6 +14,15 @@ holds. [The comment rules](comments.md) govern source comments.
 
 ## Agent instructions
 
+A writer who needs room in `AGENTS.md`, which a case holds to 32,768
+bytes, moves the detail of the file's longest rule, word for word, into the
+guide that the rule names, in the same pull request. The rule keeps its
+trigger and its command and links the moved text. No rule's words change to
+make room. A second case holds each line of the file to 2,000 UTF-16 code
+units, and a writer breaks a longer line at the end of a sentence. The entry
+of 2026-12-22 under "Guidance" in `docs/DECISIONS.md` names the loader
+behind each bound.
+
 When editing instructions, use `/writing-for-agents` if available. Otherwise:
 
 - Name the consumer, load trigger, required action, and completion gate.
@@ -29,9 +38,11 @@ Read the [review policy](../../REVIEW.md) before a code review.
 
 `.github/workflows/agent-checks.yml` rejects comment-lint override markers
 and runs, in its workspace suite, the hook's Rust cases and the
-review-workflow contract cases, which also check that every link,
-anchor, and backticked repository path in `REVIEW.md`, `AGENTS.md`, and
-`docs/agents/` resolves in a clean clone.
+review-workflow contract cases, which also check that every link, every
+anchor, and every backticked path that opens with a repository directory
+in `REVIEW.md`, `AGENTS.md`, `docs/agents/` and the pages of
+`docs/runbooks/failover/` resolves in a clean clone, but for the four
+placeholders that the runbooks' `README.md` writes.
 `.github/workflows/tracker-references.yml`, a workflow of one job on a
 GitHub-hosted runner that starts on pull requests and on pushes to `main`,
 rejects tracker references in the head's tree. Run the same checks locally:

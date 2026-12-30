@@ -8,9 +8,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -142,7 +143,7 @@ fn a_dropped_lane_panics_where_its_directory_is_gone_unless_its_case_unwinds() {
 }
 
 #[test]
-fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_target_runners() {
+fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_build_settings() {
     for (name, held) in [
         ("STUB_EXIT", true),
         ("STUB_ENV_DUMP", true),
@@ -154,7 +155,9 @@ fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_target_r
         ("GITHUB_STEP_SUMMARY", false),
         ("BASH_FUNC_cargo%%", true),
         ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER", true),
-        ("CARGO_TARGET__RUNNER", false),
+        ("RUSTFLAGS", true),
+        ("CARGO_PROFILE_DEV_DEBUG", true),
+        ("CARGO_BUILD_JOBS", false),
         ("CARGO_TARGET_DIR", false),
         ("XCARGO_TARGET_X_RUNNER", false),
         ("STUB", false),
@@ -274,6 +277,28 @@ fn a_lane_refuses_a_command_of_no_lane_and_of_another_lane() {
     let step = lane.run(own);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(ran.exists(), "the lane's own command ran");
+}
+
+#[test]
+fn a_lane_finds_its_stand_ins_and_the_shell_s_programs_and_no_other_tool_of_the_host() {
+    let lane = Lane::new();
+    let mut command = lane.command("bash");
+    command.args([
+        "-c",
+        "compgen -c | sort -u | while read -r name; do type -P \"$name\" || :; done",
+    ]);
+    let step = lane.run(command);
+    assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
+    let found: Vec<&Path> = step.stdout.lines().map(Path::new).collect();
+    for name in ["bin/cargo", "bin/rustc", "shell/git", "shell/sed"] {
+        assert!(
+            found.contains(&lane.path(name).as_path()),
+            "{name}: {found:?}"
+        );
+    }
+    for path in found {
+        assert!(path.starts_with(lane.dir()), "{}", path.display());
+    }
 }
 
 #[test]
@@ -496,5 +521,43 @@ fn carries_takes_the_whole_entry_alone() {
             "{}",
             String::from_utf8_lossy(environ)
         );
+    }
+}
+
+fn files_under(directory: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(directory).expect("the directory lists") {
+        let entry = entry.expect("the entry reads");
+        let kind = entry.file_type().expect("the entry's type reads");
+        if kind.is_dir() {
+            files_under(&entry.path(), found);
+        } else if kind.is_file() {
+            found.push(entry.path());
+        }
+    }
+}
+
+#[test]
+fn the_stand_in_cargo_s_watch_records_the_watched_names_and_no_value_of_its_environment() {
+    const VALUE: &[u8] = b"the-value-of-a-name-the-watch-does-not-read";
+    let lane = Lane::new();
+    let mut command = lane.command(lane.bin().join("cargo"));
+    command
+        .arg("tree")
+        .env("STUB_WATCH", "PATH LANE_WATCH_ABSENT")
+        .env("STUB_WATCH_LOG", lane.path("cargo-watch.txt"))
+        .env("LANE_WATCH_UNNAMED", OsStr::from_bytes(VALUE));
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(0), "{got:?}");
+    assert_eq!(
+        lane.read("cargo-watch.txt"),
+        "PATH set tree\nLANE_WATCH_ABSENT unset tree\n"
+    );
+    let mut found = Vec::new();
+    files_under(lane.dir(), &mut found);
+    assert!(found.contains(&lane.path("cargo-watch.txt")), "{found:?}");
+    for path in found {
+        let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let holds = bytes.windows(VALUE.len()).any(|window| window == VALUE);
+        assert!(!holds, "{} holds the value", path.display());
     }
 }

@@ -77,6 +77,7 @@ labels! {
     /// Why the block open rejects a root block.
     UNDECODABLE: Undecodable {
         Invalid => "root-invalid",
+        Blank => "root-invalid",
         Unsupported { .. } => "root-unsupported",
         Foreign { .. } => "root-foreign",
         ForeignLayout => "root-format",
@@ -121,6 +122,7 @@ labels! {
     ACTIVATION_FAULT: activation::Fault {
         Damaged(_) => OUTSIDE,
         Foreign(_) => "activation-foreign",
+        Held(_) => OUTSIDE,
     }
 }
 
@@ -163,6 +165,7 @@ labels! {
         Chunk => "block-chunk",
         Content => "block-content",
         Unread => "block-unread",
+        Closed => "suffix-closed",
     }
 }
 
@@ -705,7 +708,7 @@ const CASES: &[Case] = &[
         header: None,
         name: "unit 0 payload byte 20",
         action: Action::Refuse,
-        run: || unit_0_counts(16, &[4, 0, 0, 0, 0, 0, 0, 0], &[4, 0, 0, 0, 1, 0, 0, 0]),
+        run: || unit_0_counts(16, &[4, 0, 0, 0, 0, 0, 0, 0], &[4, 0, 0, 0, 2, 0, 0, 0]),
     },
     Case {
         row: "unit-0-counts",
@@ -866,6 +869,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("checkpoint_tests.rs"),
     ),
     (
+        "recovery::compact_unit_tests",
+        include_str!("compact_unit_tests.rs"),
+    ),
+    (
         "recovery::corruption_tests",
         include_str!("corruption_tests.rs"),
     ),
@@ -879,6 +886,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("load_guard_tests.rs"),
     ),
     ("recovery::root_tests", include_str!("root_tests.rs")),
+    (
+        "recovery::slot_counts_tests",
+        include_str!("slot_counts_tests.rs"),
+    ),
     (
         "recovery::stored_generation_tests",
         include_str!("stored_generation_tests.rs"),
@@ -903,6 +914,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "volume::warm::read_tests",
         include_str!("../volume/warm_read_tests.rs"),
+    ),
+    (
+        "volume::warm::read_tests::lost_unit_tests",
+        include_str!("../volume/warm_lost_unit_tests.rs"),
     ),
     (
         "volume::warm::tests",

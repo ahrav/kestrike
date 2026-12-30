@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-warm-bootstrap-reads-the-named-slot-through-the-metadata-cells",
+  "kind": "contract-change",
+  "changed": "The invariant of warm-bootstrap-reads-the-named-slot-through-the-metadata-cells gains the bound of the warm read's depth. While the reader runs, Volume::submit admits a slot or suffix read with no test against metadata_commands and no write-room sum, and every other metadata command keeps both tests; attach makes read cells up to the smaller of READ_DEPTH and the maintenance pool's free buffers beside a warm source. The reads outstanding at once are then at most the least of min(READ_DEPTH, the table depth less the reservation share), the free maintenance buffers, the windows the recovery limits hold beside the live destination guards, and the jobs bound, where they were at most metadata_commands; the reads, their decode, the guard, the verdict and the installed set are unchanged, and the warm path still writes nothing.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "warm-bootstrap-reads-the-named-slot-through-the-metadata-cells",
+    "reason": "The record's invariant states the warm read's new depth bound beside its read-only, fault-local and install rules, and its tests hold an open at each binding bound to the least of the bounds and to the entries and units of an open over one maintenance buffer."
+  }
+}

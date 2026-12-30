@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use super::{CASE, Fault, Run, evidence};
+use super::{Fault, MEASURE, Run, evidence};
 
 #[derive(Debug)]
 pub(super) struct Census {
@@ -23,11 +23,19 @@ fn traces(out: &Path) -> Result<Vec<(u32, PathBuf)>, Fault> {
     for entry in fs::read_dir(out)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|name| name.strip_prefix("trace.")) else {
+        if !name.as_encoded_bytes().starts_with(b"trace.") {
             continue;
+        }
+        let text = name.to_str().and_then(|name| name.strip_prefix("trace."));
+        let pid = text.and_then(|text| {
+            text.parse::<u32>()
+                .ok()
+                .filter(|pid| pid.to_string() == text)
+        });
+        let Some(pid) = pid.filter(|pid| *pid >= 2) else {
+            return Err(format!("invalid or excess trace file {:?}", entry.path()).into());
         };
-        let pid = pid.parse::<u32>()?;
-        if pid < 2 || !entry.file_type()?.is_file() || found.len() >= 4096 {
+        if !entry.file_type()?.is_file() || found.len() >= 4096 {
             return Err(format!("invalid or excess trace file {:?}", entry.path()).into());
         }
         found.push((pid, entry.path()));
@@ -116,21 +124,16 @@ pub(super) const TRACER: [&str; 11] = [
     "-o",
 ];
 
-pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
-    let mut child = Command::new("/usr/bin/timeout")
+pub(super) fn traced(run: &Run) -> Command {
+    let mut command = Command::new("/usr/bin/timeout");
+    command
         .arg("--kill-after=10s")
         .arg(format!("{}s", run.seconds))
         .args(TRACER)
         .arg(run.out.join("trace"))
         .arg("--")
         .arg(&run.exe)
-        .args([
-            "--exact",
-            CASE,
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
+        .arg(MEASURE)
         .current_dir(&run.checkout)
         .env("LC_ALL", "C")
         .env("KESTRIKE_CELL_TOP", &run.top)
@@ -138,9 +141,14 @@ pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
         .env_remove("LD_PRELOAD")
         .env_remove("LD_AUDIT")
         .stdin(Stdio::null())
+        .process_group(0);
+    command
+}
+
+pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
+    let mut child = traced(run)
         .stdout(evidence::create(&run.out.join("stdout"))?)
         .stderr(evidence::create(&run.out.join("stderr"))?)
-        .process_group(0)
         .spawn()?;
     observe(run, &mut child)
 }
@@ -179,15 +187,36 @@ fn observe(run: &Run, child: &mut Child) -> Result<Stops, Fault> {
     Ok(stops)
 }
 
+/// `text` starts immediately after a strace field's opening quote. `quoted` splits it at the
+/// first `"` that follows an even run of backslashes.
+fn quoted(text: &str) -> Option<(&str, &str)> {
+    let mut escaped = false;
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => return Some((&text[..at], &text[at + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn rooted(line: &str) -> bool {
+    let Some((program, rest)) = line.strip_prefix("execve(\"").and_then(quoted) else {
+        return false;
+    };
+    let argv = format!(", [\"{program}\", \"{MEASURE}\"], ");
+    rest.starts_with(&argv) && line.ends_with(" = 0")
+}
+
 fn verb(line: &str) -> Option<&'static str> {
     let (fd, argv) = line
         .strip_prefix("execve(\"/proc/self/fd/")?
         .split_once("\", [\"/proc/self/fd/")?;
     fd.parse::<u32>().ok()?;
-    let (_, rest) = argv
-        .strip_prefix(fd)?
-        .strip_prefix("\", \"")?
-        .split_once("\", \"")?;
+    let top = argv.strip_prefix(fd)?.strip_prefix("\", \"")?;
+    let rest = quoted(top)?.1.strip_prefix(", \"")?;
     if !line.ends_with(" = 0 (DELAYED)") {
         return None;
     }
@@ -212,12 +241,17 @@ pub(super) fn judge(out: &Path, stops: &Stops) -> Result<(), Fault> {
         if !trace.ends_with("+++ exited with 0 +++\n") {
             return Err(format!("{path:?}: trace lacks a successful end").into());
         }
+        let mut census_taken = false;
         for line in trace.lines() {
             if line.starts_with("socket(") || line.starts_with("socketpair(") {
                 writeln!(calls, "{pid}: {line}")?;
                 opened = true;
             }
             if let Some(name) = verb(line) {
+                // Tool execs in the same process share one census.
+                if std::mem::replace(&mut census_taken, true) {
+                    return Err(format!("{path:?}: two tool execs share one census").into());
+                }
                 if !tools.insert(name) {
                     return Err(format!("duplicate exec of {name}").into());
                 }
@@ -241,7 +275,7 @@ pub(super) fn judge(out: &Path, stops: &Stops) -> Result<(), Fault> {
                     census_fault.get_or_insert(why);
                 }
             } else if line.starts_with("execve(") || line.starts_with("execveat(") {
-                if line.contains(&format!("\"--exact\", \"{CASE}\"")) && line.ends_with(" = 0") {
+                if rooted(line) {
                     roots += 1;
                 } else {
                     return Err(format!("{path:?}: unexpected exec").into());

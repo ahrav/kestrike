@@ -917,6 +917,64 @@ fn an_output_measures_the_file_it_holds_and_gives_no_length_once_no_name_links_t
 }
 
 #[test]
+fn a_reopened_output_reads_as_a_stream_from_its_start_whatever_its_writer_s_offset() {
+    use std::io::Read;
+    let _processes = super::fixture::processes();
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the directory opens");
+    let output = held.create(&name("w0.stderr")).expect("the output file");
+    let mut writer = std::process::Command::new("sh");
+    writer.args(["-c", "printf four"]);
+    writer.stdout(output.stream().expect("the writer's stream"));
+    assert!(writer.status().expect("the writer runs").success());
+    let mut reopened = output.reopened().expect("the held file reopens");
+    let mut read = String::new();
+    reopened
+        .read_to_string(&mut read)
+        .expect("the stream reads");
+    assert_eq!(read, "four");
+}
+
+#[test]
+fn a_list_that_grows_behind_its_measured_length_is_refused_and_one_past_the_bound_is_oversize() {
+    use std::io::Write;
+    let case = Case::new();
+    let path = case.root.join("findings.jsonl");
+    fs::write(&path, b"first\n").expect("the file");
+    let list = super::list_host(&path).expect("the list opens");
+    assert_eq!(list.read(6).expect("the list reads"), b"first\n");
+    assert!(matches!(list.read(5), Err(super::Unreadable::Oversize)));
+    let (grown, mut grow) = (path.clone(), true);
+    let observe = move |step| {
+        if step == Step::Read && std::mem::take(&mut grow) {
+            let mut writer = fs::OpenOptions::new().append(true).open(&grown);
+            let writer = writer.as_mut().expect("a writer that takes no lock");
+            writer.write_all(b"second\n").expect("the write");
+        }
+    };
+    let read = observed(observe, || list.read(1 << 20));
+    let refused = matches!(&read, Err(super::Unreadable::Io(error)) if error.kind() == std::io::ErrorKind::InvalidData);
+    assert!(refused, "{read:?}");
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\nsecond\n");
+}
+
+#[test]
+fn a_trim_whose_name_check_reports_no_entry_fails_with_the_list_as_it_was() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\npartial").expect("the file");
+    let failed = [(2, Outcome::Errno(libc::ENOENT))];
+    let (trimmed, reached) = scripted(failed, || super::trim_host(&path, 1 << 20));
+    assert_eq!(reached, [Step::Open, Step::Stat, Step::Check]);
+    let refused = trimmed.expect("the run completes");
+    let refused = refused.expect_err("the name check's ENOENT is no absent list");
+    assert_eq!(refused.kind(), std::io::ErrorKind::Other);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\npartial");
+    super::trim_host(&path, 1 << 20).expect("the trim");
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\n");
+}
+
+#[test]
 fn an_append_that_waited_for_the_lock_refuses_a_list_whose_name_gives_another_file() {
     let case = Case::new();
     let (path, aside) = (case.root.join("suspects.jsonl"), case.root.join("aside"));

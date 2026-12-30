@@ -6,7 +6,7 @@
 //!
 //! # Side-list bound
 //!
-//! The side list holds at most `cap.entries` entries and `cap.words` extent words. A removal that needs saving and would exceed either bound abandons the pass while retaining its saved entries, so the overflowing removal frees at most its own entry. Every later `batch`, `advance`, `take_saved` and `submission_allowed` fails `Abandoned` until `finish`, which hands the saved entries to the caller.
+//! The side list holds at most `cap.entries` entries and `cap.words` extent words. A removal that needs saving and would exceed either bound abandons the pass and leaves the saved entries in place. The overflowing removal also marks the pass, and [`Capture::side_overflowed`] reads the mark; an abandonment for any other cause leaves it clear. Every later `batch`, `advance`, `take_saved` and `submission_allowed` fails `Abandoned` until `finish`.
 //!
 //! # Publication
 //!
@@ -25,6 +25,7 @@
 use crate::net::ownership::Shard;
 
 use super::super::allocation::AllocationId;
+use super::checkpoint::SideList;
 
 /// Whether the planted defect that drops the side-list bound is set; false outside tests.
 fn uncapped_side_list() -> bool {
@@ -165,6 +166,22 @@ pub enum CaptureError {
     /// it: every later start refuses `Drained`.
     Drained,
 }
+/// A pass's side-list overflow mark as a visit's `capture` guard read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideMark {
+    /// The guard found the named pass's overflow mark clear.
+    Clear,
+    /// The guard found the named pass's overflow mark set.
+    Overflowed,
+    /// `side_mark` returns `Unread` when the capture is idle or the active pass has a different counter.
+    Unread,
+}
+/// A refused visit reports its error and the side-list mark for the counter it supplied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unvisited {
+    pub error: CaptureError,
+    pub side_list: SideMark,
+}
 /// The count of wholesale membership replacements a storage has made: attaches, restored installs and load commits.
 /// A pass and its proof carry the epoch the pass started under.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -185,12 +202,12 @@ struct Pass {
     // next slot `visit` accepts; slots below it are done
     cursor: usize,
     cap: usize,
-    // `word_cap` bounds the side list's total extent words; `words` tracks that total.
     word_cap: usize,
-    words: usize,
-    saved: Vec<CaptureEntry>,
-    // set by the removal that would exceed `cap`; cleared only by `finish`
+    saved: SideList,
+    // `abandon` and a removal that would take the side list past `cap` or `word_cap` set `abandoned`. The flag stays set until `finish`.
     abandoned: bool,
+    // A removal that would take the side list past `cap` or `word_cap` sets `overflowed` together with `abandoned`. `abandon` leaves `overflowed` unchanged.
+    overflowed: bool,
     // set when a member with step `<= t0` leaves the membership, or a member joins it, unrecorded in the suffix
     released: bool,
     // the suffix LSN sealed at `t0`
@@ -232,12 +249,40 @@ impl CutIntact {
         self.epoch
     }
 }
+#[derive(Debug)]
+enum Standing {
+    Idle(SideList),
+    Running(Pass),
+}
+
+impl Default for Standing {
+    fn default() -> Self {
+        Self::Idle(SideList::default())
+    }
+}
+
+impl Standing {
+    fn running(&self) -> Option<&Pass> {
+        match self {
+            Self::Running(pass) => Some(pass),
+            Self::Idle(_) => None,
+        }
+    }
+
+    fn running_mut(&mut self) -> Option<&mut Pass> {
+        match self {
+            Self::Running(pass) => Some(pass),
+            Self::Idle(_) => None,
+        }
+    }
+}
+
 /// Pass state and the monotonic pass counter. See the module documentation for the snapshot rule.
 #[derive(Debug, Default)]
 pub struct Capture {
     // count of passes ever started; `start` keeps it below `1 << 32`
     counter: u64,
-    pass: Option<Pass>,
+    pass: Standing,
     pub(crate) scratch: CaptureEntry,
     /// The tenure's mutation suffix, guarded by the same mutex as the membership so its sequence is the
     /// linearization order of membership changes and capture starts.
@@ -284,7 +329,7 @@ impl Capture {
     #[cfg(test)]
     pub(crate) fn forget_join(&mut self) -> bool {
         self.raced = false;
-        (self.pass.as_mut()).is_some_and(|pass| std::mem::replace(&mut pass.released, false))
+        (self.pass.running_mut()).is_some_and(|pass| std::mem::replace(&mut pass.released, false))
     }
     /// The counter of the most recently started pass; `0` before the first.
     #[cfg(test)]
@@ -301,7 +346,7 @@ impl Capture {
         if u64::from(counter) != self.counter {
             return Err(CaptureError::Superseded);
         }
-        self.pass.as_ref().ok_or(CaptureError::Idle).map(|_| ())
+        self.pass.running().ok_or(CaptureError::Idle).map(|_| ())
     }
     /// Starts a pass over `slots` slots whose snapshot is the `entries` members with step `<= t0`, with a side list bounded by `cap`, and seals the suffix's cut for it. The pass records `epoch`, the storage's capture epoch.
     ///
@@ -329,7 +374,7 @@ impl Capture {
         if self.drained {
             return Err(CaptureError::Drained);
         }
-        if self.pass.is_some() {
+        if self.pass.running().is_some() {
             return Err(CaptureError::InFlight);
         }
         if !checkpoint_slot_free {
@@ -346,21 +391,23 @@ impl Capture {
             .checked_add(1)
             .filter(|c| *c < 1 << 32)
             .ok_or(CaptureError::CounterExhausted)?;
-        let mut saved = Vec::new();
-        saved
-            .try_reserve_exact(cap.entries.min(entries))
-            .map_err(|_| CaptureError::Allocation)?;
+        let Standing::Idle(side) = &mut self.pass else {
+            return Err(CaptureError::InFlight);
+        };
+        side.clear();
+        (side.reserve(cap.entries.min(entries))).map_err(|_| CaptureError::Allocation)?;
+        let saved = std::mem::take(side);
         self.counter = counter;
-        self.pass = Some(Pass {
+        self.pass = Standing::Running(Pass {
             t0,
             epoch,
             slots,
             cursor: 0,
             cap: cap.entries,
             word_cap: cap.words,
-            words: 0,
             saved,
             abandoned: false,
+            overflowed: false,
             released: false,
             cut: self.suffix.seal_cut(),
         });
@@ -379,14 +426,14 @@ impl Capture {
         Ok(self.active()?.cursor)
     }
     fn active(&self) -> Result<&Pass, CaptureError> {
-        let pass = self.pass.as_ref().ok_or(CaptureError::Idle)?;
+        let pass = self.pass.running().ok_or(CaptureError::Idle)?;
         if pass.abandoned {
             return Err(CaptureError::Abandoned);
         }
         Ok(pass)
     }
     fn active_mut(&mut self) -> Result<&mut Pass, CaptureError> {
-        let pass = self.pass.as_mut().ok_or(CaptureError::Idle)?;
+        let pass = self.pass.running_mut().ok_or(CaptureError::Idle)?;
         if pass.abandoned {
             return Err(CaptureError::Abandoned);
         }
@@ -394,7 +441,7 @@ impl Capture {
     }
     /// Whether removing `slot`, whose step is `insert_step`, must first pass its entry to `removed`: true when a live, unabandoned pass has `insert_step` nonzero and `<= t0` and the cursor has not passed `slot`.
     pub fn needs_save(&self, insert_step: u64, slot: usize) -> bool {
-        self.pass.as_ref().is_some_and(|p| {
+        self.pass.running().is_some_and(|p| {
             !p.abandoned && insert_step != 0 && insert_step <= p.t0 && slot >= p.cursor
         })
     }
@@ -410,12 +457,11 @@ impl Capture {
         let Ok(pass) = self.active_mut() else {
             return;
         };
-        let words = pass.words.saturating_add(entry.extents.len());
+        let words = pass.saved.rows().saturating_add(entry.extents.len());
         if (pass.saved.len() == pass.cap || words > pass.word_cap) && !uncapped_side_list() {
+            (pass.abandoned, pass.overflowed) = (true, true);
+        } else if pass.saved.push(&entry).is_err() {
             pass.abandoned = true;
-        } else {
-            pass.words = words;
-            pass.saved.push(entry);
         }
     }
     /// Advances the cursor past `slot` and returns `member`'s entry when its step is nonzero and `<= t0`; `Ok(None)` for an empty slot or a member inserted after `t0`.
@@ -473,13 +519,13 @@ impl Capture {
         pass.cursor = end;
         Ok(())
     }
-    /// Takes the side list, leaving it empty.
+    /// Takes the side list with its row count, leaving an empty one.
     ///
     /// # Errors
     ///
     /// - `Idle` with no pass in flight; `Abandoned` after a side-list overflow or a restored install.
     /// - `Incomplete` while the cursor has not reached `slots`.
-    pub fn take_saved(&mut self) -> Result<Vec<CaptureEntry>, CaptureError> {
+    pub fn take_saved(&mut self) -> Result<SideList, CaptureError> {
         let pass = self.active_mut()?;
         if pass.cursor != pass.slots {
             return Err(CaptureError::Incomplete);
@@ -506,12 +552,28 @@ impl Capture {
     pub fn side_len(&self) -> Result<usize, CaptureError> {
         Ok(self.active()?.saved.len())
     }
+    /// # Errors
+    ///
+    /// `Idle` with no pass in flight.
+    pub fn side_overflowed(&self) -> Result<bool, CaptureError> {
+        let pass = self.pass.running().ok_or(CaptureError::Idle)?;
+        Ok(pass.overflowed)
+    }
+    /// The side-list mark of pass `counter`; `Unread` when `counter` names another pass or the capture is idle.
+    pub(crate) fn side_mark(&self, counter: u32) -> SideMark {
+        let overflowed = self.check_counter(counter);
+        match overflowed.and_then(|()| self.side_overflowed()) {
+            Ok(true) => SideMark::Overflowed,
+            Ok(false) => SideMark::Clear,
+            Err(_) => SideMark::Unread,
+        }
+    }
     /// Records that a member whose step was `step` left the membership, its removal `recorded` in the suffix or not:
     /// an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the
     /// pass's cut, which every record after the start does, so a replay from the cut excludes the member and the
     /// pass stays publishable.
     pub(crate) fn left(&mut self, step: u64, recorded: bool) {
-        if let Some(pass) = self.pass.as_mut()
+        if let Some(pass) = self.pass.running_mut()
             && !recorded
             && step != 0
             && step <= pass.t0
@@ -524,7 +586,7 @@ impl Capture {
     /// `t0`, so its cut omits the member, and a replay restores it only from its suffix record.
     #[inline(always)]
     pub(crate) fn joined(&mut self, recorded: bool) {
-        if let Some(pass) = self.pass.as_mut() {
+        if let Some(pass) = self.pass.running_mut() {
             std::hint::cold_path();
             if !recorded {
                 (pass.released, self.raced) = (true, true);
@@ -567,21 +629,35 @@ impl Capture {
     /// Records `cut` as the pass's suffix cut.
     #[cfg(test)]
     pub(crate) fn cut_at(&mut self, cut: u64) {
-        if let Some(pass) = self.pass.as_mut() {
+        if let Some(pass) = self.pass.running_mut() {
             pass.cut = cut;
         }
     }
-    /// Marks the in-flight pass abandoned, as an overflow does; a no-op with no pass in flight.
+    /// When a pass is in flight, `abandon` sets `abandoned` and preserves `overflowed`.
     pub(crate) fn abandon(&mut self) {
-        if let Some(pass) = self.pass.as_mut() {
+        if let Some(pass) = self.pass.running_mut() {
             pass.abandoned = true;
         }
     }
-    /// Ends the pass, abandoned or complete, retains the counter, and returns the side list it still held so the caller can drop it after releasing its locks.
-    #[must_use]
-    pub fn finish(&mut self) -> Vec<CaptureEntry> {
+    pub fn finish(&mut self) {
         self.suffix.hold(false);
-        self.pass.take().map_or_else(Vec::new, |pass| pass.saved)
+        if let Standing::Running(pass) = &mut self.pass {
+            self.pass = Standing::Idle(std::mem::take(&mut pass.saved));
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn side_kept(&self) -> &SideList {
+        match &self.pass {
+            Standing::Idle(side) => side,
+            Standing::Running(pass) => &pass.saved,
+        }
+    }
+    pub(crate) fn keep_side(&mut self, side: &mut SideList) {
+        if let Standing::Idle(kept) = &mut self.pass
+            && side.capacity() > kept.capacity()
+        {
+            std::mem::swap(kept, side);
+        }
     }
     #[cfg(test)]
     pub(crate) fn at_counter(counter: u64) -> Self {

@@ -4,6 +4,7 @@
 //! executable links glibc dynamically.
 
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::sync::OnceLock;
 
 use super::*;
@@ -405,8 +406,9 @@ fn a_launch_returns_the_error_of_whichever_clock_read_fails_and_leaves_no_child(
 /// and a later sweep reaps the child after it exits.
 fn cleanup_past_a_refused_read(id: &'static str, passes: usize) {
     run(id, DEADLINE, move || {
-        let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
-            .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+        let mut child =
+            ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("silent"))])
+                .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
         let until = Instant::now() + REAP;
         let silencing =
@@ -504,7 +506,7 @@ fn a_cleanup_whose_first_clock_read_fails_reaps_the_child_that_has_exited() {
     let id = "child::tests::clock::\
               a_cleanup_whose_first_clock_read_fails_reaps_the_child_that_has_exited";
     run(id, DEADLINE, || {
-        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))])
             .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
         drop(HELD.take());
         exits(child.id());
@@ -563,6 +565,46 @@ fn a_launch_whose_clock_read_fails_in_its_wait_behind_a_setup_error_kills_its_ch
             (open_descriptors(), signals_sent(), unreaped()),
             (before.0, before.1 + 1, 0),
             "the launch sent the held child other than one `SIGKILL`, or kept it"
+        );
+        assert!(childless(), "the launch left the child it killed unreaped");
+    });
+}
+
+/// The listener of [`failing_wait`] answers the launch's second wait with
+/// `EPERM`, and `armed(7, true)` fails the launch's eighth clock read after
+/// the creation.
+#[test]
+fn a_launch_whose_wait_fails_ahead_of_a_clock_read_that_fails_kills_its_child() {
+    let id = "child::tests::clock::\
+              a_launch_whose_wait_fails_ahead_of_a_clock_read_that_fails_kills_its_child";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let (attended, script, returned) = failing_wait(id, None);
+        let began = Instant::now();
+        let (launched, clock) = refusing(armed(7, true), || {
+            Launch::of("/kept-threads/no/such/program").spawn_within(DEADLINE)
+        });
+        let took = began.elapsed();
+        let waits = script.0.load(Ordering::SeqCst);
+        drop(returned);
+        assert_eq!(
+            (clock, waits >= 2),
+            (taken(true), true),
+            "premise: the launch's second wait fails, and its eighth clock read behind its \
+             creation fails: {waits} waits"
+        );
+        let refused = launched.map(|_| ()).map_err(|error| error.raw_os_error());
+        assert_eq!(refused, Err(Some(libc::ENOENT)));
+        assert_eq!(attended.ended(), Ok(()));
+        assert!(
+            took < GRACE,
+            "the launch waited {took:?} behind a wait and a clock read that failed"
+        );
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent the child whose wait and clock read failed other than one `SIGKILL`, \
+             or kept it"
         );
         assert!(childless(), "the launch left the child it killed unreaped");
     });

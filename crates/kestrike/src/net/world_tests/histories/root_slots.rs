@@ -265,7 +265,7 @@ fn judge_roots(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
             if probed.first == MetadataOutcome::Unformatted {
                 mark(world, UNFORMATTED);
             }
-            fail(world, Obligation::Restart, REISSUED)
+            fail(world, Obligation::Restart, rule!(REISSUED))
         }
         Verdict::Unjudged => premised(world, false, JUDGED),
     }

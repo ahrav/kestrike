@@ -5,9 +5,11 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use super::NAME;
+use super::answer::words;
 use super::apply::applied;
 use super::cleared::cleared;
 use super::digest::answered;
+use super::outputs::{named_output, unnamed_outputs};
 use super::prefix::{identity, judged};
 use super::register::arm_part;
 use super::scratch::scratch;
@@ -15,15 +17,18 @@ use super::sums::{archives, patches};
 use crate::tools::json_field::document::{Stop, finish};
 
 pub const USAGE: &str = "\
-usage: native-install apply ROOT COPY TREE
+usage: native-install answer METADATA ARGUMENT [ARGUMENT ...]
+       native-install apply ROOT COPY TREE
        native-install archives LIBDIR
        native-install arm-part FILE
        native-install cleared -- COMMAND [ARGUMENT ...]
        native-install digest-prefixes INCLUDEDIR PREFIX LINE
        native-install identity PATH
+       native-install named-output RECORD
        native-install patches ROOT
        native-install prefix PREFIX
-       native-install scratch";
+       native-install scratch
+       native-install unnamed-outputs GENERATED RECORD";
 
 /// # Errors
 ///
@@ -38,6 +43,7 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
         .and_then(|word| word.to_str())
         .unwrap_or_default();
     match (word, &args[1.min(args.len())..]) {
+        ("answer", [metadata, query @ ..]) if !query.is_empty() => words(metadata, query),
         ("apply", [root, copy, tree]) => applied(root, copy, tree),
         ("archives", [libdir]) => archives(libdir),
         ("arm-part", [file]) => arm_part(file),
@@ -46,9 +52,11 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
         }
         ("digest-prefixes", [includedir, prefix, line]) => answered(includedir, prefix, line),
         ("identity", [path]) => identity(path),
+        ("named-output", [record]) => named_output(record),
         ("patches", [root]) => patches(root),
         ("prefix", [prefix]) => judged(prefix),
         ("scratch", []) => scratch(),
+        ("unnamed-outputs", [generated, record]) => unnamed_outputs(generated, record),
         _ => Err(Stop::exit(2, USAGE)),
     }
 }

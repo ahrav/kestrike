@@ -13,14 +13,14 @@ use std::path::{Path, PathBuf};
 use super::models::with_judge;
 use super::readers::{joined, read_json};
 use crate::genmc::refusal::{Error, contains, lookup, member, tool_failure};
-use crate::install_digest::{DigestError, install_digest};
+use crate::install_digest::{DigestError, install_digest, listed_whole};
 use crate::json::{Object, Value};
 use crate::paths::pure_bytes;
 use crate::python::{equal, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
 /// The registry's path below the checkout's top.
-pub(super) const REGISTRY: &str = "verification/quint/expected.json";
+pub const REGISTRY: &str = "verification/quint/expected.json";
 
 const NULL: &Value = &Value::Null;
 
@@ -69,6 +69,32 @@ pub(super) fn trees_by(
         if !equal(&Value::String(Text::from(found.as_str())), declared) {
             return Err(tool_failure(format!(
                 "the staged {name} tree digests to {found}, declared {}",
+                str_of(declared)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `installed` verifies each tool tree's SHA-256 digest against the tool's `install` entry in the
+/// registry below `top`, in the order of `tools`.
+///
+/// # Errors
+///
+/// `installed` returns the tool failure `the <tool> tree <path> digests to <digest>, declared <value>`
+/// for the first tree whose digest differs. `installed` propagates registry lookup errors and tree
+/// digest errors.
+pub fn installed(top: &Path, tools: [(&str, &Path); 4]) -> Result<(), Error> {
+    let registry = read_json(top, Path::new(REGISTRY))?.0;
+    for (tool, root) in tools {
+        let declared = member(subscript(&registry, tool)?, "install")?;
+        listed_whole(root).map_err(digest_error)?;
+        let found = install_digest(root).map_err(digest_error)?;
+        if !equal(&Value::String(Text::from(found.sha256())), declared) {
+            return Err(tool_failure(format!(
+                "the {tool} tree {} digests to {}, declared {}",
+                Text::from_os(root.as_os_str()),
+                found.sha256(),
                 str_of(declared)
             )));
         }
@@ -148,7 +174,7 @@ pub fn check_identity(
         )));
     }
     let tree = |key: &str, name: &str| {
-        let found = installed(subscript(record, key)?)?;
+        let found = recorded_install(subscript(record, key)?)?;
         let declared = declared(key, "install")?;
         if equal(found, declared) {
             return Ok(());
@@ -173,7 +199,8 @@ pub fn check_identity(
     let quint = tool("quint");
     let reported = lookup(quint, "version")?.unwrap_or(NULL);
     let version = declared("quint", "version")?;
-    if !equal(reported, version) || !equal(installed(quint)?, declared("quint", "install")?) {
+    if !equal(reported, version) || !equal(recorded_install(quint)?, declared("quint", "install")?)
+    {
         return Err(tool_failure(format!(
             "quint {} or its node_modules tree differs from the declared {} install",
             repr(reported),
@@ -210,9 +237,20 @@ fn listed(found: &Value, listing: &Object) -> bool {
             .all(|(name, value)| index.get(name).is_some_and(|listed| same(value, listed)))
 }
 
-fn installed(tool: &Value) -> Result<&Value, Error> {
+fn recorded_install(tool: &Value) -> Result<&Value, Error> {
     match lookup(tool, "install")? {
         Some(install) if truthy(install) => Ok(lookup(install, "sha256")?.unwrap_or(NULL)),
         _ => Ok(NULL),
     }
+}
+
+pub fn declared_versions(top: &Path) -> Result<[Text; 2], Error> {
+    let registry = read_json(top, Path::new(REGISTRY))?.0;
+    let declared = |tool: &str| match registry.get(tool).map(|row| lookup(row, "version")) {
+        Some(Ok(Some(Value::String(version)))) => Ok(version.clone()),
+        _ => Err(tool_failure(format!(
+            "{REGISTRY} declares no version of {tool} as a string"
+        ))),
+    };
+    Ok([declared("quint")?, declared("java")?])
 }

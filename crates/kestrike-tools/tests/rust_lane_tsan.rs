@@ -26,7 +26,7 @@ use crate::host_stop_controller::listing_top;
 use crate::pre_push_checks::push::{Run, fresh, top, which};
 use crate::readiness_access::scans::{owned, pairs as stale, text_at};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::{Lane, led_by};
+use crate::rust_lane::Lane;
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, lane_copy, native_pins, new_dir, new_file, uname};
 use crate::suite_with_selection::{committed, member, texts};
 
@@ -48,7 +48,7 @@ const TSAN_CONTROL: &str =
 const TSAN_POSITIVE: &str =
     "storage::gate::tests::contending_takers_and_waiters_never_overlap_and_see_each_other";
 
-const TSAN_RESULT: &str = "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 6100 filtered out; finished in 9.10s\n";
+const TSAN_RESULT: &str = "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 6100 filtered out; finished in 9.10s\n";
 
 /// A test of `storage` that `storage_unit` builds, and the result line of that executable's run.
 const TSAN_MOVED: &str = "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication";
@@ -57,6 +57,26 @@ const TSAN_MOVED_RESULT: &str = "test result: ok. 1 passed; 0 failed; 0 ignored;
 /// Cargo's status line ahead of `storage_unit`'s section in a listing and in a run.
 const STORAGE_UNIT: &str =
     "     Running src/storage_unit.rs (/target/tsan/debug/deps/storage_unit-0000000000000004)\n";
+
+const CELL_UNIT: &str =
+    "     Running src/cell_unit.rs (/target/tsan/debug/deps/cell_unit-0000000000000005)\n";
+
+const TSAN_TREES: [&str; 3] = [
+    "storage::device::spdk::hardware_tests::batch::rows_tests::a_row_reads_its_units",
+    "storage::device::spdk::hardware_tests::cell::state_tests::a_state_keeps_its_record",
+    "storage::device::spdk::hardware_tests::gated::owner_tests::a_tenure_opens_fresh",
+];
+const TSAN_TREES_RESULT: &str = "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.30s\n";
+
+const TSAN_FILTERS: [&str; 7] = [
+    "storage::",
+    "storage::device::spdk::hardware_tests::batch::",
+    "storage::device::spdk::hardware_tests::cell::",
+    "storage::device::spdk::hardware_tests::gated::",
+    "index::",
+    "net::client::route",
+    "native::hosted::",
+];
 
 /// The creation stack of the racing thread, which names the gate's contention workload.
 const TSAN_CREATED: &str = concat!(
@@ -70,11 +90,12 @@ const TSAN_RACE_SUMMARY: &str = "SUMMARY: ThreadSanitizer: data race /src/crates
 const NO_CREDIT: &str = "- this step credits no obligation record;";
 
 /// The record files the step clears at its start, each `<name>.txt` in the evidence directory.
-const TSAN_RECORDS: [&str; 10] = [
+const TSAN_RECORDS: [&str; 11] = [
     "pins",
     "pkg-config",
     "replay",
     "build",
+    "build-cell",
     "list",
     "run",
     "exit",
@@ -83,14 +104,16 @@ const TSAN_RECORDS: [&str; 10] = [
     "failure",
 ];
 
-/// The listing of the library's executable, then of `storage_unit`'s.
 fn tsan_list() -> String {
     format!(
         "     Running unittests src/lib.rs (/target/tsan/debug/deps/kestrike-0000000000000003)\n\
          storage::gate::tests::gate_is_exclusive_and_reopens_on_release: test\n{TSAN_POSITIVE}: test\n{TSAN_CONTROL}: test\n\
          index::bucket::tests::a_bucket_holds_its_chains: test\n\
-         net::client::route_tests::a_route_reaches_its_peer: test\n\n5 tests, 0 benchmarks\n\
-         {STORAGE_UNIT}{TSAN_MOVED}: test\n\n1 test, 0 benchmarks\n"
+         net::client::route_tests::a_route_reaches_its_peer: test\n\
+         native::hosted::runtime_tests::four_callers_complete_their_gets: test\n\n6 tests, 0 benchmarks\n\
+         {CELL_UNIT}{}: test\n\n3 tests, 0 benchmarks\n\
+         {STORAGE_UNIT}{TSAN_MOVED}: test\n\n1 test, 0 benchmarks\n",
+        TSAN_TREES.join(": test\n")
     )
 }
 
@@ -98,13 +121,33 @@ fn tsan_list() -> String {
 fn tsan_passed() -> String {
     format!(
         "test {TSAN_POSITIVE} ... ok\ntest index::bucket::tests::a_bucket_holds_its_chains ... ok\n\
-         test net::client::route_tests::a_route_reaches_its_peer ... ok\n"
+         test net::client::route_tests::a_route_reaches_its_peer ... ok\n\
+         test native::hosted::runtime_tests::four_callers_complete_their_gets ... ok\n"
     )
 }
 
 /// The section of `storage_unit` in a run that passed its one test.
 fn moved_passed() -> String {
     format!("{STORAGE_UNIT}\nrunning 1 test\ntest {TSAN_MOVED} ... ok\n\n{TSAN_MOVED_RESULT}\n")
+}
+
+fn trees_passed(left: &[&str]) -> String {
+    let lines: String = TSAN_TREES
+        .iter()
+        .map(|test| {
+            let word = if left.contains(test) { "ignored" } else { "ok" };
+            format!("test {test} ... {word}\n")
+        })
+        .collect();
+    let result = TSAN_TREES_RESULT.replace(
+        "3 passed; 0 failed; 0 ignored",
+        &format!(
+            "{} passed; 0 failed; {} ignored",
+            3 - left.len(),
+            left.len()
+        ),
+    );
+    format!("{CELL_UNIT}\nrunning 3 tests\n{lines}\n{result}\n")
 }
 
 fn tsan_race_frames() -> String {
@@ -170,6 +213,7 @@ impl Report {
 #[derive(Clone, Copy, PartialEq)]
 enum Cut {
     Build,
+    BuildCell,
     /// The listing, which builds `storage_unit` under the build's deadline.
     List,
     Run,
@@ -180,6 +224,7 @@ impl Cut {
     fn minutes(self) -> &'static str {
         match self {
             Self::Build | Self::List => "TSAN_BUILD_MINUTES",
+            Self::BuildCell => "TSAN_BUILD_CELL_MINUTES",
             Self::Run => "TSAN_RUN_MINUTES",
             Self::Control => "TSAN_CONTROL_MINUTES",
         }
@@ -223,6 +268,7 @@ struct Tsan {
     linked: bool,
     evidence_name: &'static str,
     early: bool,
+    held: Option<&'static str>,
 }
 
 impl Default for Tsan {
@@ -244,6 +290,7 @@ impl Default for Tsan {
             linked: false,
             evidence_name: "evidence",
             early: false,
+            held: None,
         }
     }
 }
@@ -293,36 +340,6 @@ fn logged(path: &Path) -> String {
     }
 }
 
-/// `tsan_system` makes `lane`'s `tsan-system`, with one link for each command name on the
-/// support's `PATH` to the first directory entry of that name, leaving out `llvm-symbolizer` so the
-/// host's symbolizer stays off the lane's `PATH`. It creates the directory exclusively, so a second
-/// call for one `Lane` panics in [`new_dir`].
-fn tsan_system(lane: &Lane) -> PathBuf {
-    let system = lane.path("tsan-system");
-    new_dir(&system);
-    let path = led_by(&lane.bin());
-    for directory in std::env::split_paths(&path) {
-        if !directory.is_dir() {
-            continue;
-        }
-        let entries = fs::read_dir(&directory)
-            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-        for entry in entries {
-            let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-            let name = entry.file_name();
-            if name == "llvm-symbolizer" {
-                continue;
-            }
-            match symlink(directory.join(&name), system.join(&name)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("{}: {error}", system.join(&name).display()),
-            }
-        }
-    }
-    system
-}
-
 /// `symbolizer_stub` writes `directory/llvm-symbolizer`, whose `--version` reports LLVM 22.1.8
 /// where `usable` holds and exits 1 where it does not; every other call exits 1.
 fn symbolizer_stub(usable: bool, directory: &Path) {
@@ -356,6 +373,9 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
             "mkdir -p crates/kestrike && cd crates/kestrike\n",
             "case \" $* \" in\n",
             "  *\" fuzz --version \"*) echo \"cargo-fuzz $CARGO_FUZZ\"; exit 0 ;;\n",
+            "  *\" --test cell_unit --no-run \"*)\n",
+            "    [ {build_cell} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
+            "    exit 0 ;;\n",
             "  *\" --no-run \"*)\n",
             "    [ {build} = 0 ] || {{ touch {ready}; sleep 5; }}\n",
             "    exit 0 ;;\n",
@@ -372,6 +392,7 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
         ),
         calls = shell_word(calls),
         build = cut(Cut::Build),
+        build_cell = cut(Cut::BuildCell),
         listing = cut(Cut::List),
         ready = ready,
         list = shell_word(&run_dir.join("list.txt")),
@@ -392,8 +413,8 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
 /// `root` that reads the run's `cpuinfo` and, under a cut, gives that phase `deadline 1`, and
 /// starts `bash scripts/rust-lane.sh tsan` in `root`. The stand-in `sleep` holds a one-second
 /// deadline until the cut phase has touched `ready`, so the phase writes its reports before that
-/// deadline starts. The lane's `PATH` starts with the run's `bin`, followed by the directory from
-/// [`tsan_system`], and `HOME` contains a space. The environment sets `CARGO_ENCODED_RUSTFLAGS`
+/// deadline starts. The lane's `PATH` starts with the run's `bin`, followed by [`Lane::led_by`]'s
+/// directories, and `HOME` contains a space. The environment sets `CARGO_ENCODED_RUSTFLAGS`
 /// and requests colored, quiet and verbose output, and the lane clears or overrides each.
 ///
 /// The stand-in test executable logs its call, writes the texts of `report` to
@@ -496,16 +517,21 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     );
     let run = options.run.clone().unwrap_or_else(|| {
         format!(
-            "     Running unittests src/lib.rs (@EXE@)\n\nrunning 3 tests\n{}\n{TSAN_RESULT}\n{}",
+            "     Running unittests src/lib.rs (@EXE@)\n\nrunning 4 tests\n{}\n{TSAN_RESULT}\n{}{}",
             tsan_passed(),
+            trees_passed(&[]),
             moved_passed()
         )
     });
     let listing = options.listing.clone().unwrap_or_else(tsan_list);
     new_file(&run_dir.join("list.txt"), listing.as_bytes());
     let run = run.replace("@EXE@", utf8(&exe));
+    let filters: Vec<String> = (TSAN_FILTERS.iter())
+        .map(|filter| format!("'{filter}'"))
+        .collect();
     let command = format!(
-        "${{1}} `${{2}} 'storage::' 'index::' 'net::client::route' --skip '{TSAN_CONTROL}'`\n"
+        "${{1}} `${{2}} {} --skip '{TSAN_CONTROL}'`\n",
+        filters.join(" ")
     );
     let colored = STATUS.replace_all(&run, "\x1b[1m\x1b[92m${1}\x1b[0m${2}");
     let forms = [
@@ -535,7 +561,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     }
     let mut path = OsString::from(&bin);
     path.push(":");
-    path.push(tsan_system(lane));
+    path.push(lane.led_by(&lane.bin()));
     let named: OsString = if options.relative {
         format!("../{}", options.evidence_name).into()
     } else {
@@ -553,6 +579,13 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
         .env("CARGO_TERM_COLOR", "always")
         .env("CARGO_TERM_QUIET", "true")
         .env("CARGO_TERM_VERBOSE", "true");
+    if let Some(held) = options.held {
+        let held = evidence.join(held);
+        let held = held
+            .strip_prefix(lane.dir())
+            .expect("the evidence is in lane scratch");
+        command = lane.over_mount(&command, utf8(held));
+    }
     let step = lane.run_within(command, LIMIT);
     Ran {
         step,
@@ -581,6 +614,26 @@ fn replay(ran: &Ran) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn a_tsan_lane_ends_ahead_of_the_removal_of_a_report_directory_that_holds_a_mount() {
+    const ID: &str = "rust_lane_tsan::a_tsan_lane_ends_ahead_of_the_removal_of_a_report_directory_that_holds_a_mount";
+    let lane = Lane::new();
+    let options = Tsan {
+        held: Some("tsan-control/held"),
+        ..Tsan::default()
+    };
+    let ran = tsan_lane(&lane, &options);
+    let evidence = ran
+        .evidence
+        .strip_prefix(lane.dir())
+        .expect("in lane scratch");
+    let held = evidence.join("tsan-control/held");
+    let tree = ran.evidence.join("tsan-control");
+    if lane.mount_kept(&ran.step, utf8(evidence), utf8(&held), &tree) {
+        println!("body ran {ID}");
+    }
+}
+
+#[test]
 fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     let lane = Lane::new();
     let ran = tsan_lane(&lane, &Tsan::default());
@@ -591,10 +644,14 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         "{sanitized} --lib --no-run | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |"
     );
     assert!(calls.contains(&built), "{calls}");
-    let build = format!("{sanitized} --lib --test storage_unit --");
+    let built_cell = format!(
+        "{sanitized} --test cell_unit --no-run | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |"
+    );
+    assert!(calls.contains(&built_cell), "{calls}");
+    let build = format!("{sanitized} --lib --test storage_unit --test cell_unit --");
     let listed = format!("{build} --list | RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse |");
     assert!(calls.contains(&listed), "{calls}");
-    let selected = format!("{build} storage:: index:: net::client::route --skip {TSAN_CONTROL} |");
+    let selected = format!("{build} {} --skip {TSAN_CONTROL} |", TSAN_FILTERS.join(" "));
     assert!(calls.contains(&selected), "{calls}");
     let run_reports = utf8(&evidence.join("tsan-run/report")).to_owned();
     let control_reports = utf8(&evidence.join("tsan-control/report")).to_owned();
@@ -608,14 +665,16 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         r"\| encoded=unset \| opt=1 \| debug=line-tables-only \| color=never \| quiet=false \| verbose=false \| target=([^\n]+-tsan)\n",
     )
     .expect("the profile pattern compiles");
-    assert_eq!(profile.find_iter(calls).count(), 3, "{calls}");
+    assert_eq!(profile.find_iter(calls).count(), 4, "{calls}");
     let at = |needle: &str| {
         calls
             .find(needle)
             .unwrap_or_else(|| panic!("{needle}: {calls}"))
     };
     assert!(
-        at(&built) < at(&listed) && at(&listed) < at(&selected),
+        at(&built) < at(&built_cell)
+            && at(&built_cell) < at(&listed)
+            && at(&listed) < at(&selected),
         "{calls}"
     );
     assert_eq!(ran.evidence("exit.txt"), "0\n");
@@ -636,7 +695,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         .captures(&format!("{selection_call}\n"))
         .unwrap_or_else(|| panic!("the selection names the lane's target: {calls}"))[1]
         .to_owned();
-    assert_eq!(targets, [target.as_str(); 3], "{calls}");
+    assert_eq!(targets, [target.as_str(); 4], "{calls}");
     assert!(
         target.contains(' '),
         "HOME holds a space, so the replay must quote the target directory"
@@ -670,13 +729,12 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
         "--lib",
         "--test",
         "storage_unit",
+        "--test",
+        "cell_unit",
         "--",
-        "storage::",
-        "index::",
-        "net::client::route",
-        "--skip",
-        TSAN_CONTROL,
     ]));
+    selection.extend(owned(&TSAN_FILTERS));
+    selection.extend(owned(&["--skip", TSAN_CONTROL]));
     let control = vec![
         "env".to_owned(),
         format!(
@@ -708,11 +766,20 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     );
     assert!(pins.contains(&symbolizer), "{pins}");
     let summary = ran.summary();
-    for (filter, listed) in [("storage::", 4), ("index::", 1), ("net::client::route", 1)] {
+    let filters = [
+        ("storage::", 7, 5),
+        ("storage::device::spdk::hardware_tests::batch::", 1, 1),
+        ("storage::device::spdk::hardware_tests::cell::", 1, 1),
+        ("storage::device::spdk::hardware_tests::gated::", 1, 1),
+        ("index::", 1, 1),
+        ("net::client::route", 1, 1),
+        ("native::hosted::", 1, 1),
+    ];
+    for (filter, listed, _) in filters {
         let line = format!("- ThreadSanitizer filter {filter} lists {listed} tests by prefix\n");
         assert!(summary.contains(&line), "{summary}");
     }
-    for (filter, passed) in [("storage::", 2), ("index::", 1), ("net::client::route", 1)] {
+    for (filter, _, passed) in filters {
         let line = format!("- ThreadSanitizer filter {filter} passed {passed} tests\n");
         assert!(summary.contains(&line), "{summary}");
     }
@@ -722,9 +789,10 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     );
     assert!(summary.contains(credit), "{summary}");
     let result = format!(
-        "- ThreadSanitizer run: kestrike {}; storage_unit {}; no report.\n",
+        "- ThreadSanitizer run: kestrike {}; storage_unit {}; cell_unit {}; no report.\n",
         TSAN_RESULT.trim_end(),
-        TSAN_MOVED_RESULT.trim_end()
+        TSAN_MOVED_RESULT.trim_end(),
+        TSAN_TREES_RESULT.trim_end()
     );
     assert!(summary.contains(&result), "{summary}");
     let raced = format!(
@@ -795,9 +863,10 @@ const RUN_VERDICT: &str = "- ThreadSanitizer run: ";
 
 const CONTROL_VERDICT: &str = " and reported its race in ";
 
-const AT_LISTING: [&str; 5] = [
+const AT_LISTING: [&str; 6] = [
     "a failed listing",
     "a cut build",
+    "a cut build of cell_unit",
     "a cut listing",
     "an empty filter",
     "a listing without the control",
@@ -1014,6 +1083,10 @@ fn clean(body: &str, exe: &str) -> String {
 }
 
 fn library(body: &str, exe: &str) -> String {
+    section(body, exe) + &trees_passed(&[])
+}
+
+fn section(body: &str, exe: &str) -> String {
     format!("     Running unittests src/lib.rs ({exe})\n\nrunning 3 tests\n{body}\n")
 }
 
@@ -1056,7 +1129,7 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
         "index::bucket::tests::a_bucket_holds_its_chains ... ignored\ntest storage::index::bucket::tests::a_nested_bucket ... ok",
     );
     let failed =
-        format!("{passed}test storage::x ... FAILED\n\ntest result: FAILED. 3 passed; 1 failed;");
+        format!("{passed}test storage::x ... FAILED\n\ntest result: FAILED. 4 passed; 1 failed;");
     let zero = "test result: ok. 0 passed; 0 failed; 0 ignored;".to_owned();
     let no_positive = passed.replace(&format!("test {TSAN_POSITIVE} ... ok\n"), "") + TSAN_RESULT;
     let executed = format!("{passed}test {TSAN_CONTROL} ... ok\n{TSAN_RESULT}");
@@ -1073,6 +1146,21 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
         "{alone}{STORAGE_UNIT}\nrunning 1 test\ntest {TSAN_MOVED} ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
     );
     let unrun = "reported no passing test result of storage_unit".to_owned();
+    let whole = section(&format!("{passed}{TSAN_RESULT}"), "@EXE@");
+    let no_cell = format!("{whole}{}", moved_passed());
+    let tree_ignored = |at: usize| {
+        format!(
+            "{whole}{}{}",
+            trees_passed(&[TSAN_TREES[at]]),
+            moved_passed()
+        )
+    };
+    let unpassed = |at: usize| {
+        format!(
+            "passed no test that starts with the filter {}",
+            TSAN_FILTERS[at]
+        )
+    };
     let doc_tests = format!(
         "{all_skipped}   Doc-tests kestrike\n\nrunning 2 tests\ntest crates/kestrike/src/lib.rs - (line 12) ... ok\n\
          test crates/kestrike/src/lib.rs - (line 40) ... ok\n\n\
@@ -1101,6 +1189,14 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
                 ..Tsan::default()
             },
             "build failed".to_owned(),
+        ),
+        (
+            "a cut build of cell_unit",
+            Tsan {
+                cut: Some(Cut::BuildCell),
+                ..Tsan::default()
+            },
+            "build-cell failed".to_owned(),
         ),
         (
             "a cut listing",
@@ -1227,6 +1323,38 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
                 ..Tsan::default()
             },
             unrun.clone(),
+        ),
+        (
+            "a run without cell_unit's section",
+            Tsan {
+                run: Some(no_cell),
+                ..Tsan::default()
+            },
+            "reported no passing test result of cell_unit".to_owned(),
+        ),
+        (
+            "a run that passed no test of the batch tree",
+            Tsan {
+                run: Some(tree_ignored(0)),
+                ..Tsan::default()
+            },
+            unpassed(1),
+        ),
+        (
+            "a run that passed no test of the cell tree",
+            Tsan {
+                run: Some(tree_ignored(1)),
+                ..Tsan::default()
+            },
+            unpassed(2),
+        ),
+        (
+            "a run that passed no test of the gated tree",
+            Tsan {
+                run: Some(tree_ignored(2)),
+                ..Tsan::default()
+            },
+            unpassed(3),
         ),
         (
             "a storage_unit that ran no test",

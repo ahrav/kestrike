@@ -1,12 +1,22 @@
 //! A stopped group can receive SIGKILL only after the controller acknowledges the case's ID.
+//!
+//! Where a ready case outlives its grace behind SIGTERM, the stop of its device functions is
+//! unproven, and the end of its process group does not prove it. [`Lane::close`] then writes the
+//! marker `device-<episode>-<pgid>.json` with a null `pgid` in the custody directory, ahead of
+//! the group's SIGSTOP. The marker names no process group, so it holds the host for the current
+//! boot whatever becomes of the group, and the role exits as held by a row of it under group 0.
+//! An acknowledged containment removes the marker and leaves no row; an operator's removal of
+//! the file and a reboot are the only other releases.
 
 use std::io;
 use std::time::Duration;
 
-use super::controller::ask_marked;
+use super::controller::{ask_marked, mark_host};
 use super::held::{Held, held};
 use super::{Case, Error, Lane, Supervised};
-use crate::hardware_host::{Clocks, Leader, POLL, group_dumping, send, stop_proved, stopped};
+use crate::hardware_host::{
+    Clocks, Leader, POLL, group_dumping, send, stop_proved, stopped, unmark_sentinel,
+};
 use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -21,7 +31,26 @@ impl<C: Clocks> Lane<'_, C> {
     /// group completes the close; otherwise containment follows the stop proof. The grace starts
     /// with a 1 ms pause and doubles each pause up to the smaller of [`POLL`] and the remaining
     /// grace. `grace` records the
-    /// outcome or reason for skipping SIGTERM. `close_requested` dates the request. The caller owns
+    /// outcome or reason for skipping SIGTERM. `exited within grace` means that the last
+    /// observation of the grace saw the leader ended; where the grace ran out, that observation
+    /// begins behind the clock reading that finds it spent. The word gives no time of the exit,
+    /// so a leader that ends just behind its grace can read as inside it. `alive after grace`
+    /// comes only from an observation begun behind that reading.
+    /// `close_requested` dates the request. A case that
+    /// still stands behind its grace leaves `device_stop` in `entry`: the sentence that names the
+    /// stop of its device functions as unproven, with the port and the PCI functions that the
+    /// entry's `mappings` holds. The custody text of its group, held or left killed, carries
+    /// that sentence behind its own words and ahead of the clause that a failed marker write
+    /// adds. For such a case `close` also writes the marker `device-<episode>-<pgid>.json` ahead
+    /// of the group's SIGSTOP, with the custody text `unknown: <device_stop>; the host is left
+    /// for an operator`. Unless the controller acknowledges the case's containment, the lane
+    /// holds a row of that text under group 0 on each return of `close`, an error among them; a
+    /// write that fails adds the instruction to take the host offline to the row and fails the
+    /// role. An acknowledged containment releases the hold: `close` removes the marker, passing
+    /// over a removal that fails, and holds no row for it, also where the group outlives its
+    /// SIGKILL and keeps its own custody. The lane takes the controller's answer
+    /// `contained <case id>` for the containment of the case's device functions as well as of
+    /// its process group. The caller owns
     /// the stop reason, supplies the original checked declaration and its unmodified entry, and calls
     /// [`Lane::end`] on success or error. The claim remains spent if a later clock read or send fails.
     ///
@@ -47,6 +76,7 @@ impl<C: Clocks> Lane<'_, C> {
         }
         supervised.claim_close(case, entry)?;
         let mut exit = None;
+        let mut unproven = None;
         let grace = if !case.closes_on_sigterm {
             "not requested: the case does not close on SIGTERM"
         } else if entry.get("ready").is_none() {
@@ -69,17 +99,54 @@ impl<C: Clocks> Lane<'_, C> {
             if exit.is_some() {
                 "exited within grace"
             } else {
+                unproven = Some(device_stop(entry));
                 "alive after grace"
             }
         };
         entry.insert("grace", Value::String(Text::from(grace)));
+        let device = unproven.map(|unproven| {
+            let marked = self.mark_device(case, child.id(), &unproven);
+            entry.insert("device_stop", Value::String(unproven));
+            marked
+        });
         if exit == Some(0) && !self.survivors(child, entry)? {
             return Ok(());
         }
-        if self.contain_group(case, entry, child, controller, seconds)? {
+        let contained = self.contain_group(case, entry, child, controller, seconds);
+        if let Some((name, left)) = device {
+            let acknowledged = matches!(
+                entry.get("containment"),
+                Some(Value::Object(containment))
+                    if containment.get("acknowledged") == Some(&Value::Bool(true))
+            );
+            if acknowledged {
+                unmark_sentinel(&self.marks.directory, &name);
+            } else {
+                self.left(left);
+            }
+        }
+        if contained? {
             supervised.keep_in_custody();
         }
         Ok(())
+    }
+
+    /// `mark_device` writes the marker `device-<episode>-<pgid>.json` for a ready case that
+    /// outlived its grace behind SIGTERM, whose entry names the stop of its device functions as
+    /// `unproven`, and returns the marker's name with the row for [`Lane::left`].
+    fn mark_device(
+        &self,
+        case: &Case,
+        pgid: u32,
+        unproven: &Text,
+    ) -> (String, super::controller::Left) {
+        let name = format!("device-{}-{pgid}", self.marks.episode);
+        let custody = text!("unknown: ", unproven, "; the host is left for an operator");
+        let release =
+            Text::from("the case's device functions are shown stopped or the host is contained");
+        let id = Value::String(case.id.clone());
+        let (_, left) = mark_host(&self.marks, &name, "device", &id, custody, release, None);
+        (name, left)
     }
 
     /// Stops the group after a natural exit with survivors. For a supervision stop or withheld kill,
@@ -89,7 +156,7 @@ impl<C: Clocks> Lane<'_, C> {
     /// stripped answer `contained <case id>` within `seconds` authorize SIGKILL.
     ///
     /// The receipt records `stopped` and `containment`. `Ok(())` also covers an expired stop proof,
-    /// an unanswered request and members still present ten seconds after SIGKILL. The caller passes
+    /// an unanswered request and members still present twenty seconds after SIGKILL. The caller passes
     /// the original checked declaration and its unmodified entry. A failure after `claim_close`
     /// succeeds consumes the shared attempt. The caller then uses [`Lane::end`] for custody or reap.
     ///
@@ -245,6 +312,40 @@ impl<C: Clocks> Lane<'_, C> {
     }
 }
 
+/// The sentence of a ready case that outlived its grace behind SIGTERM. Its process may hold
+/// itself because a device function's stop is not shown, and the lane cannot tell which, so the
+/// sentence names the stop of the case's device functions as unproven. It names the port by the
+/// `address` of the entry's `mappings`, `unnamed` where that is no text, and the PCI functions by
+/// their `functions`, as `repr` prints a flat array of texts, the form the lane's start writes. Any
+/// other `functions` reads `unreadable`: the sentence is built ahead of the group's stop, so it
+/// reads the kind of each item of the outer array and descends into no value. An entry whose
+/// `mappings` is no object names no port.
+fn device_stop(entry: &Object) -> Text {
+    let named = match entry.get("mappings") {
+        Some(Value::Object(mappings)) => {
+            let port = match mappings.get("address") {
+                Some(Value::String(address)) => address.clone(),
+                _ => Text::from("unnamed"),
+            };
+            let functions = match mappings.get("functions") {
+                Some(list @ Value::Array(items))
+                    if items.iter().all(|item| matches!(item, Value::String(_))) =>
+                {
+                    repr(list)
+                }
+                _ => "unreadable".to_owned(),
+            };
+            text!("port ", port, ", PCI functions ", functions)
+        }
+        _ => Text::from("no mappings file names its port"),
+    };
+    text!(
+        "the stop of the case's device functions is unproven: the ready case outlived its grace \
+         behind SIGTERM; ",
+        named
+    )
+}
+
 fn report(request: Value, ack: bool, answer: Text) -> Object {
     let mut entry = Object::new();
     entry.insert("requested", request);
@@ -261,6 +362,20 @@ fn status(pid: u32) -> Result<Option<i32>, Error> {
     }
 }
 
+/// `wait` calls `observed` until it returns a result or the lane clock finds `seconds` spent since
+/// the reading at its start, with a pause between two calls that starts at `interval` and doubles
+/// up to [`POLL`], cut to the time left. Where a reading finds the time spent, `wait` calls
+/// `observed` once more and returns that call's result, with no pause between the two. So
+/// `Ok(None)`, the timeout, comes only from an observation begun behind the clock reading that
+/// found the time spent, and a result that appeared between the last observation ahead of that
+/// reading and the reading is returned. The last observation shows the state it saw and not when
+/// that state came about: a result that appears just behind the expiry reads as one inside the
+/// time.
+///
+/// # Errors
+///
+/// `wait` returns the error of `observed`, the last call's included, of a failed clock reading
+/// and of a sleep.
 fn wait<T>(
     clocks: &mut impl Clocks,
     seconds: f64,
@@ -277,7 +392,7 @@ fn wait<T>(
         let now = clocks.monotonic_ns().map_err(Error::Clock)?;
         let left = seconds - Duration::from_nanos(now.saturating_sub(start)).as_secs_f64();
         if left <= 0.0 {
-            return Ok(None);
+            return observed();
         }
         let pause = Duration::from_secs_f64(left.min(interval.as_secs_f64()));
         interval = (pause * 2).min(POLL);

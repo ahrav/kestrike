@@ -3099,22 +3099,13 @@ fn the_tree_digest_of_this_checkout_is_the_builds_digest() {
     }
 }
 
-/// `scratch` makes a directory of the checked helper under the resolved scratch root, in whose
-/// lineage the library's `shared_directories` lists no directory: none whose owner reads as
-/// another id than this user's and 0, and none that group or others can write. The listing reads
-/// owner ids as this process sees them.
+/// `scratch` makes a directory of the checked helper under the scratch root as the test support's
+/// `judged` returns it: resolved, with no directory of its lineage that another user than this
+/// one and root owns or that group or others can write. The judgment reads owner ids as this
+/// process sees them.
 #[cfg(target_os = "linux")]
 fn scratch() -> Scratch {
-    let root = crate::scratch_support::scratch_root();
-    let parent = root
-        .canonicalize()
-        .unwrap_or_else(|error| panic!("{}: {error}", root.display()));
-    let shared = kestrike_tools::ownership::shared_directories(&parent)
-        .unwrap_or_else(|error| panic!("{error}"));
-    assert!(
-        shared.is_empty(),
-        "{shared:?}: another user can write a directory above the scratch root"
-    );
+    let parent = crate::scratch_support::judged(crate::scratch_support::scratch_root());
     Scratch::within(&parent, "judge-digests")
 }
 
@@ -3993,22 +3984,24 @@ fn a_changed_build_input_is_reported_as_the_frozen_script_reports_it() {
     write("chaos/ledger.json", b"{}\n");
     write("chaos/project.yaml", project.as_bytes());
     let git = |words: &[&str]| {
-        let output = std::process::Command::new("git")
-            .args(words)
-            .current_dir(root)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_AUTHOR_NAME", "fixture")
-            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
-            .env("GIT_COMMITTER_NAME", "fixture")
-            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
-            .env("GIT_AUTHOR_DATE", "2026-12-09T00:00:00+00:00")
-            .env("GIT_COMMITTER_DATE", "2026-12-09T00:00:00+00:00")
-            .output()
-            .unwrap_or_else(|error| panic!("git {words:?}: {error}"));
+        let output = crate::git_support::unmaintained(&mut std::process::Command::new(
+            crate::git_support::git_under(&[("PATH", "/usr/bin:/bin")]),
+        ))
+        .args(words)
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .env("GIT_AUTHOR_DATE", "2026-12-09T00:00:00+00:00")
+        .env("GIT_COMMITTER_DATE", "2026-12-09T00:00:00+00:00")
+        .output()
+        .unwrap_or_else(|error| panic!("git {words:?}: {error}"));
         assert!(
             output.status.success(),
             "git {words:?}: {}",

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-binder-atomic-record-publication-2",
+  "kind": "contract-change",
+  "changed": "The invariant, tests and reference of the obligation record binder-atomic-record-publication. A record write stages its bytes in a file with no name, syncs it and links it at the staging name, so it no longer unlinks whatever stands at the staging name ahead of its create. An entry that stands at the staging name now refuses the write with AlreadyExists naming that name and keeps its bytes, where the next write used to replace a stale staging file. A failure before or at the link leaves no staging entry, and an unnamed open that the file system refuses names its cause. The record's cases publication/stale-temporary and publication/temporary-unlink of bind::fault_tests are renamed to publication/standing-staging and publication/unnamed-refused with the new behavior, and the case publication/link joins the record's tests. A second negative control, a writer that unlinks the staging name ahead of its write, shows the standing-staging case failing where the old writer's unlink removes the planted entry.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "binder-atomic-record-publication",
+    "reason": "Its invariant states the new contract: a record write removes no staging entry it did not make, and an entry standing at the staging name refuses the write by name and stays. The record's tests follow the renamed cases and take the link's case."
+  }
+}

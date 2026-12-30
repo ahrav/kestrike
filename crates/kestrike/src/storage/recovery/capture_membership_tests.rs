@@ -228,7 +228,7 @@ impl Pass {
         let taken = self.capture.take_saved();
         assert_eq!(
             taken,
-            Ok(self.saved.clone()),
+            Ok(self.saved.clone().into()),
             "take_saved returns the removed unvisited snapshot members"
         );
         let mut all = self.emitted.clone();
@@ -295,10 +295,11 @@ impl Pass {
             Err(CaptureError::Abandoned),
             "the pass stays abandoned until finish"
         );
+        self.capture.finish();
         assert_eq!(
-            self.capture.finish(),
-            self.saved,
-            "finish hands over exactly the entries saved before the overflow"
+            *self.capture.side_kept(),
+            self.saved.clone().into(),
+            "the ended pass's list holds exactly the entries saved before the overflow"
         );
         assert_eq!(
             self.capture.submission_allowed(),

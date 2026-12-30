@@ -18,22 +18,24 @@ use crate::instrument::charged;
 use crate::native::mock::{self, Forged, MockPort, arrive_on, chain_bytes, inbound, iova};
 use crate::native::{Burst, Link, OpsState, Role, Station, Wire};
 use crate::storage::owner_fixture::{
-    Device, SimControl, SimDisk, TestPlatform, last_read, publish, storage, write_tokens,
+    Device, Shape, SimControl, SimDisk, TestPlatform, last_read, publish,
+    sequence_storage_with_body, storage, write_tokens,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, EngineBudget, HugepageSize, NodeMask, PacketLayout, PoolKind,
-    PoolSpec, RawPartition, Storage,
+    BufferArena, BufferConfig, Crc32c, EngineBudget, HugepageSize, NodeMask, PacketLayout,
+    PoolKind, PoolSpec, RawPartition, Storage,
 };
 
 use super::FRAME_OVERHEAD;
 use super::client::{Client, SessionState};
 use super::fetch::Releases;
+use super::frame::{Kind, parse};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{Bundle, Keys, Owner, OwnerConfig};
-use super::owner_tests::{OWNER, PRINCIPALS, entries, key, payload, sourced_client};
+use super::owner_tests::{OWNER, PRINCIPALS, collect, entries, key, payload, sourced_client};
 use super::packet::PacketPool;
-use super::requests::RequestCensus;
+use super::requests::{RequestCensus, RequestId};
 use super::upload::UploadOutcome;
 use crate::sim::round::{Act, Actor, round};
 
@@ -44,13 +46,25 @@ pub(super) const LOCAL: Station = Station {
     port: 7000,
     ports: 4,
 };
-/// The client's station, the wire's one peer.
+/// The client's station, the wire's first peer.
 pub(super) const PEER: Station = Station {
     mac: [2, 0, 0, 0, 0, 2],
     ip: [10, 0, 0, 2],
     port: 9000,
     ports: 1,
 };
+/// A second station, at which no client stands. A schedule whose owner names it hands the owner its datagrams with
+/// [`Composed::arrive_from`] and reads the owner's answers to it among the tapped chains.
+pub(super) const SECOND: Station = Station {
+    mac: [2, 0, 0, 0, 0, 3],
+    ip: [10, 0, 0, 3],
+    port: 9100,
+    ports: 1,
+};
+/// The client's station and the second one, the peers of an owner that serves two principals.
+pub(super) const PAIR: [Station; 2] = [PEER, SECOND];
+/// `EIGHT` models an owner with eight source ports.
+const EIGHT: Station = Station { ports: 8, ..LOCAL };
 
 /// Buffers of the read-response and packet header pools.
 const COUNT: u32 = 8;
@@ -115,6 +129,45 @@ struct ReadHold {
 
 type BurstOwner<'s> = Owner<'s, 'static, 'static, TestPlatform, SimDisk, Burst<'static, MockPort>>;
 
+type Lose = Box<dyn FnMut(&[u8]) -> bool>;
+
+struct Flows {
+    delay: [u64; 8],
+    lose: Lose,
+    flying: Vec<(u64, Vec<u8>)>,
+    lost: u64,
+}
+
+impl Flows {
+    fn delayed(delay: [u64; 8]) -> Self {
+        Self {
+            delay,
+            lose: Box::new(|_| false),
+            flying: Vec::new(),
+            lost: 0,
+        }
+    }
+
+    fn leave(&mut self, turn: u64, chain: &[u8]) {
+        if (self.lose)(chain) {
+            self.lost += 1;
+            return;
+        }
+        let offset = u16::from_be_bytes([chain[34], chain[35]]) - LOCAL.port;
+        let lands = turn + self.delay[usize::from(offset) % 8];
+        self.flying.push((lands, chain.to_vec()));
+    }
+
+    fn land(&mut self, turn: u64) -> Vec<Vec<u8>> {
+        let flying = std::mem::take(&mut self.flying);
+        let (mut landed, flying): (Vec<_>, Vec<_>) =
+            flying.into_iter().partition(|(lands, _)| *lands <= turn);
+        self.flying = flying;
+        landed.sort_by_key(|(lands, _)| *lands);
+        landed.into_iter().map(|(_, chain)| chain).collect()
+    }
+}
+
 /// The composed endpoint: an owner transmitting through the burst logic on a
 /// mock port, a client across a simulated link, and the bridge carrying
 /// datagrams between them; `turn` counts completed turns, each 100 µs of
@@ -143,8 +196,12 @@ pub(super) struct Composed<'s> {
     /// While set, the last read seen, the reads still to let pass and the
     /// read held since the arm.
     read_hold: Option<ReadHold>,
-    /// While set, the datagrams the bridge carried to the client since the arm.
+    /// While set, the chains the device accepted since the arm, toward the
+    /// client or toward another station, each whole: its wire headers and,
+    /// behind them, its datagram.
     tapped: Option<Vec<Vec<u8>>>,
+    /// With `flows` enabled, `outbound` carries client-bound frames when they land.
+    flows: Option<Flows>,
     /// What building the wire, the burst logic and the owner, in that order,
     /// charged to the one engine budget and allocated on the heap.
     pub(super) charges: [(usize, usize); 3],
@@ -157,6 +214,29 @@ pub(super) fn composed<'s>(
     objects: &[([u8; 32], usize, &[u8])],
     port: impl FnOnce(&mut MockPort),
 ) -> Composed<'s> {
+    composed_among(storage, objects, port, std::slice::from_ref(&PEER))
+}
+
+/// [`composed`] over an owner whose wire and keys name `peers` in their
+/// order, the first of them [`PEER`], the client's station: peer `n` is
+/// principal `n` of the owner fixture's.
+pub(super) fn composed_among<'s>(
+    storage: &'s Storage<TestPlatform>,
+    objects: &[([u8; 32], usize, &[u8])],
+    port: impl FnOnce(&mut MockPort),
+    peers: &'static [Station],
+) -> Composed<'s> {
+    composed_at(LOCAL, storage, objects, port, peers)
+}
+
+fn composed_at<'s>(
+    local: Station,
+    storage: &'s Storage<TestPlatform>,
+    objects: &[([u8; 32], usize, &[u8])],
+    port: impl FnOnce(&mut MockPort),
+    peers: &'static [Station],
+) -> Composed<'s> {
+    assert_eq!(peers.first(), Some(&PEER), "the client is the first peer");
     let arena = composite_arena();
     let mut device = Device::new(storage, arena);
     for (key, metadata, payload) in objects {
@@ -179,7 +259,7 @@ pub(super) fn composed<'s>(
     port(&mut mock_port);
     let mut budget = EngineBudget::new(1 << 26);
     let (wire, wire_charged, wire_allocated) = charged(&mut budget, |budget| {
-        Wire::new(LOCAL, std::slice::from_ref(&PEER), budget).unwrap()
+        Wire::new(local, peers, budget).unwrap()
     });
     let translation = Box::leak(Box::new(Forged(iova, || true)));
     let watch = crate::native::mock::watch();
@@ -198,8 +278,8 @@ pub(super) fn composed<'s>(
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let keys = Keys {
-        principals: &PRINCIPALS[..1],
-        entries: &entries()[..1],
+        principals: &PRINCIPALS[..peers.len()],
+        entries: &entries()[..peers.len()],
         epoch: 1,
         put: &PRINCIPALS[..1],
     };
@@ -225,7 +305,7 @@ pub(super) fn composed<'s>(
     let releases: &'static Releases = Box::leak(Box::new(
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ));
-    let (end, link, net) = network(64, 8384, 90, [Faults::default(); 2]);
+    let (end, link, net) = network(64, 8400, 90, [Faults::default(); 2]);
     let bridge_pool: &'static PacketPool<'static> = Box::leak(Box::new(super::owner_tests::pool()));
     let client = sourced_client(
         0,
@@ -255,6 +335,7 @@ pub(super) fn composed<'s>(
         holding: None,
         read_hold: None,
         tapped: None,
+        flows: None,
         charges,
     };
     composed.client.session(0);
@@ -291,41 +372,105 @@ impl Composed<'_> {
         if self.owner.transport().link() != Link::Up {
             return;
         }
+        for datagram in datagrams {
+            self.arrive_from(&PEER, &datagram);
+        }
+    }
+
+    /// Plants `datagram` in the mock port as a frame arriving from `peer`, a
+    /// station of the owner's wire. A full receive ring drops the frame, as
+    /// it does under an owner that stopped receiving.
+    pub(super) fn arrive_from(&mut self, peer: &Station, datagram: &[u8]) {
         // A ring of `ring` descriptors holds `ring - 1` posted buffers, the
         // count the mock's restart posts.
         let posted = self.port().ring as usize - 1;
-        for datagram in datagrams {
-            // A full receive ring drops the frame, as it does under an owner
-            // that stopped receiving.
-            if self.port().arriving.len() >= posted {
-                continue;
-            }
-            let (frame, meta) = inbound(&LOCAL, &PEER, &datagram);
-            let mbuf = arrive_on(
-                self.receive_ops,
-                self.layout,
-                &frame,
-                meta,
-                sys::RTE_PKTMBUF_HEADROOM as u16,
-            );
-            self.port().arriving.push(mbuf);
+        if self.port().arriving.len() >= posted {
+            return;
         }
+        let (frame, meta) = inbound(&LOCAL, peer, datagram);
+        let mbuf = arrive_on(
+            self.receive_ops,
+            self.layout,
+            &frame,
+            meta,
+            sys::RTE_PKTMBUF_HEADROOM as u16,
+        );
+        self.port().arriving.push(mbuf);
+    }
+
+    /// Takes the client's datagrams off the link, as a receiver does, and drops them: a stopped device
+    /// receives nothing.
+    fn lose_inbound(&mut self) {
+        use super::Datagrams;
+        loop {
+            let mut into: [Option<super::PacketLease<'_>>; 8] = Default::default();
+            let mut meta = [super::Received::default(); 8];
+            let count = self
+                .link
+                .receive(self.bridge_pool, &mut into, &mut meta)
+                .unwrap();
+            if count == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Turns in which the owner takes no turn, as while a recovery of its port holds its polling thread: the
+    /// link advances and the client polls at each turn's time. With `carried` the client's datagrams reach the
+    /// port, as at a restarted device whose start call has not returned; without it they are lost, as at a
+    /// stopped device.
+    pub(super) fn owner_held(&mut self, turns: u64, carried: bool) {
+        for _ in 0..turns {
+            self.net.borrow_mut().advance(self.turn);
+            let _ = self.client.poll(self.turn * 100);
+            if carried {
+                self.inbound();
+            } else {
+                self.lose_inbound();
+            }
+            self.turn += 1;
+        }
+    }
+
+    /// The owner's turn alone at `now_us`, the time its caller read for it: the device ticks, the owner polls,
+    /// and the chains the device accepted reach the client. It counts no turn, since the client had its poll.
+    pub(super) fn owner_turn_at(&mut self, now_us: u64) {
+        self.control.tick(64);
+        self.outbound();
+        self.owner.poll(now_us);
+        self.outbound();
     }
 
     /// Carries each chain the device accepted since the last turn toward the
     /// client, reading its bytes while the mock still holds it; the mock keeps
-    /// the chain until the device returns it.
+    /// the chain until the device returns it. A chain toward another station
+    /// than the client's reaches no client, and the tap keeps it as it keeps
+    /// the client's.
     pub(super) fn outbound(&mut self) {
         let accepted = self.port().take_accepted();
-        self.carried += accepted.len() as u64;
+        let turn = self.turn;
         for head in accepted {
             let chain = chain_bytes(head);
-            let datagram = &chain[FRAME_OVERHEAD..];
-            if let Some(tapped) = &mut self.tapped {
-                tapped.push(datagram.to_vec());
+            // The IPv4 destination stands behind the Ethernet header's 14 bytes and the IPv4 header's first 16.
+            if chain[30..34] == PEER.ip {
+                match &mut self.flows {
+                    Some(flows) => flows.leave(turn, &chain),
+                    None => self.carry(&chain),
+                }
             }
-            self.net.borrow_mut().inject(0, datagram);
+            if let Some(tapped) = &mut self.tapped {
+                tapped.push(chain);
+            }
         }
+        let landed = self.flows.as_mut().map(|flows| flows.land(turn));
+        for chain in landed.into_iter().flatten() {
+            self.carry(&chain);
+        }
+    }
+
+    fn carry(&mut self, chain: &[u8]) {
+        self.carried += 1;
+        self.net.borrow_mut().inject(0, &chain[FRAME_OVERHEAD..]);
     }
 
     /// One turn as one controller round: the link advances, the client
@@ -424,21 +569,30 @@ impl Composed<'_> {
         }
     }
 
-    /// Starts keeping a copy of each datagram the bridge carries to the client.
+    /// Starts keeping a copy of each chain the device accepts, which the bridge
+    /// carries to the client where the chain is the client's.
     pub(super) fn tap(&mut self) {
         self.tapped = Some(Vec::new());
     }
 
     /// The datagrams carried since the tap, ending it.
     pub(super) fn tapped(&mut self) -> Vec<Vec<u8>> {
+        let datagram = |chain: Vec<u8>| chain[FRAME_OVERHEAD..].to_vec();
+        self.tapped_chains().into_iter().map(datagram).collect()
+    }
+
+    /// The chains carried since the tap, each with its wire headers ahead of
+    /// its datagram, ending the tap.
+    pub(super) fn tapped_chains(&mut self) -> Vec<Vec<u8>> {
         self.tapped.take().unwrap_or_default()
     }
 
     /// Whether a datagram carried since the tap satisfies `found`.
     pub(super) fn carried_any(&self, found: impl Fn(&[u8]) -> bool) -> bool {
+        let found = |chain: &Vec<u8>| found(&chain[FRAME_OVERHEAD..]);
         self.tapped
             .as_ref()
-            .is_some_and(|tapped| tapped.iter().any(|datagram| found(datagram)))
+            .is_some_and(|tapped| tapped.iter().any(found))
     }
 
     /// The read the armed hold caught.
@@ -617,6 +771,369 @@ fn a_get_through_the_mock_port_reads_back_exact_and_drains_after_the_device_retu
     );
 }
 
+/// The first object spans `FIRST` fragments; the second spans `FIRST + 1`.
+const FIRST: u32 = 64;
+
+/// The DATA frames among `chains`, the chains of a capture with no fault in
+/// which one GET transfers, each as the device accepted it: its request's
+/// wire ID and its fragment index, from the frame's own header, and the
+/// offset of its UDP source port from the owner's base port, from the wire
+/// headers of the same chain. Every chain holds a frame the codec reads, and
+/// a frame of another kind is passed over.
+fn data_frames(chains: &[Vec<u8>]) -> Vec<(u64, u32, u16)> {
+    let data = |chain: &Vec<u8>| {
+        let frame = parse(Crc32c::detect(), &chain[FRAME_OVERHEAD..], false)
+            .expect("every chain the device accepted holds a frame the codec reads");
+        let header = frame.header();
+        // The UDP header stands behind the Ethernet header's 14 bytes and the IPv4 header's 20, and opens with the source port.
+        let port = u16::from_be_bytes([chain[34], chain[35]]);
+        (header.kind == Kind::Data).then(|| (header.request, header.index, port - LOCAL.port))
+    };
+    chains.iter().filter_map(data).collect()
+}
+
+#[test]
+fn a_complete_get_sends_each_fragment_from_the_port_its_slot_and_index_select() {
+    let stripe = (FIRST * FRAGMENT_LEN) as usize;
+    // On the fixture's 4 MiB device, 928 units of 4 KiB hold both objects while preserving the watermark floor.
+    let shape = Shape {
+        units: 928,
+        slots: 4,
+    };
+    let storage = sequence_storage_with_body(stripe + 1, shape);
+    let (short, long) = (payload(stripe, 41), payload(stripe + 1, 42));
+    let objects = [(key(1), 0, &short[..]), (key(2), 0, &long[..])];
+    let mut c = composed(&storage, &objects, |_| {});
+    // Tuple fields: object ID, expected object bytes, final fragment index, wire slot.
+    let gets = [(1, &short, FIRST - 1, 0), (2, &long, FIRST, 1)];
+    let mut complete = Vec::new();
+    for (name, object, last, slot) in gets {
+        c.tap();
+        let id = c
+            .client
+            .get(key(name), 0, 1 << 20, c.turn * 100, 30_000_000)
+            .unwrap();
+        // The frames carry the GET's wire ID, which the client keeps apart from its table handle.
+        let wire = c
+            .client
+            .get_wire(id)
+            .expect("an admitted GET has a wire ID");
+        assert_eq!(RequestId::from_wire(wire).slot(), slot, "object {name}");
+        let mut bytes = Vec::new();
+        for _ in 0..20_000 {
+            c.turn();
+            collect(&mut c.client, id, &mut bytes);
+            if c.client.outcome(id).is_some() {
+                break;
+            }
+        }
+        assert_eq!(c.client.outcome(id), Some(super::fetch::Outcome::Complete));
+        assert!(
+            bytes == *object,
+            "the GET of object {name} returned every byte"
+        );
+        let frames = data_frames(&c.tapped_chains());
+        let mut indices: Vec<u32> = frames.iter().map(|(_, index, _)| *index).collect();
+        indices.sort_unstable();
+        indices.dedup();
+        assert_eq!(indices, (0..=last).collect::<Vec<_>>(), "object {name}");
+        for (request, index, port) in frames {
+            assert_eq!(request, wire, "fragment {index} of object {name}");
+            let expected = ((u32::from(slot) + index) % u32::from(LOCAL.ports)) as u16;
+            assert_eq!(port, expected, "fragment {index} of object {name}");
+        }
+        // The GET stays unretired, so the next one takes the wire slot behind it.
+        complete.push((name, id));
+    }
+    for (name, id) in complete {
+        assert!(c.client.retire(id), "the GET of object {name} retires");
+    }
+}
+
+const OBJECT: usize = 253_888;
+
+const _: () = assert!(400 < super::fetch::GAP_WAIT_US && super::fetch::GAP_WAIT_US < 600);
+
+fn storage_of_31_fragments() -> Storage<TestPlatform> {
+    let shape = Shape {
+        units: 928,
+        slots: 4,
+    };
+    sequence_storage_with_body(OBJECT, shape)
+}
+
+fn on_eight_ports<'s>(storage: &'s Storage<TestPlatform>, object: &[u8]) -> Composed<'s> {
+    let objects = [(key(1), 0, object)];
+    composed_at(
+        EIGHT,
+        storage,
+        &objects,
+        |_| {},
+        std::slice::from_ref(&PEER),
+    )
+}
+
+fn get_whole(c: &mut Composed<'_>, object: &[u8]) -> (RequestId, u64) {
+    let id = c
+        .client
+        .get(key(1), 0, 1 << 20, c.turn * 100, 30_000_000)
+        .unwrap();
+    let wire = c
+        .client
+        .get_wire(id)
+        .expect("an admitted GET has a wire ID");
+    let mut bytes = Vec::new();
+    for _ in 0..40_000 {
+        c.turn();
+        collect(&mut c.client, id, &mut bytes);
+        if c.client.outcome(id).is_some() {
+            break;
+        }
+    }
+    assert_eq!(c.client.outcome(id), Some(super::fetch::Outcome::Complete));
+    assert!(bytes == object, "the GET returned every byte");
+    (id, wire)
+}
+
+fn left_by_index(frames: &[(u64, u32, u16)], wire: u64) -> ([u32; 8], Vec<(u32, u16)>) {
+    let slot = u32::from(RequestId::from_wire(wire).slot());
+    let (mut left, mut resent) = ([0u32; 8], Vec::new());
+    let mut sent = [false; 64];
+    for &(request, index, port) in frames {
+        assert_eq!(request, wire, "fragment {index}");
+        let first = (slot + index) % 8;
+        if std::mem::replace(&mut sent[index as usize], true) {
+            assert_ne!(
+                u32::from(port),
+                first,
+                "a resend of fragment {index} leaves from another port than its first send"
+            );
+            resent.push((index, port));
+        } else {
+            assert_eq!(
+                u32::from(port),
+                first,
+                "fragment {index} first leaves from the port its slot and index select"
+            );
+            left[usize::from(port)] += 1;
+        }
+    }
+    (left, resent)
+}
+
+#[test]
+fn two_consecutive_gets_of_31_fragments_each_leave_over_the_eight_source_ports() {
+    let storage = storage_of_31_fragments();
+    let object = payload(OBJECT, 43);
+    let mut c = on_eight_ports(&storage, &object);
+    for get in 0..2 {
+        c.tap();
+        let (id, wire) = get_whole(&mut c, &object);
+        assert_eq!(
+            RequestId::from_wire(wire).slot(),
+            0,
+            "GET {get} takes the wire slot the GET before it freed"
+        );
+        let frames = data_frames(&c.tapped_chains());
+        assert_eq!(frames.len(), 31, "GET {get}: each fragment leaves once");
+        assert_eq!(
+            left_by_index(&frames, wire).0,
+            [4, 4, 4, 4, 4, 4, 4, 3],
+            "GET {get}: fragments per source port"
+        );
+        assert!(c.client.retire(id), "GET {get} retires");
+        c.turns(16);
+    }
+}
+
+#[test]
+fn fragments_that_eight_flows_reorder_inside_the_gap_wait_draw_no_gap_ack_and_no_resend() {
+    let storage = storage_of_31_fragments();
+    let object = payload(OBJECT, 44);
+    let mut c = on_eight_ports(&storage, &object);
+    let before = (c.client.fetch_report(), c.owner.serve_report());
+    c.flows = Some(Flows::delayed([0, 4, 1, 3, 2, 4, 0, 3]));
+    c.tap();
+    let (_, wire) = get_whole(&mut c, &object);
+    let frames = data_frames(&c.tapped_chains());
+    let (fetch, serve) = (c.client.fetch_report(), c.owner.serve_report());
+    assert!(
+        fetch.reordered > before.0.reordered,
+        "fragments arrive behind higher ones of their request"
+    );
+    assert_eq!(
+        (
+            fetch.gap_acks - before.0.gap_acks,
+            serve.hole_resends - before.1.hole_resends,
+            serve.retries - before.1.retries,
+            frames.len(),
+        ),
+        (0, 0, 0, 31),
+        "gap ACKs, hole resends, retries and DATA frames of a GET whose longest hole lasts 400 us"
+    );
+    assert_eq!(left_by_index(&frames, wire).0, [4, 4, 4, 4, 4, 4, 4, 3]);
+}
+
+#[test]
+fn a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_next_port() {
+    let storage = storage_of_31_fragments();
+    let object = payload(OBJECT, 45);
+    let mut c = on_eight_ports(&storage, &object);
+    let before = (c.client.fetch_report(), c.owner.serve_report());
+    c.flows = Some(Flows::delayed([0, 0, 0, 6, 0, 0, 0, 0]));
+    c.tap();
+    let (_, wire) = get_whole(&mut c, &object);
+    let frames = data_frames(&c.tapped_chains());
+    let (fetch, serve) = (c.client.fetch_report(), c.owner.serve_report());
+    assert!(
+        fetch.gap_acks > before.0.gap_acks,
+        "a hole of six turns of 100 us outlasts the gap wait"
+    );
+    let resent = (serve.hole_resends - before.1.hole_resends) as usize;
+    assert!(resent > 0, "the owner resends the holes a gap ACK names");
+    assert_eq!(frames.len(), 31 + resent, "first sends and hole resends");
+    let (left, again) = left_by_index(&frames, wire);
+    assert_eq!(left, [4, 4, 4, 4, 4, 4, 4, 3]);
+    assert_eq!(again.len(), resent);
+    assert!(
+        again
+            .iter()
+            .all(|&(index, port)| index % 8 == 3 && port == 4),
+        "each resend is a fragment of the slow flow, from the port behind it: {again:?}"
+    );
+}
+
+fn dead_flows(dead: &'static [u16]) -> Flows {
+    let mut flows = Flows::delayed([0; 8]);
+    flows.lose = Box::new(move |chain| {
+        let offset = u16::from_be_bytes([chain[34], chain[35]]) - LOCAL.port;
+        dead.contains(&offset)
+    });
+    flows
+}
+
+#[test]
+fn one_dead_flow_of_eight_costs_each_of_its_fragments_one_resend_and_ends_no_get() {
+    let storage = storage_of_31_fragments();
+    let object = payload(OBJECT, 46);
+    let mut c = on_eight_ports(&storage, &object);
+    let before = (c.client.fetch_report(), c.owner.serve_report());
+    c.flows = Some(dead_flows(&[3]));
+    c.tap();
+    let (_, wire) = get_whole(&mut c, &object);
+    let frames = data_frames(&c.tapped_chains());
+    let (fetch, serve) = (c.client.fetch_report(), c.owner.serve_report());
+    let (left, again) = left_by_index(&frames, wire);
+    assert_eq!(left, [4, 4, 4, 4, 4, 4, 4, 3]);
+    assert_eq!(
+        again,
+        [(3, 4), (11, 4), (19, 4), (27, 4)],
+        "each fragment of the dead flow leaves once more, from the port behind it"
+    );
+    assert_eq!(
+        (
+            serve.hole_resends - before.1.hole_resends,
+            serve.retries - before.1.retries,
+            fetch.get_retries - before.0.get_retries,
+            fetch.ack_retries - before.0.ack_retries,
+            c.flows.as_ref().map(|flows| flows.lost),
+        ),
+        (4, 0, 0, 0, Some(4)),
+        "hole resends, the owner's retries, the client's GET and ACK retries, and the chains the path dropped"
+    );
+}
+
+#[test]
+fn two_dead_flows_side_by_side_cost_each_lost_fragment_one_resend_and_end_no_get() {
+    let storage = storage_of_31_fragments();
+    let object = payload(OBJECT, 47);
+    let mut c = on_eight_ports(&storage, &object);
+    let before = c.owner.serve_report();
+    c.flows = Some(dead_flows(&[3, 4]));
+    c.tap();
+    let (_, wire) = get_whole(&mut c, &object);
+    let frames = data_frames(&c.tapped_chains());
+    let serve = c.owner.serve_report();
+    let (left, again) = left_by_index(&frames, wire);
+    assert_eq!(left, [4, 4, 4, 4, 4, 4, 4, 3]);
+    for index in [3, 11, 19, 27] {
+        let ports: Vec<u16> = (again.iter().filter(|resend| resend.0 == index))
+            .map(|resend| resend.1)
+            .collect();
+        assert_eq!(
+            ports,
+            [5],
+            "fragment {index} leaves again once, in the hole round behind the stall's retry, two ports past its own"
+        );
+    }
+    for index in [4, 12, 20, 28] {
+        let ports: Vec<u16> = (again.iter().filter(|resend| resend.0 == index))
+            .map(|resend| resend.1)
+            .collect();
+        assert_eq!(
+            ports,
+            [5],
+            "fragment {index} leaves again once, by the retry of the stall, one port past its own"
+        );
+    }
+    assert_eq!(
+        (
+            serve.hole_resends - before.hole_resends,
+            serve.retries - before.retries
+        ),
+        (4, 4),
+        "hole resends and the owner's retries: each stall's first retry resends the last sent fragment alone, and the ACK it draws names the other as a hole"
+    );
+}
+
+#[test]
+fn gets_of_31_fragments_end_complete_under_loss_and_reordering_between_flows() {
+    use crate::sim::round::ROOTS;
+    use crate::storage::seeded::SplitMix64;
+
+    for root in ROOTS {
+        let storage = storage_of_31_fragments();
+        let object = payload(OBJECT, root);
+        let mut c = on_eight_ports(&storage, &object);
+        let mut draws = SplitMix64::new(root);
+        let delay = std::array::from_fn(|_| draws.next_u64() % 8);
+        let lost_data = Rc::new(RefCell::new(0usize));
+        let counted = Rc::clone(&lost_data);
+        let mut flows = Flows::delayed(delay);
+        flows.lose = Box::new(move |chain| {
+            let lost = draws.next_u64().is_multiple_of(8);
+            let frame = parse(Crc32c::detect(), &chain[FRAME_OVERHEAD..], false);
+            if lost && frame.is_ok_and(|frame| frame.header().kind == Kind::Data) {
+                *counted.borrow_mut() += 1;
+            }
+            lost
+        });
+        c.flows = Some(flows);
+        c.tap();
+        let (id, wire) = get_whole(&mut c, &object);
+        let frames = data_frames(&c.tapped_chains());
+        let lost_data = *lost_data.borrow();
+        let flows = c.flows.as_ref().expect("the flows stand");
+        assert!(
+            lost_data > 0 && flows.lost as usize >= lost_data,
+            "root {root}: the path drops DATA frames: {lost_data} of {} chains",
+            flows.lost
+        );
+        assert!(
+            frames.len() >= 31 + lost_data,
+            "root {root}: each lost fragment leaves again: {} frames, {lost_data} lost",
+            frames.len()
+        );
+        let (left, again) = left_by_index(&frames, wire);
+        assert_eq!(
+            (left, again.len()),
+            ([4, 4, 4, 4, 4, 4, 4, 3], frames.len() - 31),
+            "root {root}: the first sends per port, and the resends"
+        );
+        assert!(c.client.retire(id), "root {root}: the GET retires");
+    }
+}
+
 impl Composed<'_> {
     /// Whether the owner's storage maps `name` now, through a fresh registration.
     fn visible(&self, storage: &Storage<TestPlatform>, name: u8) -> bool {
@@ -629,8 +1146,7 @@ impl Composed<'_> {
 
 /// Drives the PUT-beside-GET schedule up to the owner's recovery: two
 /// source-backed fragments uploaded with their NIC returns withheld and both
-/// writes held, then a GET. The device accepts the GET's first reply burst,
-/// START and DATA 0, in full, then accepts DATA 1 and keeps DATA 2 uncertain.
+/// writes held, then a GET.
 /// Returns the upload, the GET, the two held write tokens and the ledger the
 /// held writes keep reserved.
 fn put_beside_partial_get(
@@ -704,8 +1220,8 @@ fn put_beside_partial_get(
     }
     assert_eq!(
         custody,
-        Some((held_before as u32 + 4, held_before + 4)),
-        "before recovery the device holds START, DATA 0 and DATA 1 accepted and DATA 2 quarantined, and the pools hold exactly the device's chains"
+        Some((held_before as u32 + 3, held_before + 3)),
+        "before recovery the device holds DATA 0 and DATA 1 accepted and DATA 2 quarantined, and the pools hold exactly the device's chains"
     );
     assert_eq!(
         c.owner.transport().report().quarantined,
@@ -1019,6 +1535,41 @@ fn generated_orders_keep_every_listed_outcome() {
                     root,
                     "an_unproven_stop_beside_a_held_upload_retains_custody_and_blocks_the_close",
                     an_unproven_stop_beside_a_held_upload_retains_custody_and_blocks_the_close,
+                );
+                generated(
+                    root,
+                    "a_complete_get_sends_each_fragment_from_the_port_its_slot_and_index_select",
+                    a_complete_get_sends_each_fragment_from_the_port_its_slot_and_index_select,
+                );
+                generated(
+                    root,
+                    "two_consecutive_gets_of_31_fragments_each_leave_over_the_eight_source_ports",
+                    two_consecutive_gets_of_31_fragments_each_leave_over_the_eight_source_ports,
+                );
+                generated(
+                    root,
+                    "fragments_that_eight_flows_reorder_inside_the_gap_wait_draw_no_gap_ack_and_no_resend",
+                    fragments_that_eight_flows_reorder_inside_the_gap_wait_draw_no_gap_ack_and_no_resend,
+                );
+                generated(
+                    root,
+                    "a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_next_port",
+                    a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_next_port,
+                );
+                generated(
+                    root,
+                    "one_dead_flow_of_eight_costs_each_of_its_fragments_one_resend_and_ends_no_get",
+                    one_dead_flow_of_eight_costs_each_of_its_fragments_one_resend_and_ends_no_get,
+                );
+                generated(
+                    root,
+                    "two_dead_flows_side_by_side_cost_each_lost_fragment_one_resend_and_end_no_get",
+                    two_dead_flows_side_by_side_cost_each_lost_fragment_one_resend_and_end_no_get,
+                );
+                generated(
+                    root,
+                    "gets_of_31_fragments_end_complete_under_loss_and_reordering_between_flows",
+                    gets_of_31_fragments_end_complete_under_loss_and_reordering_between_flows,
                 );
             }
         },

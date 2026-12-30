@@ -7,14 +7,16 @@ use std::rc::Rc;
 
 use crate::oracle::{
     ActionKind, Custodian, Inconclusive, Label, Obligation, Ordinal, Outcome, Owner, Pending,
-    PutOutcome, Recorder, Row, Verdict, WideOp, check,
+    PutOutcome, Recorder, Row, RuleText, Verdict, WideOp, check,
 };
 use crate::storage::PoolKind;
 use crate::storage::SlotState;
+use crate::storage::Storage;
+use crate::storage::lenses::{Binding, SlotFact};
 use crate::storage::owner_fixture::{
-    clear_abandoned, forge, hold_extent_of, invalidate, last_sample, leak_unit, reseal, set_refs,
-    set_state, shadow_resident, swap_ident, with_duplicate_binding, with_pool_held,
-    with_shadow_binding,
+    SimControl, TestPlatform, clear_abandoned, forge, hold_extent_of, invalidate, last_sample,
+    leak_unit, reseal, set_refs, set_state, shadow_resident, swap_ident, with_duplicate_binding,
+    with_pool_held, with_shadow_binding,
 };
 
 use super::adapters::{Attempt, bound, get, tenures};
@@ -28,10 +30,10 @@ use super::upload::UploadOutcome;
 
 const LEN: u64 = 3 * super::adapters::FRAGMENT as u64 - 100;
 
-const UNEXPECTED: Failure = Failure::Violation(Obligation::History, "an unexpected binding");
+const UNEXPECTED: Failure = Failure::Violation(Obligation::History, rule!("an unexpected binding"));
 const RECORD: Failure = Failure::Violation(
     Obligation::Bytes,
-    "a bound slot's record fails its header or chunk checks",
+    rule!("a bound slot's record fails its header or chunk checks"),
 );
 
 /// The registry of a fresh scene: the one object its owner published.
@@ -73,20 +75,26 @@ fn a_registry_matches_a_keys_content_bodies_and_their_prefixes() {
     assert!(!registry.serves(&key(7), &[]) && !registry.starts(&key(7), &[]));
 }
 
-/// The device range of the scene's first bound slot.
-fn bound_media(scene: &Scene<'_, '_>) -> Range<usize> {
+/// The occupied index pairs of `storage`, each with the facts of the slot it names.
+pub(super) fn bound_slots(storage: &Storage<TestPlatform>) -> Vec<(Binding, SlotFact)> {
     let (mut bindings, mut facts) = (Vec::new(), Vec::new());
-    scene.storage.bindings_into(&mut bindings).unwrap();
-    scene.storage.slot_facts_into(&mut facts).unwrap();
-    let slot = bindings[0].identity.slot as usize;
-    facts[slot].media().unwrap()
+    storage.bindings_into(&mut bindings).unwrap();
+    storage.slot_facts_into(&mut facts).unwrap();
+    (bindings.into_iter())
+        .map(|binding| (binding, facts[binding.identity.slot as usize]))
+        .collect()
 }
 
-/// Flips byte `at` of the scene's first bound record on the device.
-pub(super) fn flip(scene: &Scene<'_, '_>, at: usize) {
-    let media = bound_media(scene);
-    let byte = scene.control.device(media.start + at, 1)[0];
-    scene.control.write_device(media.start + at, &[byte ^ 0x5a]);
+/// The device range of `storage`'s first bound slot.
+pub(super) fn bound_media(storage: &Storage<TestPlatform>) -> Range<usize> {
+    bound_slots(storage)[0].1.media().unwrap()
+}
+
+/// Flips byte `at` of `storage`'s first bound record on the device behind `control`.
+pub(super) fn flip(storage: &Storage<TestPlatform>, control: &SimControl, at: usize) {
+    let media = bound_media(storage);
+    let byte = control.device(media.start + at, 1)[0];
+    control.write_device(media.start + at, &[byte ^ 0x5a]);
 }
 
 /// Publishes a fresh object under key `name` through a live upload,
@@ -127,7 +135,7 @@ fn an_unexpected_binding_and_a_raw_corruption_fail_their_obligations() {
     // The magic, the version, the header crc, the key, the allocation, the session, a length, the chunk table and the payload.
     for at in [0, 8, 12, 16, 48, 56, 64, 80, 300] {
         scene(&PRINCIPALS, |scene| {
-            flip(&scene, at);
+            flip(scene.storage, &scene.control, at);
             assert_eq!(checked(&scene, &registry()), Err(RECORD), "byte {at}");
         });
     }
@@ -138,7 +146,7 @@ fn an_unexpected_binding_and_a_raw_corruption_fail_their_obligations() {
             checked(&scene, &wrong),
             Err(Failure::Violation(
                 Obligation::Bytes,
-                "a bound slot's bytes match no registered content"
+                rule!("a bound slot's bytes match no registered content")
             ))
         );
     });
@@ -159,7 +167,7 @@ fn a_binding_to_an_empty_slot_fails_history() {
             found,
             Err(Failure::Violation(
                 Obligation::History,
-                "a binding names a slot holding no resident object at its incarnation"
+                rule!("a binding names a slot holding no resident object at its incarnation")
             ))
         );
         assert_eq!(checked(&scene, &registry()), Ok(1), "restored");
@@ -183,7 +191,7 @@ fn a_binding_to_a_slot_outside_the_resident_state_fails_history() {
                 found,
                 Err(Failure::Violation(
                     Obligation::History,
-                    "a binding names a slot holding no resident object at its incarnation"
+                    rule!("a binding names a slot holding no resident object at its incarnation")
                 )),
                 "{state:?}"
             );
@@ -200,7 +208,7 @@ fn two_bindings_naming_one_slot_fail_history() {
             found,
             Err(Failure::Violation(
                 Obligation::History,
-                "two bindings name one slot"
+                rule!("two bindings name one slot")
             ))
         );
         assert_eq!(checked(&scene, &registry()), Ok(1), "restored");
@@ -227,7 +235,7 @@ fn two_bindings_routing_one_fingerprint_fail_history() {
             found,
             Err(Failure::Violation(
                 Obligation::History,
-                "two bindings route one fingerprint"
+                rule!("two bindings route one fingerprint")
             ))
         );
         assert_eq!(checked(&scene, &registry()), Ok(1), "restored");
@@ -243,7 +251,7 @@ fn a_binding_to_a_slot_of_another_key_fails_history() {
             checked(&scene, &registry()),
             Err(Failure::Violation(
                 Obligation::History,
-                "a binding names a slot of another key"
+                rule!("a binding names a slot of another key")
             ))
         );
         assert!(!bound(&scene, 1), "a misrouted binding is no publication");
@@ -275,7 +283,7 @@ fn a_well_formed_record_framed_with_another_split_fails_bytes() {
             checked(&scene, &registry()),
             Err(Failure::Violation(
                 Obligation::Bytes,
-                "a bound slot's bytes match no registered content"
+                rule!("a bound slot's bytes match no registered content")
             ))
         );
     });
@@ -372,17 +380,17 @@ fn each_conservation_text_fails_a_boundary_whose_earlier_checks_pass() {
         (
             "a shared extent",
             |scene, bound, free| hold_extent_of(scene.storage, free, bound),
-            Failure::Violation(Obligation::Resources, OVERLAP),
+            Failure::Violation(Obligation::Resources, rule!(OVERLAP)),
         ),
         (
             "a leaked unit",
             |scene, _, _| assert!(leak_unit(scene.storage)),
-            Failure::Violation(Obligation::Resources, FREE_RUNS),
+            Failure::Violation(Obligation::Resources, rule!(FREE_RUNS)),
         ),
         (
             "a quarantined free slot",
             |scene, _, free| set_state(scene.storage, free, SlotState::Quarantined),
-            Failure::Violation(Obligation::Resources, LEDGER),
+            Failure::Violation(Obligation::Resources, rule!(LEDGER)),
         ),
         (
             "an unbound resident",
@@ -391,7 +399,7 @@ fn each_conservation_text_fails_a_boundary_whose_earlier_checks_pass() {
                 assert!(removed.is_ok(), "{removed:?}");
                 clear_abandoned(scene.storage, bound);
             },
-            Failure::Violation(Obligation::History, UNBOUND),
+            Failure::Violation(Obligation::History, rule!(UNBOUND)),
         ),
     ];
     for (name, plant, failure) in cases {
@@ -414,7 +422,7 @@ const RESERVED_BIT: u64 = 1 << 43;
 /// binding check. Each restored word passes.
 #[test]
 fn a_malformed_slot_word_fails_by_its_own_text() {
-    let malformed = Failure::Violation(Obligation::Resources, "a slot word is malformed");
+    let malformed = Failure::Violation(Obligation::Resources, rule!("a slot word is malformed"));
     scene(&PRINCIPALS, |scene| {
         let mut lenses = Lenses::default();
         let (bound, free) = bound_and_free(&scene);
@@ -434,7 +442,7 @@ fn a_malformed_slot_word_fails_by_its_own_text() {
             found,
             Err(Failure::Violation(
                 Obligation::History,
-                "a binding names a slot holding no resident object at its incarnation"
+                rule!("a binding names a slot holding no resident object at its incarnation")
             )),
             "the boundary's binding check comes first"
         );
@@ -453,22 +461,24 @@ fn each_conservation_fault_maps_to_its_obligation_and_text() {
     let history = |text| Failure::Violation(Obligation::History, text);
     for (fault, failure) in [
         (Fault::Unreadable("why"), Failure::Unsuccessful("why")),
-        (Fault::Malformed { slot: 1 }, resources(MALFORMED)),
-        (Fault::PastVolume { slot: 1 }, resources(OVERLAP)),
-        (Fault::Overlap { slot: 1 }, resources(OVERLAP)),
-        (Fault::FreeRuns, resources(FREE_RUNS)),
-        (Fault::SlotCounts, resources(LEDGER)),
-        (Fault::FreeSlots { slot: 1 }, resources(LEDGER)),
-        (Fault::RawFree, resources(LEDGER)),
+        (Fault::Malformed { slot: 1 }, resources(rule!(MALFORMED))),
+        (Fault::PastVolume { slot: 1 }, resources(rule!(OVERLAP))),
+        (Fault::Overlap { slot: 1 }, resources(rule!(OVERLAP))),
+        (Fault::FreeRuns, resources(rule!(FREE_RUNS))),
+        (Fault::SlotCounts, resources(rule!(LEDGER))),
+        (Fault::FreeSlots { slot: 1 }, resources(rule!(LEDGER))),
+        (Fault::RawFree, resources(rule!(LEDGER))),
         (
             Fault::DuplicateBinding { slot: 1 },
-            history("two bindings name one slot"),
+            history(rule!("two bindings name one slot")),
         ),
         (
             Fault::NotResident { slot: 1 },
-            history("a binding names a slot holding no resident object at its incarnation"),
+            history(rule!(
+                "a binding names a slot holding no resident object at its incarnation"
+            )),
         ),
-        (Fault::UnboundResident { slot: 1 }, history(UNBOUND)),
+        (Fault::UnboundResident { slot: 1 }, history(rule!(UNBOUND))),
     ] {
         assert_eq!(conservation_failure(fault), failure, "{fault:?}");
     }
@@ -509,7 +519,7 @@ fn the_rule_raises_the_binding_texts_itself_and_fails_closed_under_a_held_gate()
             found,
             Err(Failure::Violation(
                 Obligation::History,
-                "two bindings name one slot"
+                rule!("two bindings name one slot")
             ))
         );
         let (bound, _) = bound_and_free(&scene);
@@ -520,7 +530,7 @@ fn the_rule_raises_the_binding_texts_itself_and_fails_closed_under_a_held_gate()
             found,
             Err(Failure::Violation(
                 Obligation::History,
-                "a binding names a slot holding no resident object at its incarnation"
+                rule!("a binding names a slot holding no resident object at its incarnation")
             ))
         );
         assert_eq!(conserved(scene.storage, &mut lenses), Ok(()), "restored");
@@ -680,10 +690,10 @@ fn a_teardown_only_case_runs_the_checker() {
             if expected.is_none() {
                 registry = self::registry();
             } else if let Some(at) = planted {
-                flip(&scene, at);
+                flip(scene.storage, &scene.control, at);
             }
             let first = FirstFailure::default();
-            let media = bound_media(&scene);
+            let media = bound_media(scene.storage);
             let before = scene.control.device(media.start, media.len());
             let rows = Rc::new(RefCell::new(Vec::new()));
             let observer = Observer::new(
@@ -718,7 +728,8 @@ fn a_unit_leaked_after_the_last_boundary_fails_teardown_by_the_free_runs() {
                 first.clone(),
             );
             drop(observer.quiet());
-            let expected = leak.then_some(Failure::Violation(Obligation::Resources, FREE_RUNS));
+            let expected =
+                leak.then_some(Failure::Violation(Obligation::Resources, rule!(FREE_RUNS)));
             assert_eq!(first.get(), expected, "leak {leak}");
         });
     }
@@ -777,7 +788,7 @@ fn a_primary_panic_keeps_its_payload_beside_a_truncated_verdict() {
 #[test]
 fn the_first_failure_survives_later_failures_and_poison() {
     let first = FirstFailure::default();
-    let primary = Failure::Violation(Obligation::Bytes, "primary");
+    let primary = Failure::Violation(Obligation::Bytes, RuleText::unlisted("primary"));
     assert!(first.record(primary.clone()));
     let inconclusive = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 1 });
     assert!(!first.record(Failure::Oracle(inconclusive)));
@@ -904,7 +915,7 @@ fn a_dropped_capture_leaves_a_fired_witness_unsuccessful() {
         captures: 2,
         ..MANIFEST
     };
-    let (mut near, _far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+    let (mut near, _far, net) = network(8, 8400, 0, [Faults::default(); 2]);
     let rule = Rule::new(Selector::Any, Effect::Drop);
     net.borrow_mut()
         .set_rules(Chain::new(vec![rule], &[1], &small).unwrap());
@@ -1132,7 +1143,7 @@ fn the_accounts_check_fails_each_comparison_under_its_rule() {
     };
     owner.dropped_by[DropReason::Truncated as usize] = 1;
     owner.dropped_by[DropReason::Session as usize] = 1;
-    let failed = Err(Failure::Violation(Obligation::Contain, UNACCOUNTED));
+    let failed = Err(Failure::Violation(Obligation::Contain, rule!(UNACCOUNTED)));
     let links = [link(3, 1), link(2, 0)];
     assert_eq!(accounts(&owner, false, links), Ok(()));
     let uncounted = [link(4, 1), link(2, 0)];

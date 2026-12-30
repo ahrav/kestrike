@@ -13,21 +13,21 @@ use super::frame::{Header, Kind, Status};
 use super::owner::DrainStage;
 use super::owner_entry_tests::{active, entry, viewed};
 use super::owner_tenure_tests::{observe, shard_at, token};
-use super::owner_tests::{PRINCIPALS, key, payload};
+use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put_tests::{
     Scene, error, fenced_coverage, pin_holes, prepare, ready_upload, ready_upload_from, request,
-    run_wait_scene, scene, send_all, upload_within, versions,
+    run_wait_scene, scene, scene_over, send_all, upload_within, versions,
 };
 use crate::failover::report::{ExitOperation, ExitStatus, Observed, Resume};
 use crate::failover::serving::{Cause, Event};
 use crate::net::PeerId;
-use crate::storage::page_coverage::{Cover, Withdraw, page_of};
+use crate::storage::page_coverage::{Cover, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{record, shard};
-use crate::storage::{InvalidateError, WorkBudget};
+use crate::storage::{FillPublishError, InvalidateError, ReceiveError, WorkBudget};
 
-/// A planted defect that a control runs a stage test against.
+/// A planted defect that a control runs a stage test, or a case of the kept INVALIDATED answers, against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
     /// The BEGIN admission check admits a PUT BEGIN in either drain stage.
@@ -39,10 +39,16 @@ pub(crate) enum Plant {
     HitsRefused,
     /// `ServeCore::put_results_queued` reads every queued PUT RESULT, a replay of a retained terminal included.
     ReplaysCounted,
+    /// `Owner::cover_end` keeps no INVALIDATED that its asker's full reply ring refuses.
+    RefusedAnswerDropped,
+    RepeatFromCoverage,
+    SaturatedRowsHeld,
 }
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
+    pub(crate) static COVER_SCANS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static ROWS_ENDED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether the running test planted `plant`.
@@ -55,6 +61,48 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     let out = f();
     PLANTED.with(|cell| cell.set(None));
     out
+}
+
+thread_local! {
+    static GATE_READS_TO_LOSS: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// For `reads > 0`, the `reads`-th subsequent call to `gate_read_loses()` on this thread returns `true` and clears
+/// the countdown. A zero count disables the trigger.
+pub(crate) fn lose_at_gate_read(reads: u32) {
+    GATE_READS_TO_LOSS.with(|left| left.set(Some(reads)));
+}
+
+pub(crate) fn gate_reads_to_loss() -> Option<u32> {
+    GATE_READS_TO_LOSS.with(Cell::get)
+}
+
+pub(crate) fn gate_read_loses() -> bool {
+    GATE_READS_TO_LOSS.with(|left| {
+        let lost = left.get() == Some(1);
+        left.set(
+            left.get()
+                .and_then(|reads| reads.checked_sub(1))
+                .filter(|&reads| reads > 0),
+        );
+        lost
+    })
+}
+
+thread_local! {
+    static LEFT_OPEN: Cell<u32> = const { Cell::new(0) };
+}
+
+pub(crate) fn left_open() {
+    LEFT_OPEN.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn drains_begun() -> u32 {
+    LEFT_OPEN.with(Cell::get)
+}
+
+pub(crate) fn reset_drains() {
+    LEFT_OPEN.with(|cell| cell.set(0));
 }
 
 /// The status a refused PUT BEGIN answers, or `None` when the owner grants it authority.
@@ -77,32 +125,50 @@ fn hit(scene: &mut Scene<'_, '_>) -> bool {
 type Lane = Client<Shared, MemLog>;
 
 /// Installs a fencing over a fresh store seeded under the owner's tenure.
-fn fenced(scene: &mut Scene<'_, '_>) -> (Shared, Lane) {
+pub(super) fn fenced(scene: &mut Scene<'_, '_>) -> (Shared, Lane) {
     let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
     let (fencing, client) = fenced_coverage(&store, scene.owner.tenure());
     scene.owner.install_coverage(fencing).unwrap();
     (store, client)
 }
 
-fn commits(store: &Shared, name: u8) -> usize {
+pub(super) fn commits(store: &Shared, name: u8) -> usize {
     let page = Key::Page(shard(), page_of(&key(name), record().pages));
     store.0.borrow().commit_count(&page)
 }
 
 /// Sends an authenticated INVALIDATE of key `name` over `[3, 5]` from client 1 at slot `slot`.
-fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
-    let frame = scene.frame(1, Kind::Invalidate, request(slot, 1), name, |header| {
-        header.allocation = 3;
-        header.offset = 5;
+pub(super) fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
+    wire_invalidate_over(scene, 1, slot, name, (3, 5))
+}
+
+/// Client `peer` sends an INVALIDATE for key `name` and version interval `[low, high]` at slot `slot`; the scene
+/// then advances four turns.
+pub(super) fn wire_invalidate_over(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    slot: u16,
+    name: u8,
+    (low, high): (u64, u64),
+) -> Header {
+    let frame = scene.frame(peer, Kind::Invalidate, request(slot, 1), name, |header| {
+        header.allocation = low;
+        header.offset = high;
     });
-    scene.inject(1, &frame);
+    scene.inject(peer, &frame);
     scene.turns(4);
     frame
 }
 
 /// The INVALIDATED frames the owner sent toward client 1 since the last read of its link, as their requests.
-fn invalidated(scene: &mut Scene<'_, '_>) -> Vec<u64> {
-    let sent = scene.sent(1);
+pub(super) fn invalidated(scene: &mut Scene<'_, '_>) -> Vec<u64> {
+    invalidated_toward(scene, 1)
+}
+
+/// `invalidated_toward` returns the `request` values from INVALIDATED frames the owner sent to client `peer` since
+/// the last read of that client's link.
+pub(super) fn invalidated_toward(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<u64> {
+    let sent = scene.sent(peer);
     let acknowledged = sent.iter().filter(|frame| frame.kind == Kind::Invalidated);
     acknowledged.map(|frame| frame.request).collect()
 }
@@ -170,7 +236,7 @@ fn control_a_stage_one_admitting_a_begin_fails_the_stage_test() {
 #[test]
 fn stage_one_ends_an_unpublished_fill_and_keeps_a_published_one() {
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let header = scene.frame(1, Kind::PutPrepare, at, 6, prepare(serial, 0, 60_000));
         scene.inject(1, &header);
@@ -183,7 +249,7 @@ fn stage_one_ends_an_unpublished_fill_and_keeps_a_published_one() {
         );
         let pending = vec![0; 2 * super::geometry::FRAGMENT_LEN as usize];
         let (ready, _) = ready_upload(&mut scene, &pending);
-        let begun = request(2, 1);
+        let begun = request(1, 1);
         let _ = scene.begin(0, begun, 7);
         scene.owner.drain(DrainStage::Fills, scene.turn * 100);
         let resent = scene.frame(1, Kind::PutPrepare, at, 6, prepare(serial, 0, 60_000));
@@ -226,7 +292,7 @@ fn stage_one_ends_an_unpublished_fill_and_keeps_a_published_one() {
 fn stage_one_sends_a_published_fill_s_queued_result() {
     use super::link::Faults;
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let blocked = Faults {
             would_block: 100,
@@ -262,7 +328,7 @@ fn stage_one_sends_a_published_fill_s_queued_result() {
 fn a_queued_put_result_reads_queued_until_it_is_sent() {
     use super::link::Faults;
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         assert!(!scene.owner.put_results_queued());
         let blocked = Faults {
@@ -301,7 +367,7 @@ fn replay_during_the_drain() -> Vec<String> {
     use super::link::Faults;
     let mut failures = Vec::new();
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let header = scene.frame(1, Kind::PutPrepare, at, 6, prepare(serial, 0, 60_000));
         scene.inject(1, &header);
@@ -360,7 +426,7 @@ fn control_a_reading_that_counts_replays_fails_the_replay_test() {
 fn a_planned_withdrawal_leaves_a_published_fill_s_queued_result_unsent() {
     use super::link::Faults;
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let blocked = Faults {
             would_block: 100,
@@ -434,7 +500,7 @@ fn stage_one_ends_an_unwound_publication_unknown() {
         let object = payload(super::geometry::FRAGMENT_LEN as usize, 18);
         let (at, serial) = upload_within(&mut scene, &object, 20);
         let pending = vec![0; 2 * super::geometry::FRAGMENT_LEN as usize];
-        let ready = request(2, 1);
+        let ready = request(1, 1);
         let _ = ready_upload_from(&mut scene, 0, ready, 7, &pending);
         let (header, body) = scene.fragment(at, serial, &object, 0);
         crate::storage::owner_fixture::cut_next_publication();
@@ -595,9 +661,9 @@ enum Reply {
 /// A coverage write in flight across `drain(Mutations)` commits, and its reply acknowledges nothing and sends no
 /// INVALIDATED. A coverage call in stage 2 starts no write. After the resume the old reply acknowledges neither the
 /// entry held on another page nor the retry of the old write's key and interval. Before a later write starts,
-/// `cover_end` returns `Done` for the old reply and acknowledges nothing. Once a later write starts, `cover_end`
-/// refuses the old reply `Unpaired`, while that write is in flight and after it ends. Each later entry's own page
-/// commit acknowledges that entry. Only the retry's request receives INVALIDATED.
+/// `cover_end` returns `Done` for the old reply and acknowledges nothing. Once a later write of the old write's page
+/// starts, `cover_end` refuses the old reply `Unpaired`, while that write is in flight and after it ends. Each later
+/// entry's own page commit acknowledges that entry. Only the retry's request receives INVALIDATED.
 #[test]
 fn a_coverage_write_in_flight_across_a_drain_acknowledges_nothing() {
     for order in [
@@ -637,8 +703,15 @@ fn a_coverage_write_in_flight_across_a_drain_acknowledges_nothing() {
             let mut acknowledged = Vec::new();
             let mut reply = Some(reply);
             if order == Reply::LaterWriteInFlight {
-                let later = scene.owner.cover_begin(None, now).unwrap();
+                let page = |name| page_of(&key(name), record().pages);
+                let after = (page(other) < page(5)).then_some(page(other));
+                let later = scene.owner.cover_begin(after, now).unwrap();
                 let later = later.expect("a later write starts");
+                assert_eq!(
+                    later.page(),
+                    page(5),
+                    "the later write is of the old write's page"
+                );
                 let refused = scene
                     .owner
                     .cover_end(reply.take().unwrap(), &mut acknowledged, now);
@@ -716,6 +789,108 @@ fn control_an_unbound_coverage_reply_acknowledges_a_later_entry_before_its_commi
     use crate::storage::page_coverage::UNBOUND_REPLIES;
     UNBOUND_REPLIES.with(|plant| plant.set(true));
     a_coverage_write_in_flight_across_a_drain_acknowledges_nothing();
+}
+
+/// While another page's write is in flight, `cover_end` returns `Done` for the pre-drain reply and leaves both
+/// invalidations held for their own page commits.
+#[test]
+fn an_ended_writes_reply_beside_another_pages_write_acknowledges_nothing() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, mut client) = fenced(&mut scene);
+        let _ended = wire_invalidate(&mut scene, 2, 5);
+        let other = on_another_page(5);
+        let page = |name| page_of(&key(name), record().pages);
+        let now = scene.turn * 100;
+        let write = scene.owner.cover_begin(None, now).unwrap().unwrap();
+        let reply = write.run(&mut client);
+        scene.owner.drain(DrainStage::Mutations, now);
+        assert!(scene.owner.resume(Resume::Cut));
+        let mut budget = WorkBudget::new(1 << 12);
+        (scene.owner)
+            .invalidate_interval(&key(other), versions(3, 5), 4, &mut budget)
+            .unwrap();
+        let retry = wire_invalidate(&mut scene, 3, 5);
+        let after = (page(5) < page(other)).then_some(page(5));
+        let later = scene.owner.cover_begin(after, now).unwrap();
+        let later = later.expect("a later write starts");
+        assert_eq!(later.page(), page(other));
+        let mut acknowledged = Vec::new();
+        let ended = scene.owner.cover_end(reply, &mut acknowledged, now);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert!(acknowledged.is_empty(), "{acknowledged:?}");
+        assert_eq!(scene.owner.held_invalidations(), 2);
+        let before = commits(&store, 5);
+        let ended = scene
+            .owner
+            .cover_end(later.run(&mut client), &mut acknowledged, now);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert_eq!(acknowledged, [(key(other), versions(3, 5))]);
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, now)
+            .unwrap();
+        assert_eq!(
+            commits(&store, 5),
+            before + 1,
+            "the retry's own page commit"
+        );
+        scene.turns(4);
+        assert_eq!(invalidated(&mut scene), [retry.request]);
+    });
+}
+
+/// A follow-up request belongs to the write that produced it. Once a drain ended that write, `cover_continues`
+/// answers `false` for the request while a later write of the same page is in flight, and `true` for that write's
+/// own request.
+#[test]
+fn a_saved_follow_up_of_an_ended_write_is_dropped_behind_a_new_write_of_its_page() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, mut client) = fenced(&mut scene);
+        let on = page_of(&key(5), record().pages);
+        let page = Key::Page(shard(), on);
+        let current = store.0.borrow().current(&page).cloned().unwrap();
+        store.0.borrow_mut().limit = current.value.len() + 8;
+        let _ended = wire_invalidate(&mut scene, 2, 5);
+        let now = scene.turn * 100;
+        let asked = store.0.borrow().requests(&page);
+        let mut acknowledged = Vec::new();
+        let mut request = scene.owner.cover_begin(None, now).unwrap().unwrap();
+        for step in ["the re-read", "the saturated write"] {
+            let reply = request.run(&mut client);
+            request = match scene.owner.cover_end(reply, &mut acknowledged, now) {
+                Ok(Cover::Next(next)) => next,
+                ended => panic!("{step} does not follow: {ended:?}"),
+            };
+        }
+        let saved = request;
+        store.0.borrow_mut().limit = usize::MAX;
+        assert!(
+            scene.owner.cover_continues(&saved),
+            "its write is in flight"
+        );
+        scene.owner.drain(DrainStage::Mutations, now);
+        assert!(scene.owner.resume(Resume::Cut));
+        let retry = wire_invalidate(&mut scene, 3, 5);
+        let later = scene.owner.cover_begin(None, now).unwrap();
+        let later = later.expect("the page's next write starts");
+        assert_eq!(later.page(), on);
+        let mut requests = vec![saved, later];
+        requests.retain(|request| scene.owner.cover_continues(request));
+        let replies = PageRequest::run_all(requests, &mut client);
+        assert_eq!(
+            store.0.borrow().requests(&page),
+            asked + 3,
+            "the rejected write, its re-read and the new write; a fourth is the ended write's saturated write"
+        );
+        assert!(!crate::storage::store_tests::page(&store, on).saturated);
+        for reply in replies {
+            let ended = scene.owner.cover_end(reply, &mut acknowledged, now);
+            assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        }
+        assert_eq!(acknowledged, [(key(5), versions(3, 5))]);
+        scene.turns(4);
+        assert_eq!(invalidated(&mut scene), [retry.request]);
+    });
 }
 
 /// A coverage write the size limit rejects, with its reply delivered across `drain(Mutations)`, ends `Unresolved`
@@ -808,7 +983,6 @@ fn a_drain_to_stage_two_from_open_ends_uploads_and_a_lower_stage_changes_nothing
 /// `Closed` with the key kept in stage 2.
 #[test]
 fn the_local_paths_follow_the_drain_stages() {
-    use crate::storage::FillPublishError;
     fn ready_fill<'s, 'a>(
         scene: &mut Scene<'s, 'a>,
         name: u8,
@@ -866,6 +1040,47 @@ fn the_local_paths_follow_the_drain_stages() {
             );
         });
     }
+}
+
+#[test]
+fn a_local_fill_refused_behind_the_mutation_stop_takes_its_bytes_after_the_resume_and_a_staged_run_is_given_up()
+ {
+    let unit = crate::storage::IO_UNIT as u32;
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let body = payload(100, 6);
+        let (own, version) = (scene.storage, crate::storage::CacheVersion(4));
+        let [mut waiting, mut late] = [5, 6].map(|name| {
+            crate::storage::owner_fixture::reserve_at(own, &key(name), version, 0, body.len())
+                .expect("a fill record and units")
+        });
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        let taken = (scene.owner).receive_fill(&mut waiting, &body, &mut budget);
+        assert_eq!(taken.ok(), Some(body.len()));
+        let progress = scene.owner.fill_progress(&waiting);
+        assert_eq!(progress.outstanding_commands, 1, "premise: a run waits");
+        let sent = scene.owner.volume_report().writes_submitted;
+
+        scene.owner.drain(DrainStage::Mutations, scene.turn * 100);
+        let refused = (scene.owner).receive_fill(&mut late, &body, &mut budget);
+        assert_eq!(refused.err(), Some(ReceiveError::Closed));
+        scene.turns(8);
+        assert_eq!(scene.owner.volume_report().writes_submitted, sent);
+        let progress = scene.owner.fill_progress(&waiting);
+        assert!(progress.failed && progress.outstanding_commands == 0);
+
+        assert!(scene.owner.resume(Resume::Cut));
+        let taken = (scene.owner).receive_fill(&mut late, &body, &mut budget);
+        assert_eq!(taken.ok(), Some(body.len()), "no byte was consumed");
+        scene.turns(8);
+        let tries = &mut WorkBudget::new(1024);
+        let published = (scene.owner).publish_fill(late, u64::MAX, 2, tries);
+        drop(published.expect("the late fill publishes"));
+        assert!(scene.visible(6));
+        let published = (scene.owner).publish_fill(waiting, u64::MAX, 2, tries);
+        assert_eq!(published.err(), Some(FillPublishError::Incomplete));
+        assert!(!scene.visible(5));
+    });
 }
 
 /// In stage 2 headroom pressure evicts no member over many polls; after the resume the same pressure evicts the
@@ -945,6 +1160,36 @@ fn a_lost_volume_ends_the_drain_and_refuses_the_resume() {
     }
 }
 
+/// After a refused local write loses the volume, `invalidate` of a resident key returns
+/// `InvalidateError::Closed` and preserves the key's mapping.
+#[test]
+fn a_ram_invalidation_behind_a_lost_volume_is_refused_and_keeps_the_key() {
+    viewed_scene(|mut scene| {
+        assert!(scene.visible(1), "premise: object 1 is resident");
+        let body = payload(100, 6);
+        let mut fill = crate::storage::owner_fixture::reserve_at(
+            scene.storage,
+            &key(5),
+            crate::storage::CacheVersion(4),
+            0,
+            body.len(),
+        )
+        .unwrap();
+        scene.control.set_gone();
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        let _ = scene.owner.receive_fill(&mut fill, &body, &mut budget);
+        scene.turns(4);
+        assert!(
+            scene.owner.lost(),
+            "premise: a refused local write lost the volume"
+        );
+        drop(fill);
+        let removed = (scene.owner).invalidate(&key(1), 4, &mut WorkBudget::new(1 << 12));
+        assert_eq!(removed.err(), Some(InvalidateError::Closed));
+        assert!(scene.visible(1), "the refused removal keeps the mapping");
+    });
+}
+
 fn operation() -> ExitOperation {
     ExitOperation::new([7; 16]).unwrap()
 }
@@ -989,7 +1234,7 @@ fn resume_reopens_a_begin_from_either_stage_with_no_session_ended() {
                 exit(&scene),
                 Some((operation(), ExitStatus::Resumed(reason)))
             );
-            let _ = scene.begin(1, request(2, 1), 6);
+            let _ = scene.begin(1, request(0, 1), 6);
             let after: Vec<_> = (0..2)
                 .map(|peer| scene.owner.session_epoch(PeerId(peer)))
                 .collect();

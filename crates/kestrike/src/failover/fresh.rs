@@ -1,25 +1,28 @@
-//! Fresh acquisition brings a new owner to the fencing boundary (FB) on the pre-attached spare a flip made its
-//! shard's active volume, then activates the tenure there. [`Fresh::run`] orders its effects in this sequence and
-//! refuses at the first failed check: the record and listing checks; the local record and the enrollment of its pair
-//! in the volume record, both durable before the `E: 0 -> 1` compare-and-swap, which must succeed with an
-//! acknowledgment; the host ID, Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the
-//! FB value; the durable retention of the attachment's refusal; the activation record's write and read-back at its
-//! unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose `checkpoint` is `None`, first conditioned
-//! on the bump's committed version, so a record unchanged since the bump confirms on that first write; the fence of
-//! every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a `Fencing::fence_all` pass; and the release
-//! of that retention. The tenure starts with
-//! an empty index and serves misses until `Fencing::coverage` answers, so every FILL follows the fence of every
-//! page.
+//! Fresh acquisition brings a new owner to the fencing boundary (FB) on the pre-attached spare a flip made its shard's
+//! active volume, then activates the tenure there. `Fresh::run` orders its effects in this sequence and refuses at
+//! the first failed check: the record and listing checks, which end with the fencing's own judgment of the shard
+//! record's page cap (`Fencing::page_bytes`); the local record and the enrollment of its pair in the volume record,
+//! both durable before the `E: 0 -> 1` compare-and-swap, which must succeed with an acknowledgment; the host ID,
+//! Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the FB value; the look at the
+//! volume's root slots and signature places under that value ([`Device::look`]); the activation
+//! record's write and read-back at its unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose
+//! `checkpoint` is `None`, first conditioned on the bump's committed version, so a record unchanged since the bump
+//! confirms on that first write; and the fence of every coverage page.
+//! The tenure starts with an empty index and serves misses until `Fencing::coverage`
+//! answers, so every FILL follows the fence of every page.
 //!
 //! Invariants:
 //!
 //! - RecordsBeforeDevice: no device command precedes the record checks of [`poll::fresh`], the provisioning-path
 //!   origin and lineage none, and the acknowledged bump, so a host that no longer owns the volume, or a spare the
-//!   records or the listing retire, receives nothing from it. At `E > 0` the volume belongs to the restart sequence.
-//! - NoWriteBeforeFB: [`Fresh::run`] passes [`Device::write`] and [`Device::read`] the FB value minted by its own fresh Report.
-//! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump. A failed bump, a
-//!   timeout and a lost acknowledgment refuse, and a rerun at `E = 1` takes the restart sequence, whose own bump
-//!   activates `a = 4`.
+//!   records or the listing retire, receives nothing from it. The one device work a caller may do ahead of them is
+//!   the withheld attach of its own stage (the WITHHELD invariant of `storage::device::spdk::withheld`), which
+//!   resets and connects this host's own controller, with no host identifier, no reservation command and no read
+//!   or write: where a caller made one, this host's own controller may have been reset and connected ahead of a
+//!   refusal. At `E > 0` the volume belongs to the restart sequence.
+//! - NoWriteBeforeFB: `Fresh::run` passes the FB value from its own fresh Report to [`Device::look`],
+//!   [`Device::write`] and [`Device::read`].
+//! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump.
 //! - FreshIsEmpty, attachment scope: the path continues only on a listing of exactly the own attachment, the
 //!   listing premise of [`poll::fresh`].
 //! - Every refusal issues no later device command. A refusal on records that name this host and this volume active
@@ -28,12 +31,17 @@
 //!   `Reconciler::flip_for`. These
 //!   refusals request nothing: a read that returned no value or shows another owner, another active volume or
 //!   `E > 0`; a bump that failed its version condition, after which the next start rereads the stored record; a
-//!   deposing or controller-event status on the activation command; a Confirm store outcome that is unavailable,
-//!   unknown or a failed version condition; a shard record superseded before Confirm; every refusal of the
-//!   coverage fence, whose record and pages a replacement volume reads unchanged; a failed or unacknowledged
+//!   deposing or controller-event status on the activation command; a Confirm whose write or intervening reread ends
+//!   unavailable or unknown, in `StoreError::Refused(_)` or in [`StoreError::Log`]; a shard record superseded before
+//!   Confirm; every refusal of the
+//!   coverage fence, whose record and pages a replacement volume reads unchanged, and for the same reason a page cap
+//!   below the encoded empty page, which the record checks refuse ([`Check::PageCap`]) before the local record, the
+//!   enrollment and the bump, where the fence would refuse it behind them and every device command; a failed or
+//!   unacknowledged
 //!   enrollment write ([`Check::EnrollWrite`]); a listing whose sole discrepancy is the omission of this host's
 //!   attachment ([`Check::Unobserved`]), which keeps the volume; and an
 //!   activation read-back that decodes another volume's or tenure's record or damage ([`Check::Activation`]).
+//!   When `AdmissionError::reruns` holds for a [`Check::Persist`], [`Refused::flip`] is `None`.
 //!   When a bump returns [`Refusal::Unsent`], [`Refused::flip`] is `None`.
 //!   Once the bump committed, this sequence leaves `E = 1` on every refusal, so the next start takes the restart
 //!   sequence while the record stays as the bump wrote it. Two refusals show another writer moved the record, and
@@ -44,26 +52,25 @@
 //!   for this host's attach, then the bump, then Register. A pair the volume record refuses requests the empty
 //!   spare's flip, and an enrollment write without an acknowledgment requests nothing; a rerun finds the enrolled
 //!   pair or writes it.
-//! - KEY-PER-ATTACH: [`Fresh::run`] hands [`LocalRecords::persist`] the one key the volume record admits for this
+//! - KEY-PER-ATTACH: `Fresh::run` passes [`LocalRecords::persist`] the one key the volume record admits for this
 //!   host's live attach, the key of the pair already recorded for it or else [`VolumeRecord::attach_key`]. On a key
-//!   mismatch, `persist` returns an error before [`Fresh::run`] writes to the local record, the volume record or the
+//!   mismatch, `persist` returns an error before `Fresh::run` writes to the local record, the volume record or the
 //!   device.
-//! - RetainedRefusal: once `Fenced::fresh` accepts the fresh Report, and before [`Device::write`], [`Fresh::run`]
-//!   calls [`LocalRecords::retain_refusal`]. It calls [`LocalRecords::release_refusal`] on activation and on a
-//!   refusal from the activation write onward that requests no flip. Once that retention is written, a refusal that
-//!   requests a flip and a crash after FB both keep it, so the next restart refuses at its local-record step with
-//!   `Local::Retained` and requests the flip. A failed retention refuses with [`Check::Hold`] before the activation
-//!   write and removes the local record, so that restart refuses with `Local::Absent`; when the removal also fails,
-//!   restart runs on the volume in its state before any medium command. A refusal on an unknown bump outcome calls
-//!   `retain_refusal` before [`Fresh::run`] returns. Later fresh and restart starts of a retained attachment refuse
-//!   at or before their local-record step, preserving the request's target. A rerun at `E = 0` stopped by a
-//!   retained refusal requests the recovery target of the unknown bump that caused the retention.
+//! - RetainedRefusal: a refusal from the activation write onward that requests a flip calls
+//!   [`LocalRecords::retain_refusal`], so the next restart refuses at its local-record step with `Local::Retained` and
+//!   requests the flip. A refusal on an unknown bump outcome calls `retain_refusal` before `Fresh::run` returns.
+//!   Every other end of a run, the end of its process included, writes no retention. A failed retention refuses with
+//!   [`Check::Retention`] and removes the local record, so that restart refuses with `Local::Absent`; when the removal
+//!   also fails, restart runs on the volume behind the refusal, a failed medium command where the activation write
+//!   refused. Later fresh and restart starts of a retained attachment refuse at or before their local-record step,
+//!   preserving the request's target. A rerun at `E = 0` stopped by a retained refusal requests the recovery target of
+//!   the unknown bump that caused the retention.
 //! - ACTIVATION-INERT: the activation unit carries no authority. The acknowledged bump and the fresh Report are the
 //!   tenure's authority, so a delayed write of a predecessor's activation record, or a torn activation unit, refuses
-//!   this attempt with no flip: the retention releases, `E = 1` sends the next start to the restart sequence on the
-//!   same volume, and no activation-unit content causes volume replacement.
-//! - OWNER-FENCED-BEFORE-STANDBY: [`Fresh::run`] fences its coverage pages only after `Fenced::fresh` accepts the
-//!   fresh Report. [`Reconciler::record_standby`](crate::failover::reconcile::Reconciler::record_standby) and
+//!   this attempt with no flip: `E = 1` sends the next start to the restart sequence on the same volume, and no
+//!   activation-unit content causes volume replacement.
+//! - OWNER-FENCED-BEFORE-STANDBY: `Fresh::run` fences its coverage pages only after `Fenced::fresh` accepts the fresh Report.
+//!   [`Reconciler::record_standby`](crate::failover::reconcile::Reconciler::record_standby) and
 //!   [`enroll_standby`](crate::failover::reconcile::enroll_standby) check page 0 for a fence of the shard record's
 //!   generation, so a standby registers only after that Report.
 
@@ -74,20 +81,34 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Layout, Lineage, Reach, ShardRecord, VolumeId, VolumeRecord,
+    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, Record, ShardRecord, VolumeId,
+    VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
-use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
+use crate::failover::restart::{Failed, Local, bump_target, enrolled, exhausted, parse};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
+use crate::failover::single_reach::other_instance;
 use crate::net::ownership::Shard;
 use crate::storage::activation::{Action, ActivationStep, Command, Fault, RECORD_LEN};
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Bumped, Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
 use crate::storage::{
     ControllerEvent, Crc32c, DeviceStatus, Fenced, ReservationLimits, Session, SessionRefusal,
+    Unwritten,
 };
 
 use crate::failover::admission::AdmissionError;
+
+/// First-bump settlement reads the shard record at most `SETTLE_ROUNDS` times.
+pub const SETTLE_ROUNDS: usize = 10;
+
+/// The pause, in microseconds, ahead of each settling read after the first.
+pub const SETTLE_WAIT_US: u64 = 2_000_000;
+
+/// First-bump settlement starts a later round, and sends a bump, only while less than `SETTLE_SPAN_US` microseconds
+/// have passed since it began. An in-flight call can finish after that limit. The limit applies only when the initial
+/// [`Client::pause`] call and the one before that round or bump both return timestamps.
+pub const SETTLE_SPAN_US: u64 = 20_000_000;
 
 /// Device completions preserve their raw failure status. `Ok` acknowledges the step's completion; Report
 /// supplies the complete extended report used to establish the fencing boundary.
@@ -100,6 +121,15 @@ pub trait Device {
 
     fn report(&mut self) -> Result<Vec<u8>, Failed>;
 
+    /// Reads the volume's root slots and signature places under `fenced`. `Some` ends the acquisition before its
+    /// activation write.
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &Session,
+    ) -> Result<Option<Unwritten>, Failed>;
+
     fn write(&mut self, fenced: &Fenced, unit: u64, bytes: &[u8; RECORD_LEN])
     -> Result<(), Failed>;
 
@@ -109,7 +139,7 @@ pub trait Device {
 /// The fresh path's local-record effects on the host's state directory.
 pub trait LocalRecords {
     /// Durably writes the local record for the holder's attachment under `key` at the shard record's attempt counter
-    /// `attempt`. [`Fresh::run`] bumps `E` only after `persist` succeeds. `key` is the one key the volume record
+    /// `attempt`. `Fresh::run` increments `E` only after `persist` succeeds. `key` is the one key the volume record
     /// admits for the holder's live attach: the key of the pair already recorded for it, or else
     /// [`VolumeRecord::attach_key`] (KEY-PER-ATTACH). An implementation returns [`AdmissionError::Key`], before any
     /// write, when the record it would write or keep carries another full key than `key`. If the attachment has a
@@ -122,17 +152,11 @@ pub trait LocalRecords {
     ) -> Result<LocalRecord, AdmissionError>;
 
     /// Durably records that `record`'s binding and key incarnation are excluded from fresh persistence and from the
-    /// restart local-record read, until [`LocalRecords::release_refusal`] removes the exclusion. `record` is the one
+    /// restart local-record read. `record` is the one
     /// `persist` returned. When the exclusion cannot be recorded, the implementation removes the local record so that
-    /// restart refuses at its local-record step; `retain_refusal` returns the recording error, or `DurableWrite` with
-    /// the local record in place when that removal also fails.
+    /// restart refuses at its local-record step; `retain_refusal` returns the recording error, or `DurableWrite`
+    /// when that removal also fails.
     fn retain_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
-
-    /// Durably removes the exclusion [`LocalRecords::retain_refusal`] recorded for `record`; an absent exclusion
-    /// counts as removed. A failed removal returns its error with the exclusion recorded, or with the local record
-    /// removed when the exclusion can be neither kept nor recorded again; when that removal also fails, it returns
-    /// with the exclusion gone and the local record in place.
-    fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
 }
 
 /// The first failed protocol check, including store, binding, device and post-boundary validation failures.
@@ -145,9 +169,15 @@ pub enum Check {
     /// The step-1 shard record names this reach, which the single-reach fresh sequence serves; the refusal requests no
     /// flip and comes before any write.
     Reach(Reach),
+    PastLimit(PastLimit),
     Volume(Trigger),
     Origin,
     Exhausted(SessionRefusal),
+    /// The record checks: the shard record's `C_page` lies below the encoded empty page, by the judgment the fence
+    /// makes of it (`Fencing::page_bytes`). The refusal precedes the local record, the enrollment, the bump and
+    /// every device command, requests no flip and leaves `E = 0`. [`Check::Fencing`] is the fence's own refusal
+    /// behind the bump; the two stay apart because a refusal's phase tells the bump's state.
+    PageCap,
     Persist(AdmissionError),
     /// The enrollment write of the volume record failed or returned no acknowledgment.
     EnrollWrite(StoreError),
@@ -160,13 +190,14 @@ pub enum Check {
     Acquire(Failed),
     Report(Failed),
     NotSole(NotSole),
-    Hold(AdmissionError),
     Write(Failed),
     /// The activation read-back completed with a deposing or controller-event status; any other failed read-back
-    /// counts as a torn read of the step.
+    /// counts as a torn read of the step. A failed root slot read of [`Device::look`] carries its status here.
     Read(Failed),
     /// The activation read-back decoded another volume's or tenure's record, or damage; the activation unit carries
     /// no authority, so the refusal requests no flip (ACTIVATION-INERT).
+    ///
+    /// [`Fault::Held`] carries what [`Device::look`] returned before the activation write.
     Activation(Fault),
     Confirm(StoreError),
     /// The shard record names another `(g, owner, E)` or another active volume.
@@ -175,14 +206,13 @@ pub enum Check {
     Named,
     Fencing(FencingRefusal),
     Fence(Withdraw),
-    /// Page `page` remains unresolved after [`FENCE_ROUNDS`] fencing rounds.
+    /// Page `page` remains unfenced when `Fencing::fenced` ends.
     UnresolvedPage {
         page: u16,
     },
-    /// [`LocalRecords::release_refusal`] failed with this error on activation.
-    Release(AdmissionError),
-    /// Retention failed with `error` while handling refusal `original`: retain after an unknown bump outcome, or
-    /// release when the refusal requests no flip.
+    /// [`LocalRecords::retain_refusal`] failed with `error` for the refusal of `original`: a bump of unknown
+    /// outcome, or a check from the activation write onward that requests a flip. `Fresh::run` returns
+    /// [`Check::Retention`] with the flip from `original`.
     Retention {
         original: Box<Check>,
         error: AdmissionError,
@@ -206,9 +236,10 @@ impl Check {
     /// read `false` because they show a later tenure, so the next start's role read selects the sequence: a
     /// [`Check::Superseded`], whose Confirm reread showed the shard record naming another `(g, owner, E)` or another
     /// active volume, and a [`Check::Fence`] of a page whose newer fence is an activated session
-    /// ([`Session::is_activated`]), which only a later tenure writes. Every other coverage refusal, a newer fence
-    /// that is no activated session included, leaves the record as the bump wrote it and reads `true`. A
-    /// [`Check::Bump`] reads `false`. [`Refused::flip`] is `None` for [`Refusal::Unsent`] and for a
+    /// ([`Session::is_activated`]), which only a later tenure writes. Every other refusal of the coverage fence, a
+    /// newer fence that is no activated session included, leaves the record as the bump wrote it and reads `true`. A
+    /// [`Check::Bump`] reads `false`, and so does a [`Check::PageCap`], which the record checks refuse ahead of the
+    /// bump. [`Refused::flip`] is `None` for [`Refusal::Unsent`] and for a
     /// failed version condition. The phase marks the bump because the first device command is the next point of
     /// refusal after it.
     pub(crate) fn restarts(&self) -> bool {
@@ -231,9 +262,11 @@ impl Check {
             | Check::Deposed
             | Check::Restart
             | Check::Reach(_)
+            | Check::PastLimit(_)
             | Check::Volume(_)
             | Check::Origin
             | Check::Exhausted(_)
+            | Check::PageCap
             | Check::Persist(_)
             | Check::EnrollWrite(_)
             | Check::EnrollRefused(_)
@@ -244,8 +277,7 @@ impl Check {
             | Check::Acquire(_)
             | Check::Report(_)
             | Check::NotSole(_) => Phase::BeforeFb,
-            Check::Hold(_)
-            | Check::Write(_)
+            Check::Write(_)
             | Check::Read(_)
             | Check::Activation(_)
             | Check::Confirm(_)
@@ -253,8 +285,7 @@ impl Check {
             | Check::Named
             | Check::Fencing(_)
             | Check::Fence(_)
-            | Check::UnresolvedPage { .. }
-            | Check::Release(_) => Phase::AfterFb,
+            | Check::UnresolvedPage { .. } => Phase::AfterFb,
             Check::Retention { original, .. } => original.phase(),
         }
     }
@@ -270,7 +301,8 @@ pub struct Refused {
 impl Refused {
     /// A recovering request accounts for a bump that may still commit after an unknown outcome, including the bump
     /// behind a refusal retained when `flip.attempts == 0`. A [`Check::Retention`] requests the exact target.
-    pub fn retirement(&self, volume: VolumeId) -> Option<Retirement> {
+    /// The request names `shard`, the shard of the sequence that refused, as its issuing shard.
+    pub fn retirement(&self, shard: Shard, volume: VolumeId) -> Option<Retirement> {
         let trigger = match &self.check {
             Check::Volume(trigger) => trigger.clone(),
             Check::NotSole(refusal) if refusal.observed() => Trigger::Report(*refusal),
@@ -278,11 +310,13 @@ impl Refused {
         };
         let flip = self.flip?;
         match self.check {
-            Check::Bump(StoreError::Unknown) => Retirement::recovering(volume, flip, trigger),
-            Check::Persist(AdmissionError::Retained) if flip.attempts == 0 => {
-                Retirement::recovering(volume, flip, trigger)
+            Check::Bump(StoreError::Unknown) => {
+                Retirement::recovering(shard, volume, flip, trigger)
             }
-            _ => Retirement::new(volume, Role::Active, flip, trigger),
+            Check::Persist(AdmissionError::Retained) if flip.attempts == 0 => {
+                Retirement::recovering(shard, volume, flip, trigger)
+            }
+            _ => Retirement::new(shard, volume, Role::Active, flip, trigger),
         }
     }
 }
@@ -307,6 +341,24 @@ pub struct Activated {
 }
 
 impl Activated {
+    fn of(
+        session: Session,
+        fenced: Fenced,
+        fencing: Fencing,
+        volume: &VolumeRecord,
+        host: crate::failover::records::Host,
+    ) -> Self {
+        Self {
+            recorded: volume.recorded_pairs(),
+            ended: volume.ended_attach_pairs().copied().collect(),
+            attach: volume.pinned_attach(host, fenced.own()),
+            layout: volume.layout,
+            session,
+            fenced,
+            fencing,
+        }
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }
@@ -329,15 +381,25 @@ impl Activated {
 
     /// The session, the fencing-boundary value, the fencing, the recorded pairs with those of ended attaches, and
     /// the volume record's layout.
-    pub(crate) fn into_parts(self) -> (Session, Fenced, Fencing, (Vec<Pair>, Vec<Pair>), Layout) {
-        (
-            self.session,
-            self.fenced,
-            self.fencing,
-            (self.recorded, self.ended),
-            self.layout,
-        )
+    pub(crate) fn into_parts(self) -> Parts {
+        Parts {
+            session: self.session,
+            fenced: self.fenced,
+            fencing: self.fencing,
+            recorded: self.recorded,
+            ended: self.ended,
+            layout: self.layout,
+        }
     }
+}
+
+pub(crate) struct Parts {
+    pub(crate) session: Session,
+    pub(crate) fenced: Fenced,
+    pub(crate) fencing: Fencing,
+    pub(crate) recorded: Vec<Pair>,
+    pub(crate) ended: Vec<Pair>,
+    pub(crate) layout: Layout,
 }
 
 /// `Refusals` tracks fresh-activation refusals by the refusing check's phase, refusals that requested a flip, and
@@ -376,7 +438,7 @@ pub struct Fresh {
 }
 
 impl Fresh {
-    pub fn run<S: Store, L: WatermarkLog>(
+    pub(crate) fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         plane: &mut impl ControlPlane,
@@ -402,6 +464,12 @@ impl Fresh {
         let read = Target::of(shard.value());
         let held = volume.value();
         let host = self.holder.host;
+        if other_instance(&self.holder, held) {
+            return Err(Refused {
+                check: Check::Local(Local::Binding),
+                flip: None,
+            });
+        }
         let Some(key) = held.enrollment_key(host) else {
             let refusal = if held.live(host).is_some() {
                 Enrollment::Key
@@ -416,8 +484,8 @@ impl Fresh {
         let record = local
             .persist(&self.holder, read.attempts, key)
             .map_err(|error| Refused {
+                flip: (!error.reruns()).then_some(read),
                 check: Check::Persist(error),
-                flip: Some(read),
             })?;
         if !self.holder.binds(record.binding()) {
             return Err(Refused {
@@ -441,7 +509,34 @@ impl Fresh {
                 });
             }
         };
-        self.acquire_recorded(client, local, device, &shard, &record, &enrolled)
+        let bumped = self.bump_first(client, plane, local, &shard, &record)?;
+        self.acquire_recorded(client, local, device, bumped, &record, &enrolled)
+    }
+
+    fn bump_first<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        plane: &mut impl ControlPlane,
+        local: &mut impl LocalRecords,
+        shard: &Read<ShardRecord>,
+        record: &LocalRecord,
+    ) -> Result<Bumped, Refused> {
+        let read = Target::of(shard.value());
+        let sent = match client.bump(shard) {
+            Err(StoreError::Unknown) => self.settle(client, plane, shard, record.pair())?,
+            sent => sent,
+        };
+        sent.map_err(|error| {
+            let unknown = matches!(error, StoreError::Unknown);
+            let refused = Refused {
+                flip: (!uncommitted(&error)).then(|| bump_target(&error, read)),
+                check: Check::Bump(error),
+            };
+            match unknown {
+                true => retained(local, record, refused),
+                false => refused,
+            }
+        })
     }
 
     fn acquire_recorded<S: Store, L: WatermarkLog>(
@@ -449,46 +544,116 @@ impl Fresh {
         client: &mut Client<S, L>,
         local: &mut impl LocalRecords,
         device: &mut impl Device,
-        shard: &Read<ShardRecord>,
+        bumped: Bumped,
         record: &LocalRecord,
         enrolled: &Read<VolumeRecord>,
     ) -> Result<Activated, Refused> {
-        let read = Target::of(shard.value());
         let own = record.pair();
-        let bumped = client.bump(shard).map_err(|error| {
-            let unknown = matches!(error, StoreError::Unknown);
-            let refused = Refused {
-                flip: (!uncommitted(&error)).then(|| bump_target(&error, read)),
-                check: Check::Bump(error),
-            };
-            match unknown.then(|| local.retain_refusal(record)) {
-                Some(Err(error)) => Refused {
-                    check: Check::Retention {
-                        original: Box::new(refused.check),
-                        error,
-                    },
-                    ..refused
-                },
-                _ => refused,
-            }
-        })?;
-        let own_target = Target {
-            attempts: read.attempts + 1,
-            ..read
-        };
+        let committed = bumped.committed().clone();
+        let session =
+            Session::activate(bumped).expect("the record checks refused an exhausted generation");
+        let own_target = session.target();
         let refuse = |check| Refused {
             check,
             flip: Some(own_target),
         };
-        let committed = bumped.committed().clone();
-        let session =
-            Session::activate(bumped).expect("the record checks refused an exhausted generation");
         device
             .set_host_id(own.exhid)
             .map_err(|failed| refuse(Check::HostId(failed)))?;
         device
             .register(own)
             .map_err(|failed| refuse(Check::Register(failed)))?;
+        let fenced = self.boundary(device, own, own_target)?;
+        self.look(device, &fenced, (enrolled.value().layout.units, &session))?;
+        let tenure = (&session, own_target, &committed);
+        let fencing = self.served(client, local, device, &fenced, tenure, record)?;
+        Ok(Activated::of(
+            session,
+            fenced,
+            fencing,
+            enrolled.value(),
+            self.holder.host,
+        ))
+    }
+
+    fn settle<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        plane: &mut impl ControlPlane,
+        first: &Read<ShardRecord>,
+        own: Pair,
+    ) -> Result<Result<Bumped, StoreError>, Refused> {
+        let started = client.pause(0);
+        let spent = |now: Option<u64>| {
+            let waited = now.zip(started);
+            waited.is_some_and(|(now, from)| now.saturating_sub(from) >= SETTLE_SPAN_US)
+        };
+        for round in 0..SETTLE_ROUNDS {
+            if round > 0 && spent(client.pause(SETTLE_WAIT_US)) {
+                break;
+            }
+            let read = self.reads(client);
+            if let Ok((shard, _)) = &read
+                && first_attempt_over(first.value(), shard.value())
+            {
+                return Err(Refused {
+                    check: Check::Restart,
+                    flip: None,
+                });
+            }
+            let judged = read.and_then(|(shard, volume)| {
+                self.judged(plane, shard.value(), volume.value())?;
+                Ok((shard, volume))
+            });
+            let (read, volume) = match judged {
+                Ok(read) => read,
+                Err(_) if client.withdrawn() => break,
+                Err(Refused {
+                    check: Check::Records(_) | Check::Unobserved,
+                    ..
+                }) => continue,
+                Err(_) => break,
+            };
+            let stands = read.value().succeeds(first.value()).is_ok()
+                && enrolled(&self.holder, volume.value(), own).is_ok();
+            if !stands || spent(client.pause(0)) {
+                break;
+            }
+            match client.bump(&read) {
+                Ok(bumped) => return Ok(Ok(bumped)),
+                Err(error @ (StoreError::Log | StoreError::Regression(_))) => {
+                    return Ok(Err(error));
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(Err(StoreError::Unknown))
+    }
+
+    pub(super) fn look(
+        &self,
+        device: &mut impl Device,
+        fenced: &Fenced,
+        (units, session): (u64, &Session),
+    ) -> Result<(), Refused> {
+        let check = match device.look(fenced, units, session) {
+            Ok(None) => return Ok(()),
+            Ok(Some(held)) => Check::Activation(Fault::Held(held)),
+            Err(failed) => Check::Read(failed),
+        };
+        Err(Refused { check, flip: None })
+    }
+
+    fn boundary(
+        &self,
+        device: &mut impl Device,
+        own: Pair,
+        own_target: Target,
+    ) -> Result<Fenced, Refused> {
+        let refuse = |check| Refused {
+            check,
+            flip: Some(own_target),
+        };
         device
             .acquire(own)
             .map_err(|failed| refuse(Check::Acquire(failed)))?;
@@ -503,43 +668,25 @@ impl Fresh {
             };
             self.limits.registrants() as usize
         ];
-        let fenced = parse(self.limits, &bytes, &mut entries)
+        parse(self.limits, &bytes, &mut entries)
             .and_then(|report| Fenced::fresh(&report, own, &self.bounds))
-            .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
-        local
-            .retain_refusal(record)
-            .map_err(|error| refuse(Check::Hold(error)))?;
-        let fencing =
-            match self.serve_from(client, device, &fenced, &session, own_target, &committed) {
-                Ok(fencing) => {
-                    local
-                        .release_refusal(record)
-                        .map_err(|error| refuse(Check::Release(error)))?;
-                    fencing
-                }
-                Err(refused) if refused.flip.is_none() => {
-                    return Err(match local.release_refusal(record) {
-                        Ok(()) => refused,
-                        Err(error) => Refused {
-                            check: Check::Retention {
-                                original: Box::new(refused.check),
-                                error,
-                            },
-                            flip: None,
-                        },
-                    });
-                }
-                Err(refused) => return Err(refused),
-            };
-        Ok(Activated {
-            session,
-            fenced,
-            fencing,
-            recorded: enrolled.value().recorded_pairs(),
-            ended: enrolled.value().ended_attach_pairs().copied().collect(),
-            attach: enrolled.value().pinned_attach(self.holder.host, own),
-            layout: enrolled.value().layout,
-        })
+            .map_err(|refusal| refuse(Check::NotSole(refusal)))
+    }
+
+    fn served<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &mut impl LocalRecords,
+        device: &mut impl Device,
+        fenced: &Fenced,
+        (session, own_target, committed): (&Session, Target, &Read<ShardRecord>),
+        record: &LocalRecord,
+    ) -> Result<Fencing, Refused> {
+        self.serve_from(client, device, fenced, session, own_target, committed)
+            .map_err(|refused| match refused.flip {
+                Some(_) => retained(local, record, refused),
+                None => refused,
+            })
     }
 
     fn serve_from<S: Store, L: WatermarkLog>(
@@ -564,14 +711,29 @@ impl Fresh {
         let confirmed = self.confirm(client, own_target, committed)?;
         // A fence refusal comes from the shard's record or its coverage pages, which a replacement volume reads
         // unchanged, so it requests no flip, as in the restart and takeover sequences.
-        self.fence(client, confirmed.value(), session)
-            .map_err(|check| Refused { check, flip: None })
+        let fencing = self
+            .fence(client, confirmed.value(), session)
+            .map_err(|check| Refused { check, flip: None })?;
+        close(client, &confirmed).map_err(|error| Refused {
+            check: Check::Confirm(error),
+            flip: None,
+        })?;
+        Ok(fencing)
     }
 
     fn records<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         plane: &mut impl ControlPlane,
+    ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Refused> {
+        let (shard, volume) = self.reads(client)?;
+        self.judged(plane, shard.value(), volume.value())?;
+        Ok((shard, volume))
+    }
+
+    fn reads<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
     ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Refused> {
         let unread = |error| Refused {
             check: Check::Records(error),
@@ -583,7 +745,15 @@ impl Fresh {
         let shard = client
             .read::<ShardRecord>(Key::Shard(self.shard))
             .map_err(unread)?;
-        let record = shard.value();
+        Ok((shard, volume))
+    }
+
+    fn judged(
+        &self,
+        plane: &mut impl ControlPlane,
+        record: &ShardRecord,
+        held: &VolumeRecord,
+    ) -> Result<(), Refused> {
         let quiet = |check| Refused { check, flip: None };
         if record.reach != Reach::Shared {
             return Err(quiet(Check::Reach(record.reach)));
@@ -597,10 +767,13 @@ impl Fresh {
         if record.active != self.holder.volume || record.owner != self.holder.host {
             return Err(quiet(Check::Deposed));
         }
+        if let Err(past) = record.within_limit() {
+            return Err(quiet(Check::PastLimit(past)));
+        }
         let listed = plane.attachments(&self.holder.volume).ok();
         let reads = Reads {
             shard: Some(record),
-            volume: Some(volume.value()),
+            volume: Some(held),
             listed: listed.as_deref(),
             peers: &[],
         };
@@ -619,12 +792,15 @@ impl Fresh {
             check,
             flip: Some(Target::of(record)),
         };
-        let held = volume.value();
         if held.source != CreationSource::Provisioned || held.lineage != Lineage::None {
             return Err(refuse(Check::Origin));
         }
         exhausted(record).map_err(|refusal| refuse(Check::Exhausted(refusal)))?;
-        Ok((shard, volume))
+        // The one refusal of `Fencing::page_bytes` is the page cap, which the fence would find behind the bump.
+        if Fencing::page_bytes(record).is_err() {
+            return Err(quiet(Check::PageCap));
+        }
+        Ok(())
     }
 
     fn activate(
@@ -672,9 +848,7 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: (!matches!(error, StoreError::Unavailable | StoreError::Unknown)
-                && !uncommitted(&error))
-            .then_some(own),
+            flip: confirm_flips(&error).then_some(own),
         };
         if bumped.value().checkpoint.is_none() {
             match client.replace(bumped, *bumped.value()) {
@@ -714,6 +888,30 @@ impl Fresh {
     }
 }
 
+/// Before returning a tenure, a start calls `close` to rewrite `written`'s value at `written`'s version.
+///
+/// Precondition: `written` is the start's own last write of the shard record, and `Fencing::fenced` has fenced
+/// every coverage page under the start's session.
+pub(super) fn close<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    written: &Read<ShardRecord>,
+) -> Result<Read<ShardRecord>, StoreError> {
+    client.replace(written, *written.value())
+}
+
+/// Whether `now` holds attempt 1 of the tenure `first` holds, with an empty checkpoint and an empty ancestry.
+fn first_attempt_over(first: &ShardRecord, now: &ShardRecord) -> bool {
+    let attempt = Target {
+        attempts: 1,
+        ..Target::of(first)
+    };
+    now.shard == first.shard
+        && now.active == first.active
+        && Target::of(now) == attempt
+        && now.checkpoint.is_none()
+        && now.ancestry.as_slice().is_empty()
+}
+
 /// `Refusal::Condition` and `Refusal::Unsent` establish that the write remained uncommitted.
 /// When a bump or Confirm returns either refusal, `Refused::flip` is `None`.
 fn uncommitted(error: &StoreError) -> bool {
@@ -723,9 +921,41 @@ fn uncommitted(error: &StoreError) -> bool {
     )
 }
 
+fn confirm_flips(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Throttled
+            | StoreError::Absent
+            | StoreError::Codec(_)
+            | StoreError::Successor(_)
+            | StoreError::Flip(_)
+            | StoreError::Stale(_)
+            | StoreError::AttemptsExhausted
+            | StoreError::Regression(_)
+            | StoreError::Withdrawn
+            | StoreError::Namespace
+    )
+}
+
+fn retained(local: &mut impl LocalRecords, record: &LocalRecord, refused: Refused) -> Refused {
+    match local.retain_refusal(record) {
+        Ok(()) => refused,
+        Err(error) => Refused {
+            check: Check::Retention {
+                original: Box::new(refused.check),
+                error,
+            },
+            flip: refused.flip,
+        },
+    }
+}
+
 fn ends_tenure(status: DeviceStatus) -> bool {
     status.deposes() || ControllerEvent::of_status(status).is_some()
 }
+
+#[path = "fresh_resume.rs"]
+pub(crate) mod resume;
 
 #[cfg(test)]
 #[path = "fresh_tests.rs"]

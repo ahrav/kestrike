@@ -43,6 +43,12 @@ const EMPTY: &str = "echo '{\"refusals\": [], \"reported\": []}'\n";
 /// `root` as the directory under which the census stages, and
 /// returns each refusal as `<code> <record> <reason>` with the reported value, or the fault.
 fn census(starts: &Starts, root: &Path) -> Result<(Vec<String>, String), String> {
+    marked_census(starts, root).map_err(|(fault, _)| fault)
+}
+
+/// `marked_census` is [`census`] with the fault's mark of a refused reservation beside its
+/// text.
+fn marked_census(starts: &Starts, root: &Path) -> Result<(Vec<String>, String), (String, bool)> {
     let catalog = json::parse(r#"{"baseline": 3, "records": [{"id": "unshaped"}]}"#).unwrap();
     let inventory = json::parse(r#"{"baseline": 3}"#).unwrap();
     let shown = |(refusals, reported): (Vec<super::Refusal>, _)| {
@@ -54,7 +60,7 @@ fn census(starts: &Starts, root: &Path) -> Result<(Vec<String>, String), String>
     };
     judged(starts, root, &catalog, &inventory, &[])
         .map(shown)
-        .map_err(|fault| fault.to_string())
+        .map_err(|fault| (fault.to_string(), fault.found_no_room()))
 }
 
 fn started(scratch: &Path) -> (Vec<String>, PathBuf) {
@@ -199,6 +205,45 @@ fn the_census_judges_the_exit_with_its_document_and_removes_its_files_at_each_en
         assert_eq!(found, expected, "{body}");
         assert!(absent(&staged), "{body}: {} stands", staged.display());
     }
+}
+
+/// A valid document of the classifier whose parse finds no room is a crash of the read, which
+/// names the command and the reservation, and no document of another form. The stand-in
+/// prints a document whose `reported` holds 16,384 numbers. Under the thread's limit the
+/// reader is refused the one reservation that takes the array past 4,096 values, room for one
+/// more value, and with the limit lifted the same output is the census. The control is an
+/// output that is no JSON ahead of its wide array, which is the crash of a classifier that
+/// exited 0 with no document under the limit, on no refused request, and without it. A reader
+/// on the parser that takes no refusal ends the test executable at the refused reservation,
+/// through the allocation error handler. The crash carries the mark of a refused reservation
+/// (`Fault::found_no_room`) and the control's carries none; a reader that builds its crash
+/// with no mark fails.
+#[test]
+fn a_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_document() {
+    use super::test_support::{ROOM, WIDE, no_room, wide};
+    use crate::heap::{limited, refusals};
+
+    let document = |first: &str| format!(r#"{{"refusals": [], "reported": {}}}"#, wide(first, "0"));
+    let scratch = Scratch::new("census-no-room");
+    let starts = stand_in(&scratch, "cat \"$0.printed\"\n");
+    let printed = scratch.0.join("supervisor.printed");
+    let root = std::env::temp_dir();
+    let reported =
+        |(refusals, reported): (Vec<String>, String)| (refusals, reported.matches('0').count());
+    let judge = || marked_census(&starts, &root).map(reported);
+
+    fs::write(&printed, document("0")).expect("the document is written");
+    let fault = format!(
+        "{SHOWN} printed an output whose read found no room: {}",
+        no_room(&document("0"))
+    );
+    assert_eq!(refusals(|| limited(ROOM, judge)), (Err((fault, true)), 1));
+    assert_eq!(judge(), Ok((Vec::new(), WIDE)));
+
+    fs::write(&printed, document("nope")).expect("the document is written");
+    let blamed = Err((format!("{SHOWN} exited 0: "), false));
+    assert_eq!(refusals(|| limited(ROOM, judge)), (blamed.clone(), 0));
+    assert_eq!(judge(), blamed);
 }
 
 const ROLE: &str = "KESTRIKE_CENSUS_ROLE";

@@ -1,11 +1,12 @@
 use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
-use super::super::coverage::declared;
 use super::super::coverage::tests::{
     Recorded, command_failure, command_row, holds_recording, probes, recorded,
     recorded_commands_give_the_scripts_argv_or_refuse, recorded_from, source,
 };
+use super::super::forms::declaration;
+use super::super::names_tests;
 use super::super::{CaseFields, DISPATCH, Depth};
 use super::*;
 use crate::json::Value;
@@ -43,8 +44,239 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
+    assert_eq!(cases.len(), 41);
+    cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
+}
+
+const ADDED: &str = "join-coverage-preserve-mutant-acknowledged-entry-stays-live";
+const SIBLING: &str = "join-coverage-preserve-mutant-fallback-before-page-fence";
+/// The frozen `quint/join_check.py` renders the `case.qnt` of `ADDED` with this SHA-256 from
+/// the recorded `joins.qnt`.
+const ADDED_INSTANCE: &str = "abefa9fccd362494e1d7958fc225278d8b4e77b7bf80e5f5e8ca3620ca3394bd";
+
+#[test]
+fn the_added_mutant_holds_the_recorded_search_of_its_projection_under_its_own_replacement() {
+    let named = |row: &&Value| fields(object(row).get("fields").unwrap()).name == SIBLING;
+    let recorded = object(RECORDED.cases.iter().find(named).unwrap());
+    let listed = |row: &Value| fields(object(row).get("fields").unwrap()).name == ADDED;
+    assert!(!RECORDED.cases.iter().any(listed));
+    let mut wanted = fields(recorded.get("fields").unwrap());
+    wanted.name = ADDED.into();
+    wanted.invariant = Some("InvalidationNotReinstated".into());
+    wanted.mutations = vec![(
+        "P::drop(r.k - 1, \"invalidate\")".into(),
+        concat!(
+            "P::issuing, P::tick(\"invalidate\"), ",
+            "P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }"
+        )
+        .into(),
+    )];
+    let cases = (FAMILY.module.cases)(None).unwrap();
+    let case = cases.iter().find(|c| c.fields().name == ADDED).unwrap();
+    assert_eq!(case.fields(), &wanted);
+
+    let mut argv: Vec<&str> = array(recorded.get("argv").unwrap())
+        .iter()
+        .map(text)
+        .collect();
+    let at = argv.iter().position(|word| *word == "--invariant").unwrap();
+    assert_eq!(argv[at + 1], "DropCovered");
+    argv[at + 1] = "InvalidationNotReinstated";
+    let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
+    let got = DISPATCH
+        .command(case, quint, evidence, Some(1), None)
+        .unwrap();
+    assert_eq!(got, argv.iter().map(OsString::from).collect::<Vec<_>>());
+
+    let texts = DISPATCH.inputs(case, &source()).unwrap();
+    let rows = array(recorded.get("texts").unwrap());
+    assert_eq!(texts.len(), rows.len());
+    for ((name, body), row) in texts.iter().zip(rows) {
+        let [file, digest] = array(row) else {
+            panic!("a text row is a name and a digest")
+        };
+        assert_eq!(name, text(file));
+        let digest = if name == "case.qnt" {
+            ADDED_INSTANCE
+        } else {
+            text(digest)
+        };
+        if holds(name) {
+            assert_eq!(hex(body.as_bytes()), digest, "{name}");
+        }
+    }
+}
+
+type Replaced = Option<(&'static str, &'static str)>;
+
+/// Each row gives a case of `coverage-replacement` as its name, its invariant or witness, its replacement and the
+/// SHA-256 of its `case.qnt`.
+const REPLACEMENT: [(&str, &str, Replaced, &str); 14] = [
+    (
+        "safety",
+        "safety",
+        None,
+        "7ebc446e3bb69486815309352a52e68c7e76ccf061f2bcdcfc429702122ba66d",
+    ),
+    (
+        "reach-witnessOldDiskReopened",
+        "witnessOldDiskReopened",
+        None,
+        "165c0250ea180c35327b91b415c9b676f419c5ec0131af07659108c4f339b088",
+    ),
+    (
+        "reach-witnessNewDiskReopened",
+        "witnessNewDiskReopened",
+        None,
+        "c218d549d82a61a873adae8283762f160bd2f8f77d6c9c20dc13ef55c72e6ba6",
+    ),
+    (
+        "reach-witnessReturnThenServes",
+        "witnessReturnThenServes",
+        None,
+        "ec25ab279b3781e43a259a4cad90e83624a509f1e8a6cea64b939029ee6cf748",
+    ),
+    (
+        "reach-witnessReturnBehindLabel",
+        "witnessReturnBehindLabel",
+        None,
+        "ddba82c172e7386373886fa20a71c99c8b776076095249c37b980046e394080e",
+    ),
+    (
+        "reach-witnessLateReply",
+        "witnessLateReply",
+        None,
+        "9d840b58b273b1212846826ab9163826da92ee3aa8fcb1cb9ddf0c33e12ac7cc",
+    ),
+    (
+        "reach-witnessLateReplyBehindReturn",
+        "witnessLateReplyBehindReturn",
+        None,
+        "370297b878556fb416f56da2e169f72cf5f9ea53db5a2e9b887501f81424afb1",
+    ),
+    (
+        "reach-witnessUnknownCommit",
+        "witnessUnknownCommit",
+        None,
+        "ec7d5e6c5d7e62168e7a3c2146e68721aa33d513611b7ebe261fe12ed0389cff",
+    ),
+    (
+        "mutant-generation-write-clears-the-pages",
+        "NoCoveredBytes",
+        Some((
+            "keepC, base' = P::st.ten,",
+            concat!(
+                "keepRequests, C::pages' = C::PAGES.mapBy(p => { ...C::pages.get(p), entries: Set(), sat: false }), ",
+                "base' = P::st.ten,"
+            ),
+        )),
+        "23e6c7636d32d5dd4c8049c904fd5d08ca077c27a236edf4d4b19e5c56560c9f",
+    ),
+    (
+        "mutant-warm-load-keeps-covered-entries",
+        "NoCoveredBytes",
+        Some((
+            "acked: P::st.acked.union(omitted(P::st, C::extend(C::cov.get(r.t), r.page, r.value))) }",
+            "acked: P::st.acked }",
+        )),
+        "86d2a9a0a49bbc2602fff38b4c02d2afda2a049285887942ddd7c98653c8a5a6",
+    ),
+    (
+        "mutant-refused-write-acknowledged",
+        "NoCoveredBytes",
+        Some((
+            "all { due(r), joined, C::replyId(i),",
+            concat!(
+                "all { due(r), joint, keepRecord, away' = away, C::replyId(i), ",
+                "observed' = if (r.kind == \"cover\") observed.union(Set((r.t, r.k, r.v))) else observed,"
+            ),
+        )),
+        "706ca6fd5d160fc98abc43ea6e93c7221129abc7fe0a1ed0c5b69c091b6a3aa0",
+    ),
+    (
+        "mutant-generation-write-keeps-the-label",
+        "OldDiskStaysClosed",
+        Some(("label' = 0, disk' = 2,", "label' = label, disk' = 2,")),
+        "1f0ce0ec1f94a9d070b5ed07fd7110b23da10289d6d2257e26abdcf5373842a6",
+    ),
+    (
+        "mutant-label-compare-admits-any-disk",
+        "OldDiskStaysClosed",
+        Some(("label == d or (label == 0 and d == 2)", "true")),
+        "594cc73dc34c4d35f1514361f6ffa9b8e6d64a2c1ab901c7b98ea9de2e2ba2dd",
+    ),
+    (
+        "mutant-displaced-fill-ignores-coverage",
+        "NoCoveredBytes",
+        Some((
+            "not(C::covered(C::cov.get(away.srv), k + 1, 1)), joint,",
+            "joint,",
+        )),
+        "86edf5db92a2c406daedf6a5037cf8006bfb67de737cb308b0e553e26f1012ff",
+    ),
+];
+
+#[test]
+fn the_replacement_cases_hold_the_recorded_searches_of_coverage_preserve_over_their_own_module() {
+    let recorded = |name: &str| {
+        let name = format!("join-coverage-preserve-{name}");
+        let named = |row: &&Value| fields(object(row).get("fields").unwrap()).name == name;
+        object(RECORDED.cases.iter().find(named).unwrap())
+    };
+    let cases = DISPATCH.cases(&source()).unwrap();
+    let prefix = "join-coverage-replacement-";
+    let listed: Vec<&Case> = (cases.iter())
+        .filter(|case| case.fields().name.starts_with(prefix))
+        .collect();
+    assert_eq!(listed.len(), REPLACEMENT.len());
+    let model = |name| read(&source(), name).unwrap();
+    let limit = "  pure val REQUESTS = 6\n";
+    assert_eq!(model("coverage.qnt").matches(limit).count(), 1);
+    let coverage = model("coverage.qnt").replace(limit, "  pure val REQUESTS = 13\n");
+    for (case, (name, property, replaced, digest)) in listed.into_iter().zip(REPLACEMENT) {
+        let witness = "witnessAckedExcludedRetained";
+        let twin = match name.split('-').next().unwrap() {
+            "safety" => "safety",
+            "reach" => "reach-witnessAckedExcludedRetained",
+            _ => "mutant-fallback-before-page-fence",
+        };
+        let recorded = recorded(twin);
+        let mut wanted = fields(recorded.get("fields").unwrap());
+        let invariant = wanted.invariant.clone().unwrap();
+        wanted.name = format!("{prefix}{name}");
+        wanted.settings.insert("BOUND".into(), "51".into());
+        wanted.extra = wanted.extra.replace(witness, property);
+        if name == "safety" {
+            wanted.depth = Some(Depth::from(crate::json::Integer::from(52_u64)));
+        }
+        if let Some((old, new)) = replaced {
+            wanted.invariant = Some(property.into());
+            wanted.mutations = vec![(old.into(), new.into())];
+        }
+        assert_eq!(case.fields(), &wanted);
+
+        let argv = array(recorded.get("argv").unwrap()).iter().map(text);
+        let wanted: Vec<OsString> = argv
+            .map(|word| match replaced {
+                Some(_) if word == invariant => property.into(),
+                _ => word.into(),
+            })
+            .collect();
+        let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
+        let got = DISPATCH.command(case, quint, evidence, Some(1), None);
+        assert_eq!(got.unwrap(), wanted, "{name}");
+
+        let texts = DISPATCH.inputs(case, &source()).unwrap();
+        let [first, second, (file, body)] = &texts[..] else {
+            panic!("{name}: a replacement case holds two models and its module")
+        };
+        assert_eq!(first, &("coverage.qnt".to_owned(), coverage.clone()));
+        assert_eq!(second, &("preserve.qnt".to_owned(), model("preserve.qnt")));
+        assert_eq!(file, "case.qnt");
+        assert_eq!(hex(body.as_bytes()), digest, "{name}");
+    }
 }
 
 fn join_probes() -> Vec<CaseFields> {
@@ -52,7 +284,7 @@ fn join_probes() -> Vec<CaseFields> {
     probes.push(CaseFields {
         invariant: Some("safety".into()),
         step: Some(String::new()),
-        ..declared("join", "stray".into())
+        ..declaration("join", "stray".into())
     });
     probes
 }
@@ -82,7 +314,7 @@ fn a_command_row_repeated_in_the_place_of_another_fails_the_command_comparison()
 fn a_tree_model_that_equals_a_reduced_copy_is_passed_over() {
     let root = Scratch::new("join-reduced-copy");
     for name in MODELS {
-        std::fs::copy(source().join(name), root.0.join(name)).unwrap();
+        crate::quint_check::sweep_tests::staged(&source(), name, &root.0).unwrap();
     }
     let reduced = "module capture {\n  pure val CAP = 1\n}\n";
     std::fs::write(root.0.join("capture.qnt"), reduced).unwrap();
@@ -198,7 +430,7 @@ fn a_module_name_is_literal_text_and_a_module_whose_braces_a_mutation_removes_re
     let case = Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         mutations: vec![("}".into(), String::new())],
-        ..declared("join", "join-prefix-saturation-braces".into())
+        ..declaration("join", "join-prefix-saturation-braces".into())
     })
     .unwrap();
     let made = |name: &str| {
@@ -355,7 +587,7 @@ fn made_read(name: &str) -> Result<String, Refusal> {
 }
 
 fn made_case(name: &str, mutations: &[(&str, &str)]) -> Case {
-    let mut f = declared("join", name.into());
+    let mut f = declaration("join", name.into());
     f.invariant = Some("safety".into());
     f.settings.insert("BOUND".into(), "7".into());
     f.extra = "  val x = 1\n".into();
@@ -457,7 +689,7 @@ fn no_join_mutant_repeats_a_registered_mutant() {
             .filter(|c| !c.fields().mutations.is_empty())
             .count()
     };
-    assert_eq!(mutated(&join), 7);
+    assert_eq!(mutated(&join), 14);
     assert!(mutated(&others) > 0);
     assert_eq!(repeats(&join, &others), None);
     let twin = join
@@ -479,7 +711,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
         })
         .unwrap()
     };
-    let mut unknown = declared("join", String::new());
+    let mut unknown = declaration("join", String::new());
     unknown.invariant = Some("safety".into());
     unknown.settings.insert("BOUNDS".into(), "9".into());
     assert_eq!(
@@ -489,7 +721,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
             .to_string(),
         "join-capture-suffix-stray: settings ['BOUNDS'] name no join constant"
     );
-    let mut typecheck = declared("join", String::new());
+    let mut typecheck = declaration("join", String::new());
     typecheck.command = Command::Typecheck;
     typecheck.settings.insert("BOUND".into(), "9".into());
     assert_eq!(
@@ -499,7 +731,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
             .to_string(),
         "join-capture-suffix-stray: a typecheck applies no settings"
     );
-    let mut replay = declared("join", String::new());
+    let mut replay = declaration("join", String::new());
     replay.command = Command::Replay;
     let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
     let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
@@ -513,7 +745,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
         (None, Some("live")),
         (Some(""), Some("live")),
     ] {
-        let mut recipe = declared("join", String::new());
+        let mut recipe = declaration("join", String::new());
         recipe.invariant = invariant.map(Into::into);
         recipe.temporal = temporal.map(Into::into);
         recipe.recipe = vec!["seal".into()];

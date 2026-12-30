@@ -1,14 +1,17 @@
 # TLA+ models
 
-Four models check Kestrike's protocols at finite bounds.
+Five models check Kestrike's protocols at finite bounds.
 [Lifecycle.tla](Lifecycle.tla) composes one remote PUT with one GET of the
 published record. [Identity.tla](Identity.tla) models the identities of the
-owner's request namespace and the client's board.
-[Recovery.tla](Recovery.tla) models one key's records across a process death
-and its recovery. [Device.tla](Device.tla) models the identity of the device
-behind one single-reach shard across enrollments, substitutions and
-generation changes. Each model's section below states its invariants, bounds
-and cases.
+owner's request namespace and the client's board. [Recovery.tla](Recovery.tla)
+models one key's records across a process death and its recovery. Its reopen
+mode follows repeated single-reach starts and the cold branch's journal clear
+and RESET. [Device.tla](Device.tla) models the identity of the device behind
+one single-reach shard across enrollments, substitutions and generation
+changes. Its loss mode follows evidence and record windows around the
+generation change. [LossFence.tla](LossFence.tla) models the loss flip of one
+shard behind the loss fence of two zone reconcilers. Each model's section below
+states its invariants, bounds and cases.
 
 ## Finite verification suite
 
@@ -84,7 +87,12 @@ trace whose last header TLC never printed reads as the header before it; the
 rule establishes the action of the last header in the log, not that the
 trace is complete. A liveness case or a case whose
 outcome is a temporal-property violation declares no `ends`: its
-counterexample is a lasso, and the runner refuses such a declaration. Re-run the
+counterexample is a lasso, and the runner refuses such a declaration. For the
+temporal violations of the loss fence and of the reopen mode the runner and
+the judge also need TLC's back-to-state line as the last header candidate of
+the trace's block, naming a state of that trace: a trace that stutters, or one
+with no such line, gives no credit. The temporal controls of the other models
+take credit from the declared outcome and exit status alone. Re-run the
 entire suite when the checker changes.
 
 TLC prints each coverage line of an action as `distinct:generated`: the
@@ -126,7 +134,7 @@ derives from each completing case's retained `tlc.log` with the pin and
 refuses a difference as an outcome mismatch. A violation case pins no count.
 An invariant, action-property or deadlock violation stops an eight-worker
 search at the moment one worker finds it, so its count depends on the run;
-the four temporal-property controls run their final check on the whole graph,
+the temporal-property controls run their final check on the whole graph,
 and they pin no count because the rule covers every violation. A count sees
 states: a guard edit that removes transitions between states that stay
 reachable keeps it, and so does an added fairness conjunct.
@@ -145,10 +153,12 @@ bash scripts/tool.sh judge-tlc pins --evidence evidence
 
 `pins` reads the lane's evidence directory (`$EVIDENCE`, default `evidence`).
 The TLC lane writes the runner evidence, identity and command records. `pins`
-reads the profile from `tlc.argv`, applies every check of
-`judge` except the comparisons with the `cases` map, and prints each entry,
+reads the profile from `tlc.argv`, judges the run as `judge` does except for
+the comparisons with the `cases` map, and prints each entry,
 with the count of each completing case derived from its log, only for a run
-those checks credit. Every other section of the registry must already hold,
+that judgment credits. It reads none of the inputs that `judge` binds in its
+receipt alone, `pins.txt` and the lane's `commit.txt` among them, so `judge` can
+refuse a run that `pins` prints. Every other section of the registry must already hold,
 so a new case is in its tier's `profiles` list before `pins` prints its entry.
 Every case is in the `pr` tier, so a `pr` run prints every entry.
 
@@ -225,9 +235,12 @@ TLC lane alone compares a count with a run. It runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
-earns no TLC credit. The runner bounds each Java start. The lane gives the runner command the time left from twice
-`TLC_MEASURED_SECONDS`, measured from the start of the lane. The shutdown grace
-and judgment follow that command. The constant records the longest scheduled
+earns no TLC credit. The runner bounds each Java start, and a start that passes
+its bound ends the runner with 124, which the judge reads as an interrupted run.
+The lane gives the runner command the time left from twice
+`TLC_MEASURED_SECONDS`, measured from the start of the lane. The shutdown grace,
+the judgment and the closing checks of the lock and the checkout
+follow that command. The constant records the longest scheduled
 run used to set the allowance.
 
 ### Unreached spans
@@ -349,7 +362,7 @@ grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
 credits each fragment once, fails the upload when a copy with different bytes
 arrives after the credited one, submits each write range once with the header
 range last, and publishes the client's bytes only when every range completed
-under current authority. An ended fill drains until its own writes end. Device
+under current authority on a volume that is not lost. An ended fill drains until its own writes end. Device
 terminals name the serial and range of their command, so a revoked serial's
 late terminal reaches only its own write. A read holds its record until every
 command ends, hands off chunks in order after their terminals, and delivers
@@ -363,7 +376,7 @@ the most a volume attaches with.
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
 owner                       credit once -> submit payload ranges -> header last
 device                                     terminals keyed by (serial, range)
-owner   all ranges written, current authority, no conflict -> publish -> RESULT
+owner   all ranges written, current authority, no conflict, no loss -> publish -> RESULT
 read    admit -> current + read-ahead commands -> chunks in order -> one Done
 ```
 
@@ -397,7 +410,7 @@ whether the model matches the code stay outside the check.
 
 | Invariant | Guarantee |
 |---|---|
-| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict and current authority. |
+| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict, current authority and a volume that is not lost. |
 | `PublishedNeedsResult` | A client `Published` needs that publication; full receipt is not enough. |
 | `PublishedClientBytes` | The PUT's serial publishes the bytes the client sent. |
 | `FailedMeansUnpublished` | A known failure or `NotStarted` means the serial never published. |
@@ -423,7 +436,7 @@ after an accepted submit, a header-only publication, and, seven ahead, a
 read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
 replace the credited bytes, publish under revoked
-authority, hand off an unverified chunk or a chunk after `Done`, issue a
+authority or on a lost volume, hand off an unverified chunk or a chunk after `Done`, issue a
 ninth read command beside eight issued and not handed off, treat full
 receipt as publication or `Unknown` as failure, free a source slot the NIC
 still reads, keep a slot sendable after the upload ended, end a fill with a
@@ -511,7 +524,14 @@ record still drains frees its wire slot this way, and a published PUT's
 record is released as its RESULT is queued; the model's `Unbind` applies to
 an ended PUT of either terminal, more PUT terminals than the owner unbinds,
 and leaves out the owner's raise of the watermark to a generation refused
-while the binding was held (the registry's `Unbind` row). Session replacement clears a peer's
+while the binding was held (the registry's `Unbind` row). A client holds one
+live request on a wire slot and raises the slot's generation with each
+request, so a GET or a PUT BEGIN of a generation above the watermark of a
+slot that binds a GET shows that its client left that GET: `Supersede` ends
+the GET with no row and no RESULT and frees the slot while its record
+drains, marked unbound, and the fresh generation then meets admission on a
+free binding. The action reads the route alone and compares no generation
+of the bound record, and a bound PUT keeps its binding. Session replacement clears a peer's
 watermarks and rows and keeps its live bindings until they drain. The client's upload decides `Published` only from a RESULT of its exact
 peer, wire slot, generation and epoch, and a RESULT resolves `Unknown` while
 the client holds the upload, after an abandon as well; the upload keeps one
@@ -537,7 +557,7 @@ stutter.
 
 | Invariant | Guarantee |
 |---|---|
-| `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out and the slot was freed, marked unbound, never both, and a marked record has ended. |
+| `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out or a later request superseded it and the slot was freed, marked unbound, never both, and a marked record has ended. |
 | `OneAdmission` | Each wire identity admits at most once per session. |
 | `Capacity` | GET and PUT share the table and each peer's share. |
 | `PutCaps` | PUT records, ended ones included, stay within the global cap `PutCap` and the per-peer cap `PeerPutCap` until `Release` frees them. |
@@ -557,10 +577,11 @@ after expiry, an `Unknown` resolved by a RESULT, a retained `Unknown`, shared
 pressure between a GET and a PUT, a draining binding after replacement,
 dropped stale DATA, a release naming a stale table generation, an unbound
 GET record, an unbound PUT record, a successor bound beside an unbound
-record, an orphan and a lease returned under an earlier core. Each control removes one identity
+record, a superseded GET whose freed slot holds its generation and no row
+(`IdNoSuperseded`), an orphan and a lease returned under an earlier core. Each control removes one identity
 check and must violate its invariant: admission without the wire generation
 or onto a busy slot, over the share or over the global or the per-peer PUT
-cap, a release
+cap, a supersession that keeps the binding of the GET it ends, a release
 without the table generation or without the handle, a replay after expiry,
 across operations, of a generation other than the watermark's or of an
 earlier session's retry, a RESULT for a request whose session was replaced,
@@ -656,16 +677,25 @@ configurations; `recovery-replacement`, `recovery-fence`, `NoVisibleSuccessor`,
 `successor-before-exclusion`, `ack-before-exclusion`, `NoReleasedProtection`
 and `reuse-protected-extent` run as checked cases
 without catalog credit, since they rest on the replacement and
-exclusion decisions and the qualified persistence profile. `XBeforeV` has
-an instance under the replacement configuration alone; the default, the
-two-invalidation and the fence configurations check it vacuously (no bound
-label with a different published root is reachable there, as a probe
-showed); the positive run `recovery-replacement` reaches the conjunct and
-passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
-property while `Safety` is checked; of the mutations, `successor-before-exclusion`
-alone is checked against `XBeforeV`. These three cases run without catalog credit until
-the replacement decision is accepted. Exhausting the
-generations halts the owner with its queued writes still queued.
+exclusion decisions and the qualified persistence profile. In the unmutated
+model, `XBeforeV` has an instance under the replacement configuration alone;
+the default, the two-invalidation and the fence configurations check it
+vacuously (no bound label with a different published root is reachable there,
+as a probe showed); the positive run `recovery-replacement` reaches the
+conjunct and passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
+property while `Safety` is checked. These two and `successor-before-exclusion`
+run without catalog credit until the replacement decision is accepted. Two
+mutations are checked against `XBeforeV`: `successor-before-exclusion` under
+the replacement configuration and `recover-unpublished-successor` under the
+default one, which the catalog credits. The second makes the change of
+`recover-unpublished`: it removes the publication filter of `Recover` and keeps
+the floor, replay and uniqueness checks. Its counterexample ends at `Recover`:
+two records of one label land, the first publishes and is invalidated live, and
+`Replay` moves the cursor to 1. `Recover` then skips the first record and binds
+the second, unpublished one, the sole eligible record of the label, while the
+first's root is published and not excluded. So a credited case shows that
+`XBeforeV` can fail, and no credited positive run reaches a state that it constrains.
+Exhausting the generations halts the owner with its queued writes still queued.
 
 Three abstractions bound what the freshness, issue and reuse checks claim.
 A client observes an acknowledgment only while the incarnation that sent it
@@ -711,7 +741,8 @@ write, so late work keeps its identity).
 | `ExhaustionIsTyped` | The run ends `Exhausted` only once every generation is issued. |
 | `ProtectedUntilObserved` | An excluded root keeps its record until its acknowledgment is observed; protection holds the extent and only the observation releases it. |
 
-`Recovery.cfg` checks `TypeOK` and then `Safety`, which conjoins them. The
+`Recovery.cfg` checks `TypeOK` and then `Safety`, which conjoins them and the
+six of [the reopen mode](#reopening-one-device). The
 default configuration runs one key with two labels over two extents, three
 generations and a feed holding one invalidation, and
 `recovery-two-invalidations` widens the feed to two, with deadlock checking
@@ -729,6 +760,16 @@ there (`crash-clears-exclusions` also breaks `AckAfterX`). `ServeFresh` has a
 second mutation, `feed-trims-acknowledged`, in which `FreshAck` drops the
 acknowledged entries from the feed: recovery then binds the invalidated
 record, and the ghost cursor catches it where the feed cannot.
+`AdmitAuthorized` has a second mutation, `recover-late-landing`, in which
+`Recover` takes every unexcluded durable record for published once a write of
+the dead incarnation landed behind the crash: its counterexample holds
+`OldLand` ahead of `Recover`, which binds an unpublished record. The model has
+one initial state and no attempt counter `E`, so this case is its one analogue
+of an outside write ahead of a decision: the write is `OldLand` and the
+decision `Recover`. The case excludes a run with no old landing before
+recovery: there the changed `Recover` binds what the model's binds. No old
+landing before the crash is a separate condition, which every run meets, since
+`old.q` is empty until `Crash`.
 `ExcludedStayOut` has a second mutation, `exclude-keeps-binding`, in which
 `Exclude` keeps the excluded root's binding: it breaks the first part, that
 a bound root is not excluded, while `crash-clears-exclusions` breaks the
@@ -737,7 +778,7 @@ declares `Exclude` as its counterexample's last step and fails before any
 crash, though `exclusions-survive-the-crash`, the record that cites it,
 speaks of a crash.
 
-Each action has one row in
+Each action of this mode has one row in
 [the model links registry](../verification/models/links.json). A site row
 names one or more cut sites of the closed site registry,
 [`Site::name`](../crates/kestrike/src/sim/cut/identity.rs), by quoting each
@@ -769,28 +810,181 @@ mutation of the invariant it serves:
 | `LiveInvalidate` | `recovery` | `NoLiveInvalidation` | `live-invalidation-excludes`, `live-invalidation-clears-other`, `feed-trims-acknowledged` |
 | `FreshAck` | `recovery` | `NoRecoveryPastFloor` | `recover-below-floor`, `feed-trims-acknowledged` |
 | `Crash` | `recovery` | `NoExclusionAcrossCrash` | `crash-clears-exclusions`, `issuer-forgets-at-crash` |
-| `OldLand` | `recovery` | `NoLateLanding` | `late-write-relabelled` |
+| `OldLand` | `recovery` | `NoLateLanding` | `late-write-relabelled`, `recover-late-landing` |
 | `OldDrop` | `recovery` | `NoReuseBesideOldWork` | `reuse-beside-old-work` |
 | `Replay` | `recovery` | `NoWithheldBelowFloor`, `NoInvalidationWithheld`, `NoReplayAboveFloor` | `recover-invalidated`, `recover-unobserved-invalidated` |
-| `Recover` | `recovery` | `NoRecovered`, `NoWithheld` | `recover-unpublished`, `recover-below-floor` |
+| `Recover` | `recovery` | `NoRecovered`, `NoWithheld` | `recover-unpublished`, `recover-unpublished-successor`, `recover-late-landing`, `recover-below-floor` |
 | `Reuse` | `recovery` | `NoReuse` | `reuse-beside-old-work` |
 | `Finished` | `recovery` | `NoWithheld`, `NoExhausted` | none |
 
-Every case runs in the `pr` tier: the 43 cases take about a minute together
-with eight workers, the positive cases about 6 to 10 seconds each, far inside
-the lane's allowance.
+Every case of this mode runs in the `pr` tier: the 45 cases take about a minute
+and a half together with eight workers, the positive cases about 7 to 15
+seconds each, far inside the lane's allowance.
+
+## Reopening one device
+
+The reopen mode of [Recovery.tla](Recovery.tla), which `ReopenMode` selects,
+follows one single-reach owner. Each mode holds the other's variables fixed. At
+`E = 0` the owner creates its local hold and enrolls before its bump. At
+`E > 0` a restart first checks for a checkpoint under the hold. The fresh
+confirmation or the restart bump must acknowledge an unnamed record before the
+hold is released. The model keeps the hold, enrollment, label, root slots and
+checkpoint name across stops. The volatile record basis and survey evidence are
+fresh on each start.
+
+An unanswered conditional write can take effect, leave the old value, or
+settle later. The old value covers a request that did not land and one that
+was never sent. A late request can commit only at its original version. A late bump can invalidate a new start's read, or a newer successful
+write can make the late bump stale. `ReopenNoLateCommit` and
+`ReopenNoLateRefusal` witness both orders. `ReopenNoThreeStops` witnesses
+three stops followed by cold Live at the epoch bound.
+
+An attempt can send several asks of one conditional write on one basis. A
+throttled reply (`ThrottleWrite`) and a silent ask (`SilentWrite`) leave the
+doubt of an unanswered write: the ask left the old value, committed, or can
+settle later. The attempt then sends the same write again and reads nothing
+between the two. It goes on where the store acknowledges an ask, and a
+throttled ask can stand before that one (`ReopenNoAckBehindDoubt`). A failed
+condition tells the caller that the record moved at the first ask alone. Behind
+an uncertain ask it ends the attempt as unknown, since the record may hold the
+attempt's own write. One ask follows a silent one, and its throttled reply ends
+the attempt. Two copies of one basis can settle later, and the first to land
+voids the other (`ReopenNoSecondCopy`). The number of asks behind throttled
+replies has no bound in the model. A caller that asks fewer times, or that a
+deadline ends, takes `LoseReply`, so its runs are runs of the model.
+
+`AsksHoldOneWrite` checks that each uncertain ask of a basis carried the bytes
+that the attempt still sends, one ID standing for the bytes.
+`OneAskBehindSilence` checks that at most one ask follows a silent one.
+`MovedByAnother` checks that a caller told that the record moved has no commit
+of its own on that basis. `GoesOnByOwnWrite` checks that an attempt passes a
+write only in the step that commits it on its basis. The first two restate the
+guard of the step they read, so their controls are reachable counterexamples to
+the weakened guards. This mode runs one process at a time and names no
+session, so the reuse of an epoch behind a throttled bump is a case of
+[the tenure model](../quint/README.md#a-further-ask-of-a-throttled-bump).
+
+`Reopens` requires every reachable non-Live configuration to reach Live
+under `FairSpec`. `AdmissionPath` checks entry to Live: a warm entry had a
+verifying name and a cold entry had none. `NameKept` checks that no step
+clears or changes a verifying name or a held one. With `Reopens`, the three
+give the warm half: a name that verifies opens warm. `NamedBehindRelease` checks that no
+checkpoint is named while the local hold stands. A droppable name is a
+refusal eligible for the exact-version fallback drop. The attempt that drops
+it exits; a later start takes the cold path. A pending label before the first
+root write binds that write's format ID. A torn first root can leave no valid
+root; a retry can format again. A whole root under the pending label carries
+its ID into RESET. The host commits the pending label after both root writes
+and before Live, since a named checkpoint under a label that is not committed
+parks as another device.
+
+Four weak fairness rules apply. `HealStore` is an environment premise: reply
+loss can recur for any finite prefix before the store heals. The clock's
+healing is a second one, and the model has no step for it: a load refused with
+the cause `Clock` ends held and keeps its name, and each later start repeats
+that until the clock gives a bound. A load refused as `Memory` with no cause
+keeps its name as well, as every refusal with no cause does, and the model
+covers no end of it. The unmutated `reopen-held-name-stays` starts with such a
+name: each start bumps, meets the refusal and ends held, with no Live.
+
+`Start` models a supervisor that retries each exited child after its backoff.
+It takes every exit of the library as eligible for a next start. The tree's
+owner program, `kestrike-owner`, starts fewer. A store request that ended
+unknown or unavailable ends its run with status 9; its supervision then ends,
+its unit does not restart it, and a person makes the next start. On a host
+that its configuration lists as one without an IOMMU, a killed run leaves the
+mark of the boot, which refuses each start until a reboot. The model covers
+neither, so `Reopens` says nothing of that program until such a start or
+reboot.
+
+`Advance` models the usable child taking its next recovery step: acquisition
+returns, polling and completions advance bootstrap, and the feed completes
+any warm replay. `PollPark` models the two role reads of a scheduled parked
+child; a same-role answer keeps it parked. Optional publication, a later
+stop and a delayed CAS settling are not forced. The model has no time bound.
+
+A diagnostic reread after an uncertain fresh confirmation ends the child
+whether it returns or reads unavailable. The hold stays, and the next start
+releases it behind its own acknowledged bump. A reread that finds a fault of
+the record or the client parks. `reopen-safety` admits that park and a held
+name, and checks safety alone. The successful liveness case assumes a stable
+owner and device, a usable record and client, usable local records and
+coverage, admitted root probes, enough attempt room, a warm load that verifies
+or meets all drop guards, and qualified persistence. It does not cover
+permanent failures or other park reasons.
+
+### Cold survey and clear
+
+The cold branch includes two root slots, three journal units and two survey
+cells. The cells read disjoint parts of the bound interval and can complete
+in either order. A failed or short terminal marks the entire range. A clear
+zeros a single contiguous marked run of at most two units. A failed terminal
+can retry that span; an unanswered or stopped command can leave any subset
+of its units zeroed. The journal tracks recognized claims at or above the
+session floor that remain eligible across the modeled starts. It leaves
+other bytes and the claim decoder abstract. Old device writes finish or are
+fenced before the next survey.
+
+`ClearWithinJournal` checks issued ranges. `ResetAfterSurvey` requires the
+current incarnation's completed, clean initial survey behind RESET. The
+verification survey after clearing grants no such evidence. It ends the
+attempt held if clean and refused on a failed or marked range. A new start
+can survey clean. `OrderedReset` checks that both qualified terminals have
+arrived in the chosen order before the cold volume opens. A whole root left
+by a stop supplies no terminal to the next start. The cold-only witnesses cover
+both completion orders with two reads outstanding, partial clearing at a
+stop, both read-back outcomes and a later start's cold Open.
+
+| Case | Outcome or broken rule |
+|---|---|
+| `reopen-live` | Joint safety and liveness, 730,402 distinct configurations |
+| `reopen-safety` | Joint safety with the reread's fault and a held name, 742,978 distinct configurations |
+| `reopen-held-name-stays` | The unmutated model with a held name. Repeated starts meet the same refusal and never reach Live. |
+| `reopen-hold-until-named` | A stop leaves a named checkpoint under the hold. The restart parks as unconfirmed. |
+| `reopen-names-under-hold` | With the same late release, the first checkpoint is named while the hold stands. |
+| `reopen-torn-as-foreign` | An own torn first root under a pending label is judged foreign. The model's restart parks. The code's first-format guard would end each start held, so its process exits and repeats. |
+| `reopen-fallback-keeps-name` | The refusal keeps the name. Repeated starts revisit the same fallback. |
+| `reopen-drops-verifying-name` | A verifying name takes the fallback, which clears it. |
+| `reopen-skips-label-commit` | A first format reaches Live with its label pending and names a checkpoint. The next start parks. |
+| `reopen-confirm-reread-parks` | An acknowledged bump, a lost confirm reply and an unavailable reread park the child. It stays parked when the store heals. |
+| `reopen-later-refusal-reads-moved` | A later ask's failed condition tells the caller that the record moved, behind a throttled ask of the same attempt that committed. |
+| `reopen-third-ask-behind-silence` | The ask behind a silent one is answered throttled, and a third ask goes out. |
+| `reopen-later-ask-encoded-anew` | The ask behind an uncertain one carries other bytes on the same basis. |
+| `reopen-goes-on-by-a-read-between-asks` | The attempt reads the moved record between two asks and goes on with no acknowledged write. |
+| `cold-reset`, `cold-reset-live` | Cold-only safety and liveness, 5,780 distinct configurations each |
+| `cold-reset-verify-fault` | Cold-only safety with a forced verification read failure, 2,255 distinct configurations |
+| `cold-reset-skips-verification`, `cold-reset-skips-failing-verification` | The last clear enters RESET without a clean initial survey. In the forced case, the unchanged verification would end with a failed read. |
+| `cold-reset-overruns-clear` | A clear starting at the last journal unit includes its neighbor. |
+| `cold-reset-opens-after-one-root` | The cold volume opens with only the first slot acknowledged. |
+
+The joint cases check three stops and the late copies of one write, two at most.
+In `reopen-safety`, 282,280 of the configurations are those of the model with no
+further ask. Of the others, 169,874 have an uncertain ask of the attempt's basis
+out, 233,166 owe two copies behind an attempt that ended or went on, 53,134
+stand behind such an attempt with one void copy owed or none, and in 4,524 the
+caller was told that the record moved. The cold-only
+cases check one stop and no store faults, from both first-format and RESET
+entries. Each has one survey fault and one clear fault available. The
+epoch is exact below four. Its final value represents four or more with a
+fresh version basis on each successful bump. The model checks no attempt
+exhaustion or numeric epoch reuse property. TLC explores the complete finite
+graph, without symmetry or state constraints. The cold-only safety graph
+reaches depth 52 because the survey issues, terminals and retries take
+separate steps. The links register a source mapping, not trace conformance
+or proof of the Rust, driver or medium.
 
 ## Device identity and generations
 
-[Device.tla](Device.tla) models the device behind one single-reach shard,
-which one host reaches: the `nvme` and `hdd` kinds. On `ebs` the identity is
+The identity mode of [Device.tla](Device.tla) models the device behind one
+single-reach shard, which one host reaches: the `nvme` and `hdd` kinds. On `ebs` the identity is
 the volume id at bind and attach, outside the model. The shard record holds
 the generation, the label (none, pending or committed, with its format ID) and
 a version that every record write raises. Two devices can stand under the one
 device name; each holds two root slots, blank or carrying a format ID, and
 the saved state written to it, tagged with the device and the generation of
 the tenure that wrote it. `served` holds every state served, with
-the device, the record's generation at the serve and the IDs the device's roots carried.
+the device, the record's generation at the serve and the ID of the device's
+highest valid root, the root the serve stands under.
 
 The owner is one process. `Attach` takes the device under the name, and the
 open then decides on the label and the roots. Under no label or a pending
@@ -804,13 +998,21 @@ tagged with its device and the record's generation, and `Serve` serves a
 saved state of that device. `Resume` takes up
 a pending label on a device with at least one valid root, every valid root
 carrying the label's ID, and resets over the roots.
-`Admit` serves under a committed label on a device with at least one valid
-root, every valid root carrying the label's ID.
+`Admit` serves under a committed label on a device whose roots carry the
+label (`Carries`): at least one valid root with every valid root carrying
+the label's ID, or one root of the label's ID beside a root of an ID drawn
+earlier (`Outranks`).
 `RefuseOther` ends the open held with `OtherDevice` for a valid root under no
-label or a valid root of another ID, and `RefuseBlank` ends it held with
-`BlankDevice` for two invalid roots under a committed label. `Stop` ends the
+label, a valid root of another ID under a pending label, or roots that do
+not carry a committed label, and `RefuseBlank` ends it held with
+`BlankDevice` for two blank slots under a committed label. A blank slot is
+one of zeros alone there, as the code's rule reads it. `Stop` ends the
 process at any step, so every cut of the enrollment is a state the next open
-decides from. `Substitute` puts the other device, enrolled or blank, under
+decides from. A stop ahead of an enrollment's first root may leave that
+write with the device, and `LateFormat` lands it in the first slot at any
+later step, also behind a later attach and behind the next enrollment's
+roots; the write changes that slot alone and leaves the saved state as it
+is. `Substitute` puts the other device, enrolled or blank, under
 the name, and `Return` puts the first one back.
 
 `Decide` is a decider's read of the record, and `Succeed` is the successor
@@ -824,14 +1026,15 @@ on as an old tenure, and its
 steps behind that write are `OldFormat`, its next root, and `OldSave`, a
 save on its own device under its own generation. Both stand for commands
 the old tenure issued that land late, and they end at the attach of its
-device, which is the controller reset of the connect, or with a superseded
+device, by the disable in the connect, or with a superseded
 enrollment's second root. `PredecessorEnded` is the
 provider's statement behind a successor write, that the predecessor's
 processes have ended. The model reads it as a premise on serving, a constant
 that `Device.cfg` sets true: an old tenure serves nothing, which disables `OldServe`,
 an old tenure's serve of its device's saved state with the record at a later
-generation. `Done` is
-the terminal stutter, an open held at the last generation; `Stop` and
+generation. The loss-evidence constructors, record reads and generation wait belong to
+[loss mode](#device-loss-evidence-and-the-generation-wait). `Done` is the
+terminal stutter, an open held at the last generation; `Stop` and
 `Attach` leave every state a successor, so deadlock checking passes with or
 without it.
 
@@ -839,7 +1042,7 @@ without it.
 |---|---|
 | `ServedWhereWritten` | Every served state was written on the device that serves it and in the record's generation at the serve. Saved state stays on the device it was written to, so the generation is the half a step can break. |
 | `ReplacementIsNewGeneration` | A generation serves only a device it enrolled, it enrolls at most one (`EnrollsOneDevice`), and the record never stands below a generation that enrolled a device (`RecordNotBelowEnrolled`). So another device is served only under another generation, and that generation is a higher one. |
-| `SupersededNeverServed` | No blank device is served (`BlankNeverServed`), and no device is served while a root of it carries an ID drawn in a lower generation than the record's at the serve (`LowerRootsNeverServed`). |
+| `SupersededNeverServed` | No blank device is served (`BlankNeverServed`), and no device is served under a highest valid root that carries an ID drawn in a lower generation than the record's at the serve (`LowerRootsNeverServed`). |
 
 The three invariants are checked under the provider's statement: every serve in the checked
 model is the owner's, under the record's generation at that serve. Where the
@@ -852,8 +1055,9 @@ the statement removed, the old tenure's first serve violates
 `ServedWhereWritten`. The case `device-old-serve` shows one thing: with the
 statement false, `OldServe` is reachable and `TypeOK` holds.
 
-`Device.cfg` checks `TypeOK` and then `Safety`, which conjoins the three, over
-two devices, generations 0 to 2, three format IDs and two deciders, with
+`Device.cfg` checks `TypeOK` and `Safety` in identity mode, where the three
+identity conjuncts apply. It uses two devices, generations 0 to 2, three
+format IDs and two deciders, with
 deadlock checking on and no constraint. `born` and `home` are ghost maps, the
 generation each ID was drawn in and the devices each generation enrolled; the
 length of `born` also numbers the next ID, and the invariants alone read its
@@ -861,29 +1065,52 @@ entries and `home`. `home[g]` is the set of every device generation `g`
 enrolled, so a second enrollment in one generation violates
 `EnrollsOneDevice` at its `Commit`. `CommitAfterBothRoots` is an action
 property outside `Safety`: the label commits only in a step that starts with
-both roots of the owner's device carrying the pending ID. The positive case
-checks it and, by name, the four named parts of the invariants.
+the second root of the owner's device carrying the pending ID and the first
+root carrying that ID or an ID drawn earlier, which a late root leaves
+there. `LabelRootNeverRefused` is an invariant outside `Safety`: an open
+under a committed label ends held with `OtherDevice` only on a device that
+holds no root of the label's ID, so a root that lands late beside the
+label's root holds no open. The positive case checks both and, by name, the
+four named parts of the invariants.
 
-The model abstracts six things. A decider reads at any time, so a
+The model abstracts these things. A decider reads at any time, so a
 successor write can follow any moment, one where the old tenure still
-writes through `OldFormat` and `OldSave` included. The invariants are
-claimed with `PredecessorEnded` true; which evidence permits a successor is outside what the model
-checks. A label write is one step with the read it rests on, and a superseded
+writes through `OldFormat` and `OldSave` included. The identity invariants
+assume `PredecessorEnded`. In loss mode a parked open refusal can satisfy
+the successor's evidence while an earlier attempt still holds a window.
+A label write is one step with the read it rests on, and a superseded
 enrollment cannot commit because the successor write ends it as the owner. Sessions are
 outside the model, so `Resume` has no `StaleSession` refusal, and `Attach`
 writes no record: the returning owner's bump, which races a decider on one
 read version, has no step, and a decider whose read precedes an attach may
-still commit. A root slot changes only by an enrollment's RESET root: a slot
+still commit. Two roots of different IDs are ordered by the order of their
+draws, which stands for the `(generation, root sequence)` the code compares:
+a root's generation is its writer's session, each tenure that writes a root
+of an ID holds the label of that ID, and sessions rise from tenure to
+tenure. The model reaches no tie and no root of a later ID beside a
+committed label's root, so the code's refusal of both has no case here. A
+root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
-the root slots have no step, so a device enrolls at most once. A process that
-resumes with no open is left out: every tenure starts at `Attach`. The
-step's write-back behind a successor write whose reply is unknown
-(`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
-read record back at the read's version, which raises the store's version
-and changes no field, and each step of the model that raises the version
-(`Draw`, `Commit` and `Succeed`) also changes the label or the generation, so
-the model check covers no interleaving of that write with a decider, an
-owner's label write or a parked successor write.
+the root slots have no step, so a device enrolls at most once. A device has the
+two nominal slots alone: the other root positions of the root area, whose roots
+can end the code's open `FormatMismatch` or `OtherDevice`, have no state. An
+owner that refuses its device parks in the code and is held in the model. `LateFormat`
+lands an enrollment's first root alone: a second root that lands late
+carries the ID its first root left, which a resumed enrollment writes
+again. No measurement shows that a device lands a write behind a later
+attach; the step states what the open decides where one does. A damaged slot has
+no state: under a committed label and beside no valid root of its ID, a blank slot
+of the model stands for a slot of zeros, and the code ends an open
+`SlotUnreadable` at a slot of other bytes that holds no root. A process that
+resumes with no open is left out: every tenure starts at `Attach`. Two
+write-backs of a single-reach shard's record have no step: in
+`failover/reconcile.rs`, the one ahead of a retirement (`retire_single`) and
+the one ahead of a claim over a receipt that names the active volume (`claim`). Each raises the store's
+version and changes no field, and each step of the model that raises the version
+(`Draw`, `Commit` and `Succeed`) also changes the label or the generation.
+The model check therefore covers no interleaving of either write with a
+decider, an owner's label write or a parked successor write; `A1` and `W0` of
+`quint/succession.qnt` are those writes.
 
 The invariants are over served state, apart from `EnrollsOneDevice` and
 `RecordNotBelowEnrolled`, which read the record and `home` and can fail
@@ -895,34 +1122,37 @@ device with valid roots would serve nothing of a lower generation: with
 witnesses reach it, one under no label, one under a pending label, one
 under a committed label and one on a device that holds saved state of a
 lower generation, and a witness shows that a refusal is reachable,
-not that every such open refuses. Each action of `Next` maps to the code
-that performs it, or to a declared abstraction, in one row of
+not that every such open refuses. Each identity action of `Next` maps to
+the code that performs it, or to a declared abstraction, in one row of
 [the model links registry](../verification/models/links.json), under
 `bash scripts/tool.sh model-links check`, which
 [the Lifecycle section](#put-fill-and-read-lifecycle) describes with the limit
 of what a pass shows. Nine actions are anchored: `Draw`, `Resume`, `Admit`,
 `RefuseOther` and `RefuseBlank` to the label compare of the cold decision
 (`decide_under`), the last three also to the compare ahead of a warm load
-(`warm_gate_under`); `Draw` and `Commit` to the two label writers; and
+(`warm_gate_under`), `Admit` and `RefuseOther` to the pair both compares
+read (`under`), and the two refusals to the rule both take under a
+committed label (`unowned`); `Draw` and `Commit` to the two label writers; and
 `Decide`, `Succeed` and `Lose` to the successor step, its rule and its
-writer. The other eleven are abstractions, each with its reason in its row.
+writer. The other twelve are abstractions, each with its reason in its row.
 The
 [unreached span report](#unreached-spans) reads three models and leaves this
 one out.
 
-`device` is the positive case and covers every action but `OldServe`, which
-the provider's statement disables; `device-old-serve` completes with the
-statement false, checks `TypeOK` alone and covers every action, `OldServe`
-included. The witnesses in
+`device` covers every identity action except `OldServe`, which the provider's
+statement disables. `device-old-serve` completes with the statement false,
+checks `TypeOK` alone and covers all identity actions, including `OldServe`. The witnesses in
 [DeviceMC.tla](DeviceMC.tla) reach an `OtherDevice` refusal under a
 pending label (last step `RefuseOther`) and one under a committed label
 (`RefuseOther`), a `BlankDevice` refusal (`RefuseBlank`), two devices that
 each served (`Serve`), a refused device that holds saved state of a lower
 generation (`RefuseOther`), a label redrawn within one generation (`Draw`),
 the last generation (`Succeed`) and, as violated action properties, an
-`OtherDevice` refusal step that starts under no label (`RefuseOther`) and a
+`OtherDevice` refusal step that starts under no label (`RefuseOther`), a
 decider that loses with the record one generation and one version past its
-read, which is the loser of two deciders on one read version (`Lose`). Each
+read, which is the loser of two deciders on one read version (`Lose`), and
+an open under a committed label that takes a device with a root of another
+ID, the root that landed late (`Admit`). Each
 mutation removes one rule from its action and must violate its invariant or
 action property; a mutation case checks `TypeOK` and its named property
 alone. Each violation case, witness or mutation, declares in the `ends`
@@ -936,6 +1166,7 @@ and the table's last column gives each mutation's:
 |---|---|---|---|
 | `open-skips-label-compare` | `Admit` serves under a committed label a device with a valid root, without comparing the roots' ID | `SupersededNeverServed` | `Serve` |
 | `open-admits-blank-device` | `Admit` serves under a committed label a device with no valid root | `BlankNeverServed` | `Serve` |
+| `open-refuses-late-root` | `Carries` reads a root of an ID drawn earlier beside the label's root as another device | `LabelRootNeverRefused` | `RefuseOther` |
 | `successor-keeps-label` | `Succeed` keeps the label and its ID | `ReplacementIsNewGeneration` | `Serve` |
 | `kept-label-serves-old-state` | the same mutation of `Succeed` | `ServedWhereWritten` | `Serve` |
 | `successor-without-version` | `Succeed` drops the version condition | `RecordNotBelowEnrolled` | `Succeed` |
@@ -959,9 +1190,898 @@ runs twice: `kept-label-serves-old-state` is the case that violates
 provider's statement true, and `provider-statement-false` reaches that
 invariant through `OldServe` alone. With
 the old tenures of an attached device left running, a superseded enrollment
-writes its root beside the next generation's, and the device is served with
-roots of two generations.
+writes both its roots over the next generation's, and the device is served
+under a root of the lower generation. Without the root that landed late in
+`Carries`, the open of the device the label records ends held with
+`OtherDevice` once a stopped enrollment's first root lands beside the
+label's root.
 
-The twenty cases run in the `pr` tier. With eight workers on a 32-vCPU
-aarch64 host `device` takes about 4 seconds, `device-old-serve` about 5,
-and each other case under 3 seconds.
+The twenty-two identity cases run in the `pr` tier. The registry pins
+6,742,292 distinct states for `device` and 10,275,956 for `device-old-serve`.
+
+## Device loss evidence and the generation wait
+
+`LossMode` in [Device.tla](Device.tla) checks the generation change at the
+receipt, record-window and restart boundaries. Its shard CAS installs a higher
+generation on a second device at the read version and clears the label.
+Identity mode takes `PredecessorEnded` as a premise about serving. Loss mode
+retains the old process and checks when it can hold a window. Each mode
+holds the other's variables fixed. The identity cases still check root slots
+and saved bytes, with their original bounds and link rows.
+
+`StartOld` abstracts an acknowledged bump and root open. The original device
+can serve. Opening the other device produces a parked refusal and can leave a
+former process on the original device alive. `LabelOld` commits the running
+attempt's label in a step of its own, so a later attempt can also be refused
+while the label is not committed. That step folds a pending label into none,
+since evidence reads only whether the label is committed. `SealReport` retains
+one parked entry and a health class. `ListInstance` independently retains one
+listing of the named instance. Either sample can outlive the observation it
+holds. A committed label requires a park dwell of `Dwell` ticks. Without one,
+evidence asks for no dwell. On Attached reach, an open refusal needs clear
+health or the complete failed judgment, and a termination needs the complete
+failed judgment. Instance reach uses the same rules without the health checks.
+An unread observation supplies neither positive fact. The safety invariants
+check what follows from a commit. The loss model leaves validation of the
+live-listing, dwell and health admission rules to the Kani harness
+`a_single_reach_generation_follows_only_its_two_evidence_forms` and the Rust
+cases of `single-reach-generation-rule-closed-evidence`.
+
+`ClaimOpened` checks the parked attempt against the current attempt. The model
+folds `OtherDevice` and the `BlankDevice` refusal under a committed label into
+one refused result, and fixes the other fields of the owner and the report to
+match. `ClaimInstance` accepts only a positive termination of the named
+instance. Both claims produce a created receipt carrying the judged mark.
+Provisioning, correlation holds, and writes of the volume and receipt records
+are summarized by that step. Each decider checks the mark against the shard
+record it read. The later CAS checks the version of that read and leaves the
+former process unchanged. The model combines the reads and omits version
+changes that leave the mark untouched.
+
+The CAS leaves a former process's window alone. Its outstanding read can
+return a matching snapshot from its send, a nonmatching record, or an unread
+result. An old naming reply can open a lapsed window, with a deadline measured
+from the send and never from delivery. The model omits the old read cadence
+and the last-close guard on a later renewal after an unread result. These
+omissions allow more old windows. The observed store value still has to name
+the old attempt, and an explicitly nonmatching reply withdraws it.
+
+The new process bumps and snapshots the label, then crosses the fence. With
+no label it records a close three ticks ahead and needs a naming read sent
+strictly after that close. The root probes need that open window. The model
+summarizes their `Unformatted` result as the precondition of `WritePending` and
+summarizes the completed format as the next label write. A stop discards the
+local close, window and outstanding read; the next start reads the durable
+label. A pending or committed label records that an earlier attempt completed the
+wait, so a restart with either label skips it. The model checks the window at
+`WritePending` as a proxy for the earlier probes; the label writer itself has
+no window check. The model also requires an open window at `AckNew`. The
+product can acknowledge an in-flight page in `Serving` after its window ends,
+so that completion order stays outside the acknowledgment check here.
+
+| Safety invariant | Control that breaks it, or basis |
+|---|---|
+| `OpenedEndsRefusedAttempt` | An opened-evidence commit leaves no process of the attempt current at the commit. `loss-uses-earlier-park` judges an earlier park; `loss-ignores-receipt-mark` reads a stale receipt. Both permit a commit with the current process still present. |
+| `InstanceEndsFormer` | An instance-evidence commit has terminated power and no former process. `loss-takes-stopped-instance` permits a commit while the instance is only stopped. |
+| `SuccessorMatchesReceipt` | The write displaces the tenure named by the receipt. `loss-successor-without-version` commits from a formerly valid read after the record advances. |
+| `OldWindowsUsePrecommitSends` | An old window after commit uses a naming read sent before the commit. `loss-names-old-after-commit` accepts a matching attempt number from the new generation. |
+| `NoConcurrentWindows` | Only one owner can admit at a time. `loss-crosses-without-wait` opens the new window while the old window is still open. `loss-crosses-without-wait-dwelled` does so at the two-tick dwell, behind a refusal under a label that is not committed. |
+| `AckAfterOldWindows` | `loss-writes-pending-before-wait` writes the pending label before a window opens. A restart skips the wait and acknowledges while the old window can still admit. |
+
+The reach cases commit on either evidence form, leave an old window open at
+commit, reopen one on a delayed pre-commit read, retain the second decider's
+read across the first commit, and acknowledge after two stops with a pending
+label at the last restart. They use Attached reach and a one-tick dwell. The
+safety searches use Instance reach, which includes every Attached schedule
+since it drops only health guards, and the safety invariants do not read
+health. A report there holds one health class, since no rule reads it.
+`device-loss-instance` uses a one-tick dwell. At that dwell an old window can
+survive the commit, and the wait carries admission exclusion and
+acknowledgment ordering. `device-loss-dwelled` makes the dwell equal to the
+two-tick window and also checks that no old window stands or opens after a
+commit under a committed label. There the evidence already excludes old
+windows, and the wait is a precaution. Without a committed label the evidence
+asks for no dwell, an old window can stand after the commit at any configured
+dwell, and the wait alone keeps the two windows apart. The model reads an open
+window as admission. In the product a client request also needs `Serving`,
+which an owner reaches only behind its committed label, so an overlap there
+admits root probes and RESET roots of the old device and no request. The
+configured park dwell defaults to 300 seconds and single-reach starts cap the
+serving window at 10 seconds. Validation also accepts positive dwells below
+that ceiling. The registry pins 2,727,918 distinct states for the one-tick
+dwell and 2,251,250 for the two-tick dwell. The action rows in
+[the link registry](../verification/models/links.json) map transitions to code
+or state their abstractions. The obligation record is
+`device-loss-evidence-and-generation-wait`.
+
+Both safety cases exhaust the bounded schedules: two devices, generations 1
+and 2, two deciders, attempts 0 to 3, one sealed report and one listing in
+flight, one outstanding naming read per running process, and up to two
+new-owner stops. The clock runs from tick 0 through 5, with a two-tick window
+and a three-tick wait. An unlabeled restart crossing at tick 2 or later cannot
+finish another full wait and acknowledge within that horizon. The new owner's
+earliest window opens at tick 4 with its deadline at tick 6, so none reaches
+its deadline and the searches show nothing of a new owner whose window lapses.
+The initial roots are an unbumped record and a committed record with a live
+old window. The shared counter represents true time: the old window's longest
+duration must be less than the new wait's shortest duration, including
+clock-rate and pause effects. Store reads and CAS obey linearizability. The
+model assumes the observations describe their named subjects, a stop or a
+termination ends the old process, termination is final, and the replacement
+volume is created and attached for the receipt. Every attempt uses one
+instance identity, including the unique attachment before the first bump. An
+earlier attempt on a different instance falls outside these bounds, as do
+coverage page contents, completion of earlier work, real clock behavior and
+correspondence to Rust.
+
+## Loss flip and its fence
+
+[LossFence.tla](LossFence.tla) models the loss flip of one shard from its
+displaced active volume to its verified spare, behind the loss fence of
+every zone reconciler (`failover/zone_loop/reclaim.rs` and
+`failover/zone_loop/replace.rs`, over `failover/reconcile.rs`). The shard
+record, the replacement receipt and the displaced volume's record take
+exact-version writes. The model holds no version numbers: each reader keeps
+whether its read is still current, and a committed write of a record makes
+every other read of it stale, which is the one comparison an exact write
+makes. The displaced owner's entry is bound on the displaced record and its
+instance starts detached; its one relisting stands for an attachment the
+fence must detach.
+
+Each loop's survey takes steps of its own. `Look` stamps the last survey's
+detach request, whose return is this survey's time, and keeps the survey's
+listing of the displaced volume (`lst`), any instance of which drops the
+first listing; a survey that reads the receipt held ends its step there and
+leaves the hold's barrier to the tick's post-pass (`Post`,
+`ZoneLoop::held_barriers`). A step that reaches the fence reads the witness:
+`Witness` reads the shard record, the receipt and the displaced record's
+bound entries (`Reconciler::witness`) and keeps them as the fence's stored
+witness. A witness that differs from the fence's in a read drops the first
+listing, and one whose shard read moved also raises the fence's settle
+origin to the survey's time plus a tick, the origin a fence made at that
+survey takes, ahead of the barrier a stamped return owes
+(`ZoneLoop::fence_read`). A fence made fresh takes its making survey's time
+plus a tick as its origin, as the loop's start floor does (`Floor`, one
+tick). A wait ahead of the fence reads no witness. `Wait` restages a fence
+in the unconfirmed wait (`ZoneLoop::fence_restaged`) and writes the barrier
+where the survey's listing shows an instance its bound entries hold
+(`ZoneLoop::barred`): over the fence's stored witness, or over a witness
+read again where a write since that witness refuses it (`Again`), or over a
+witness read for the barrier alone where the loop holds no fence (`Seen`);
+`Ahead` is a wait of the step ahead of its fence for the spare's state or
+its host's (`ZoneLoop::ahead_of_fence`), on the evidence the step admits or
+the evidence the loop's own detach keeps, which writes the same barrier,
+takes no fence and raises `Fence` at once behind the loop's own detach and,
+whether or not the loop holds a fence, past the loss stage's bound
+(`StageAlarm`, `ZoneLoop::stage_past`); `Bare` is a return of the step
+behind the named spare that writes no barrier, whose barrier the tick's
+post-pass writes (`Post`, `ZoneLoop::unplanned_barriers`), and which raises
+`Fence` at once behind the loop's own detach and past the loss stage's bound
+(`ZoneLoop::stage_bound`). Each barrier is an attempt. Its shard write-back
+commits. Or it is refused at a moved version (`Rebar`), or a hold refuses the
+witness it would read (`Withheld`), and the step reads the shard record alone
+and writes it back at that read, once and with no retry (`Rewrite`,
+`Reconciler::hold_barrier`), and ends. Or it fails or stays unknown at the
+store, and counts as no write. Behind `Witness`, `Bar` writes the barrier owed
+behind a stamped return; `Listed` lists the volume fresh and, where an instance
+the witness binds shows, leaves the barrier to `Detach`, which writes it (the
+shard record and then the receipt written back unchanged at the witness's
+reads) and, behind its acknowledged write-backs over bound instances alone,
+leaves the detach requests to `Send`, one bound instance a request, with the
+reread of the receipt and the shard record (`Reread`,
+`Reconciler::barred_stands`) ahead of each later request of the batch, where
+the code rereads ahead of the first as well; `Foreign` alarms a listing of
+instances the witness binds no entry for; `Keep` keeps a clean listing taken a
+settle period behind the origin as the first; and `Flip`, at a second clean
+listing a settle period behind the first, checks the witness's reads
+(`Reconciler::flip_to`), writes the displaced record (the mark) and sends
+the shard commit at the witness's shard read. `Land` applies a commit in
+flight: at once, or after any interleaving, as the store applies a parked
+write, and it refuses a stale condition. A binder
+(`Reconciler::record_standby`) reads the displaced record and the shard
+record (`BRead`), adds its standby's bound entry by an exact-version volume
+write (`BWrite`) and writes the shard record back at its read (`BBack`); the
+attach step behind the recorded entry admits the attach at its read of the
+shard record (`BAdmit`, `ZoneLoop::attach`), and the provider's attach takes
+effect at any step up to a settle period behind that admission, a flip
+committed ahead of it or not (`BLand`). `End` is a peer's end of a live
+entry, one exact-version volume write. A loop whose survey reads the named
+spare's attaching host lost (`SpareLost`, apart from what the other loops
+read) abandons the attempt (`Abandon`, `ZoneLoop::abandon` behind
+`spare_host_lost`): the spare's retirement and the receipt's next attempt
+write the shard record and the receipt, every read of either turns stale, a
+commit in flight among them, every fence of the earlier attempt ends with
+its first listing, its origin, its bound and its loop's memory of a detach,
+every loop's count of the loss stage starts again, and the next attempt's
+spare stands on a live host behind a fence of its own. A held receipt or a
+committed flip refuses the abandon. A hold is two writes, the receipt
+written held (`Hold`, `Reconciler::latch`) and behind it the shard record
+written back at a read of its own (`HoldBack`, HOLD-BARRIER,
+`Reconciler::bar_hold`). The environment's steps are `Relist`, `Leave`
+(a requested detach takes effect), `Evidence` (the loss evidence turns),
+`Restart`, `SpareLost`, `Elapse` (a fence's bound passes), `Age` (a loop's
+loss-stage bound passes, `FENCE_PERIODS` settle periods from its first
+survey of the stage, whether or not it holds a fence;
+`ZoneLoop::keep_stages`) and `Tick`, which advances the survey clock once
+every loop has surveyed in the tick. A detach request can start in the tick
+behind its barrier's and no later. Where a case allows it (`Stalls`), a
+fence step can outlast its tick between its witness's read and its barrier,
+and reads the clock at its own survey's time.
+
+| Invariant | Guarantee |
+|---|---|
+| `FlipUnreachable` | No flip commits while the displaced owner can reach its volume: once the flip commits, every host attached to the displaced volume is a relisting that no listing showed before the commit with a committed write of the shard record behind it. The relisting window of a listing ends at the next write of the shard record known to have committed, whichever writer commits it. |
+| `BinderOrFlip` | A binder and a flip that read one shard version never both commit: the flip commits at the binder's read only where the binder's write-back refuses and it sends no attach request. |
+| `FlipBehindDetaches` | The committed flip's first clean listing stands at least a settle period behind the start of every detach request any loop sent, and its second a settle period behind the first. A request starts in its barrier's tick or the next. No bound holds from a request's start to its effect at the provider. `loss-fence` checks it with the loss evidence confirmed and `loss-fence-turning` with it turning, where a loop behind its own detach reads the evidence that detach keeps and waits ahead of its fence. |
+| `DetachUnheld` | No detach goes out behind a barrier whose receipt write-back read the receipt held, and no later request of a batch behind a reread that read it held. |
+| `FlipOfAttempt` | The receipt's attempt fences the abandoned spare: the committed flip is one of the attempt the receipt stands at. |
+| `FlipOnLive` | The flip names only a spare whose host its loop's survey read live. |
+
+`own` is each loop's memory of a detach it sent for the fence: behind it the
+loop reads the loss evidence that detach keeps (`ZoneLoop::loss_kept`) and
+takes no unconfirmed wait, and a restart ends it.
+
+`AlarmAtBound` is the liveness property: while the fence's stage stands in
+the store, a loop raises `Fence`, or the stage ends by the flip or a hold.
+`FairSpec` gives weak fairness to the start and the rest of every loop's
+survey, to `Elapse`, `Age`, `Tick`, `BAdmit` and `BLand`; the loss evidence, the
+provider, the store's commits, holds and restarts take none, so the
+property holds while the loss evidence turns at every survey and a commit
+stays parked for good.
+
+`LossFence.cfg` checks `TypeOK` and `Safety`, which conjoins the six
+invariants, over two loops, a binder, one hold, one relisting, one restart
+and one abandon (`Abandons`), with a settle period of one tick, a fresh
+fence's floor of one tick, the clock to tick 3 and deadlock checking on; a
+step can wait or return ahead of the fence for the spare (`Aheads`), the
+loss stays confirmed, no bound passes, no peer ends an entry and every step
+ends within its tick, but for its detach requests, which can start in the
+tick behind their barrier's (`Tick`). `loss-fence-stalled` lets a fence step
+of either loop outlast its tick, with no restart, no abandon and no wait
+ahead of the fence (`LOSS_FENCE_STALLED`). `loss-fence-late` lets a step
+outlast it ahead of its witness's read as well (`Lates`), holds each new origin
+pending (`Pends`) and runs the clock to tick 4, with no binder, no abandon and
+no wait ahead of the fence (`LOSS_FENCE_LATE`); it also checks
+`LfNoFlipBehindLateWitness`, which holds at that bound. `loss-fence-turning` checks the
+same bounds with the loss evidence turning (`LOSS_FENCE_TURNING`), the
+configuration under which the model's earlier origin on a moved read, that
+survey's time, violates `FlipBehindDetaches` in 27 states. The liveness pair
+and `LfNoRestartedAlarm` take one loop at a settle period and a floor of
+zero ticks, with no binder, a step that can wait or return ahead of the
+fence, the loss evidence turning, the bounds passing and a peer's end
+(`LOSS_FENCE_LIVE` in `crates/kestrike-tools/src/tla_check/loss_fence.rs`).
+The clock stays at its last tick, and surveys go on there.
+
+The two loops are model values, and the statement `SYMMETRY LoopSymmetry` of
+`LossFence.cfg` names the symmetric set: `LoopSymmetry` in
+[LossFenceMC.tla](LossFenceMC.tla), the permutations of `Loops`. TLC then
+checks one state of each class of states that differ by an exchange of the
+loops. The reduction is sound for an invariant and for an action property,
+since the loops are interchangeable in every expression the search reads.
+`Init`, `Next`, each invariant and each witness take a loop from a quantifier
+over `Loops`, use it as the index of a function over `Loops`, and test only
+whether it is another loop, a member of a set of loops, or the writer, which
+is `None` where no loop writes. No variable holds a loop, no expression orders
+loops or computes with one, and none takes one by `CHOOSE`. So an exchange of
+the loops turns each run into a run, and a run breaks an invariant or a
+witness where its exchange does. `loss-fence`, `loss-fence-turning` and
+`loss-fence-stalled` run with the symmetry, and so do the witnesses and the
+controls over their settings, since the judge holds a control to a passing
+case of the same symmetry. A symmetry reduction can hide a failure of
+liveness, a cycle that the merged states no longer show, so `loss-fence-live`
+and the two temporal controls run without it. So do `LfNoRestartedAlarm`,
+which has one loop, and `loss-fence-late` with its control, whose graph is
+small. A count of a case with the symmetry is a count of classes of states:
+76,377,285 for `loss-fence`, 154,523,491 for `loss-fence-turning` and
+7,107,985 for `loss-fence-stalled`.
+
+The model abstracts these things, and each bounds what a pass shows:
+
+- A listing shows exactly the attached instances: a failed or unreadable
+  listing, which drops the first listing (`ZoneLoop::none_listed`,
+  `ZoneLoop::forget_sighted` and the fence step's `Unlisted` path), has no
+  step, and a detach whose effect is pending stays listed. A survey whose
+  zone listing fails reads no row of the volume, and a wait behind it writes
+  no barrier unless a fresh sighting of the tick shows a bound instance; a
+  row that lists the volume in use with no attachment record, and an
+  identifier that is no instance, count as sightings. A detach's effect
+  takes no time bound; the standby's attach takes effect within a settle
+  period of its admission.
+- The listing-to-barrier window. A survey's listing (`Look`), the fence
+  step's fresh listing (`Listed`) and the barrier behind each are steps of
+  their own, and `FlipUnreachable` ends the relisting window of a listing at
+  the next write of the shard record known to have committed, whichever
+  writer commits it: the wait's barrier (`Wait`, `Ahead`), the one a stamped
+  return owes (`Bar`), the fence's (`Detach`), the post-pass's (`Post`)
+  where the step returned with no barrier, the write behind a refusal
+  (`Rewrite`), or any other writer's. A receipt write-back that a hold
+  refuses follows the committed shard write-back, so the window has ended
+  there. A commit that lands between a listing and its barrier commits with
+  the relisted instance attached; `LfNoLandBehindListing` reaches it in 24
+  states. Where the barrier's shard write-back commits, the window lasts
+  from the listing to the barrier of the same step, or to the post-pass of
+  the same tick, inside one survey of one loop. A commit that lands in the
+  window leaves what the relisting limit below states: the relisted owner on
+  the displaced volume, its entry ended by the retirement behind the flip,
+  until the retirement's detach takes effect. Under DETACH-RELEASE the
+  relisted owner's process released the device before a listing omitted it,
+  so each device read of its tenure precedes the flip and the spare's first
+  acknowledged INVALIDATE: a GET that it answers behind the flip reads no
+  device and hands out no byte. Where that premise fails, and behind a forced
+  detach, which it does not cover, the relisted owner can serve older bytes,
+  for as long as the relisting limit below says.
+- The return-to-post-pass window. A return of the step behind the named
+  spare that writes no barrier (`Bare`) leaves the barrier to the tick's
+  post-pass (`ZoneLoop::unplanned_barriers`); `LfNoLandBehindReturn` reaches
+  a commit that lands between the survey's listing and that post-pass in
+  25 states. The window lasts from the survey's listing to the
+  post-pass of the same tick, where its shard write-back commits. A commit
+  that lands in the window leaves what a commit in the listing-to-barrier
+  window leaves, which the relisting limit below states.
+- A refused barrier. The store refuses a barrier's shard write-back at a
+  version that moved since the witness, and a hold refuses the witness that a
+  wait or the post-pass would read for its barrier. The refusal alone ends no
+  window. The fence step reads its witness ahead of its fresh listing, so a
+  flip that read the newer version ahead of that listing can stand parked;
+  and a flip parked ahead of a hold can land ahead of the hold's own shard
+  write-back. So the step calls `Reconciler::hold_barrier`, which reads the
+  shard record alone, behind the listing, and writes it back at that read. The
+  model takes the read and the write as two steps, with the other loop's steps
+  between them (`Rebar` or `Withheld`, then `Rewrite`), and ends the window
+  only where the write is known to have committed. No step takes that write's
+  success for a detach, a flip or a clean listing: the step ends there, and
+  the fence's stored witness reads stale at the next survey.
+- A write not known to have committed. A barrier whose shard write-back
+  fails or stays unknown, and a write behind a refusal that is itself
+  refused, fails or stays unknown, end no window (`Missed`): only a write
+  known to have committed is counted, and the window stays open to the next
+  one, a later survey's or a hold's, and a commit that lands ahead of it
+  commits with the relisted instance attached. The code's post-pass tries
+  again in the same tick, since `ZoneLoop::covered` counts committed
+  barriers alone; the model holds that second try as the attempt's success.
+  No bound of one tick holds for a barrier that keeps failing: past the
+  fence's bound the loop raises `Alarm(Fence)`. A write-back that the store
+  leaves unknown and applies later has no step: it turns the same reads
+  stale as a hold's write-back does. A receipt write-back that fails at the
+  store over an unheld receipt that stands at the witness's read has no step
+  either; the code then sends no request, with its shard write-back
+  committed.
+- The hold's window. A hold latches at its shard write-back, the second of
+  its two writes. `flip_over` sends the shard commit behind its last receipt
+  read, at the witness's shard read, so a flip past that read can commit
+  between the hold's receipt write and its shard write-back:
+  `LfNoLandInsideHold` reaches it in 23 states. From its shard write-back
+  on the hold refuses every flip parked at an earlier shard read, and
+  `flip_to` reads the receipt held and sends no later one. The window lasts
+  from the receipt write to the shard write-back; where the hold's writer
+  stops between the two, or its write-back fails, it lasts to the hold's
+  barrier behind the next survey that reads the receipt held (`Post`,
+  `ZoneLoop::held_barriers`) or to another committed shard write. A flip that
+  commits in the window leaves the shard record at the spare and the receipt
+  held.
+- No hold is released. `Reconciler::release_hold`, the operator's release, has
+  no step, so a pass shows nothing of a flip behind a released hold. Behind a
+  hold the model drops the settle clock, each fence's origin and first
+  listing: only a flip's decision reads it, and no flip is sent over a held
+  receipt. A survey that reads the receipt held drops its loop's fence, which
+  no later survey reads, and takes the hold's barrier only where a commit is
+  parked for it to refuse; the loss evidence turns, and a spare's host reads
+  lost, only ahead of the hold.
+- The barrier-to-request window. A read of the receipt and the detach request
+  behind it are two steps, and no reread orders a provider call against a
+  later hold. `DetachUnheld` reads the receipt at the barrier's receipt
+  write-back, the authorization of the batch's first request, and at the
+  reread ahead of each later one (`Reread`). A receipt written held between
+  the write-back and the first request does not stop that request;
+  `LfNoHeldRequest` reaches it in 8 states. A receipt written held
+  between a later request's reread and that request does not stop it;
+  `LfNoHeldLaterRequest` reaches it in 15 states. The code rereads both
+  records at the barrier's end (`Reconciler::bar_marked`) and ahead of the
+  first request as well (`Reconciler::barred_stands`), which shortens that
+  window to the one between a reread and its request; the model leaves both
+  rereads out, a superset of the code's runs. One detach request goes out
+  behind such a hold, since the next reread refuses, and the code keeps every
+  owner, generation and open as a detach sent just ahead of the hold keeps
+  them:
+  - The hold's own effect. `Reconciler::latch`
+    (`crates/kestrike/src/failover/reconcile.rs`) writes the receipt held by an
+    exact-version write and then writes the shard record back behind it
+    (HOLD-BARRIER, `Reconciler::bar_hold`). `flip_to` then refuses the
+    witness's receipt read at the moved version (the compare of the receipt's
+    version in `Reconciler::fenced_flip`) and the held receipt behind the
+    displaced write (`unheld`, called in `flip_over`), a commit parked at an
+    earlier shard read fails its condition, and each later survey of the shard
+    waits `Held` (the return of `ZoneLoop::replace` over a held receipt,
+    `crates/kestrike/src/failover/zone_loop/replace.rs`). The barrier ahead of
+    the request already made every commit parked ahead of it refuse, and none
+    is sent over a held receipt. So either no generation moves and the
+    displaced owner stays the shard's one owner, or a commit between the hold's
+    two writes has moved it to the spare's volume, which the request does not
+    name. In both no successor holds state the request could remove.
+  - The receipt's next reread. Ahead of each request of the batch the
+    step rereads the shard record and the receipt at the barrier's versions
+    (`Reconciler::barred_stands`, called in the request loop of
+    `ZoneLoop::promote`). The hold moved the receipt, so the reread refuses
+    `Conflict` and the batch stops behind the one request the hold came too
+    late for; a hold released again leaves the receipt at a later version, and
+    the reread refuses it as well. Each of two loops can have one such request
+    out.
+  - The request itself. It is one graceful detach call (`Attacher::detach`,
+    `crates/kestrike/src/failover/zone_loop/sources.rs`, sent in the request
+    loop of `ZoneLoop::promote`; a `DetachVolume` with no force, the
+    `Attacher::detach` of `crates/kestrike-aws/src/ec2/actions.rs`), and
+    `ZoneLoop::fence_sent`
+    (`crates/kestrike/src/failover/zone_loop/reclaim.rs`) writes the loop's
+    memory alone. Where no commit landed between the hold's two writes, the
+    shard record still names the displaced volume active under its owner; the
+    receipt stays held and the displaced record keeps the owner's entry as it
+    stood; on the device the request detaches the displaced volume from the
+    owner's instance with the volume's bytes as they were. It writes nothing a
+    later open of the device reads, and it supersedes no device.
+- A request late behind its barrier. The barrier is a write of the store and
+  the detach request a call of the provider, and no write of the store orders a
+  later call of the provider. The code starts each request less than a tick
+  behind its barrier's start, which can fall in the next tick, and every case
+  lets that one tick pass (`Tick`, by `late`). The first listing then stands a
+  settle period behind the request and not a tick more, which
+  `first-listing-a-tick-later` shows. A pause without that bound breaks
+  `FlipBehindDetaches`, in 22 states under the stalled settings: one loop
+  writes its barrier and pauses, the other reads that barrier's version,
+  settles and flips, and the paused request goes out inside that settle or
+  behind the flip's commit. The code bounds the pause and what follows it:
+  - The settle covers a request sent within a tick of its barrier. The other
+    loop's origin stands a tick behind its first survey past its read of the
+    barrier's version (`ZoneLoop::fence`, `Fencing::stamp`), so its first
+    listing stands a tick and a settle period or more behind the barrier, and
+    its flip a further settle period: 310 and 610 seconds at the defaults
+    (`TICK_US`, `DETACH_SETTLE_US`).
+  - The pause stays below a tick up to the loop's last read of its clock.
+    `ZoneLoop::promote` reads the loop's clock (`Budget::in_tick`) ahead of the
+    barrier and ahead of each request, and sends none from a tick past its
+    survey's time on. A thread
+    that stands still between that last read and the send is held by no check,
+    and the request's one deadline starts just before its send
+    (`fn send` in `crates/kestrike-aws/src/ec2/actions.rs`).
+  - `Reconciler::barred_stands` rereads the receipt, the shard record and the
+    displaced volume's record ahead of each request, and stops the batch where
+    one of the three stands past the version the barrier wrote. A loop
+    can settle over clean listings with no write of any of the three, so the
+    reread passes until that loop's flip commits. At most one request of the
+    paused batch goes out behind the commit, the one whose reread stood ahead
+    of it.
+  - The request names the displaced volume and an instance the witness binds,
+    so behind the flip it reaches no volume the shard record names. A takeover
+    on the displaced volume behind the last reread is the third limit of
+    `docs/durability-guarantees.md`.
+- The relisting limit. A relisting stays open to a flip commit from the
+  provider's relisting to the barrier behind a loop's next listing of it: a
+  commit applied between the relisting and any loop's next listing
+  (`LfNoLandOverRelisting`), between that listing and its barrier
+  (`LfNoLandBehindListing`), between a return that writes no barrier and the
+  tick's post-pass (`LfNoLandBehindReturn`), or behind a barrier attempt
+  that commits nothing commits with the relisted instance attached, and
+  `FlipUnreachable` admits that instance on the displaced volume behind the
+  flip. No bound of one tick holds for the window. What the commit leaves
+  stands outside the model, and the code holds it as follows:
+  - The volume. The flip's mark ends the entries of the hosts outside the
+    owner and the hosts it keeps, and keeps the owner's live entry
+    (FLIP-MARK, `marked`, `crates/kestrike/src/failover/reconcile.rs`).
+    The retirement behind the flip (RETIRE-DISPLACED,
+    `Reconciler::retire`) writes the volume retired and ends that
+    entry with its instance (RETIRE-ENDS, `ended_live`), and
+    LEFTOVER-DETACH sends the graceful detach of each instance a survey
+    lists on the retired volume (`ZoneLoop::leftovers`,
+    `crates/kestrike/src/failover/zone_loop/reclaim.rs`). The
+    relisted owner stays attached to the displaced volume, its entry ended
+    from the retirement's write on, until that detach takes effect: the next
+    clean listing and the reconciliation retire it.
+  - What its host cannot do (ENDED-GRANTS-NOTHING). On the displaced
+    volume, its owner poll that reads the volume record withdraws on its own
+    ended entry (`own_ended`, `crates/kestrike/src/failover/poll.rs`, which
+    `recorded` calls and `judge` returns as `Verdict::Withdraw`) and is
+    `Deposed` where that record reads retired and the poll read no shard
+    record (`judge`); its restart refuses `Local::Ended` (`judge` and `admit`
+    of `crates/kestrike/src/failover/restart.rs`), a takeover refuses it
+    (`judge` of `crates/kestrike/src/failover/takeover.rs`), its planned
+    transfer refuses `Stale(Target)` (`Job::Transfer`,
+    `crates/kestrike/src/host/lane.rs`), and the judges admit its
+    listed instance and grant it no authority
+    (`peers`, `crates/kestrike/src/host/inputs.rs`). On the shard, the flip's
+    record names the spare active at the next generation under the spare's
+    host (`flipped`, `crates/kestrike/src/failover/flip.rs`), so its
+    poll that reads the shard record is `Deposed` and stops every I/O to the
+    volume at once (`names`, called in `judge` of poll.rs), and
+    its flip request is refused once the record left its `(g, owner, E)`
+    (`Retirement::admit`, `crates/kestrike/src/failover/retire.rs`).
+  - What its host can do. Its attachment stands until the detach takes
+    effect, so until a poll of it reads the shard record or the volume
+    record, its serving machine admits I/O within its serving window
+    (WINDOW-IS-AVAILABILITY, `crates/kestrike/src/failover/serving.rs`),
+    on the displaced volume, which the shard record names in no
+    role. That window ends at most one Report window, delta, behind its
+    last Report ahead of the flip (`Machine::renew`, serving.rs),
+    a bound of the window and none of bytes: the zone loop's loss flip
+    serves shared-reach shards alone, since it provisions through
+    `loss::decide` (`crates/kestrike/src/failover/loss.rs`), which
+    retains a single-reach record, their tenures renew their windows by
+    Reports, and the provider premise DETACH-RELEASE of
+    `docs/storage-assumptions.md` places that last Report ahead of the
+    flip, since the fence's settled listings omit the owner's instance
+    only once its process has released the volume's device.
+  - The exposure of an acknowledged invalidation (I1). No rule orders the
+    spare's first acknowledged INVALIDATE behind the end of that window. The
+    spare's fresh start (the opening text of
+    `crates/kestrike/src/failover/fresh.rs`) runs on the flip's record and its
+    own volume: the bump, the reservation's Register, Acquire and Report there,
+    the activation record, Confirm and the fence of every coverage page. Its
+    first acknowledged INVALIDATE is a coverage-page compare-and-swap behind
+    that fence (ACK-ON-COMMIT,
+    `crates/kestrike/src/storage/cache/coverage.rs`). No step of the start
+    reads or waits on the displaced owner's window, and the spare's volume
+    holds no reservation of the owner's. A GET hit reads no coverage page, so
+    the newer fence withdraws the owner only at a coverage-page result of its
+    own (`Cause::NewerFence`, serving.rs), and the withhold that refuses hits
+    carries no safety (AVAILABILITY-ONLY,
+    `crates/kestrike/src/failover/withhold.rs`). DETACH-RELEASE is a premise
+    about the provider that no run has proven. Under it the relisted owner's
+    process released the device before a listing omitted it, so each device
+    read of its tenure precedes the flip and the spare's first acknowledged
+    INVALIDATE: a GET that it answers behind the flip reads no device and hands
+    out no byte. Where that premise fails, and behind a forced detach, which it
+    does not cover, the relisted owner can serve older bytes behind the spare's
+    first acknowledged INVALIDATE: for at most one Report window behind the
+    flip while each of its store reads succeeds within its deadline and its
+    lane and owner threads run, since its first view due
+    behind the flip reads the shard record inside that window
+    (POLL-WITHIN-WINDOW, `crates/kestrike/src/host/duties.rs`, which
+    `Periods::within` holds each period to) and deposes it, and otherwise until
+    the leftover detach takes effect, plus delta. No case measures that
+    failure, the forced half of DETACH-RELEASE.
+- A wait reads no witness: its barrier writes over the fence's stored
+  witness, which `Witness`, a committed barrier and the restage alone
+  refresh, over a witness read again where a shard record or receipt write
+  since the stored witness refuses it, or over a witness read for the
+  barrier alone where the loop holds no fence. A stored witness that binds
+  no listed instance writes no barrier.
+- A barrier with no request. The fence step's barrier stands over the
+  survey's rows and its fresh listing together, and the code asks a detach
+  for the due instances of the fresh listing alone, so a row that the fresh
+  listing omits takes the barrier and no request. The model sends a request
+  for each listed instance (`Send`), and its loop then keeps that request in
+  memory, owes the barrier behind its return and raises its origin at the next
+  survey. A pass shows nothing of a flip behind a barrier with no request.
+- `FlipBehindDetaches` reads every detach any loop sent. A fence made fresh
+  after a peer's request returned reads that request through its floor alone,
+  the making survey's time plus a tick; the reclaim detaches and the attach
+  requests of a peer have no step, and the same floor covers them. The loop's
+  start floor (`started_us` plus a tick) is outside the model; the fresh
+  fence's floor stands for it after a restart.
+- Every loop surveys once in every tick, but for a fence step that a case lets
+  outlast its tick (`Stalls`) and for detach requests that start in the tick
+  behind their barrier's: the loop then takes no survey in the tick its step
+  ends in. A restart takes place between two surveys at which the loop owes no
+  stamp and no barrier. A loop that stops
+  between its two write-backs leaves its return unread; the origin is the
+  other loops' reading of the first plus a tick, the limit
+  `docs/durability-guarantees.md` states. The barrier behind a stamped return
+  is written on the step that reaches the fence (`Bar`) and by a wait's
+  barrier that commits its receipt write-back; the model's wait ahead of the
+  fence over a clean listing leaves the return unwritten until the loop's next
+  step that reaches the fence, as a stopped loop does, where the code writes
+  the owed barrier in that wait or in the tick's post-pass
+  (`ZoneLoop::sighting_bar`), and in the model the other loops' settle then
+  counts from their reading of the first barrier plus a tick. At the model's
+  tick that reading covers the stamp of every return that moved the shard
+  version, so the barrier behind a return carries no case of its own here;
+  the code keeps it on the step that reaches the fence for a return the
+  provider answers later than a reader's survey plus a tick.
+- The code raises `Fence` at once on each wait ahead of the fence over the
+  receipt's fence mark where this loop holds no fence
+  (`ZoneLoop::fence_detached`); the model raises it behind the loop's own
+  detach and at the bound, a subset of the code's alarms. The
+  model's hold is a peer's or an operator's, written by neither loop, and its
+  shard write-back can follow its receipt write at any step or not at all.
+  The model writes the hold's barrier of the post-pass behind each survey that
+  reads the receipt held, where the code writes it until one commits for the
+  receipt's request and attempt; no flip is sent over a held receipt, so a
+  repeat turns no commit stale that the first left current.
+- The alarm ahead of the fence. `AlarmAtBound` holds with steps ahead of the
+  fence (`Aheads = 1`). In the code every wait ahead of the fence and every
+  return behind the created spare that writes no barrier raises `Fence` once
+  the loss stage has stood the fence's bound (FENCE-STAGE,
+  `ZoneLoop::stage_past`, `crates/kestrike/src/failover/zone_loop/replace.rs`):
+  each through `ZoneLoop::stage_bound`, such as the `Wait(Moved)` of
+  PLANNED-HOST in `ZoneLoop::replace`. The stage's start is the loop's own
+  memory (`ZoneLoop::keep_stages`): the survey of its create that recorded the
+  spare, or else its first survey that read the pending, unheld receipt
+  recording the attempt's spare as created, whether or not the loop holds a
+  fence, over a clean listing as well. The model gives `Ahead` and `Bare` that
+  alarm (`StageAlarm`) and the bound's passage the step `Age`, under weak
+  fairness; a restart resets the restarted loop's count and an abandon every
+  loop's, as in the code a restarted loop counts from its first survey and the
+  next attempt's stage from its own spare, so each postpones the alarm by at
+  most one bound. Behind the loop's own detach (`ZoneLoop::fence_detached`,
+  `crates/kestrike/src/failover/zone_loop/reclaim.rs`) such a wait or return
+  raises `Fence` at once, and a wait ahead of the fence raises it at the
+  fence's bound where its loop holds the standing fence and a listing shows an
+  attachment or reads none (`ZoneLoop::fence_lingers`, over
+  `Fencing::overdue`). A return behind the spare that raises another alarm
+  (`Step`, `Foreign`, `Spare`) keeps that alarm, and the model's `Bare` raises
+  `Fence` in its place: the model's alarm stands for both. The model's `Wait`
+  raises `Fence` at the bound of the fence it restages; the code's
+  `Unconfirmed` wait raises it past the loss stage's bound as well.
+  `ahead-without-stage-alarm` sets `StageAlarm` to `FALSE` and fails
+  `AlarmAtBound` by a lasso whose cycle is `Look`, `Bare` and `Post`, a loop
+  that returns behind the named spare at every survey.
+- On a tick whose budgets are spent the code's `Replace` step runs only behind
+  a standing fence that is overdue or sighted, past the loss stage's bound, or
+  where `ZoneLoop::free` admits it, as for a due hold, whose two writes it
+  makes, and the tick's post-pass writes the barrier for each shard no step barred
+  (`ZoneLoop::unplanned_barriers`); the model's budget is unbounded, and its
+  post-pass follows `Bare` and a survey that read the receipt held. The
+  post-pass of a shard the tick's plan gives no `Replace` step, as under a zone
+  host's hold, is outside the model.
+- The binder runs while the spare stands named, where `record_standby` and
+  the attach step's `spare_pending` read refuse it (SPARE-CLOSES-ATTACH), so
+  its runs are a superset of the code's. The attach is an admission and an
+  effect. `BAdmit` is the attach step's read of the shard record, which must
+  still name the displaced volume active, and of the spare, which the model
+  lets pass. `BLand` is the provider's effect, a flip committed in between or
+  not. The request between the two carries no version condition and has no
+  step of its own. Two premises bound the attach, and a run that breaks either
+  can commit a flip ahead of the attach's effect and violate
+  `FlipUnreachable`:
+  - An attach is admitted in no tick behind the spare's naming. The code holds
+    it: `ZoneLoop::attach` waits `Moved` with no request where
+    `Reconciler::spare_pending` reads the named spare under its pending receipt
+    (SPARE-CLOSES-ATTACH, `crates/kestrike/src/failover/zone_loop/actuate.rs`),
+    which
+    `a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_volume`
+    checks. The model admits beside a named spare, so it ties the admission to
+    the tick of the binder's write-back, which stands for the last shard write
+    ahead of the naming.
+  - An attach takes effect within one settle period of its admission. This is
+    an assumption about the provider, and about the span from the admission's
+    read to the request, that no model proves. The code's settle time is
+    chosen to cover the landing delay of an earlier request
+    (`DETACH_SETTLE_US`, `crates/kestrike/src/failover/zone_loop/config.rs`).
+
+  The clock ends at tick 3, so at these bounds a flip follows only a
+  write-back of tick 0, whose attach takes effect by tick 1. The
+  binder's controls are runs of that superset, not runs of `record_standby`.
+- The origin counts the loop's own detach returns and the moved-version rule;
+  the reclaim detaches and attach requests of the witness's bindings that
+  `fence_requested` also counts have no step.
+- One loop's commit at one read stands for the repeated commits a loop sends
+  over that read while the first is in flight: one lands where the other
+  would. `Flip` and `Abandon` stand for completed write sequences. A flip
+  that stops behind its mark, where `flip_over`'s last receipt read refuses
+  `Conflict` or `Held`, leaves the displaced record written and sends no
+  shard commit, a run of the model's `Flip` whose commit never lands; an
+  abandon that stops behind its retirement writes leaves the shard record
+  and the receipt written and the attempt unchanged, a run whose writes turn
+  the same reads stale and which the next survey abandons again.
+- The clock ends at tick 3, the first tick at which a flip can be sent: a
+  fence made at tick 0 takes its first listing at tick 2 and its second at
+  tick 3, so the safety cases check the flips of fences made at tick 0
+  whose origin no moved shard read raised, the abandon and the binder's
+  write-back ahead of them; a flip behind a barrier written at tick 1 or
+  later, or behind a raised origin, falls past the clock, and one behind a
+  request of tick 1 whose barrier stands at tick 0 falls inside it. A renewal
+  with no moved shard read keeps its origin and can still flip at tick 3.
+  `loss-fence-late`, to tick 4, reaches a flip behind the flipping loop's own
+  detach of tick 1, and none behind a detach of tick 2 or later. It reaches no
+  flip whose fence read its witness later than its survey and behind another
+  loop's detach: the case checks `LfNoFlipBehindLateWitness`, whose ghost
+  `behind` records each such read, and the property holds to tick 4. The
+  pending origin puts the earliest such flip at tick 5. So the case shows
+  that no such flip stands inside that detach's settle by tick 4, and nothing
+  of a flip behind it.
+- A pending origin stands in `loss-fence-late` alone. A fence made fresh, or
+  made again over a moved version, takes no first listing until its loop's
+  next survey raises the origin to that survey's time plus a tick (`Unkept`,
+  `Fencing`'s `pending`). So its settle covers a witness read later than its
+  survey, behind another loop's detach. A run of `loss-fence-late` to tick 5
+  reaches such a flip and keeps `Safety`; no lane holds it, since the loss
+  fence's cases already pass the lane's allowance on its runner class. The
+  configuration is the one the runner writes for `loss-fence-late`, with
+  `MaxTime = 5`: TLC reports `LfNoFlipBehindLateWitness` violated by a trace of
+  27 states whose last step is `Land`, and without that property it finds no
+  error in 9,085,804 distinct states (the tlaplus `v1.8.0` build of
+  2026-12-24). The other cases leave the pending origin out
+  (`Pends = 0`): their fences take a first listing a survey ahead of the
+  code's, and a flip falls inside tick 3. A step that outlasts its tick
+  between the survey and its witness's read is outside every other case. No
+  case holds the pending origin beside a binder, an abandon or a wait ahead of
+  the fence, so no case runs the two branches of `Sighted` that leave an
+  origin pending.
+- At a settle period of one tick with one survey a tick, the second clean
+  listing stands a settle period behind the first by the tick structure;
+  no control removes that spacing alone.
+- `DetachUnheld` and `FlipOnLive` restate the guard of the step that sets
+  their ghost (the barrier's receipt read, a later request's reread, the
+  flip's read of the spare's host); their controls, `barrier-skips-receipt`,
+  `later-request-without-reread` and `flip-on-a-lost-host`,
+  are reachable counterexamples to the weakened guards. The receipt version
+  check of the barrier has no control of its own: the one receipt write of
+  the model that leaves the shard record unwritten is a hold's, so
+  `barrier-skips-receipt` removes the version check and the held check
+  together. A reread checks the versions alone, and a hold moves the
+  receipt's.
+- The barrier of the code has a third write, which ends the entry of each host
+  but the owner that the step detaches, and each reread holds the displaced
+  record to the version of that write (`Reconciler::end_named`,
+  `Reconciler::barred_stands`). The model leaves both out. An ended entry stays
+  bound, so the third write changes nothing the model's listings or witnesses
+  compare. Where either check refuses, the code sends no request; the model
+  sends it, and a run in which that request takes no effect stands for the
+  code's. So the model's runs hold every order of the code's requests and
+  more. The order between that write and a takeover's mark is outside the
+  model, and `failover/zone_loop_tests/replace_closure.rs` runs it.
+- The withdrawal of an attempt over a volume that reads available again, and
+  the rejection of its replacement, have no step. The withdrawal makes the
+  writes of `Abandon`.
+- A same-volume takeover, the reach of the shard record and the volume's
+  retirement behind the flip are outside the model; `End` changes no bound
+  entry.
+- The bound of `FENCE_PERIODS` settle periods is the step `Elapse`, apart from
+  the settle clock, and the `Fence` alarm stands for every overdue step that
+  neither settles nor flips. The loss stage's bound is the step `Age`, apart
+  from the settle clock as well; the model's stage stands from its start,
+  where the code's counts from the survey of the spare's create or the
+  loop's first survey of the stage.
+- The abandon is one step: the spare's retirement, the receipt's next attempt
+  and that attempt's create, attach record, attach request and naming on a
+  live host, which the code takes over several surveys, and the loss
+  evidence the next attempt asks again stands as the tick's. The new spare's
+  fence starts at the next survey, so its origin stands earlier than the
+  code's, which follows the naming. `abandon-carries-the-fence` keeps the
+  abandoning loop's fence across its own writes, which then read as that
+  loop's own, and violates `FlipBehindDetaches`: the writes hide a peer's
+  barrier ahead of its detach.
+
+Each action of `Next` maps to the code that performs it, or to a declared
+abstraction, in one row of [the model links
+registry](../verification/models/links.json), under `bash scripts/tool.sh
+model-links check`, which [the Lifecycle
+section](#put-fill-and-read-lifecycle) describes with the limit of what a
+pass shows. Twenty-seven actions are anchored: `Look` to `Fencing::stamp`
+and `ZoneLoop::replace`; `Witness` to `Reconciler::witness`,
+`Reconciler::displacement`, `ZoneLoop::fence_read`, `ZoneLoop::fence` and
+`Fencing::renewed`; `Wait` to `ZoneLoop::unconfirmed`, `fence_restaged`,
+`ZoneLoop::barred`, `ZoneLoop::sighting_bar` and `fence_overdue`; `Ahead` to
+`ZoneLoop::ahead_of_fence`, `ZoneLoop::barred`, `ZoneLoop::sighting` and
+`ZoneLoop::stage_past`; `Bare` to `ZoneLoop::replace` and
+`ZoneLoop::stage_bound`; `Post` to `ZoneLoop::unplanned_barriers` and
+`ZoneLoop::held_barriers`; `Bar` to `fence_bar_due`, `ZoneLoop::bar`,
+`Reconciler::bar`, `Reconciler::bar_marked` and
+`Reconciler::versions_stand`; `Listed` to
+`ZoneLoop::fence`; `Detach` to `ZoneLoop::promote`, `ZoneLoop::bar` and
+`Reconciler::bar_marked`; `Rebar` to `ZoneLoop::bar` and
+`Reconciler::hold_barrier`; `Rewrite` to `Reconciler::hold_barrier`,
+`Reconciler::write_back`, `Reconciler::bar_hold`, `ZoneLoop::bar` and
+`ZoneLoop::sighting_bar`; `Send` to `ZoneLoop::promote`
+and `fence_sent`; `Reread` to `ZoneLoop::promote`,
+`Reconciler::barred_stands` and `Reconciler::versions_stand`; `Foreign` and
+`Keep` to `ZoneLoop::fence`, `Keep` also to `fence_requested`; `Flip` to
+`ZoneLoop::promote`,
+`Reconciler::flip_to`, `Reconciler::fenced_flip` and the displaced write of
+`flip_over`; `Land` to `Client::flip`; `Elapse` to `Fencing::overdue`; `Age`
+to `ZoneLoop::keep_stages` and `ZoneLoop::stage_past`; `BRead`, `BWrite` and
+`BBack` to `Reconciler::record_standby`; `BAdmit` to `ZoneLoop::attach` and
+`Reconciler::spare_pending`; `End` to `Reconciler::end`; `Hold` to
+`Reconciler::latch`; `HoldBack` to `Reconciler::bar_hold` and
+`Reconciler::write_back`; and `Abandon`
+to `spare_host_lost`, `ZoneLoop::abandon` and `Reconciler::abandon`. The
+other seven are abstractions, each with its reason in its row. The
+[unreached span report](#unreached-spans) leaves this model out.
+
+`loss-fence` is the positive case and covers every action but `Wait`,
+`Elapse`, `Age`, `End` and `Evidence`, which its configuration disables;
+`loss-fence-turning` checks `Safety` with the evidence turning and covers
+`Wait` and `Evidence` beside the actions `loss-fence` covers;
+`loss-fence-stalled` checks `Safety` where a fence step can outlast its
+tick, the one case that shows what a refused barrier's second write is for;
+`loss-fence-late` checks `Safety` where a step can outlast its tick ahead of
+its witness's read as well, and covers no action of the binder, the abandon
+or a wait ahead of the fence, and neither `Reread` nor `Foreign`, which need
+the binder's instance; `loss-fence-live` checks `AlarmAtBound` under
+`FairSpec` with `-lncheck final` and no symmetry, checks `TypeOK` alone and
+is held to the actions `LOSS_FENCE_LIVE_ACTIONS` names, every action but
+`Foreign`, `Reread` and the binder's five. The witnesses in
+[LossFenceMC.tla](LossFenceMC.tla) reach a flip that commits (last step
+`Land`), a binder that committed ahead of the witness and a flip behind it
+(`Land`) and, as violated action properties, a commit that lands while the
+relisted owner's instance is attached (`Land`), a commit in flight that a
+later shard write made stale (`Land`), a barrier whose receipt write-back a
+hold refuses behind the committed shard write-back that ends its listing's
+window (`Detach`), the five windows of the split steps (a commit that lands
+behind a listing whose barrier has yet to run, `LfNoLandBehindListing`,
+`Land`; one behind a return whose post-pass has yet to run,
+`LfNoLandBehindReturn`, `Land`; a batch's first detach request over a receipt
+written held behind its barrier, `LfNoHeldRequest`, `Send`; a later request
+over a receipt written held behind its reread, `LfNoHeldLaterRequest`,
+`Send`; a commit between a hold's two writes, `LfNoLandInsideHold`, `Land`),
+a `Wait` behind a restart that raises `Fence` (`LfNoRestartedAlarm`, `Wait`,
+under the liveness pair's settings), and a flip that commits on the attempt
+after an abandon (`LfNoNextFlip`, `Land`). Each mutation removes one rule
+and must violate its invariant, but `first-listing-a-tick-later`, which
+asks more of the invariant than the code gives; a mutation case checks
+`TypeOK` and its named invariant alone:
+
+| Case | Rule removed | Violates | Last step |
+|---|---|---|---|
+| `binder-without-write-back` | `BBack` commits with no shard write-back, and the attach request follows | `FlipUnreachable` | `BLand` or `Land` |
+| `binder-commits-beside-flip` | the same mutation of `BBack` | `BinderOrFlip` | `Land` |
+| `detach-without-barrier` | `Detach` writes no barrier behind the fence's listing and lets the request out | `FlipUnreachable` | `Land` |
+| `origin-ignores-moved-version` | a moved shard read leaves the origin where it stood | `FlipBehindDetaches` | `Land` |
+| `bar-hides-the-moved-version` | a moved shard read behind the loop's own stamped return leaves the origin where it stood, the owed barrier's write-backs hiding the move | `FlipBehindDetaches` | `Land` |
+| `first-listing-a-tick-later` | none: the invariant asks a tick more than a settle period between a request's start and the first listing, which a request in the tick behind its barrier's does not leave | `FlipBehindDetaches` | `Land` |
+| `fresh-fence-without-floor` | a fence made fresh takes no floor behind its making survey | `FlipBehindDetaches` | `Land` |
+| `fresh-fence-not-pending` | where a step can outlast its tick ahead of its witness's read, a fence made fresh takes its first listing with nothing pending | `FlipBehindDetaches` | `Land` |
+| `barrier-skips-receipt` | the barrier authorizes the request over a held or moved receipt | `DetachUnheld` | `Detach` |
+| `later-request-without-reread` | a later request of a batch goes out with no reread of the receipt and the shard record ahead of it | `DetachUnheld` | `Reread` |
+| `return-without-post-pass` | the tick's post-pass writes no barrier behind a return of the step that wrote none | `FlipUnreachable` | `Land` |
+| `refusal-without-second-write` | where a fence step can outlast its tick, a barrier refused at a moved version ends its step with no second write | `FlipUnreachable` | `Land` |
+| `hold-refusal-without-write` | a wait or the post-pass whose witness a hold refuses ends its step with no write of the shard record | `FlipUnreachable` | `Land` |
+| `ahead-bars-only-a-held-fence` | a wait ahead of the fence writes the barrier over a fence the loop holds alone | `FlipUnreachable` | `Land` |
+| `abandon-carries-the-fence` | the abandon keeps its own loop's fence, whose reads its writes keep current | `FlipBehindDetaches` | `Land` |
+| `abandon-without-its-writes` | the abandon writes neither the shard record nor the receipt | `FlipOfAttempt` | `Land` |
+| `flip-on-a-lost-host` | the flip goes out while its loop reads the spare's host lost | `FlipOnLive` | `Land` |
+| `origin-at-the-moved-survey` | under the turning evidence, a moved shard read raises the origin to that survey alone | `FlipBehindDetaches` | `Land` |
+| `wait-without-barrier` | under the turning evidence, the unconfirmed wait writes no barrier over a bound instance its survey listed | `FlipUnreachable` | `Land` |
+| `wait-without-restage` | the unconfirmed wait restages no fence | `AlarmAtBound` (temporal) | none: a lasso |
+| `ahead-without-stage-alarm` | a wait ahead of the fence and a return behind the named spare raise no `Fence` past the loss stage's bound (`StageAlarm` reads `FALSE`) | `AlarmAtBound` (temporal) | none: a lasso |
+
+A step that owes a barrier and attempts none is told apart from an attempt
+that commits nothing: the attempt leaves the listing out of `seen`, and a
+step that ends with no attempt adds it, as the end of a step that owes none
+does. So each control that removes a barrier write, or the write behind a
+refusal, ends the listing's window with nothing written, and a commit that
+lands behind it violates `FlipUnreachable`. `DetachUnheld` reads the receipt
+at the barrier's receipt write-back and at each later request's reread, so
+`barrier-skips-receipt` violates it at `Detach` and
+`later-request-without-reread` at `Reread`, the receipt written held behind the
+batch's first request. `refusal-without-second-write` passes where every
+step ends within its tick: no other loop can settle and park a flip between
+a step's witness and its barrier there, so the control runs under the
+stalled settings. With the owed barrier's write-backs ahead of the moved
+read, as the code had them before `ZoneLoop::fence_read` moved ahead of the
+owed barrier, a loop whose return owes the barrier takes a first listing in
+the tick of a peer's detach request and flips a settle period short.
+
+The binder's dropped write-back lets the binder read the shard after the
+flip's mark and before its commit lands, and both commit; the standby's
+attach then lands behind the flip, which is the shorter trace to
+`FlipUnreachable`'s violation through `BLand`. Without the barrier ahead of
+the detach, a parked commit lands after a loop listed the relisted owner.
+With the origin unmoved, a loop that held its fence keeps a first listing
+in the tick of a peer's detach request, which started in the tick behind its
+barrier's, and without the floor a fence made fresh in the tick of a peer's
+barrier and request keeps one there too. With the wait ahead of the fence
+barring over a fence it holds alone, a loop that holds none waits there,
+lists the relisted owner and writes nothing, and a commit a peer parked lands;
+with no barrier in the post-pass a loop that returns behind the named spare
+leaves the same commit to land. Under the turning evidence a loop that detached
+the relisted owner waits ahead of its fence behind its detach's return and
+writes no barrier there; with the origin at the moved survey alone the other
+loop then takes its first listing in the tick of that request and flips a
+settle period short, and with no barrier in the unconfirmed wait a parked
+commit lands after the wait listed the relisted owner. With no restage, a loop
+restarted while the loss evidence keeps turning holds no fence and raises no
+`Fence`. With no alarm at the loss stage's bound, a loop returns behind the
+named spare at every survey, its fence's own bound past and its commit parked,
+and raises no `Fence`. Where the abandon keeps its own loop's fence, its writes
+read as that loop's own, so a peer's barrier and detach between that loop's
+witness and its abandon leave its first listing in place, in the tick of that
+request, and its flip on the next attempt lands a settle period short. Where
+the abandon writes neither record, a commit the earlier attempt parked lands
+on the next attempt; and a flip that goes out while its loop reads the spare's
+host lost lands on that spare.
+
+The thirty-eight cases run in the `pr` tier. One run of the tier with the
+lane's 8 workers on a 32-vCPU aarch64 host, coverage on, took about 7,760
+seconds over all of them but `first-listing-a-tick-later`, on graphs one
+percent smaller than these: `loss-fence` about 1,910 (75,671,503 classes of
+states), `loss-fence-turning` about 4,040 (153,041,813), and each other case
+under 230.

@@ -3,7 +3,7 @@
 //!
 //! Invariant:
 //!
-//! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its six members. A status
+//! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its members. A status
 //!   other than 0 of the cell's check passes through with no line. Under an instant, `ok` is true only where
 //!   the cell's `ok` is true and [`reading::Report::verdict`] passes the reading of the start the cell
 //!   judged: every fact of the reading passes, the unit the cycle's hold left reads as that hold
@@ -60,7 +60,8 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
             seen.note(&exercise.base.state);
             remote(exercise, pattern, opening)
         };
-        commands::check_as(var, caller, (answers, calls), &mut clock_us, printed)
+        let seams = (answers, calls);
+        super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
     };
     check_under(var, caller.0, cell, &mut Printed)
 }
@@ -309,7 +310,7 @@ impl Read {
 /// `check:reading`. A failure of the completed writes reads `check:held-unit` only where it is the held
 /// unit's alone: the unit does not read as its hold requires, and the comparison passes once each piece of
 /// the unit is taken as that hold requires. Where those facts pass, a landed hold with a piece over a
-/// completed write of another length than that piece reads `check:completed-length`: the check judges
+/// completed write longer than that piece reads `check:completed-length`: the check judges
 /// no such write. The record counts as one that does not
 /// replay where the check does not admit it as the cycle's second start does, or where the report is not of
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
@@ -341,6 +342,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     let replayed = reading::record(&dir, by, u64::MAX).ok().filter(|replay| {
         let writer = Armed::Later(instant, replay.header.ordinal);
         replay.header.instant == instant
+            && !replay.pointed
             && written(writer, &base).is_ok()
             && report.writes.as_ref() == Some(&replay.sha256)
             && launch.is_some()
@@ -369,21 +371,27 @@ fn lined<'t>(text: &'t str, tag: &str) -> Result<&'t str, String> {
 
 /// `stated` is the result object of the one `RESULT` line in `cell`, the output of the cell's check, or `None`
 /// where it holds no such line.
-fn stated(cell: &[u8]) -> Option<Value> {
+pub(super) fn stated(cell: &[u8]) -> Option<Value> {
     let result = lined(std::str::from_utf8(cell).ok()?, "RESULT").ok()?;
     serde_json::from_str(result).ok()
 }
 
+pub(crate) fn failed_as(result: &mut Value, rule: &str) {
+    (result["ok"], result["reason_code"]) = (false.into(), rule.into());
+    if let Some(members) = result.as_object_mut() {
+        members.remove("order");
+    }
+}
+
 /// `resulted` is the gated result for the cell's result object `cell`: the same members, with `format_version`
-/// as its decimal text. Where the cell's `ok` is true and the reading has a failing `fact`, `ok` is false and
-/// `reason_code` is that fact. `None` for an object whose `format_version` is no whole number or whose `ok` is
-/// no boolean.
+/// as its decimal text. Where the cell's `ok` is true and the reading has a failing `fact`, `ok` is false,
+/// `reason_code` is that fact and `order` is left out. `None` for an object whose `format_version` is no whole
+/// number or whose `ok` is no boolean.
 pub(crate) fn resulted(cell: &Value, fact: Option<&str>) -> Option<Value> {
     let mut result = cell.clone();
     result["format_version"] = json!(cell["format_version"].as_u64()?.to_string());
     if let (true, Some(fact)) = (cell["ok"].as_bool()?, fact) {
-        result["ok"] = json!(false);
-        result["reason_code"] = json!(fact);
+        failed_as(&mut result, fact);
     }
     Some(result)
 }
@@ -394,6 +402,7 @@ pub(crate) const READING_TAG: &str = "READING";
 /// `printed` reads the `RESULT` and `CLOCK` lines of the cell's check from `cell` and writes the gated ones to
 /// `out`: the `RESULT` line of [`resulted`], the cell's `CLOCK` line as it stands and, where a check under an
 /// instant found a report, that report as one `READING` line.
+/// `printed` copies each `INVALIDATED` line from `cell` to `out` after the `CLOCK` line.
 ///
 /// # Errors
 ///
@@ -409,8 +418,12 @@ pub(crate) fn printed(
     let result = (serde_json::from_str::<Value>(result).ok())
         .and_then(|cell| resulted(&cell, read.and_then(Read::fact)))
         .ok_or("the cell's result states no format version and verdict")?;
+    let invalidated = super::super::cell::boundary::INVALIDATED;
+    let mut stated =
+        (text.lines()).filter_map(|line| line.strip_prefix(invalidated)?.strip_prefix(' '));
     let written = tagged(out, "RESULT", &result.to_string())
         .and_then(|()| tagged(out, "CLOCK", clock))
+        .and_then(|()| stated.try_for_each(|line| tagged(out, invalidated, line)))
         .and_then(|()| match read {
             Some(Read::Stands { line, .. }) => tagged(out, READING_TAG, line.trim_end()),
             Some(Read::Missing) | None => Ok(()),

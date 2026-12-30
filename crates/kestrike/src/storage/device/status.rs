@@ -15,6 +15,8 @@ pub enum DeviceStatus {
     Nvme(u16),
     /// A kernel I/O result: bytes transferred when non-negative, a negated `errno` otherwise.
     Kernel(i32),
+    /// The device accepted only a prefix of a command's parts, and every part of that prefix finished.
+    Unsent,
 }
 
 /// What a completion means for its command.
@@ -36,7 +38,7 @@ impl DeviceStatus {
     pub fn generic_code(self) -> Option<u16> {
         match self {
             Self::Nvme(raw) if raw & 0x0E00 == 0 => Some((raw >> 1) & 255),
-            Self::Nvme(_) | Self::Kernel(_) => None,
+            Self::Nvme(_) | Self::Kernel(_) | Self::Unsent => None,
         }
     }
 
@@ -48,6 +50,11 @@ impl DeviceStatus {
         )
     }
 
+    /// An NVMe completion signals Unrecovered Read Error with status code type 2 (media and data integrity errors) and status code 0x81.
+    pub fn unrecovered_read(self) -> bool {
+        matches!(self, Self::Nvme(raw) if raw & NVME_STATUS_MASK == (2 << 9) | (0x81 << 1))
+    }
+
     /// Classifies a completion for a command that requested `requested` bytes.
     /// NVMe succeeds only when status code and status code type are both zero, and has no partial success.
     /// A kernel result succeeds only when it equals `requested`; a smaller non-negative result is `Short`; a negative or larger one is `Failed`.
@@ -55,7 +62,7 @@ impl DeviceStatus {
     pub fn classify(self, requested: u32) -> Classification {
         match self {
             Self::Nvme(raw) if raw & NVME_STATUS_MASK == 0 => Classification::Success,
-            Self::Nvme(_) => Classification::Failed,
+            Self::Nvme(_) | Self::Unsent => Classification::Failed,
             Self::Kernel(result) => match u32::try_from(result) {
                 Ok(done) if done == requested => Classification::Success,
                 Ok(transferred) if transferred < requested => Classification::Short { transferred },
@@ -76,6 +83,8 @@ pub enum ControllerEvent {
     Abort,
     /// A command completed with status Command Aborted due to SQ Deletion (generic 0x08).
     QueueDelete,
+    /// The removal flag on the controller's PCI device indicates a removal request.
+    DeviceRequest,
 }
 
 impl ControllerEvent {
@@ -142,6 +151,22 @@ mod tests {
                 }
             }
             assert_eq!(successes, 32, "requested {requested}");
+        }
+    }
+
+    #[test]
+    fn only_code_0x81_of_the_media_error_type_is_an_unrecovered_read_error() {
+        let mut answers = 0;
+        for raw in 0..=u16::MAX {
+            let (sc, sct) = ((raw >> 1) & 255, (raw >> 9) & 7);
+            let expected = sct == 2 && sc == 0x81;
+            let answered = DeviceStatus::Nvme(raw).unrecovered_read();
+            assert_eq!(answered, expected, "{raw:#06x}");
+            answers += u32::from(answered);
+        }
+        assert_eq!(answers, 32);
+        for result in [-5, 0, 0x0502, LEN as i32] {
+            assert!(!DeviceStatus::Kernel(result).unrecovered_read(), "{result}");
         }
     }
 

@@ -113,10 +113,7 @@ fn an_exact_envelope_builds_the_stack_and_one_byte_short_names_its_category() {
             transport,
             &receive,
             budget,
-            |bytes| {
-                *bytes = [7; 16];
-                Ok(())
-            },
+            crate::entropy::fixed_draws([7; 16]),
         )
     };
     let mut short = EngineBudget::new(owner_total(owner) - 1);
@@ -128,8 +125,8 @@ fn an_exact_envelope_builds_the_stack_and_one_byte_short_names_its_category() {
         volume,
     };
     let mux = || {
-        let (_, end0, _) = network(64, 8384, 11, [Faults::default(); 2]);
-        let (_, end1, _) = network(64, 8384, 12, [Faults::default(); 2]);
+        let (_, end0, _) = network(64, 8400, 11, [Faults::default(); 2]);
+        let (_, end1, _) = network(64, 8400, 12, [Faults::default(); 2]);
         Mux::new(vec![end0, end1])
     };
     let refused = started(&mut short, bundle, mux()).map(|_| ()).unwrap_err();

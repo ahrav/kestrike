@@ -1,23 +1,34 @@
 //! The workspace arm's unit cases: the reading of the reproducer's exit, a child of the arm in
 //! a scratch copy, what a child inherits of the caller's environment, the outcomes and the
-//! streams of a failed attempt, and the arm's recipe against the hosted workflow: the steps the
+//! streams of a failed attempt, the arm's recipe against the hosted workflow: the steps the
 //! arm runs in a scratch copy are the steps of the workflow's `workspace` job, under the job's
-//! count of Cargo's jobs and the workflow's own pins.
+//! count of Cargo's jobs and the workflow's own pins; and the judgment of a row over a run of
+//! the lane that its suite's own judge turned down, ahead of the lane's `contract` step.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::super::admit::WORKFLOW;
+use super::super::admit::{Checkout, WORKFLOW};
+use super::super::command::{Judged, judged};
+use super::super::evidence::named;
+use super::super::pointer::WORKSPACE;
+use super::super::pointer_links::{Judge, Selection, text, texts};
+use super::super::pointer_sides::Tree;
+use super::super::records::records_of;
+use super::super::row::{Mutant, Run, verdict};
 use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
-use super::super::unheld::LANE_SCRIPT;
+use super::super::unheld::{LANE_SCRIPT, mount_cases};
+use super::super::values::said;
 use super::{
-    Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, REQUIRE_BODY, Rerun,
-    STREAM_LIMIT, THREADS, borne, built, child, children, failed, halt, held, inherited, pinned,
-    settled, stored, unrerunnable, worded,
+    Attempt, Ended, HOMES, Held, JOBS, LIBRARY_BUILD, LIBRARY_SELECTIONS, LINE_BOUNDS, PROFILE,
+    RECIPE, REQUIRE_BODY, Rerun, STREAM_LIMIT, THREADS, Workspace, borne, built, child, children,
+    excluded, failed, first_ended, halt, held, inherited, pinned, settled, stored, unrerunnable,
+    worded,
 };
-use crate::environ;
+use crate::environ::{self, Environ};
+use crate::json::Value;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch as Directory;
@@ -28,6 +39,17 @@ use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REJECTED, REPRODUCED
 use crate::temp_dir::make_temp_dir;
 use crate::test_run::{Stop, Supervised};
 use crate::text::Text;
+
+/// The lane's pins that are values, as the `env` block of the hosted workflow states them: the
+/// two toolchains, and the native install's two versions and two commits.
+const PINS: [&str; 6] = [
+    "STABLE",
+    "NIGHTLY",
+    "SPDK_VERSION",
+    "DPDK_VERSION",
+    "SPDK_COMMIT",
+    "DPDK_COMMIT",
+];
 
 /// The reproducer's interruption and its watchdog end a rerun as incomplete, each under its
 /// own code; a passed and a failed test are its verdicts, and every other exit is none.
@@ -1631,4 +1653,379 @@ fn a_record_s_test_is_rerun_in_the_one_target_of_its_package_that_bears_the_inve
         let reason = reason.reason().to_string();
         assert!(reason.starts_with(&why), "{package} {own}: {reason}");
     }
+}
+
+/// The selections by which a mutant's rerun builds the workspace's library tests are the
+/// lane's own. The case reads the checkout's lane script by its words, with no reader of the
+/// arm's: each array stands there with exactly the words that the arm reads of it, the lane
+/// builds the two by the arm's words of a build and in the arm's order, the first array
+/// leaves the tools crate out and the second does not, and the second leaves out nothing
+/// that the first keeps, so that the second build finds the first's targets built.
+#[test]
+fn a_rerun_s_two_builds_of_library_tests_are_the_lane_script_s_own() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = fs::read_to_string(top.join(LANE_SCRIPT)).expect("the lane script reads");
+    let words: Vec<&str> = script
+        .split_whitespace()
+        .filter(|word| *word != "\\")
+        .collect();
+    let words = format!(" {} ", words.join(" "));
+    let cargo = format!(
+        "\"${{STABLE_CARGO[@]}}\" {})",
+        LIBRARY_BUILD[1..5].join(" ")
+    );
+    assert!(words.contains(&cargo), "the lane builds by: {cargo}");
+    let mut members = Vec::new();
+    let mut behind = 0;
+    for name in LIBRARY_SELECTIONS {
+        let read = excluded(&script, name).expect("the script states the selection");
+        let stated = format!(" {name}=({}) ", read.join(" "));
+        assert!(words.contains(&stated), "the script holds: {stated}");
+        let built = format!(
+            " \"${{built[@]}}\" {} \"${{{name}[@]}}\" ",
+            LIBRARY_BUILD[5]
+        );
+        let at = words[behind..].find(&built);
+        behind += at.unwrap_or_else(|| panic!("the lane builds, in order: {built}"));
+        let names: Vec<&str> = read.chunks(2).map(|pair| pair[1]).collect();
+        members.push(names);
+    }
+    let [first, second] = &members[..] else {
+        panic!("two selections");
+    };
+    assert!(first.contains(&"kestrike-tools") && !second.contains(&"kestrike-tools"));
+    assert!(!first.contains(&"kestrike") && !second.is_empty());
+    assert!(second.iter().all(|member| first.contains(member)));
+}
+
+/// An array of the lane's script is read where it opens a line, through its closing
+/// parenthesis, as pairs of `--exclude` and a member's name, and as nothing else. Each
+/// expected list is written here. The table rejects a reader that takes the array of a
+/// longer name, one that takes the array's first line alone, and one that hands Cargo a word
+/// that is no member's name.
+#[test]
+fn a_selection_is_the_pairs_of_one_array_that_opens_a_line_of_the_script() {
+    let both = "  library=(--exclude one --exclude two-b\n    --exclude three_c)\n  tools_library=(--exclude one)\n";
+    for (script, name, wanted) in [
+        (
+            both,
+            "library",
+            Some("--exclude one --exclude two-b --exclude three_c"),
+        ),
+        (both, "tools_library", Some("--exclude one")),
+        ("library=()\n", "library", Some("")),
+        ("  tools_library=(--exclude one)\n", "library", None),
+        ("  local library=(--exclude one)\n", "library", None),
+        ("  library=(--exclude one\n", "library", None),
+        ("  library=(one)\n", "library", None),
+        ("  library=(--exclude)\n", "library", None),
+        ("  library=(--exclude one two)\n", "library", None),
+        ("  library=(--exclude --exclude)\n", "library", None),
+        ("  library=(--exclude \"${others[@]}\")\n", "library", None),
+        ("  library=(--exclude $(members))\n", "library", None),
+    ] {
+        let read = excluded(script, name).map(|words| words.join(" "));
+        match (read, wanted) {
+            (Ok(read), Some(wanted)) => assert_eq!(read, wanted, "{script:?}"),
+            (Err(refused), None) => {
+                let reason = refused.reason().to_string();
+                let stated = format!("states no array {name} of --exclude and a member's name");
+                assert!(reason.contains(&stated), "{script:?}: {reason}");
+            }
+            (read, wanted) => panic!("{script:?}: {:?}, wanted {wanted:?}", read.ok()),
+        }
+    }
+}
+
+/// The reader reports a missing error stream or a link as unread.
+#[test]
+fn the_first_step_s_error_stream_is_told_by_its_last_line_or_as_empty_or_as_unread() {
+    let scratch = Directory::new("row-first-step");
+    let stream = scratch.0.join("lane-0.stderr");
+    let ended = "the lane's first step ended its error stream with: ";
+    fs::write(
+        &stream,
+        "the lane starts\nline 594: X: unbound variable\r\n \n\n",
+    )
+    .expect("the stream is written");
+    assert_eq!(
+        first_ended(&scratch.0),
+        format!("{ended}\"line 594: X: unbound variable\"")
+    );
+    fs::write(&stream, format!("a line\n{}\n", "x".repeat(300))).expect("a long line is written");
+    assert_eq!(
+        first_ended(&scratch.0),
+        format!("{ended}\"{}\" and 44 more bytes", "x".repeat(256))
+    );
+    for blank in ["", " \n\t\n"] {
+        fs::write(&stream, blank).expect("a blank stream is written");
+        assert_eq!(
+            first_ended(&scratch.0),
+            "the lane's first step wrote nothing to its error stream"
+        );
+    }
+    let unread = "the error stream of the lane's first step could not be read: ";
+    fs::remove_file(&stream).expect("the stream is removed");
+    let absent = first_ended(&scratch.0);
+    assert!(absent.starts_with(unread), "{absent}");
+    let elsewhere = scratch.0.join("elsewhere.txt");
+    fs::write(&elsewhere, "a line of another file\n").expect("a file beside it is written");
+    std::os::unix::fs::symlink(&elsewhere, &stream).expect("a link stands at the stream's name");
+    let linked = first_ended(&scratch.0);
+    assert!(linked.starts_with(unread), "{linked}");
+    assert!(!linked.contains("a line of another file"), "{linked}");
+}
+
+/// Cargo's metadata whose parse finds no room is a crash of the read, which names the
+/// reservation, and no listing without the judged commit's packages. `metadata` is the one
+/// reader of what Cargo printed. The output holds 16,384 packages. Under the thread's limit
+/// the reader is refused the one reservation that takes the array past 4,096 values, room for
+/// one more value, and with the limit lifted the same output is the listing. The control is
+/// an output that is no JSON ahead of its wide array, which is the parser's refusal under the
+/// limit, on no refused request, and without it. A reader on the parser that takes no refusal
+/// ends the test executable at the refused reservation, through the allocation error handler.
+/// The crash carries the mark of a refused reservation (`Fault::found_no_room`); a reader
+/// that builds its crash with no mark fails. The control is no fault, so it has no mark to
+/// hold.
+#[test]
+fn a_listing_of_cargo_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_empty_listing() {
+    use super::super::test_support::{ROOM, no_room, wide};
+    use crate::heap::{limited, refusals};
+
+    let printed = |first: &str| format!(r#"{{"packages": {}}}"#, wide(first, "0"));
+    let read = |printed: &str| {
+        let parsed = super::metadata(printed.as_bytes());
+        parsed
+            .map(|parsed| parsed.is_ok())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+    };
+
+    let valid = printed("0");
+    let fault = format!(
+        "Crash: cargo metadata printed an output whose read found no room: {}",
+        no_room(&valid)
+    );
+    let under = refusals(|| limited(ROOM, || read(&valid)));
+    assert_eq!(under, (Err((fault, true)), 1));
+    assert_eq!(read(&valid), Ok(true));
+
+    let no_json = printed("nope");
+    let under = refusals(|| limited(ROOM, || read(&no_json)));
+    assert_eq!(under, (Ok(false), 0));
+    assert_eq!(read(&no_json), Ok(false));
+}
+
+/// The commit that the receipt of the stopped run names.
+const JUDGED: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The reason of the report that the suite's own judge saves for the run it turns down.
+const TURNED_DOWN: &str = "the selection judge turned the run down";
+
+/// `singles` is two records of the workspace lane in `catalog`, each with its id and its
+/// test: the first two, in the catalog's order, that hold one test and no control and whose
+/// tests differ. A row over one of them rests on that one test's outcome.
+fn singles(catalog: &Value) -> [(String, String); 2] {
+    let single = |record: &Value| {
+        let Value::Object(record) = record else {
+            return None;
+        };
+        let bare = matches!(record.get("controls"), Some(Value::Array(none)) if none.is_empty());
+        match texts(record.get("tests"))?[..] {
+            [test] if bare && text(record, "job") == Some(WORKSPACE) => {
+                Some((text(record, "id")?.to_owned(), test.to_owned()))
+            }
+            _ => None,
+        }
+    };
+    let records = records_of(catalog).expect("the catalog lists its records");
+    let mut singles = records.iter().filter_map(single);
+    let first = singles.next().expect("a workspace record of one test");
+    let second = singles.find(|(_, test)| *test != first.1);
+    [first, second.expect("a workspace record of another test")]
+}
+
+/// `stopped` lays in `evidence` what a run of the workspace lane leaves where its suite's own
+/// judge turns the run down, and returns `credit`'s judgment of it by the read-only path, over
+/// the receipt that the lane's receipt step saves there. The lane stops at that judgment,
+/// ahead of its `contract` step, so the evidence holds each file that a completed receipt of
+/// the lane binds but `contract.txt`: the record of the judged commit, which the lane writes
+/// ahead of its first build, the pins, the two listings, the passing run of each case that
+/// mounts outside the hold, as the lane's script lists them, the suite's output, in which the
+/// test `ok` passes and the test `red` fails under the first test process that the script
+/// names, its exit, a row of peak memory for each such process, the report that the suite's
+/// judge saved, which is not credited and gives [`TURNED_DOWN`] as its reason, and the line of
+/// the lane's failure. The saved report beside that line leaves the receipt completed. The
+/// listing holds the targets of those test processes alone and lacks the tree's other
+/// declared targets, so the receipt step's second judgment of the selection refuses it as
+/// well and counts no execution.
+///
+/// `stopped` holds the refusals that `credit` returns ahead of the first under a record to
+/// the order and the words that a row's judgment of such a run rests on: the absent
+/// `contract.txt` is refused first, as an evidence file the receipt binds no digest for, the
+/// suite's own refusals stand behind it, and the contract case's missing line is the last.
+fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Judged {
+    let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
+    let mounted = mount_cases(&script).expect("the script lists the cases that mount");
+    let unheld: String = mounted
+        .iter()
+        .map(|case| format!("test {case} ... ok\n"))
+        .collect();
+    let processes = script
+        .lines()
+        .find_map(|line| line.strip_prefix("UNIT_TEST_PROCESSES=("))
+        .expect("the script lists its test processes");
+    let (mut list, mut run, mut peak) = (String::new(), String::new(), String::new());
+    for (at, pattern) in processes.split('\'').skip(1).step_by(2).enumerate() {
+        let name = pattern.strip_suffix("-[0-9a-f]+");
+        let name = name.expect("a process is a target's name and a hash");
+        let header = format!("     Running unittests src/lib.rs (target/debug/deps/{name}-0a)\n");
+        let (listed, ran, result) = match at {
+            0 => (
+                format!("{ok}: test\n{red}: test\n\n2 tests"),
+                format!("running 2 tests\ntest {ok} ... ok\ntest {red} ... FAILED\n"),
+                "FAILED. 1 passed; 1 failed",
+            ),
+            _ => (
+                "0 tests".to_owned(),
+                "running 0 tests\n".to_owned(),
+                "ok. 0 passed; 0 failed",
+            ),
+        };
+        list += &format!("{header}{listed}, 0 benchmarks\n\n");
+        run += &format!(
+            "{header}\n{ran}\ntest result: {result}; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+        );
+        peak += &format!("{name}-0a\texit 0\t2048\t1024\n");
+    }
+    let report = format!(
+        r#"{{"cfg": "ordinary", "code": 1, "credited": false, "reason": "{TURNED_DOWN}", "targets": {{}}, "rows": []}}"#
+    );
+    let commit = format!("{JUDGED}\n");
+    for (name, text) in [
+        ("commit.txt", commit.as_str()),
+        ("pins.txt", "- rustc 1.99.0\n"),
+        ("list.txt", list.as_str()),
+        ("ignored.txt", ""),
+        ("unheld.txt", unheld.as_str()),
+        ("run.txt", run.as_str()),
+        ("exit.txt", "101\n"),
+        ("peak-rss.txt", peak.as_str()),
+        ("report.json", report.as_str()),
+        (
+            "failure.txt",
+            "rust-lane.sh failed at its suite's judgment\n",
+        ),
+    ] {
+        fs::write(evidence.join(name), text).expect("the run's file is written");
+    }
+    let environ = Environ::new();
+    let (job, revision) = (Text::from(WORKSPACE), Text::from(JUDGED));
+    let step = ("receipt", &job, None, evidence, None, false);
+    let saved = judged(checkout, step, Vec::new(), &revision, &environ);
+    saved.expect("the lane's receipt step saves the run's receipt");
+    let saved = named(evidence, "receipt.json");
+    let read = (
+        "credit",
+        &job,
+        None,
+        evidence,
+        Some(saved.as_os_str()),
+        true,
+    );
+    let lane = judged(checkout, read, Vec::new(), &revision, &environ);
+    let lane = lane.expect("credit judges the stored run");
+    let unrecorded = lane.refusals.iter();
+    let unrecorded = unrecorded.take_while(|refused| refused.record == Value::Null);
+    let unrecorded: Vec<_> = unrecorded.collect();
+    let codes: Vec<&str> = unrecorded.iter().map(|refused| refused.code).collect();
+    let order = [
+        "unbound-input",
+        "selection-refused",
+        "raw-failed",
+        "zero-executions",
+        "missing-result",
+    ];
+    assert_eq!(codes, order);
+    let case = script
+        .lines()
+        .find_map(|line| line.strip_prefix("CONTRACT_CASE="));
+    let case = case.expect("the script names its contract case");
+    let absent = [unrecorded[0], unrecorded[4]].map(|refused| said(&refused.reason).to_string());
+    let words = [
+        "the receipt binds no digest for contract.txt".to_owned(),
+        format!(
+            "the protocol contract case {case} has no passing line in the contract.txt the receipt binds"
+        ),
+    ];
+    assert_eq!(absent, words);
+    lane
+}
+
+/// `ended` is the exit status of the judgment of a row over `record` on the run `lane`, and
+/// the line that the command prints for it behind the tool's name: the outcome's word, the
+/// detail and, where the run says a reason beside its detail, that reason.
+fn ended(checkout: &Checkout<'_>, lane: &Judged, record: &str) -> (u8, String) {
+    let environ = Environ::new();
+    let judge = Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: WORKSPACE,
+        module: None,
+        selection: Selection::Record(record),
+    };
+    let run = Run {
+        top: checkout.top,
+        environ: &environ,
+        checkout,
+        commit: JUDGED,
+        side: Tree::new(checkout.top, &environ).at(JUDGED),
+        judge: &judge,
+        mutant: Mutant {
+            path: "",
+            old: "",
+            new: "",
+            expect: "",
+        },
+        reported: None,
+    };
+    let ended = verdict(&run, &Workspace, lane, &[], false);
+    let ended = ended.unwrap_or_else(|fault| panic!("{}", fault.reason()));
+    let line = [ended.outcome.word(), &ended.detail, &ended.said];
+    let line: Vec<&str> = line.into_iter().filter(|part| !part.is_empty()).collect();
+    (ended.outcome.exit(), line.join(": "))
+}
+
+/// A run of the lane that its suite's own judge turned down is refused in the suite's words.
+/// `credit` refuses the `contract.txt` that such a run never wrote twice under no record: as
+/// an evidence file whose digest the receipt does not bind, ahead of the suite's own refusal,
+/// and as the contract case's missing line, ahead of the records' refusals. A row whose own
+/// test passed in the run ends as a tool failure, exit 2, whose line gives the reason of the
+/// suite's saved report. A judgment that takes a refusal of the absent file for the run's own
+/// names the file, and its line says nothing of what the suite refused.
+#[test]
+fn a_row_whose_test_passed_in_a_run_its_suite_turned_down_is_refused_by_the_suite_s_reason() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let [(row, ok), (_, red)] = singles(&checkout.catalog);
+    let scratch = Directory::new("row-stopped-suite-passed");
+    let lane = stopped(&checkout, &scratch.0, &ok, &red);
+    let none = "no refusal names the row's selection, and a run with a refusal credits none";
+    let line = format!("tool-failure: {row}: workspace selection-refused: {TURNED_DOWN}; {none}");
+    assert_eq!(ended(&checkout, &lane, &row), (2, line));
+}
+
+/// A row whose own test failed in a run that its suite's judge turned down is a mismatch by
+/// that test, exit 1: the refusals of the `contract.txt` that the stopped run never wrote
+/// decide no row. A judgment that lets one of them decide ends the row as a tool failure,
+/// exit 2, with a line that names the file and no test, so a run in which the row's own check
+/// failed gives no mismatch.
+#[test]
+fn a_row_whose_test_failed_in_a_run_its_suite_turned_down_is_a_mismatch_by_that_test() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let [(_, ok), (row, red)] = singles(&checkout.catalog);
+    let scratch = Directory::new("row-stopped-suite-failed");
+    let lane = stopped(&checkout, &scratch.0, &ok, &red);
+    let line = format!("mismatch: {row}: workspace missing-result: {red} has no ok outcome");
+    assert_eq!(ended(&checkout, &lane, &row), (1, line));
 }

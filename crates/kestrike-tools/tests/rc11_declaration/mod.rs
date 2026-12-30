@@ -1,6 +1,7 @@
 //! The cases check the committed rc11 declaration and litmus files for the declared outcomes and
 //! conditions, the reachability pairs of the grace, cutoff and terminal-removal shapes, the programs
-//! each witness and control shares with its production test, and each variant's dropped fences. Each
+//! each witness and control shares with its production test, the orderings the record scan's
+//! production program shares with `register.rs`, and each variant's dropped fences. Each
 //! case reads the checkout it is built from as its input.
 
 #![cfg(target_os = "linux")]
@@ -10,9 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::json::{Object, Value, parse};
-use kestrike_tools::rc11::reader::{Program, dropped, fence_lines, program};
+use kestrike_tools::rc11::reader::{Form, Program, dropped, fence_lines, program};
 use kestrike_tools::rc11::relation::read_litmus;
-use kestrike_tools::rc11::{EXPECTED, LITMUS};
+use kestrike_tools::rc11::{AARCH64, EXPECTED, LITMUS, RC11, SETS};
+use kestrike_tools::rust_text::code_text;
 
 const CUTOFF: [&str; 4] = [
     "C0-cutoff-production-pin-first",
@@ -42,6 +44,14 @@ const S0: &str = "S0-sequence-bracket-committed";
 const S2: &str = "S2-sequence-bracket-open";
 const F0: &str = "F0-fill-terminal-production";
 const F3: &str = "F3-fill-terminal-acquire-fence";
+const RECORD_SCAN: [&str; 2] = ["R0-record-scan-production", "R1-record-scan-loads-relaxed"];
+const REGISTER: &str = "crates/kestrike/src/storage/register.rs";
+const CLAIMED: [&str; 4] = [
+    "!record.claimed.load(Ordering::",
+    "!record.claimed.swap(true, Ordering::",
+    "records[index].claimed.store(false, Ordering::",
+    "record.claimed.store(false, Ordering::",
+];
 
 type Texts = BTreeMap<&'static str, String>;
 
@@ -84,7 +94,7 @@ fn field(expected: &Value, name: &str, key: &str) -> String {
 }
 
 fn text(name: &str) -> String {
-    read_litmus(&top(), name).expect("the litmus file reads")
+    read_litmus(&top(), &RC11, name).expect("the litmus file reads")
 }
 
 fn texts(names: &[&'static str]) -> Texts {
@@ -92,7 +102,7 @@ fn texts(names: &[&'static str]) -> Texts {
 }
 
 fn read(text: &str) -> Program {
-    program(text).unwrap_or_else(|error| panic!("the program reads: {error}"))
+    program(text, Form::C).unwrap_or_else(|error| panic!("the program reads: {error}"))
 }
 
 fn with(texts: &Texts, name: &'static str, planted: String) -> Texts {
@@ -200,6 +210,66 @@ fn sibling_drift(texts: &Texts) -> Vec<&'static str> {
     drift
 }
 
+fn claimed_orderings(source: &str) -> Option<Vec<&'static str>> {
+    let code = code_text(source, Path::new(REGISTER)).ok()?;
+    CLAIMED
+        .iter()
+        .map(|access| {
+            let mut found = code.match_indices(access);
+            let (at, _) = found.next()?;
+            if found.next().is_some() {
+                return None;
+            }
+            let rest = &code[at + access.len()..];
+            match &rest[..rest.find(')')?] {
+                "SeqCst" => Some("memory_order_seq_cst"),
+                "AcqRel" => Some("memory_order_acq_rel"),
+                "Acquire" => Some("memory_order_acquire"),
+                "Release" => Some("memory_order_release"),
+                "Relaxed" => Some("memory_order_relaxed"),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn record_scan_program(load: &str, swap: &str, store: &str) -> Vec<String> {
+    vec![
+        "{ a = 1; b = 1; }".to_owned(),
+        "P0 (atomic_int* a, atomic_int* b) {".to_owned(),
+        format!("atomic_store_explicit(a, 0, {store});"),
+        format!("int r0 = atomic_load_explicit(a, {load});"),
+        format!("int r1 = atomic_load_explicit(b, {load});"),
+        "}".to_owned(),
+        "P1 (atomic_int* a, atomic_int* b) {".to_owned(),
+        format!("atomic_store_explicit(b, 0, {store});"),
+        format!("int r0 = atomic_exchange_explicit(a, 1, {swap});"),
+        "}".to_owned(),
+    ]
+}
+
+fn record_scan_drift(source: &str, texts: &Texts) -> Vec<&'static str> {
+    let Some(orderings) = claimed_orderings(source) else {
+        return RECORD_SCAN.to_vec();
+    };
+    let (load, swap, refused, dropped) = (orderings[0], orderings[1], orderings[2], orderings[3]);
+    if refused != dropped {
+        return RECORD_SCAN.to_vec();
+    }
+    let wanted = [
+        (RECORD_SCAN[0], record_scan_program(load, swap, dropped)),
+        (
+            RECORD_SCAN[1],
+            record_scan_program("memory_order_relaxed", swap, dropped),
+        ),
+    ];
+    wanted
+        .into_iter()
+        .filter(|(name, lines)| explored_lines(&texts[name]) != *lines)
+        .map(|(name, _)| name)
+        .collect()
+}
+
 #[test]
 fn the_declaration_matches_the_committed_litmus_files() {
     let expected = declaration();
@@ -269,6 +339,8 @@ fn the_declaration_matches_the_committed_litmus_files() {
         ("F1-fill-terminal-release-dropped", "Sometimes"),
         ("F2-fill-terminal-acquire-dropped", "Sometimes"),
         ("F3-fill-terminal-acquire-fence", "Never"),
+        ("R0-record-scan-production", "Never"),
+        ("R1-record-scan-loads-relaxed", "Sometimes"),
     ]
     .into_iter()
     .map(|(name, outcome)| (name.to_owned(), outcome.to_owned()))
@@ -351,6 +423,64 @@ fn the_cutoff_witnesses_and_control_run_the_production_program() {
         committed[CUTOFF[0]].replace(pin, &relaxed),
     );
     assert_eq!(cutoff_program_drift(&production), &CUTOFF[1..]);
+}
+
+#[test]
+fn the_record_scan_pair_runs_the_orderings_register_gives_the_claimed_word() {
+    let expected = declaration();
+    assert_eq!(
+        field(&expected, RECORD_SCAN[0], "condition"),
+        field(&expected, RECORD_SCAN[1], "condition")
+    );
+    assert_eq!(
+        RECORD_SCAN.map(|name| field(&expected, name, "outcome")),
+        ["Never", "Sometimes"]
+    );
+    let committed = texts(&RECORD_SCAN);
+    let source = fs::read_to_string(top().join(REGISTER)).expect("the source reads");
+    assert_eq!(
+        record_scan_drift(&source, &committed),
+        Vec::<&str>::new(),
+        "{REGISTER} and the record scan's programs give the claimed word different orderings; \
+         {} is the production program with the scan's loads at relaxed",
+        RECORD_SCAN[1]
+    );
+    let weakened = |access: &str, to: &str| {
+        let held = format!("{access}SeqCst)");
+        assert_eq!(source.matches(&held).count(), 1, "{held}");
+        source.replace(&held, &format!("{access}{to})"))
+    };
+    for to in ["Relaxed", "Acquire"] {
+        assert_eq!(
+            record_scan_drift(&weakened(CLAIMED[0], to), &committed),
+            [RECORD_SCAN[0]],
+            "the scan's load at {to}"
+        );
+    }
+    for (access, to) in [
+        (CLAIMED[1], "AcqRel"),
+        (CLAIMED[2], "Release"),
+        (CLAIMED[3], "Release"),
+    ] {
+        assert_eq!(
+            record_scan_drift(&weakened(access, to), &committed),
+            RECORD_SCAN,
+            "{access}{to}"
+        );
+    }
+    let control = &committed[RECORD_SCAN[1]];
+    assert_eq!(control.matches("memory_order_relaxed").count(), 2);
+    for planted in [
+        control.replace("memory_order_relaxed", "memory_order_seq_cst"),
+        control.replacen("memory_order_relaxed", "memory_order_seq_cst", 1),
+    ] {
+        assert_eq!(
+            record_scan_drift(&source, &with(&committed, RECORD_SCAN[1], planted)),
+            [RECORD_SCAN[1]]
+        );
+    }
+    let production = with(&committed, RECORD_SCAN[0], control.clone());
+    assert_eq!(record_scan_drift(&source, &production), [RECORD_SCAN[0]]);
 }
 
 #[test]
@@ -567,4 +697,142 @@ fn the_open_bracket_and_the_fenced_observer_keep_their_siblings_programs() {
         let wanted = if name == S0 { S2 } else { name };
         assert_eq!(sibling_drift(&with(&committed, name, planted)), [wanted]);
     }
+}
+
+fn aarch64_declaration() -> Value {
+    parse(&fs::read_to_string(top().join(AARCH64.expected)).expect("the declaration reads"))
+        .expect("parses")
+}
+
+#[test]
+fn the_aarch64_declaration_matches_its_litmus_files_and_names_its_own_model() {
+    let expected = aarch64_declaration();
+    let mut stems: Vec<String> = fs::read_dir(top().join(AARCH64.litmus))
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("lists")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter_map(|name| name.strip_suffix(".litmus").map(str::to_owned))
+        .collect();
+    stems.sort();
+    let wanted = [
+        ("K0-clock-writer-fenced", "Never"),
+        ("K1-clock-writer-fence-dropped", "Sometimes"),
+        ("K2-clock-opening-barrier-dropped", "Sometimes"),
+        ("K3-clock-closing-barrier-dropped", "Sometimes"),
+        ("K4-clock-even-store-plain", "Sometimes"),
+        ("K5-clock-writer-load-fence", "Sometimes"),
+        ("K6-clock-writer-fenced-two-updates", "Never"),
+        ("K7-clock-second-update-load-fence", "Sometimes"),
+    ]
+    .map(|(name, outcome)| (name.to_owned(), outcome.to_owned()));
+    let mut outcomes: Vec<(String, String)> = tests(&expected)
+        .into_iter()
+        .map(|(name, declared)| (name, string(declared, "outcome").expect("outcome")))
+        .collect();
+    outcomes.sort();
+    assert_eq!(outcomes, wanted);
+    for (never, declared) in tests(&expected) {
+        let condition = string(declared, "condition");
+        let reached = tests(&expected).into_iter().any(|(_, other)| {
+            string(other, "condition") == condition
+                && string(other, "outcome").as_deref() == Some("Sometimes")
+        });
+        assert!(reached, "no Sometimes test shares the condition of {never}");
+    }
+    assert_eq!(
+        stems,
+        wanted
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    );
+    let declared = object(&expected);
+    assert_eq!(
+        declared.get("model"),
+        Some(&Value::String("aarch64.cat".into()))
+    );
+    assert_eq!(
+        kestrike_tools::json::text(declared.get("options").expect("options")),
+        r#"["-model","aarch64.cat","-speedcheck","false"]"#
+    );
+    assert_eq!(declared.get("herd7"), Some(&Value::String("7.58".into())));
+    let closure = object(declared.get("closure").expect("a closure"));
+    for held in ["aarch64.cat", "stdlib.cat"] {
+        assert!(closure.get(held).is_some(), "{held}");
+    }
+    assert!(closure.get("rc11.cat").is_none());
+    for (name, _) in &wanted {
+        let text = read_litmus(&top(), &AARCH64, name).expect("the litmus file reads");
+        assert!(text.starts_with(&format!("AArch64 {name}\n")), "{name}");
+        program(&text, Form::AArch64).unwrap_or_else(|error| panic!("{name} reads: {error}"));
+    }
+}
+
+/// The header of each AArch64 test states the reader's premises that the test leaves to the module
+/// that reads the segment, so the file says by itself what a pass leaves out.
+#[test]
+fn each_aarch64_header_states_what_the_test_leaves_out() {
+    for (name, _) in tests(&aarch64_declaration()) {
+        let text = read_litmus(&top(), &AARCH64, &name).expect("the litmus file reads");
+        let header = text
+            .split_once("*)")
+            .map(|(header, _)| header.split_whitespace().collect::<Vec<_>>().join(" "))
+            .expect("the file opens with a comment");
+        for left_out in [
+            "how the kernel's copy inside a positioned read loads the bytes",
+            "a move of the reader to another processor between two reads",
+            "the wrap of the 16-bit generation",
+            "a restart of the daemon",
+            "freshness",
+            "crates/kestrike/src/storage/portable/segment_v2.rs",
+        ] {
+            assert!(header.contains(left_out), "{name}: {left_out}");
+        }
+    }
+    assert!(
+        top()
+            .join("crates/kestrike/src/storage/portable/segment_v2.rs")
+            .is_file()
+    );
+}
+
+#[test]
+fn the_lane_script_runs_each_set_of_the_judge_from_its_own_directory() {
+    let script = fs::read_to_string(top().join("scripts/rust-lane.sh")).expect("the script reads");
+    let listed: Vec<&str> = script
+        .lines()
+        .filter_map(|line| line.strip_prefix("RC11_SETS=("))
+        .map(|rest| rest.strip_suffix(')').expect("the list closes on its line"))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let sets: Vec<&str> = SETS.iter().map(|set| set.name).collect();
+    assert_eq!(listed, sets);
+    assert_eq!(sets, ["rc11", "aarch64"]);
+    for set in SETS {
+        assert_eq!(set.litmus, format!("verification/{}/litmus", set.name));
+        assert_eq!(
+            set.expected,
+            format!("verification/{}/expected.json", set.name)
+        );
+    }
+    assert!(script.contains(r#"for test in "$root/verification/$set/litmus"/*.litmus; do"#));
+    assert_eq!(
+        script
+            .matches(r#"for set in "${RC11_SETS[@]}"; do"#)
+            .count(),
+        1,
+        "the lane runs herd7 for each set"
+    );
+    assert_eq!(
+        script
+            .matches(r#"for set in "${RC11_SETS[@]:1}" "${RC11_SETS[0]}"; do"#)
+            .count(),
+        1,
+        "the lane judges each set, the first one last"
+    );
 }

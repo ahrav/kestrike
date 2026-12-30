@@ -88,6 +88,7 @@ pub(crate) fn binding(host: Host) -> crate::failover::reconcile::Binding<'static
         instance: instance_of_host(host),
         unbound: test_peers(),
         listing: None,
+        stated: &[],
     }
 }
 
@@ -362,7 +363,7 @@ impl World {
                 era: ERA,
                 instance: None,
             }],
-            shard: None,
+            shard: Some(shard()),
         };
         self.reconciler.create(Key::Volume(volume), record).unwrap();
         self.plane
@@ -423,7 +424,6 @@ impl World {
             let mut local = SimLocal {
                 holder,
                 pair,
-                refused: false,
                 trace: self.trace.clone(),
             };
             let mut listing = Listing {
@@ -447,7 +447,7 @@ impl World {
             );
             let activated = match result {
                 Ok(activated) => activated,
-                Err(refused) => match refused.retirement(holder.volume) {
+                Err(refused) => match refused.retirement(shard(), holder.volume) {
                     Some(retirement) => {
                         self.raise(retirement);
                         continue;
@@ -592,7 +592,7 @@ impl World {
         });
         let verdict = poll::poll(
             &owner.holder,
-            owner.target,
+            (shard(), owner.target),
             owner.pair,
             owner.attach,
             Ok(&report),
@@ -817,6 +817,7 @@ impl World {
                         return true;
                     };
                     let Some(request) = Retirement::new(
+                        shard(),
                         volume,
                         Role::Spare,
                         Target::of(&record),
@@ -915,7 +916,6 @@ impl Store for FreshStore {
 struct SimLocal {
     holder: Holder,
     pair: Pair,
-    refused: bool,
     trace: Rc<RefCell<Vec<&'static str>>>,
 }
 
@@ -928,9 +928,6 @@ impl crate::failover::fresh::LocalRecords for SimLocal {
     ) -> Result<crate::failover::record::LocalRecord, crate::failover::admission::AdmissionError>
     {
         assert_eq!(holder, &self.holder);
-        if self.refused {
-            return Err(crate::failover::admission::AdmissionError::Retained);
-        }
         if self.pair.key != key {
             return Err(crate::failover::admission::AdmissionError::Key);
         }
@@ -953,16 +950,6 @@ impl crate::failover::fresh::LocalRecords for SimLocal {
     ) -> Result<(), crate::failover::admission::AdmissionError> {
         assert_eq!(record.binding().volume, self.holder.volume.as_str());
         assert_eq!(record.pair().key.incarnation(), self.pair.key.incarnation());
-        self.refused = true;
-        Ok(())
-    }
-
-    fn release_refusal(
-        &mut self,
-        record: &crate::failover::record::LocalRecord,
-    ) -> Result<(), crate::failover::admission::AdmissionError> {
-        assert_eq!(record.binding().volume, self.holder.volume.as_str());
-        self.refused = false;
         Ok(())
     }
 }
@@ -1033,6 +1020,19 @@ impl crate::failover::fresh::Device for FreshCard<'_> {
             u8::from(rtype == ReservationType::ExclusiveAccess) * 2,
             &entries,
         ))
+    }
+
+    fn look(
+        &mut self,
+        fenced: &crate::storage::Fenced,
+        _: u64,
+        _: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, crate::failover::restart::Failed> {
+        let reservation = self.command("look");
+        if reservation.own != Some(fenced.own()) || reservation.foreign.is_some() {
+            return Err(crate::failover::restart::Failed(None));
+        }
+        Ok(None)
     }
 
     fn write(
@@ -1390,7 +1390,7 @@ fn delayed_retirement_never_retires_the_successor() {
     )];
     let Verdict::Retire(request) = poll::poll(
         &holder,
-        Target::of(&before),
+        (shard(), Target::of(&before)),
         own[0].pair,
         world.owner.as_ref().unwrap().attach,
         Ok(&crate::failover::evidence_tests::report(&own)),
@@ -1424,6 +1424,7 @@ fn delayed_retirement_never_retires_the_successor() {
     let flipped = world.shard_record();
 
     let successor = Retirement::new(
+        shard(),
         flipped.active,
         Role::Active,
         Target::of(&flipped),
@@ -1586,8 +1587,14 @@ fn a_host_request_flips_only_after_the_operator_release() {
             assert!(world.releases.is_empty(), "{operator:?}");
             continue;
         }
-        let other =
-            Retirement::new(volume, Role::Active, Target::of(&before), Trigger::Events).unwrap();
+        let other = Retirement::new(
+            shard(),
+            volume,
+            Role::Active,
+            Target::of(&before),
+            Trigger::Events,
+        )
+        .unwrap();
         assert!(
             !world.release(&other),
             "a release of another request of the tenure"
@@ -1666,8 +1673,14 @@ fn a_release_acts_only_on_a_pending_request() {
     assert!(world.activate(1));
     let before = world.shard_record();
     let volume = before.active;
-    let early =
-        Retirement::new(volume, Role::Active, Target::of(&before), Trigger::Events).unwrap();
+    let early = Retirement::new(
+        shard(),
+        volume,
+        Role::Active,
+        Target::of(&before),
+        Trigger::Events,
+    )
+    .unwrap();
     assert!(!world.release(&early), "a release before the alarm");
     assert_eq!(world.shard_record(), before);
     assert!(world.store.0.borrow().flips.is_empty());
@@ -1699,6 +1712,7 @@ fn a_release_acts_only_on_a_pending_request() {
     assert_eq!(world.shard_record(), before);
     world.plane.listed.insert(spare, listed);
     let tenure = Retirement::new(
+        shard(),
         volume,
         Role::Active,
         Target::of(&before),
@@ -1727,8 +1741,7 @@ fn a_release_acts_only_on_a_pending_request() {
     assert_eq!(world.unreleased(), Vec::<u64>::new());
 }
 
-/// When a fresh host's bump times out before commit, the host raises a recovering request for its volume and parks
-/// pending the operator's release. While the host waits, the shard record remains unchanged and the trace holds one
+/// While the host waits, the shard record remains unchanged and the trace holds one
 /// start and no device command. After the release the flip moves the shard to the spare, and the next activation
 /// runs there.
 #[test]
@@ -1739,7 +1752,7 @@ fn a_fresh_host_parks_while_its_request_waits_for_the_release() {
     for _ in 0..4 {
         world.store.schedule(Arm::Pass);
     }
-    world.store.schedule(Arm::Timeout { commit: false });
+    crate::failover::fresh::tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
     assert!(!world.activate(3), "the host parks on its waiting request");
     assert!(!world.activate(2), "a later activation parks as well");
     assert_eq!(
@@ -1766,22 +1779,31 @@ fn a_fresh_host_parks_while_its_request_waits_for_the_release() {
     assert_eq!(world.unreleased(), Vec::<u64>::new());
 }
 
-/// When a fresh host's bump times out after its commit, the host's recovering request names the target
-/// `(g, owner, E)` the bump read, and the shard record holds that `(g, owner)` at `E + 1`. An ordinary request for
-/// the same volume and target is stale at that record, so the recovering allowance alone keeps the request in
-/// `awaiting` and parks the host. While the host waits, the shard record stays at `E + 1` and the trace holds one
-/// start and no device command. The release then flips the shard to the spare from the record at `E + 1`, and the
-/// flip oracle counts that release for the flip.
 #[test]
 fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
-    let mut world = World::new(Checks::Listing);
-    world.operator = Operator::Silent;
-    let before = world.shard_record();
-    for _ in 0..4 {
-        world.store.schedule(Arm::Pass);
-    }
-    world.store.schedule(Arm::Timeout { commit: true });
+    let bump = |bump: fn(&Shared)| {
+        let mut world = World::new(Checks::Listing);
+        world.operator = Operator::Silent;
+        let before = world.shard_record();
+        for _ in 0..4 {
+            world.store.schedule(Arm::Pass);
+        }
+        bump(&world.store);
+        (world, before)
+    };
+    let (mut landed, before) = bump(|store| store.schedule(Arm::Timeout { commit: true }));
+    assert!(!landed.activate(3));
+    assert_eq!(landed.shard_record().attempts, before.attempts + 1);
+    assert_eq!(
+        (landed.alarms.len(), landed.awaiting.len()),
+        (0, 0),
+        "a start that reads its bump landed ends for the restart and requests nothing"
+    );
+
+    let (mut world, before) =
+        bump(|store| crate::failover::fresh::tests::lose_first_bump(store, Arm::Hold));
     assert!(!world.activate(3), "the host parks on its waiting request");
+    world.store.release();
     let bumped = world.shard_record();
     assert_eq!(
         bumped,
@@ -1789,7 +1811,7 @@ fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
             attempts: before.attempts + 1,
             ..before
         },
-        "the timed-out bump committed"
+        "the lost bump committed behind the start's settlement"
     );
     let request = world.alarms[0].clone();
     assert_eq!(request.trigger(), &Trigger::Activation);
@@ -1799,6 +1821,7 @@ fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
         "the request names the tenure the bump read"
     );
     let ordinary = Retirement::new(
+        shard(),
         before.active,
         Role::Active,
         request.target,
@@ -1845,8 +1868,7 @@ fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
     );
 }
 
-/// Under the releasing operator a fresh host's uncommitted bump timeout raises a request that the operator releases
-/// at once and the reconciler defers while the spare's listing is empty. The host stays parked across activation
+/// The host stays parked across activation
 /// rounds and later `activate` calls while the request is deferred. Once the listing returns, one tick applies the
 /// deferred release and flips the shard to the spare. The host on the spare then activates.
 #[test]
@@ -1858,7 +1880,7 @@ fn a_fresh_host_parks_while_its_released_request_is_deferred() {
     for _ in 0..4 {
         world.store.schedule(Arm::Pass);
     }
-    world.store.schedule(Arm::Timeout { commit: false });
+    crate::failover::fresh::tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
     assert!(!world.activate(3));
     assert!(world.awaiting.is_empty());
     assert_eq!(world.deferred, world.alarms);
@@ -1922,15 +1944,22 @@ fn the_flip_oracle_binds_each_release_to_the_tenure_it_served() {
     assert!(world.retired.is_empty());
 
     for role in [Role::Active, Role::Spare] {
-        let beside = Retirement::new(spare, role, Target::of(&bumped), Trigger::Events).unwrap();
+        let beside =
+            Retirement::new(shard(), spare, role, Target::of(&bumped), Trigger::Events).unwrap();
         world.releases.push(Release {
             request: beside,
             flips: 0,
         });
     }
     world.gate = Gate::WithoutRelease;
-    let later =
-        Retirement::new(volume, Role::Active, Target::of(&bumped), Trigger::Events).unwrap();
+    let later = Retirement::new(
+        shard(),
+        volume,
+        Role::Active,
+        Target::of(&bumped),
+        Trigger::Events,
+    )
+    .unwrap();
     world.reconcile(&later);
     assert_eq!(world.shard_record().generation.get(), 2);
     assert_eq!(world.unreleased(), vec![1]);
@@ -2039,7 +2068,7 @@ fn a_flip_between_the_record_reads_deposes() {
     let verdict = |shard: &Read<ShardRecord>, volume: &Read<VolumeRecord>| {
         poll::poll(
             &holder,
-            target,
+            (shard.value().shard, target),
             pair,
             attach,
             Ok(&held),
@@ -2060,7 +2089,14 @@ fn a_flip_between_the_record_reads_deposes() {
     assert_eq!(
         verdict(&early, &late_volume),
         Verdict::Retire(
-            Retirement::new(holder.volume, Role::Active, target, Trigger::VolumeState).unwrap()
+            Retirement::new(
+                shard(),
+                holder.volume,
+                Role::Active,
+                target,
+                Trigger::VolumeState
+            )
+            .unwrap()
         ),
         "shard, flip, volume"
     );
@@ -2433,6 +2469,7 @@ fn mid_tenure_controller_event_reruns_restart() {
         ControllerEvent::Reset,
         ControllerEvent::Abort,
         ControllerEvent::QueueDelete,
+        ControllerEvent::DeviceRequest,
     ] {
         let mut world = World::new(Checks::Listing);
         assert!(world.activate(1));
@@ -2449,7 +2486,7 @@ fn mid_tenure_controller_event_reruns_restart() {
             "{event:?}: the index was discarded"
         );
         let expected_held: &[u32] = match event {
-            ControllerEvent::Reset => &[6, 8],
+            ControllerEvent::Reset | ControllerEvent::DeviceRequest => &[6, 8],
             ControllerEvent::Abort | ControllerEvent::QueueDelete => &[6],
         };
         assert_eq!(
@@ -2490,11 +2527,15 @@ fn mid_tenure_controller_event_reruns_restart() {
         let volume = owner.holder.volume;
         owner.index.insert(6, second);
         owner.index.insert(8, second);
-        assert_eq!(
-            world.media[&volume].get(&8).copied(),
-            (event == ControllerEvent::Reset).then_some(Writer::Session(first)),
-            "{event:?}: only a reset leaves the ended write to land"
-        );
+        for unit in [6, 8] {
+            assert_eq!(
+                world.media[&volume].get(&unit).copied(),
+                expected_held
+                    .contains(&unit)
+                    .then_some(Writer::Session(first)),
+                "{event:?}: unit {unit} holds the first session's write where the card still held it"
+            );
+        }
         assert_eq!(
             (world.read(6), world.read(8)),
             (Some(false), Some(false)),
@@ -2503,4 +2544,25 @@ fn mid_tenure_controller_event_reruns_restart() {
         assert!(world.write(5));
         assert_eq!(world.read(5), Some(true), "{event:?}");
     }
+}
+
+/// `each` of every index below `count`, in the order of the indexes, over one thread for each processor of the host, 16
+/// at the most. It serves a case whose runs each build all they touch. A panic of a run ends the case with that panic.
+pub(crate) fn on_threads<R: Send>(count: usize, each: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |at_once| at_once.get().min(16));
+    let share = count.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let each = &each;
+        let begins = (0..count).step_by(share);
+        let shares: Vec<_> = begins
+            .map(|from| {
+                let over = from..(from + share).min(count);
+                scope.spawn(move || over.map(each).collect::<Vec<R>>())
+            })
+            .collect();
+        let ended = shares
+            .into_iter()
+            .map(|share| (share.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        ended.flatten().collect()
+    })
 }

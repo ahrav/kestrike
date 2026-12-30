@@ -10,6 +10,7 @@
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
@@ -133,6 +134,22 @@ pub trait Files {
         fs::remove_dir(path)
     }
 
+    /// `file_system` uses `fstatfs(2)` and returns the low 32 bits of `f_type`, the file system
+    /// type magic number for `file`.
+    fn file_system(&self, file: &File) -> io::Result<u32> {
+        let mut found = MaybeUninit::<libc::statfs>::zeroed();
+        // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow
+        // of `file`.
+        let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
+        if read != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the zeroed bytes are a valid `statfs`, which the `fstatfs` that returned 0 has
+        // filled.
+        let found = unsafe { found.assume_init() };
+        Ok(found.f_type as u32)
+    }
+
     /// The bytes of the regular file `name`, opened relative to the open `directory`, at most
     /// `limit` of them, read and synced as [`read_file`](crate::gameday::read_file) reads them with
     /// its sync: synced through [`Files::fsync`], then read again on the same open file past the page
@@ -171,6 +188,10 @@ impl Files for Disk {}
 /// `/proc/self/fd/<descriptor>`, which resolves to the file open on that descriptor.
 pub(super) fn proc_path(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+pub fn within(directory: &File) -> PathBuf {
+    proc_path(directory).join(".")
 }
 
 fn linkat(file: &File, directory: &File, name: &OsStr) -> io::Result<()> {

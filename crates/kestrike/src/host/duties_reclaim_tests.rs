@@ -870,7 +870,9 @@ fn end_named_c(store: &Shared) {
     let mut next = read.value().clone();
     let seq = next.live(c_host()).expect("C's live attach");
     let entry = next.events.iter_mut().find(|event| event.seq == seq);
-    entry.expect("the live entry").kind = EventKind::Ended;
+    let entry = entry.expect("the live entry");
+    entry.kind = EventKind::Ended;
+    entry.instance = entry.instance.or(Some(instance_of(c_host())));
     writer.replace(&read, next).unwrap();
 }
 
@@ -974,6 +976,110 @@ impl Store for AtShardRead {
     }
 }
 
+#[derive(Clone)]
+struct ShardFirst {
+    inner: Shared,
+    /// `pairs` counts `read_all` calls with exactly two keys, `Key::Volume` followed by `Key::Shard`. The count
+    /// includes the current call when `between` runs.
+    pairs: Rc<Cell<usize>>,
+    /// `between` runs between the two answers of pair number `at`, counted from one.
+    at: usize,
+    between: Hook,
+}
+
+impl Store for ShardFirst {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        if !matches!(keys, [Key::Volume(_), Key::Shard(_)]) {
+            return keys.iter().map(|key| self.read(key)).collect();
+        }
+        self.pairs.set(self.pairs.get() + 1);
+        let shard = self.read(&keys[1]);
+        if self.pairs.get() == self.at
+            && let Some(between) = self.between.borrow_mut().take()
+        {
+            between();
+        }
+        vec![self.read(&keys[0]), shard]
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+fn dropped_beside_a_commit_between_a_pair_s_answers(
+    race: Option<(usize, bool)>,
+) -> (bool, Option<usize>) {
+    staged_keyed(|mut stage| {
+        end_c(&stage.store);
+        stage
+            .registry
+            .borrow_mut()
+            .entries
+            .retain(|entry| entry.pair != keyed_c());
+        let (at, designated) = race.unwrap_or((0, false));
+        let store = ShardFirst {
+            inner: stage.store.clone(),
+            pairs: Rc::default(),
+            at,
+            between: Rc::default(),
+        };
+        let pairs = Rc::clone(&store.pairs);
+        let (shared, watched) = (stage.store.clone(), stage.store.clone());
+        let between = move || {
+            if designated {
+                designate(&shared, Some(c_host()));
+            }
+            rewrite_volume(&shared, |_| {});
+        };
+        *store.between.borrow_mut() = Some(Box::new(between));
+        let raced = Rc::clone(&store.between);
+        let mut duties = duties_on(&stage, Client::open(store, MemLog::default()).unwrap());
+        let mut dropped_at = None::<usize>;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if dropped_at.is_none() && dropped(&watched) {
+                    dropped_at = Some(pairs.get());
+                }
+                let from = race.map(|(at, _)| at).or(dropped_at);
+                let settled = from.is_some_and(|from| pairs.get() >= from + 8);
+                exit.or(settled.then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped, "{race:?}");
+        assert_eq!(raced.borrow().is_none(), race.is_some(), "{race:?}");
+        let standby = designated.then(c_host);
+        assert_eq!(shard_now(&stage.store).standby, standby);
+        (dropped(&stage.store), dropped_at)
+    })
+}
+
+#[test]
+fn a_designation_between_a_pair_s_shard_first_answers_keeps_the_ended_pair_of_the_host_it_names() {
+    let (dropped, at) = dropped_beside_a_commit_between_a_pair_s_answers(None);
+    let at = at.expect("the duties drop the ended pair");
+    assert!(dropped && at >= 1, "the drop behind pair {at}");
+    assert_eq!(
+        dropped_beside_a_commit_between_a_pair_s_answers(Some((at, false))),
+        (true, Some(at)),
+        "with no designation, the view whose pair the commit fell in drops the ended pair"
+    );
+    assert!(
+        !dropped_beside_a_commit_between_a_pair_s_answers(Some((at, true))).0,
+        "the duties dropped the pair of the host that the shard record names standby"
+    );
+}
+
 /// When C's takeover CAS commits against the owner's serving: after A stops, or right after the `n`-th shard
 /// read of A's lane. A View reads the volume record, then the shard record, so the CAS then falls between that
 /// View's reads and the drop job its poll can queue.
@@ -1016,9 +1122,12 @@ enum Stranded {
 /// C's tenure owns the shard with no host serving it. A fresh host D is then designated over C's tenure and takes
 /// over, which its Predecessor check admits only while the volume record holds a pair of C.
 fn end_race(cas: Cas) -> EndRace {
-    use crate::failover::takeover::tests::{takeover_of, try_designate_fresh_host};
+    use crate::failover::takeover::tests::{fence_owner, takeover_of, try_designate_fresh_host};
     staged(|mut stage| {
         let store = stage.store.clone();
+        if crate::failover::takeover::tests::unfenced().is_none() {
+            fence_owner(&store);
+        }
         let key = Key::Volume(volume_id());
         let earlier = store.0.borrow().current(&key).cloned().unwrap();
         end_named_c(&store);
@@ -1033,9 +1142,10 @@ fn end_race(cas: Cas) -> EndRace {
             Cas::AtShardRead(n) => n,
         };
         let writes = Rc::new(Cell::new((0, 0)));
+        let reads = Rc::new(Cell::new(0));
         let racing = AtShardRead {
             inner: store.clone(),
-            reads: Rc::default(),
+            reads: Rc::clone(&reads),
             writes: Rc::clone(&writes),
             at,
             hook: Rc::clone(&hook),
@@ -1051,10 +1161,11 @@ fn end_race(cas: Cas) -> EndRace {
         );
         drop(duties.end());
         if let Some(hook) = hook.borrow_mut().take() {
-            assert!(
-                matches!(cas, Cas::AfterServing),
-                "{cas:?} ran after A's views"
-            );
+            let late = match cas {
+                Cas::AfterServing => true,
+                Cas::AtShardRead(n) => reads.get() < n,
+            };
+            assert!(late, "{cas:?} ran after A's views");
             hook();
         }
         let record = volume_now(&store);
@@ -1065,6 +1176,9 @@ fn end_race(cas: Cas) -> EndRace {
         let d = try_designate_fresh_host(&store)
             .map_err(Stranded::Reconciler)
             .and_then(|d_record| {
+                if crate::failover::takeover::tests::unfenced().is_none() {
+                    fence_owner(&store);
+                }
                 let reservation = crate::failover::takeover::tests::a_holds_c_registered();
                 let mut card =
                     crate::failover::takeover::tests::Card::new(d_record.pair(), &reservation);
@@ -1106,6 +1220,7 @@ fn a_standbys_takeover_cas_that_commits_after_its_end_leaves_the_shard_recoverab
 #[test]
 fn negative_control_a_drop_of_a_named_standbys_pair_strands_the_shard() {
     let _planted = Unguarded::set();
+    let _unfenced = crate::failover::takeover::tests::Unfenced::set();
     let refused = Err(Stranded::Reconciler(
         crate::failover::reconcile::ReconcileError::Conflict,
     ));
@@ -1180,7 +1295,7 @@ struct OpenOrder {
 fn open_order() -> OpenOrder {
     use crate::failover::restart::tests::{Stored, shard_now};
     use crate::failover::takeover::tests::{
-        Card, d_host, designate, holds_registered, successor_record, takeover_of,
+        Card, d_host, designate, fence_owner, holds_registered, successor_record, takeover_of,
         try_designate_fresh_host,
     };
     staged_keyed(|mut stage| {
@@ -1227,6 +1342,9 @@ fn open_order() -> OpenOrder {
         let d = try_designate_fresh_host(&store)
             .map_err(Stranded::Reconciler)
             .and_then(|d_record| {
+                if crate::failover::takeover::tests::unfenced().is_none() {
+                    fence_owner(&store);
+                }
                 let reservation = holds_registered(fresh_own(), &[keyed_c()]);
                 let mut card = Card::new(d_record.pair(), &reservation);
                 takeover_of(&store, d_host())
@@ -1272,6 +1390,7 @@ fn the_open_end_race_order_refuses_the_takeover_before_its_cas_and_a_fresh_host_
 #[test]
 fn negative_control_a_volume_first_takeover_strands_the_shard_in_the_open_order() {
     let _planted = crate::failover::takeover::tests::VolumeFirst::set();
+    let _unfenced = crate::failover::takeover::tests::Unfenced::set();
     let order = open_order();
     assert_eq!(order.shard_first, Some(false), "{order:?}");
     assert!(order.dropped, "the drop removed C's pair: {order:?}");
@@ -1342,13 +1461,13 @@ fn a_drop_completion_that_withdrew_the_client_ends_the_incarnation() {
                 for kept in [None, Some(Err(StoreError::Unknown))] {
                     duties.dropping = true;
                     let done = Done::Drop { dropped: kept };
-                    assert_eq!(duties.adopt(owner, done, now), None);
+                    assert_eq!(duties.adopt(owner, done, now, &mut || now), None);
                     assert!(!duties.dropping);
                 }
                 let done = Done::Drop {
                     dropped: Some(Err(StoreError::Withdrawn)),
                 };
-                duties.adopt(owner, done, now)
+                duties.adopt(owner, done, now, &mut || now)
             },
         );
         assert_eq!(served.exit, Exit::Rerun(crate::host::Rerun::Withdrawn));

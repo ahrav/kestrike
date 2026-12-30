@@ -1,19 +1,22 @@
 //! The values an owner's driver holds and the owner does not, which [`Owner::report_entry`] reads beside the owner's
 //! own state, and conversions into the entry's labels and counts from both: the driver's alarm, tally and enumeration
-//! check, and the owner's registrant judgment, hold, unit damage, recovery report, suffix backlog and read counts. A
+//! check, and the owner's registrant judgment, hold, unit damage, recovery report, suffix backlog, read counts and
+//! the volume domain's members, free slots and free units. A
 //! part the driver lacks reads unavailable (NO-INVENTED-VALUES).
 //!
 //! [`Owner::report_entry`]: crate::net::owner::Owner::report_entry
 
 use super::{
-    Backlog, Captures, Damage, Enumeration, Gauge, Hold, RecoveryStatus, RecoveryTimes,
-    Registrants, Retention, StoreOutcomes, Watermark,
+    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Gauge, Hold, Holdings,
+    RecoveryStatus, RecoveryTimes, Registrants, Retention, StoreOutcomes, Watermark, wide_count,
 };
 use crate::failover::attachments::Mismatch;
 use crate::storage::checkpoint::UnitDamage;
+use crate::storage::portable::{Absent, AbsentCounts};
 use crate::storage::store::{Alarm, Tallied, Tally};
 use crate::storage::{
-    HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment, SuffixBacklog, VolumeReport,
+    DomainReport, HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment, SuffixBacklog,
+    VolumeReport,
 };
 
 /// The driver's part of one owner's entry.
@@ -42,17 +45,23 @@ pub struct Observed {
     /// The tenure's possibly-named set, as [`super::Pressure::unresolved`] reads it.
     pub quarantine: Gauge,
     /// The tenure owes a checkpoint publication. True while the driver holds one due that no Publish has settled: a
-    /// suffix store step sampled the log's publication signal raised, or the tenure's suffix reservation was refused,
-    /// which leaves the log closed until a Publish commits. Otherwise the publication bit of the signal the last
-    /// suffix store step sampled before its writes. `None` when the driver holds neither: it holds no publication
-    /// due and no sampled signal, as before the first step and after a step that found the capture mutex held or
-    /// poisoned, or the storage in finalization.
+    /// suffix store step sampled the log's publication signal raised, the tenure's suffix reservation was refused,
+    /// which leaves the log closed until a Publish commits, or the tenure opened cold, over a record that names no
+    /// checkpoint, and owes its first publication from that open. Otherwise the publication bit of the signal the
+    /// last suffix store step sampled before its writes. `None` when the driver holds neither, no publication due
+    /// and no sampled signal: before the first step of a tenure whose open set none due, between the settlement
+    /// of a cold tenure's first Publish and the first step behind it, and after a step that found the capture
+    /// mutex held or poisoned, or the storage in finalization.
     pub publication_due: Option<bool>,
     /// The tenure stands at a bound that asks for a planned same-host restart: the suffix handoff signal, no free
     /// checkpoint slot, or a stage refused for placement. The driver sets it for each cause.
     pub roll_due: Option<bool>,
     /// A planned same-host restart runs.
     pub roll_active: Option<bool>,
+    /// `spent` is `true` once the tenure's suffix open stands stopped behind an opening's decision that the record
+    /// leaves no LSN for a suffix of the tenure: on `WriteRefused::Spent`, or on a stop that followed a certification
+    /// write that failed under that decision.
+    pub spent: bool,
 }
 
 impl Observed {
@@ -64,11 +73,13 @@ impl Observed {
         captures: Captures {
             refused: None,
             abandoned: None,
+            side_list: false,
         },
         quarantine: Gauge::Unavailable,
         publication_due: None,
         roll_due: None,
         roll_active: None,
+        spent: false,
     };
 }
 
@@ -159,19 +170,39 @@ impl Retention {
     /// restored.
     pub fn of(report: &RecoveryReport) -> Self {
         let warm = &report.warm;
+        let disputed = |count: u64| {
+            Some(u16::try_from(count).map_or(DISPUTED_MOST, |count| count.min(DISPUTED_MOST)))
+        };
+        let expired = warm.expired.min(EXPIRED_MOST);
         Self {
             first_damage: warm.first_damage.as_ref().map(Damage::from),
-            installed: warm.installed,
-            omitted: warm.omitted,
+            installed: Some(warm.installed),
+            omitted: Some(warm.omitted),
+            expired: Some(expired),
             held_units: report.held_units,
             failed_units: warm.failed_units,
             unread_units: warm.unread_units,
+            disputed_units: disputed(warm.disputed_units.into()),
+            disputed_blocks: disputed(warm.disputed_blocks),
             suffix_damage: warm.suffix_damage,
             suffix_tails: warm.suffix_tails,
             suffix_dropped: warm.suffix_dropped,
             suffix_unread: warm.suffix_unread,
+            suffix_wide: Some(warm.suffix_wide.min(EXPIRED_MOST)),
             slot_superseded: warm.slot_superseded,
             slot_withheld: warm.slot_withheld,
+        }
+    }
+}
+
+impl Holdings {
+    pub fn of(domain: &DomainReport) -> Self {
+        let payload_units = domain.used_units.saturating_add(domain.free_units);
+        Self {
+            members: Some(wide_count(domain.members as u64)),
+            free_slots: Some(wide_count(domain.free_slots as u64)),
+            free_units: Gauge::known(domain.free_units, payload_units),
+            slots_floor: Some(domain.free_slots <= domain.min_free_slots),
         }
     }
 }
@@ -215,14 +246,42 @@ impl RecoveryTimes {
     }
 }
 
-/// The reads in `reads` that failed their identity or checksum check: every header mismatch other than a first
-/// extent's key mismatch, which the read answers `Missing`, and every chunk mismatch. A later extent's key mismatch
-/// counts.
+/// The reads in `reads` that failed their identity or checksum check: every header mismatch and every chunk
+/// mismatch. A first extent's key mismatch, which the owner answers `Missing`, counts among the header mismatches:
+/// the extent's header verifies as the header of another key's record of the extent's own length and the object's
+/// count of extents, or the device answered the read from another extent, or the lease is on an object of another
+/// key with an equal fingerprint, and such a collision counts as one.
 pub fn read_defects(reads: &VolumeReport) -> u64 {
-    reads
-        .header_mismatch
-        .saturating_sub(reads.lookup_false_positives)
-        .saturating_add(reads.chunk_mismatch)
+    reads.header_mismatch.saturating_add(reads.chunk_mismatch)
+}
+
+const fn of_the_clock(cause: Absent) -> bool {
+    match cause {
+        Absent::Untrusted
+        | Absent::WidthExceeded
+        | Absent::EarliestZero
+        | Absent::MonotonicUnavailable
+        | Absent::Overflow => true,
+        Absent::LiveDeadlinePassed => false,
+    }
+}
+
+/// Every cause of an absent pair, in [`Absent`]'s order.
+const CAUSES: [Absent; Absent::Overflow as usize + 1] = [
+    Absent::Untrusted,
+    Absent::WidthExceeded,
+    Absent::EarliestZero,
+    Absent::MonotonicUnavailable,
+    Absent::LiveDeadlinePassed,
+    Absent::Overflow,
+];
+
+/// `absent_pairs` counts clock-related portable expiry pair omissions, saturating at `u64::MAX`.
+pub fn absent_pairs(absent: &AbsentCounts) -> u64 {
+    CAUSES
+        .into_iter()
+        .filter(|cause| of_the_clock(*cause))
+        .fold(0, |sum, cause| sum.saturating_add(absent.of(cause)))
 }
 
 #[cfg(test)]

@@ -254,6 +254,16 @@
       "condition": "exists (1:r0=1 /\\ 1:r1=1)",
       "outcome": "Never",
       "base": true
+    },
+    "R0-record-scan-production": {
+      "header": "Allowed",
+      "condition": "exists (1:r0=0 /\\ 0:r0=1 /\\ 0:r1=1)",
+      "outcome": "Never"
+    },
+    "R1-record-scan-loads-relaxed": {
+      "header": "Allowed",
+      "condition": "exists (1:r0=0 /\\ 0:r0=1 /\\ 0:r1=1)",
+      "outcome": "Sometimes"
     }
   }
 }

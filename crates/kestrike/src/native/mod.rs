@@ -34,10 +34,11 @@
 //!   [`Burst`] only when its port's device lease and every pool's device
 //!   name one device that the registration leased. [`EnaPort`] runs the ENA port
 //!   only as qualified, starts it only over a verified registration, proves
-//!   its DMA stop by clearing bus mastering before the driver frees anything,
+//!   its DMA stop by the function's own reset behind the driver's stop,
 //!   and recovers in place after a reset. The dataplane functions bring a
 //!   port up and down in registration order and report its startup settings
-//!   ([`StartupReport`]).
+//!   ([`StartupReport`]), and [`PATCHES`] states the native patch set's digest
+//!   by the linked install's record and by the build's checkout.
 //! - [`bring_up`] composes those pieces for one process from one
 //!   [`DataplaneConfig`]: the arena ahead of the environment, then the
 //!   registration, the caller's own device ([`CallerStage`]), the port, the
@@ -46,15 +47,47 @@
 //!   which a stop and a failed start both run and which ends with the arena
 //!   unmapped. A release stage that refuses ends that path as [`Held`]:
 //!   behind an unproven stop no pool releases, no undo is attempted and the
-//!   arena stays mapped. A release held behind an unproven stop or an
+//!   arena stays mapped. A release held behind a port's stop that stayed
+//!   unproven or an
 //!   expired teardown watchdog returns once the supervisor's `contain`
-//!   returns, so under a supervisor that parks it does not return. A
+//!   returns, so under a supervisor that parks it does not return. One held
+//!   where a start that claimed no function and attached no port could not
+//!   prove the stop of a
+//!   function its environment was allowed asks nothing and returns, and
+//!   so does one held where a start whose caller claimed its network
+//!   function attached no port and that claim's stop was not shown. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
-//!   client's dataplane through that composition, held until the service
+//!   client through [`hosted::start`]'s own path over that composition,
+//!   with the words' own client over the port's transport, answering its request words until the service
 //!   manager's stop, with the free hugepages read ahead of the start, with
 //!   everything held and behind the release, and the records a host
 //!   exercise reads.
+//! - [`Handoff`] is the process side of a line writer that an owner's thread
+//!   is given: it takes a line whole or refuses it, without a wait, and a
+//!   thread of its own writes each taken line to the descriptor.
+//!   [`ignore_write_signals`] sets ignored the three signals a write to a
+//!   descriptor can be answered with, whose default actions end or stop the
+//!   process with its custody held.
+//! - The native libraries' log lines go to one destination from ahead of
+//!   the environment's first native call on, for the life of the process:
+//!   one stream that SPDK and DPDK both log to, in front of a [`Handoff`]
+//!   over a duplicate of descriptor 2. The stream takes a line without a
+//!   wait, or drops it and counts it in its place, so no thread that polls
+//!   a port and no step of a start writes a native log line to the error
+//!   stream itself. The exception is a process whose start ran under a
+//!   hold of the native log, as the soak's acceptance mode starts: it has
+//!   no destination, and there a line SPDK logs outside the hold is still
+//!   written to the error stream on the thread that logs it (the `log`
+//!   module states what such a process has). The environment's first
+//!   pre-init hook sets the destination up, and a start that cannot set
+//!   it up is refused ([`EnvError::PreInit`]). The one wait for the
+//!   destination is bounded and stands where the calling thread polls no
+//!   port: an initialization that returns a refusal, the environment's
+//!   finish, and the C boundary's start that is refused at its
+//!   environment's stage, wait at most two seconds for the lines it holds
+//!   to be written, so a process that exits right behind one of them has
+//!   given a draining error stream the native lines the call produced.
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state that [`PacketMempool`]'s
 //!     constructors, [`Wire::new`] and [`Burst::over`] retain:
@@ -85,16 +118,73 @@
 //!     its captured probe log, an [`ArenaRegistration`]'s per-page IOVA table
 //!     and readiness flag, an [`EnaPort`]'s claim of its PCI address and its
 //!     reset flag, which stays allocated for the process's life, each
-//!     watchdog's thread and each
+//!     watchdog's thread, each [`Handoff`]'s drain thread with the lines its
+//!     queue holds and each
 //!     [`ControllerSupervisor`]'s id, expected acknowledgement and frame
 //!     buffer of up to [`FRAME`] bytes.
 //! - Teardown runs under a [`Watchdog`]. Its expiry asks the [`Supervisor`]
 //!   to contain the devices and host, and every later step is skipped, so the
-//!   mapped memory stays held in the parked process. Process exit is not a
-//!   proof that DMA stopped: in no-IOMMU mode an abrupt death can release the
-//!   backing before VFIO's close disables bus mastering, and a later reset
-//!   does not undo that exposure. Hosts running in that mode accept this
-//!   limitation explicitly.
+//!   mapped memory stays held in the parked process.
+//! - The environment's probe of a network function turns its bus mastering
+//!   on and programs three pieces of the environment's own hugepage memory
+//!   into it that the device writes: the admin completion queue, the event
+//!   queue and the register-read response buffer. None is of the arena. The
+//!   bring-up's release clears that bus mastering through a port's stop,
+//!   or, for a start that is refused behind its environment with no port
+//!   attached, at its port's stop stage, ahead of the registration's undo,
+//!   the environment's finish and the arena's release: for a start that
+//!   claimed nothing through its stop of the allowed
+//!   functions, which writes a function only where the start is shown to
+//!   control it and reads it where not, and for a start whose caller
+//!   claimed its network function through the claim's own stop of that
+//!   function; the environment's finish reaches
+//!   no network function. For
+//!   a port that a refused attach left open, the driver's close, where the
+//!   environment's exit handler runs it at an exit through the C library's
+//!   exit, frees those queues. It is no verified clear of bus mastering,
+//!   and an orderly exit promises neither a reset nor a stop of the
+//!   device's writes. What ends
+//!   an ENA function's writes is a reset: its own, which a port's stop and
+//!   the release's stop of the allowed functions make, or the kernel's at
+//!   VFIO's close of the device at the process's end. Process exit is not a
+//!   proof that DMA stopped: in no-IOMMU mode an exit can release that
+//!   backing before VFIO's close disables bus mastering, an orderly exit
+//!   through the environment's cleanup as well as an abrupt death, and a
+//!   later reset does not undo that exposure. Hosts running in that mode
+//!   accept this limitation explicitly. The order at an exit is read in the
+//!   pinned native sources and in the kernel's stable tree at v6.12.120; the
+//!   distribution's kernel is not read. A hosted start claims its network
+//!   function ahead of its bring-up and has the function's bus mastering
+//!   shown off with no request of its own pending, once. Where its
+//!   registration or its port's attach refuses, the bring-up's release
+//!   asks that at its port's stop stage, ahead of everything it gives
+//!   back, and is held there where it is not shown. At every other end the
+//!   start asks it where its bring-up
+//!   returns at or behind its call's entry into native initialization with
+//!   no stop of its port proven. Either way it clears the bus mastering and
+//!   reads the clear back where a port of its environment shows it to
+//!   control the function, and it reads the function's command register,
+//!   writing nothing, where none does. Where
+//!   that is not shown, the process is held: a linked start returns
+//!   `Contained` while its polling thread parks for good, and the client
+//!   program's starter parks for good in its place
+//!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
+//!   registration, caller's attach or port's attach its release stops the
+//!   allowed functions itself, or is held there, and behind a failed
+//!   environment it gets no clear. On a refused port's attach that stop
+//!   stands behind the caller's stop, so a release held at the caller's
+//!   stop cleared no function. Where its release shows no function
+//!   stopped, that caller owes the function's stop itself, by the rule
+//!   that function states for its direct caller. A claim here is a claim
+//!   of the start's network function by the start's caller, as a hosted
+//!   start makes it; a device claim of the caller's stage
+//!   ([`CallerStage::claim`]) is none, and a start that holds one is given
+//!   the stop, which reads and writes no controller: the volume's controller
+//!   is shown off by its own disable, read back, and the registration's count
+//!   of its lease holds the release until then. A caller that claims over the network
+//!   function's record alone and starts over an inventory that records a
+//!   controller leaves that controller to its caller's stage: under the
+//!   claim the release makes no stop of it.
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
@@ -118,8 +208,13 @@ mod containment_tests;
 mod dataplane;
 #[cfg(test)]
 mod dataplane_tests;
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+mod device_file;
 mod dma;
 mod ena;
+mod ena_reset;
+#[cfg(test)]
+mod ena_reset_log_tests;
 #[cfg(test)]
 mod ena_tests;
 #[cfg(test)]
@@ -129,9 +224,15 @@ mod env;
 mod env_latch_tests;
 #[cfg(test)]
 mod env_tests;
+#[cfg(test)]
+mod frame_held_tests;
+mod handoff;
 pub mod hosted;
 #[cfg(test)]
 mod hosted_tests;
+mod log;
+#[cfg(test)]
+mod log_tests;
 mod mempool;
 #[cfg(test)]
 mod mempool_forget_tests;
@@ -139,13 +240,20 @@ mod mempool_forget_tests;
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
+#[cfg(test)]
+mod owner_ports_tests;
 mod pci;
 #[cfg(test)]
-mod pci_tests;
+pub(crate) mod pci_tests;
+mod pin;
+#[cfg(test)]
+pub(crate) mod pin_tests;
 mod recovery;
 mod registration;
 #[cfg(test)]
 pub(crate) mod registration_tests;
+#[cfg(test)]
+mod registration_threads_tests;
 mod watchdog;
 #[cfg(test)]
 pub(crate) mod watchdog_tests;
@@ -157,40 +265,64 @@ pub(crate) mod wire_fuzz_tests;
 #[cfg(test)]
 mod wire_tests;
 
+pub use bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several};
 pub use bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, Release, ReleaseReport,
-    ReleaseStage, Returned, Stage, StartError, bring_up,
+    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
+    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up, short_pool,
 };
+#[cfg(test)]
+pub(crate) use bringup::{Native, Stages, run};
 pub use burst::{
-    Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, Prepared, TxBurst, Unproven,
+    Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, PortCounts, Prepared,
+    TxBurst, Unproven,
 };
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, start_port,
-    stations, stop_port,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port,
+    attach_port_in, marked_eni, owner_pools, owners_devices, start_port, stations, stop_port,
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
-pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+pub(crate) use device_file::{DeviceFile, Unopened};
+pub(crate) use dma::NativeDma;
+pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, OpenRoads};
+pub use ena::{
+    ALLOWANCES, EnaConfig, EnaPort, LEFT, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
+};
 #[cfg(test)]
-pub(crate) use ena::CAUSE_TURNS;
-pub use ena::{ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReport};
-pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
+pub(crate) use ena::{CAUSE_TURNS, rx_ring_for};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_shown};
+#[cfg(test)]
+pub(crate) use ena_reset::{DEV_RESET, QUEUE_ADDRESSES, RESET_IN_PROGRESS};
+#[cfg(test)]
+pub(crate) use env::init_tests::held_start;
+pub use env::{
+    Contained, EnvConfig, EnvError, Environment, Lcore, PciAddress, Registrations, Unfinished,
+};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
+pub(crate) use handoff::write_signals_blocked;
+pub use handoff::{Drained, Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
+#[cfg(test)]
+pub(crate) use hosted::runtime::in_reach;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
 #[cfg(test)]
-pub(crate) use pci::BUS_MASTER;
+pub(crate) use pci::{BUS_MASTER, MEMORY};
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+pub(crate) use pci::{Command, nothing_pending, quiet_command};
+pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
-    ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep, Retained,
-    Unregistered,
+    ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RangeTenure,
+    RegistrationError, RegistrationStep, Retained, Unregistered,
 };
-pub(crate) use registration::{Readiness, RegistrationId};
+pub(crate) use registration::{Kept, Readiness, RegistrationId};
 pub(crate) use watchdog::{Disarm, Reserved};
 pub use watchdog::{Supervisor, Watchdog};
 pub use wire::{Refused, RxMeta, Station, Wire, WireError};

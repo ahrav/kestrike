@@ -206,8 +206,8 @@ fn declared(name: &str) -> CaseFields {
     }
 }
 
-/// The count of directed reach twins the runner lists for each of the 30 families whose frozen rows hold a
-/// null trace for them: 150 twins.
+/// Of the 159 directed reach twins, 155 have `trace: null` in their frozen rows. The four with non-null
+/// traces belong to `watermark`.
 const REACH_TWINS: [(&str, usize); 30] = [
     ("allowance", 2),
     ("board", 2),
@@ -237,17 +237,15 @@ const REACH_TWINS: [(&str, usize); 30] = [
     ("settle", 5),
     ("visit", 2),
     ("watchdog", 2),
-    ("watermark", 26),
-    ("window", 7),
+    ("watermark", 30),
+    ("window", 12),
 ];
 
-/// The count of directed reach twins for each family whose frozen rows hold a twin's trace length: every
-/// twin of three families and four of the suffix family's 30.
 const TRACED_TWINS: [(&str, usize); 4] = [
     ("mint", 3),
     ("standbys", 25),
     ("suffix", 30),
-    ("tenure", 76),
+    ("tenure", 80),
 ];
 
 /// A directed reach twin's witness holds the initial state and one state for each action of its recipe, so
@@ -284,6 +282,9 @@ fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_
             assert_eq!(judged(states), Err(Refused::Mismatch(refusal)), "{name}");
         }
         assert_eq!(f.trace, Some(Integer::from(whole)), "{name}");
+        if super::names_tests::added(name) {
+            continue;
+        }
         let (count, refused_on_two) = twins.entry(f.family.as_str()).or_insert((0, false));
         *count += 1;
         *refused_on_two |= whole > 2;
@@ -296,7 +297,7 @@ fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_
     assert_eq!(found.collect::<Vec<_>>(), families);
     assert!(twins.values().all(|(_, refused_on_two)| *refused_on_two));
     let changed: usize = REACH_TWINS.iter().map(|(_, count)| count).sum();
-    assert_eq!(changed, 150);
+    assert_eq!(changed, 159);
     let mut outside: Vec<_> = listed
         .iter()
         .map(Case::fields)

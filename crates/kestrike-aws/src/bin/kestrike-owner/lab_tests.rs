@@ -7,14 +7,17 @@
 //! the kernel crate's case `gates_closed_tests::the_lab_cases_assignment_is_the_one_the_test_build_signs` holds
 //! the stored bytes to it, so a change of the assignment format fails that case with the bytes to store. The
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
-//! configuration, and a state directory with mappings.
+//! configuration, and a state directory with mappings. The two cases behind them hold the pair that ends the
+//! lab line to its form and to the two digests the kernel crate's `native` module states, and the last case
+//! holds the word `format-set` to its dispatch and to the text the kernel crate writes for a digest; it reads
+//! no digest through the word and starts no lab binary.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::Ordering;
@@ -26,22 +29,30 @@ use kestrike::bind::{
     DeviceKind, Eni, EniBinding, Host, Mappings, MappingsError, Metadata, NetState, NvmeBinding,
     OwnerLock, WcManifest, WcModule,
 };
+use kestrike::failover::acts::Act;
 use kestrike::failover::admission::{AdmissionError, admit};
 use kestrike::failover::assignment::{self, AssignmentError, AuthenticatedAssignment};
 use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use kestrike::failover::bounds::Bounds;
-use kestrike::failover::reconcile::StandbyGate;
-use kestrike::failover::records::{Reach, VolumeId};
+use kestrike::failover::loss::{Cause, Phase, Receipt, Request};
+use kestrike::failover::reconcile::{Noted, ReconcileError, StandbyGate, Touched, Written};
+use kestrike::failover::records::{
+    Ancestry, CreationSource, Host as OwnerHost, Layout, Lineage, Namespace, Reach, ShardRecord,
+    VolumeId, VolumeRecord, VolumeState,
+};
 use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabListing, LabStop, lab_client, lab_clock};
 use kestrike::host::{HostGate, LabQualification};
+use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::portable::{ClockScale, Trust};
+use kestrike::storage::store::{Key, StoreError, Version};
 use kestrike::storage::{OpenReason, ReservationLimits};
 
-use super::lab::{DONE, FAILED, Lab, REFUSED};
+use super::lab::acts::{Asked, UNKNOWN, UNWRITTEN};
+use super::lab::{DONE, FAILED, Lab, REFUSED, format_set, pair};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -61,7 +72,7 @@ fn signed() -> Vec<u8> {
         .collect()
 }
 
-fn verified() -> AuthenticatedAssignment {
+pub(crate) fn verified() -> AuthenticatedAssignment {
     assignment::verify(&signed(), &KEY).expect("the stored assignment verifies under its key")
 }
 
@@ -146,6 +157,10 @@ fn configured(attachment: &str) -> Config {
         volume_bytes: 1 << 30,
         keys_max: 1024,
         object_bytes: 1 << 20,
+        engine_bytes: 1 << 28,
+        volume_iops: None,
+        volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
     }
 }
@@ -208,7 +223,7 @@ fn state_dir(row: &str) -> PathBuf {
 
 /// The mappings of a controller of `kind` at the PCI device `device` of Amazon's vendor ID. A record of the
 /// EBS controller carries the serial its volume ID names, and one of local storage a stated serial.
-fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
+pub(crate) fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
     let serial = match device {
         0x8061 => "vol0123456789abcdef0",
         _ => "AWS1F2E3D4C5B6A7980",
@@ -229,7 +244,7 @@ fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
 
 /// Writes the mappings record of `state` as a bind leaves it: with `nvme` as its bound controller, or, where
 /// `nvme` is `None`, with a network interface and no controller.
-fn record(state: &Path, nvme: Option<&NvmeBinding>) {
+pub(crate) fn record(state: &Path, nvme: Option<&NvmeBinding>) {
     let interface = || EniBinding {
         eni: Eni {
             id: "eni-0123456789abcdef0".into(),
@@ -263,6 +278,7 @@ fn record(state: &Path, nvme: Option<&NvmeBinding>) {
         },
         nvme: nvme.cloned(),
         eni: nvme.is_none().then(interface),
+        marks: kestrike::bind::Marks::default(),
     };
     let written = mappings.write(&state.join("mappings"));
     written.expect("the mappings record");
@@ -274,6 +290,7 @@ enum Recorded {
     Nothing,
     /// A record with this controller.
     Controller(NvmeBinding),
+    Writable(NvmeBinding),
     /// A record with a network interface and no controller.
     Interface,
 }
@@ -530,11 +547,11 @@ fn fixture_rules() {
     );
 }
 
-/// The bound soak's refusal of a mapping of `kind` whose single reach is `reach`, with its code.
+/// The lab client test uses this string as the expected refusal for a single-reach mapping.
 fn single(kind: &str, reach: Reach) -> String {
     let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
     format!(
-        "the mappings record kind {kind} on single reach, whose store the soak does not open: {code}"
+        "the mappings record kind {kind} on reach {reach:?}, which a lab owner does not open since it fences through reservations: {code}"
     )
 }
 
@@ -556,19 +573,11 @@ fn stored(store: &Path) -> Result<Vec<String>, ErrorKind> {
 }
 
 /// The text the store gives for a watermark whose bytes are [`DAMAGED`].
-const UNREAD: &str = "soak watermark: invalid data";
+const UNREAD: &str = "soak watermark: invalid data; restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
 /// Bytes no watermark log decodes from.
 const DAMAGED: &[u8] = b"damaged";
 
-/// The file store's lab client serves the shared mapping its locked directory records and no other. Of the
-/// nine pairs of a kind and a controller of Amazon's, the EBS volume's yields a client; the three of single
-/// reach are refused with the bound soak's text and code, and the five that state no ownership mechanism with
-/// the driver's. A shared mapping with another volume's serial, with no namespace or with no sector size is
-/// refused by the driver's rule; a mapping that breaks the reach's rule and the driver's by the reach's; and a
-/// shared mapping its directory does not record, or records with another address, as another kind of
-/// controller at the same address, or as a network interface with no controller, by the comparison with the
-/// directory's record. Each refusal's whole text is compared, and each stands ahead of the store directory.
 /// Behind the admitted open, whose view reads the directory's record while a lane thread of a scope the lock
 /// outlives owns the client, the store holds
 /// the watermark and no record; a second open leaves the store's names and the watermark's bytes as they
@@ -641,6 +650,7 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
             format!("mappings: {:?}", MappingsError::Io(absent)),
         ),
         ("moved", Recorded::Controller(moved), ebs(), another()),
+        ("writable", Recorded::Writable(ebs()), ebs(), None),
         // The directory records a controller of local storage at the shared mapping's own address, and then
         // a network interface with no controller: a comparison of the address alone, or one that passes
         // over a record with no controller, admits these.
@@ -652,9 +662,25 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         let mut lock = OwnerLock::acquire(&state).expect("the state directory's owner lock");
         match &recorded {
             Recorded::Nothing => {}
-            Recorded::Controller(recorded) => record(&state, Some(recorded)),
+            Recorded::Controller(recorded) | Recorded::Writable(recorded) => {
+                record(&state, Some(recorded));
+            }
             Recorded::Interface => record(&state, None),
         }
+        let refusal = match &recorded {
+            Recorded::Writable(_) => {
+                let entry = state.join("mappings");
+                let bits = std::fs::Permissions::from_mode(0o666);
+                std::fs::set_permissions(&entry, bits).expect("the record's mode");
+                let owner = std::fs::metadata(&entry).expect("the record").uid();
+                Some(format!(
+                    "mappings: Io(Custom {{ kind: InvalidData, error: Unruled {{ path: \"{}\", owner: \
+                     {owner}, mode: 0666 }} }})",
+                    entry.display()
+                ))
+            }
+            _ => refusal,
+        };
         let store = state.join(kestrike::soak::STORE_DIR);
         let watermark = store.join("watermark");
         // The view the call returns reads the directory's record while the client lives: a lane thread of a
@@ -749,12 +775,12 @@ const ARMED: &str = "armed";
 static CHILDREN: RwLock<()> = RwLock::new(());
 
 /// Held by a case from ahead of its first owner lock to its end.
-fn locking() -> RwLockReadGuard<'static, ()> {
+pub(crate) fn locking() -> RwLockReadGuard<'static, ()> {
     CHILDREN.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Held across the start of a child process alone.
-fn spawning() -> RwLockWriteGuard<'static, ()> {
+pub(crate) fn spawning() -> RwLockWriteGuard<'static, ()> {
     CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -800,6 +826,7 @@ fn sent<A: AsRef<std::ffi::OsStr>>(
 /// again, with the request the live guard holds left set, and admitted behind the first one's drop, where it
 /// clears the flag.
 fn guarded_stop() {
+    crate::run::tests::one_case_child();
     let busy = || {
         let second = LabStop::install()
             .err()
@@ -909,7 +936,10 @@ const INSTANCE: &str = "i-0123456789abcdef0";
 /// A lab host's two directories for one case: one that holds the configuration `owner.conf` and, by its
 /// `keys` line, the key file `principals.1`, and a state directory that holds the mappings of an EBS volume
 /// bound on [`INSTANCE`]. `keys` replaces the key file's path where a row names another.
-fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, PathBuf, PathBuf) {
+pub(crate) fn lab_host(
+    row: &str,
+    keys: Option<&dyn Fn(&Path) -> PathBuf>,
+) -> (PathBuf, PathBuf, PathBuf) {
     let (files, state) = (
         state_dir(&format!("{row}-files")),
         state_dir(&format!("{row}-state")),
@@ -930,6 +960,7 @@ fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, Pat
         },
         nvme: Some(mapping(DeviceKind::Ebs, 0x8061)),
         eni: None,
+        marks: kestrike::bind::Marks::default(),
     };
     mappings
         .write(&kestrike::bind::mappings_path(&state))
@@ -941,7 +972,7 @@ fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, Pat
          registrant_max=8\nretry_max=3\nwindow_us=10000000\nreport_deadline_us=100000\n\
          report_period_us=90000\nclock_error_us=1000\npreempt_deadline_us=200000\nview_us=50000\n\
          listing_us=1000000\nstore_deadline_us=5000\nlisting_deadline_us=6000\n\
-         volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=1048576\nattachment={INSTANCE}\n",
+         volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\nattachment={INSTANCE}\n",
         state.display(),
         keys.display()
     );
@@ -957,7 +988,7 @@ fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, Pat
 }
 
 /// Each regular file of `dirs` by path, mode and bytes, in path order, and each other entry by its path.
-fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
+pub(crate) fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
     let mut entries: Vec<_> = dirs
         .iter()
         .flat_map(|dir| std::fs::read_dir(dir).expect("the directory"))
@@ -996,7 +1027,7 @@ impl Metadata for Reader {
 
 /// The status and the text of the two streams of one invocation with `words`, on a host whose instance reads
 /// as `instance`, in the boot its mappings were written in.
-fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
+pub(crate) fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
     invoked_in(words, instance.map(|instance| (instance, BOOT)))
 }
 
@@ -1012,7 +1043,7 @@ fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, St
 /// directories of the mount they stand on and no `sysfs` or `proc` mount: the plain reader
 /// (`Host::instance_and_boot`) reads the two files, and the reader the binder stamps by takes neither for
 /// the kernel's text, so an invocation on this host is given its read of the identity ([`invoked_with`]).
-fn identity_host(identity: Option<(&str, &str)>) -> (Host, PathBuf) {
+pub(crate) fn identity_host(identity: Option<(&str, &str)>) -> (Host, PathBuf) {
     let trees = std::fs::canonicalize(state_dir("host")).expect("the trees' directory");
     let (sys, proc) = (trees.join("sys"), trees.join("proc"));
     let texts = [
@@ -1073,7 +1104,8 @@ fn invoked_with(
         out: &mut out,
         err: &mut err,
     };
-    let status = lab.invoked(words.iter().map(OsString::from));
+    let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+    let status = lab.invoked(&words);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
     (status, text(out), text(err))
 }
@@ -1252,18 +1284,25 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 
 /// A bad configuration exits 2 before the owner lock is taken, for `init` and for `reset`: a configuration
 /// file that is absent, and one whose key file is named as a record's staging name, as an entry of the state
-/// directory, as a file of the store directory, which a reset empties, by a path that continues past its
+/// directory, the supervisor's record and the open file among them, as a file of the store directory, which a
+/// reset empties, by a path that continues past its
 /// file's name, by one whose directory is a regular file, which the record writer refuses, by one whose
 /// last component is a link, which no start follows, or by a name whose staging name its directory cannot
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
-/// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
+/// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
+/// answers `run`, `supervise`, `status` and `launch` through their own modules and `format-set` through the lab module's
+/// `format_set`, and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();
     let staged: &dyn Fn(&Path) -> PathBuf = &|state| state.join("host.key.tmp");
     let entry: &dyn Fn(&Path) -> PathBuf = &|state| state.join("assignment");
+    // A key file under the name of one of the supervisor's two record files, which the owner's list of its
+    // state directory's names reserves.
+    let record: &dyn Fn(&Path) -> PathBuf = &|state| state.join("supervisor");
+    let opened: &dyn Fn(&Path) -> PathBuf = &|state| state.join("open");
     let stored: &dyn Fn(&Path) -> PathBuf = &|state| {
         let store = state.join(kestrike::soak::STORE_DIR);
         let mut private = std::fs::DirBuilder::new();
@@ -1298,7 +1337,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // A key path whose last component is a link to a file under a directory another user can write: the
     // admission judged the link's own directory, and the loader follows no final link.
     let ended: &dyn Fn(&Path) -> PathBuf = &|state| {
-        let open = state.join("open");
+        let open = state.join("exposed");
         std::fs::create_dir(&open).expect("a directory");
         let wide = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o777);
         std::fs::set_permissions(&open, wide).expect("the directory's mode");
@@ -1312,10 +1351,20 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // it does not: `init` could stage no file under it, and `reset` empties nothing for such a configuration.
     let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join("k".repeat(252));
     let rows = [
-        ("staged", Some(staged), "staging name"),
+        ("staged", Some(staged), "ends in \".tmp\" or \".displaced\""),
         (
             "entry",
             Some(entry),
+            "an entry of the owner's state directory",
+        ),
+        (
+            "record",
+            Some(record),
+            "an entry of the owner's state directory",
+        ),
+        (
+            "opened",
+            Some(opened),
             "an entry of the owner's state directory",
         ),
         ("stored", Some(stored), "at or below the store directory"),
@@ -1395,6 +1444,8 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         "1",
         "--ended",
         "none",
+        "--takeover",
+        "unsettled",
     ];
     let lines: [&[&str]; 3] = [&run, &[], &["status"]];
     for line in lines {
@@ -1463,7 +1514,7 @@ fn init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner
     // The read the process's own invocation gives, by the module's text.
     let module = include_str!("lab.rs");
     let invocation = module
-        .split_once("pub(crate) fn invoked() -> Option<ExitCode> {")
+        .split_once("pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {")
         .and_then(|(_, behind)| behind.split_once("\n}\n"))
         .map(|(body, _)| body)
         .expect("the process's own invocation");
@@ -1662,4 +1713,451 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     for dir in [files, state, other_files, other_state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
+}
+
+const SERVED: &str = "vol-0123456789abcdef0";
+const MADE: &str = "vol-0a";
+const STRAY: &str = "vol-0b";
+const OTHERS: &str = "vol-0c";
+
+fn volume(name: &str) -> VolumeId {
+    VolumeId::new(name).expect("a volume ID")
+}
+
+fn shard(number: u32) -> Shard {
+    Shard::new(number).expect("a shard")
+}
+
+fn seed_records(state: &Path) {
+    let mut lock = OwnerLock::acquire(state).expect("the owner lock");
+    let opened = lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061));
+    let (_, mut client, (own, host, namespace)) = opened.expect("the store's client");
+    let generation = |number| ShardGeneration::new(number).expect("a generation");
+    let layout = Layout {
+        units: 1 << 18,
+        slots: 2,
+        slot_units: 8,
+        entries: 64,
+    };
+    let record = |name: &str, state: VolumeState, named: u32| VolumeRecord {
+        volume: volume(name),
+        state,
+        source: CreationSource::Provisioned,
+        lineage: Lineage::None,
+        modification: None,
+        layout,
+        next: 0,
+        forced: false,
+        fence: 0,
+        pairs: Vec::new(),
+        events: Vec::new(),
+        shard: Some(shard(named)),
+    };
+    for held in [
+        record(SERVED, VolumeState::Active, 1),
+        record(MADE, VolumeState::Provisioning, 1),
+        record(STRAY, VolumeState::Active, 1),
+        record(OTHERS, VolumeState::Active, 2),
+    ] {
+        let key = Key::Volume(held.volume);
+        client.create(key, held).expect("a volume record");
+    }
+    let owned = shard_record((own, generation(3)), host, namespace);
+    client.create_shard(owned).expect("the shard record");
+    let receipt = Receipt {
+        request: Request {
+            namespace,
+            shard: own,
+            generation: generation(4),
+        },
+        layout,
+        attempt: 1,
+        phase: Phase::Created(volume(MADE)),
+        held: false,
+        released: false,
+        fence: None,
+        judged: None,
+        cause: Cause::Loss,
+    };
+    let key = Key::Replacement(own);
+    client.create(key, receipt).expect("the receipt");
+}
+
+fn shard_record(
+    (shard, generation): (Shard, ShardGeneration),
+    owner: OwnerHost,
+    namespace: Namespace,
+) -> ShardRecord {
+    ShardRecord {
+        shard,
+        generation,
+        active: volume(SERVED),
+        owner,
+        attempts: 0,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages: std::num::NonZeroU16::MIN,
+        page_cap: NonZeroU32::new(4096).expect("a page cap"),
+        namespace,
+        ancestry: Ancestry::default(),
+        standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    }
+}
+
+#[test]
+fn an_act_word_refuses_every_other_command_line_and_a_configuration_with_status_2() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("act-words", None);
+    let config = config.to_str().expect("a path of text");
+    let before = snapshot([&files, &state]);
+    let usage = "kestrike-owner: usage: kestrike-owner retire --config FILE --shard ID --volume ID\n       kestrike-owner abandon --config FILE --shard ID --volume ID --others N\n";
+    let lines: [&[&str]; 23] = [
+        &["retire"],
+        &["abandon"],
+        &["retire", "--config", config],
+        &["retire", "--config", config, "--shard", "1"],
+        &["retire", "--config", config, "--shard", "1", "--volume"],
+        &[
+            "retire", "--state", config, "--shard", "1", "--volume", MADE,
+        ],
+        &[
+            "retire", "--config", config, "--volume", "1", "--volume", MADE,
+        ],
+        &[
+            "retire", "--shard", "1", "--config", config, "--volume", MADE,
+        ],
+        &[
+            "retire", "--config", config, "--shard", "1", "--others", "0",
+        ],
+        &[
+            "retire", "--config", config, "--shard", "0", "--volume", MADE,
+        ],
+        &[
+            "retire", "--config", config, "--shard", "01", "--volume", MADE,
+        ],
+        &[
+            "retire", "--config", config, "--shard", "+1", "--volume", MADE,
+        ],
+        &[
+            "retire",
+            "--config",
+            config,
+            "--shard",
+            "4294967296",
+            "--volume",
+            MADE,
+        ],
+        &[
+            "retire", "--config", config, "--shard", "1", "--volume", "0a",
+        ],
+        &[
+            "retire", "--config", config, "--shard", "1", "--volume", MADE, "again",
+        ],
+        &["abandon", "--config", config, "--shard", "1"],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", MADE,
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--others", "0",
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--others", "0", "--volume", MADE,
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", "0a", "--others", "0",
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "-1",
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "+1",
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "one",
+        ],
+    ];
+    for line in lines {
+        let refused = (Some(REFUSED), String::new(), usage.to_owned());
+        assert_eq!(invoked(line, Some(INSTANCE)), refused, "{line:?}");
+    }
+    let absent = files.join("absent.conf");
+    let absent = absent.to_str().expect("a path of text");
+    for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+        let line = [word, "--config", absent, "--shard", "1", "--volume", MADE];
+        let (status, out, err) = invoked(&[&line, count].concat(), Some(INSTANCE));
+        let opening = format!("kestrike-owner: {word}: the configuration is refused: ");
+        assert_eq!((status, out.as_str()), (Some(REFUSED), ""), "{err}");
+        assert!(err.starts_with(&opening), "{err}");
+    }
+    assert_eq!(snapshot([&files, &state]), before);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+#[test]
+fn the_act_words_run_over_the_state_directory_s_store_and_report_its_versions() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("acts", None);
+    let config = config.to_str().expect("a path of text");
+    let retire = |shard, volume| {
+        let line = [
+            "retire", "--config", config, "--shard", shard, "--volume", volume,
+        ];
+        invoked(&line, Some(INSTANCE))
+    };
+    let abandon = |volume, others| {
+        let line = [
+            "abandon", "--config", config, "--shard", "1", "--volume", volume, "--others", others,
+        ];
+        invoked(&line, Some(INSTANCE))
+    };
+    let failed = |line: &str| {
+        let line = format!("kestrike-owner: {line}\n");
+        (Some(FAILED), String::new(), line)
+    };
+    let done = |line: &str| (Some(DONE), format!("{line}\n"), String::new());
+    let store = state.join(kestrike::soak::STORE_DIR);
+    for (status, _, err) in [retire("1", STRAY), abandon(MADE, "0")] {
+        assert_eq!(status, Some(FAILED));
+        assert!(err.contains(": the assignment: "), "{err}");
+        assert!(!store.exists(), "an unverified assignment opens no store");
+    }
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    seed_records(&state);
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    let before = snapshot([&store, &state]);
+    let locked = "refused: the state directory's lock is held";
+    assert_eq!(retire("1", STRAY), failed(&format!("retire: {locked}")));
+    assert_eq!(abandon(MADE, "0"), failed(&format!("abandon: {locked}")));
+    assert_eq!(snapshot([&store, &state]), before);
+    drop(held);
+    let unwritten = "volume record read at 1, not written; shard record read at 1, not written";
+    let rows = [
+        ("1", SERVED, format!("refused Named: {unwritten}")),
+        ("1", OTHERS, format!("refused ForeignVolume: {unwritten}")),
+        (
+            "2",
+            STRAY,
+            "failed Store(Absent): volume record read at 1, not written; shard record not read"
+                .to_owned(),
+        ),
+    ];
+    for (shard, volume, end) in rows {
+        assert_eq!(retire(shard, volume), failed(&format!("retire: {end}")));
+    }
+    let retired = "volume record read at 1, written at 2; shard record read at 1, written at 2";
+    assert_eq!(
+        retire("1", STRAY),
+        done(&format!("retire: committed: {retired}"))
+    );
+    let again = "volume record read at 2, already retired; shard record read at 2, written at 3";
+    assert_eq!(
+        retire("1", STRAY),
+        done(&format!("retire: committed: {again}"))
+    );
+    let unread = "volume record not read; shard record not read";
+    let other = format!("{unread}; receipt read at 1, not written; attempt 1 recorded {MADE}");
+    assert_eq!(
+        abandon(STRAY, "1"),
+        failed(&format!("abandon: refused Stale: {other}"))
+    );
+    let moved = "volume record read at 1, written at 2; shard record read at 3, written at 4; receipt read at 1, written at 2";
+    let opened = format!("attempt 1 recorded {MADE}; attempt 2 opened held");
+    assert_eq!(
+        abandon(MADE, "1"),
+        done(&format!("abandon: committed: {moved}; {opened}"))
+    );
+    let held = format!("{unread}; receipt read at 2, not written; attempt 2 recorded no volume");
+    assert_eq!(
+        abandon(MADE, "0"),
+        failed(&format!("abandon: refused Held: {held}"))
+    );
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+#[test]
+fn an_act_s_report_gives_an_open_outcome_and_a_refused_line_statuses_of_their_own() {
+    let host = Host::system();
+    let mut full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device");
+    let (reader, mut gone) = io::pipe().expect("a pipe");
+    drop(reader);
+    let at = |number| Version::new(number).expect("a version");
+    let touched = |read, written| {
+        let read = at(read);
+        Some(Touched { read, written })
+    };
+    let settled = |end, written| Act {
+        noted: Noted {
+            volume: touched(1, Written::At(at(2))),
+            shard: touched(7, written),
+            ..Noted::default()
+        },
+        found: None,
+        left: None,
+        end,
+    };
+    let lost = Err(ReconcileError::Store(StoreError::Unknown));
+    let open = settled(lost, Written::Unknown);
+    let committed = settled(Ok(()), Written::At(at(8)));
+    let reported = |out: &mut dyn Write, asked, act: &Act| {
+        let mut err = Vec::new();
+        let mut lab = Lab {
+            host: &host,
+            identity: &|| None,
+            metadata: &Reader(None),
+            out,
+            err: &mut err,
+        };
+        let status = lab.reported("retire", asked, act);
+        (status, String::from_utf8(err).expect("text"))
+    };
+    let mut out = Vec::new();
+    let told = "kestrike-owner: retire: unknown Store(Unknown), sent once: volume record read at 1, written at 2; shard record read at 7, its write unknown\n";
+    assert_eq!(
+        reported(&mut out, Asked::Retire, &open),
+        (UNKNOWN, told.to_owned())
+    );
+    let page = Act {
+        noted: Noted {
+            page: touched(5, Written::Unknown),
+            receipt: touched(1, Written::No),
+            ..committed.noted
+        },
+        ..open
+    };
+    let told = "kestrike-owner: retire: unknown Store(Unknown), sent once: volume record read at 1, written at 2; shard record read at 7, written at 8; page 0 read at 5, its write unknown; receipt read at 1, not written\n";
+    assert_eq!(
+        reported(&mut out, Asked::Abandon(1), &page),
+        (UNKNOWN, told.to_owned())
+    );
+    assert_eq!(out, b"");
+    let retired = Act {
+        noted: Noted {
+            volume: touched(2, Written::No),
+            shard: touched(7, Written::No),
+            ..Noted::default()
+        },
+        ..committed.clone()
+    };
+    let told = "retire: already retired: volume record read at 2, already retired; shard record read at 7, not written\n";
+    assert_eq!(
+        reported(&mut out, Asked::Retire, &retired),
+        (DONE, String::new())
+    );
+    assert_eq!(out, told.as_bytes());
+    for refusing in [&mut full as &mut dyn Write, &mut gone] {
+        let (status, err) = reported(refusing, Asked::Retire, &committed);
+        assert_eq!(status, UNWRITTEN);
+        let opening = "kestrike-owner: retire: standard output refused the line: ";
+        assert!(err.starts_with(opening), "{err}");
+        assert!(err.ends_with("written at 8\n"), "{err}");
+    }
+    let taken = crate::run::ENDS.map(|(_, status, _)| status);
+    assert!(!taken.contains(&UNKNOWN));
+}
+
+/// Whether `text` is 64 lowercase hexadecimal digits, the form of a patch set's digest.
+fn digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The pair of the item the kernel crate's `native` module holds, the text `main` writes behind the lab
+/// line's words, states in the first place the patch set's digest that the linked install's build record
+/// states, in quotes or as `null` where the build handed none on, and in the second the digest of the patch
+/// set the build read, with no space. Each digest the item holds is 64 lowercase hexadecimal digits: a lab build whose item
+/// held another text in a digest's place fails here, where the kernel crate's own case of the item runs in
+/// the default build and holds it to no form. The expected text is put together here, member by member,
+/// from the item, so a renderer that wrote this build's own two digests otherwise than every other pair,
+/// `null` for an install's digest that equals the commit's among them, fails here on a build whose two
+/// digests are one, where the next case's two digests differ.
+#[test]
+fn the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form() {
+    let (install, commit) = kestrike::native::PATCHES;
+    assert!(digest(commit), "{commit}");
+    let install = match install {
+        Some(install) => {
+            assert!(digest(install), "{install}");
+            format!("\"{install}\"")
+        }
+        None => "null".to_owned(),
+    };
+    assert_eq!(
+        pair(kestrike::native::PATCHES),
+        ["{\"install\":", &install, ",\"commit\":\"", commit, "\"}"].concat()
+    );
+}
+
+/// With no digest of the install handed on, the pair reads `null`, with no quotes, in the install's place
+/// beside the commit's digest. The second pair holds two digests that differ: a renderer that wrote the
+/// commit's digest in both places, or the install's behind the commit's, gives the first case its expected
+/// text on a build whose two digests are one, and fails here.
+#[test]
+fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest() {
+    let (install, commit) = ("0f".repeat(32), "a5".repeat(32));
+    assert_eq!(
+        pair((None, &commit)),
+        format!(r#"{{"install":null,"commit":"{commit}"}}"#)
+    );
+    assert_eq!(
+        pair((Some(&install), &commit)),
+        format!(r#"{{"install":"{install}","commit":"{commit}"}}"#)
+    );
+}
+
+/// The word `format-set` answers with what its word returns, called once: [`DONE`] for a word that printed
+/// its set and [`REFUSED`] for one that printed none. The text the kernel crate writes for the SHA-256 of
+/// this process's executable, computed here from the bytes of the file the kernel names, opens with the form
+/// line and that digest's line ahead of 26 rows and reads back, through the kernel crate's reader of one set,
+/// as that digest and the set the build declares. With a word behind `format-set` the word answers nothing
+/// and prints nothing, so the binary refuses that invocation as it refuses every other.
+///
+/// The case checks the dispatch and the serialization: the word it hands over is a callback of its own, which
+/// writes the text for a digest the case computed, so no production read of the executable's digest runs
+/// here and no lab binary is started. The cases of the four programs that print through the kernel crate's
+/// word hold that read, each over its built program.
+#[test]
+fn format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_behind_it() {
+    use kestrike::failover::rollout::FormatSet;
+    use kestrike::version::{Declared, set_text};
+    use sha2::{Digest, Sha256};
+
+    let executable = std::fs::read("/proc/self/exe").expect("this process's executable");
+    let digest: [u8; 32] = Sha256::digest(&executable).into();
+    let mut printed = Vec::new();
+    let word = || {
+        printed.push(set_text(&digest));
+        DONE
+    };
+    assert_eq!(format_set(std::iter::empty(), word), Some(DONE));
+    assert_eq!(format_set(std::iter::empty(), || REFUSED), Some(REFUSED));
+    let [set] = printed.as_slice() else {
+        panic!("the word is called once: {printed:?}");
+    };
+    let hexadecimal: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut lines = set.lines();
+    assert_eq!(lines.next(), Some("format-set=1"));
+    assert_eq!(
+        lines.next(),
+        Some(format!("executable-sha256={hexadecimal}").as_str())
+    );
+    assert_eq!(lines.count(), 26);
+    let set = Declared::read(set).map(|declared| (declared.digest, declared.set));
+    assert_eq!(set, Ok((digest, FormatSet::current())));
+    let behind = [OsString::from("--config")].into_iter();
+    let unanswered = format_set(behind, || panic!("a word behind format-set prints nothing"));
+    assert_eq!(unanswered, None);
 }

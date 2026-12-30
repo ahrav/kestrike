@@ -1,15 +1,24 @@
 //! Tests of `Storage::capture_visit`: batch bounds, agreement with single-slot visits, a panicking sink, and extent words across members.
 
-use super::CaptureError;
 use super::gate::GateError;
 use super::publish_tests::{TRIES, budget, completed, index_config, key, storage};
+use super::{CaptureError, SideMark, Unvisited};
+
+/// These tests expect pass 1 refusals to carry `SideMark::Clear`.
+fn refused(error: CaptureError) -> Result<usize, Unvisited> {
+    Err(Unvisited {
+        error,
+        side_list: SideMark::Clear,
+    })
+}
 
 fn finish(s: &super::owner::Storage<super::test_platform::TestPlatform>) {
-    drop(s.pool().capture_lock().unwrap().finish());
+    s.pool().capture_lock().unwrap().finish();
 }
 
 /// A capture start that reads the epoch before a wholesale replacement and the readiness word after it refuses
-/// `Unavailable`, so no pass starts under a stale epoch; the next start, with no replacement between its reads, runs.
+/// `Unavailable`, so no pass starts under a stale epoch; the refusal follows a try of the capture mutex that landed
+/// and raises nothing in the pool's count of lost tries. The next start, with no replacement between its reads, runs.
 #[test]
 fn a_start_straddling_a_replacement_refuses_unavailable() {
     let s = storage(16, &index_config(&[16], (1, 1), 2));
@@ -17,18 +26,27 @@ fn a_start_straddling_a_replacement_refuses_unavailable() {
     let straddled = s.start_capture(16, true, 16);
     super::capture::REPLACE_AFTER_EPOCH.with(|at| at.set(false));
     assert_eq!(straddled.err(), Some(CaptureError::Unavailable));
+    assert_eq!(
+        s.capture_lost(),
+        0,
+        "the start's try of the capture mutex landed: its refusal is no lost try"
+    );
     s.start_capture(16, true, 16).unwrap();
     finish(&s);
 }
 
 /// When `CaptureBusy` fires, `capture_membership_lock` returns
 /// `GateError::Contended` and leaves the mutex free: `capture_lock` then
-/// takes it, and `capture_membership_lock` takes it after `disarm`.
+/// takes it, and `capture_membership_lock` takes it after `disarm`. The
+/// point is counted: a taker reads a fired point as a lost try, so each
+/// fired point raises the pool's count of lost tries by one, as the try
+/// that finds the mutex held does.
 #[test]
 fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     use crate::sim::chaos::{acting, arm, sites};
     use std::{cell::RefCell, rc::Rc};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let lost = || s.pool_report().expect("a live pool").capture_lost;
     let chooser = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(
         7,
         &sites(1),
@@ -43,6 +61,11 @@ fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     assert_eq!(armed.disarm(), None);
     assert_eq!(chooser.borrow().decisions(), 1);
     drop(acting(|| s.pool().capture_membership_lock()).expect("a free mutex"));
+    assert_eq!(
+        lost(),
+        1,
+        "the fired point over a free mutex is one lost try"
+    );
 
     let held = s.pool().capture_lock().expect("a free mutex");
     let armed = arm(&chooser, (1, incarnation), [0, 1, 0]);
@@ -62,6 +85,11 @@ fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     );
     assert_eq!(chooser.borrow().decisions(), 2);
     drop(held);
+    assert_eq!(
+        lost(),
+        3,
+        "the fired point over a held mutex and the try that found it held are one lost try each"
+    );
 }
 
 /// Batches of five slots emit the entries a one-slot-per-call pass emits, in slot order, and no batch visits more than five slots.
@@ -82,7 +110,7 @@ fn batched_visits_emit_the_single_slot_entries() {
     }
     assert!(visits.iter().all(|&visited| visited <= 5));
     assert_eq!(visits.iter().sum::<usize>(), 16);
-    assert_eq!(s.capture_saved(1).unwrap(), Vec::new());
+    assert_eq!(s.capture_saved(1).unwrap(), Vec::new().into());
     finish(&s);
     s.start_capture(16, true, 16).unwrap();
     let single: Vec<_> = (0..16).filter_map(|_| s.capture_next(2).unwrap()).collect();
@@ -98,8 +126,8 @@ fn a_zero_batch_is_refused_and_leaves_the_cursor_in_place() {
     completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
     s.start_capture(4, true, 4).unwrap();
     assert_eq!(
-        s.capture_visit(1, 0, |_| {}),
-        Err(CaptureError::InvalidConfig)
+        s.capture_visit_marked(1, 0, |_| {}),
+        refused(CaptureError::InvalidConfig)
     );
     let mut seen = 0;
     assert_eq!(s.capture_visit(1, 4, |_| seen += 1), Ok(4));
@@ -117,7 +145,10 @@ fn a_panicking_sink_abandons_the_pass_and_keeps_membership_usable() {
         s.capture_visit(1, 4, |_| panic!("sink"))
     }));
     assert!(caught.is_err());
-    assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Abandoned));
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        refused(CaptureError::Abandoned)
+    );
     assert!(s.pool().capture_lock().is_ok());
     s.remove(&key(1), a, TRIES, &mut budget()).unwrap();
     completed(&s, key(2)).publish(TRIES, &mut budget()).unwrap();
@@ -172,7 +203,10 @@ fn a_corrupt_member_walked_during_unwinding_poisons_the_gate_and_capture_seriali
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
     let poisoned = Err(CaptureError::Poisoned);
-    assert_eq!(s.capture_visit(1, 4, |_| {}), poisoned);
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        refused(CaptureError::Poisoned)
+    );
     assert_eq!(s.capture_next(1).map(|_| 0), poisoned);
     assert_eq!(s.capture_side_len(1), poisoned);
     assert_eq!(s.capture_saved(1).map(|_| 0), poisoned);
@@ -275,7 +309,10 @@ fn a_removal_walk_panic_during_unwinding_poisons_the_gate_and_capture_serializat
     assert!(outcome.is_err());
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
-    assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Poisoned));
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        refused(CaptureError::Poisoned)
+    );
     assert!(s.pool().capture_membership_guard().is_ok());
 }
 
@@ -413,4 +450,373 @@ fn a_close_sweep_removal_panic_poisons_the_shard_gate_even_during_unwinding() {
             "the sweep's panic poisons the occupant's shard gate, unwinding={unwinding}"
         );
     }
+}
+
+/// The storage's answer to a PUT's reservation, held to the log's own verdict on the same record. A seeded walk
+/// asks [`Storage::admits_fill_record`](super::owner::Storage::admits_fill_record) for a fill of some count of
+/// extents and then offers the log the widest record such a fill appends, a REPLACE of that many extents, through
+/// the log's own append. The answer is `HistoryFull` where the append refuses `Exhausted` or `Capacity`,
+/// `HistoryUnready` where it refuses `Reserved` or `Uncertified`, and `Ok` where it lands or refuses `Body`,
+/// `Queue` or `Stalled`, which stay the publication's. Behind each refusal the walk does what clears it (a higher
+/// reserved end, the sealed blocks written and certified, a higher floor), so it passes every arm of the plan
+/// before the tenure's bound ends it. A log that is not required answers `Ok`, a required log that never opened
+/// `HistoryUnready`, and a log closed behind its open `Ok`, since its refusal is the publication's.
+///
+/// The walk's limits reach neither a full queue nor a stalled block, so two rows behind it hold those. In each a
+/// first record is sealed into a block that no writer takes, with both ends past the next record. Under a queue of
+/// one block the log's append of a second record refuses `Queue`, and under an age bound of ten nanoseconds an
+/// append a hundred later refuses `Stalled`; the reservation answers `Ok` in both.
+#[test]
+fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_record() {
+    use super::FillReserveError::{HistoryFull, HistoryUnready};
+    use super::recovery::delta::{Cause, Record, UNIT_LEN, identity_of};
+    use super::recovery::delta_tests::{SESSION, shard, wide};
+    use super::recovery::suffix::{SuffixLimits, SuffixRefusal as Refusal};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    const REGION: u64 = 6;
+    let replace = |extents: usize| Record::Replace {
+        old: identity_of(&wide(0, 0, 1)),
+        cause: Cause::Evict,
+        new: wide(1, 100, extents),
+    };
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    assert_eq!(
+        s.admits_fill_record(1),
+        Ok(()),
+        "a log that is not required"
+    );
+    s.with_suffix(|log| log.require()).unwrap();
+    assert_eq!(
+        (
+            s.admits_fill_record(1),
+            s.with_suffix(|log| log.append(0, &replace(1)))
+        ),
+        (Err(HistoryUnready), Ok(Err(Refusal::Closed))),
+        "a required log that never opened"
+    );
+    // The log starts two blocks past the floor, so its capacity lies two blocks under its bound, and it holds one
+    // reserved block and an allowance of three uncertified ones.
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 4,
+        oldest_ns: 1 << 40,
+        uncertified: 3,
+        rest_ns: 50_000_000,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + REGION,
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let (start, mut floor) = (4, 2);
+    let own = Suffix {
+        session: SESSION,
+        start,
+        certified: start,
+        end: start + 1,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, floor));
+    assert_eq!(opened, Ok(true), "premise: the log opens");
+    let mut rng = crate::storage::seeded::SplitMix64::new(0x3568);
+    let mut seen = std::collections::BTreeSet::new();
+    for step in 0..4_000 {
+        let extents = [1, 2, 3, 40, 300, 2115][(rng.next_u64() % 6) as usize];
+        let asked = s.admits_fill_record(extents as u32);
+        let verdict = (s.with_suffix(|log| log.append(step, &replace(extents)))).unwrap();
+        let expected = match verdict {
+            Ok(_) | Err(Refusal::Body | Refusal::Queue | Refusal::Stalled) => Ok(()),
+            Err(Refusal::Exhausted | Refusal::Capacity) => Err(HistoryFull),
+            Err(Refusal::Reserved | Refusal::Uncertified) => Err(HistoryUnready),
+            Err(Refusal::Closed) => panic!("premise: the log stays open"),
+        };
+        assert_eq!(
+            asked, expected,
+            "step {step}, {extents} extents: the log's own verdict is {verdict:?}"
+        );
+        seen.insert(format!("{:?}", verdict.map(drop)));
+        let cleared = s.with_suffix(|log| match verdict {
+            Err(Refusal::Reserved) => log.extend(log.recorded().end + 1),
+            Err(Refusal::Capacity) => {
+                floor += 1;
+                log.covered(floor);
+            }
+            Err(Refusal::Uncertified | Refusal::Queue) => {
+                log.seal_cut();
+                let mut unit = Box::new([0; UNIT_LEN]);
+                while let Some(lsn) = log.take(&mut unit) {
+                    log.written(lsn);
+                }
+                log.certified(log.durable());
+            }
+            _ => {}
+        });
+        cleared.unwrap();
+        if verdict == Err(Refusal::Exhausted) {
+            break;
+        }
+    }
+    let arms = [
+        "Ok(())",
+        "Err(Body)",
+        "Err(Exhausted)",
+        "Err(Capacity)",
+        "Err(Reserved)",
+        "Err(Uncertified)",
+    ];
+    for arm in arms {
+        assert!(seen.contains(arm), "the walk passed {arm}: {seen:?}");
+    }
+    s.with_suffix(|log| log.close()).unwrap();
+    assert_eq!(
+        (
+            s.admits_fill_record(1),
+            s.with_suffix(|log| log.append(0, &replace(1)))
+        ),
+        (Ok(()), Ok(Err(Refusal::Closed))),
+        "a log closed behind its open stays with the publication's guard"
+    );
+    for (queue_blocks, (flush_ns, oldest_ns), refusal) in [
+        (1, (u32::MAX, 1 << 50), Refusal::Queue),
+        (4, (5, 10), Refusal::Stalled),
+    ] {
+        let s = storage(16, &index_config(&[16], (1, 1), 2));
+        let limits = SuffixLimits {
+            flush_ns,
+            queue_blocks,
+            oldest_ns,
+            uncertified: 3,
+            rest_ns: 50_000_000,
+        };
+        let own = Suffix {
+            session: SESSION,
+            start: 0,
+            certified: 0,
+            end: 4,
+        };
+        s.with_suffix(|log| log.require()).unwrap();
+        let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+        assert_eq!(opened, Ok(true), "premise: the log opens");
+        let sealed = s.with_suffix(|log| (log.append(0, &replace(1)).is_ok(), log.seal_cut()));
+        assert_eq!(
+            sealed,
+            Ok((true, 1)),
+            "premise: one sealed block that no writer took"
+        );
+        assert_eq!(
+            (
+                s.admits_fill_record(1),
+                s.with_suffix(|log| log.append(100, &replace(1)))
+            ),
+            (Ok(()), Ok(Err(refusal))),
+            "a refusal the reservation leaves to the publication"
+        );
+    }
+}
+
+/// The record a reservation plans is a REPLACE of the FILL's extents, to the byte. An atomic block holds 3,980
+/// payload bytes behind a lead of 10, and each record's part takes a header of 16. 24 REPLACE records of one
+/// extent, 57 + 72 + 8 = 137 body bytes each, bring the open block to 10 + 24 × 153 = 3,682 bytes, which leaves a
+/// part 3,980 - 3,682 - 16 = 282 body bytes. A REPLACE of 19 extents, 57 + 72 + 8 × 19 = 281 bytes, ends in the
+/// open block and the reservation answers `Ok`. One of 20 extents, 289 bytes, ends in the next block, the
+/// reserved end, and the answer is `HistoryUnready`. An INSERT of 20 extents, 232 bytes, would end in the open
+/// block, so a plan that leaves the incumbent's identity out answers `Ok` there. The log's own append of each
+/// record agrees.
+#[test]
+fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
+    use super::FillReserveError::HistoryUnready;
+    use super::recovery::delta::{Cause, Record, identity_of};
+    use super::recovery::delta_tests::{SESSION, shard, wide};
+    use super::recovery::suffix::{SuffixLimits, SuffixRefusal as Refusal};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    let replace = |extents: usize| Record::Replace {
+        old: identity_of(&wide(0, 0, 1)),
+        cause: Cause::Evict,
+        new: wide(1, 100, extents),
+    };
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    // No flush comes due, so the open block takes every record that fits it, and the log holds one reserved block
+    // under a capacity and a bound that lie past it.
+    let limits = SuffixLimits {
+        flush_ns: u32::MAX,
+        queue_blocks: 4,
+        oldest_ns: 1 << 50,
+        uncertified: 3,
+        rest_ns: 50_000_000,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 6,
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let own = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 1,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    s.with_suffix(|log| log.require()).unwrap();
+    let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the log opens");
+    for now in 0..24 {
+        let appended = s.with_suffix(|log| log.append(now, &replace(1))).unwrap();
+        assert!(
+            appended.is_ok(),
+            "premise: record {now} lands: {appended:?}"
+        );
+    }
+    assert_eq!(
+        s.with_suffix(|log| log.head()),
+        Ok(0),
+        "premise: the 24 records lie in the open block"
+    );
+    assert_eq!(
+        (s.admits_fill_record(19), s.admits_fill_record(20)),
+        (Ok(()), Err(HistoryUnready))
+    );
+    let appended =
+        s.with_suffix(|log| (log.append(24, &replace(20)), log.append(24, &replace(19))));
+    assert!(
+        matches!(appended, Ok((Err(Refusal::Reserved), Ok(_)))),
+        "the log's own verdicts on the two records: {appended:?}"
+    );
+}
+
+/// A poisoned capture leaves a PUT's reservation to the publication's guard. Under a required log that never
+/// opened, which the reservation answers `HistoryUnready` while the capture is whole, the reservation behind the
+/// poison reads no log and answers `Ok`, and the try counts as no lost one.
+#[test]
+fn a_reservation_under_a_poisoned_capture_reads_no_log_and_answers_ok() {
+    use super::FillReserveError::HistoryUnready;
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    s.with_suffix(|log| log.require()).unwrap();
+    assert_eq!(
+        s.admits_fill_record(1),
+        Err(HistoryUnready),
+        "premise: the whole capture's answer"
+    );
+    s.pool().capture_lock().unwrap().poison();
+    assert_eq!(
+        s.with_suffix(|_| ()),
+        Err(CaptureError::Poisoned),
+        "premise: a poisoned capture"
+    );
+    assert_eq!((s.admits_fill_record(1), s.capture_lost()), (Ok(()), 0));
+}
+
+/// A storage that is still coming up is not asked for its log. Under a required log that never opened the
+/// reservation answers `HistoryUnready` while the storage takes fills. Once the readiness reads `Loading`, as an
+/// attach gate's pass leaves it, the word refuses fills `Bootstrapping`, which is what the claim behind the
+/// reservation returns, and the reservation answers `Ok` and leaves the fill to that refusal.
+#[test]
+fn a_reservation_on_a_storage_still_coming_up_leaves_the_fill_to_its_bootstrapping_refusal() {
+    use super::FillReserveError::HistoryUnready;
+    use super::reserve::ReserveError;
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    s.with_suffix(|log| log.require()).unwrap();
+    assert_eq!(
+        s.admits_fill_record(1),
+        Err(HistoryUnready),
+        "premise: the answer of a storage that takes fills"
+    );
+    assert_eq!(
+        (
+            super::store_tests::start_loading(&s),
+            s.readiness.fill_refusal()
+        ),
+        (
+            Ok(super::Readiness::Loading),
+            Some(ReserveError::Bootstrapping)
+        ),
+        "premise: a storage that is coming up"
+    );
+    assert_eq!(s.admits_fill_record(1), Ok(()));
+}
+
+#[test]
+fn a_prepare_s_read_answers_a_withdrawn_or_closed_storage_ahead_of_the_journal_s_room() {
+    use super::FillReserveError::{Closed, Withdrawn};
+    use super::SuffixShort::Unopened;
+    let required = || {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        s.with_suffix(|log| log.require()).unwrap();
+        s
+    };
+    let s = required();
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Ok(Err(Unopened)), None),
+        "a storage that takes fills: the PUT waits for the log's open"
+    );
+    assert_eq!(
+        super::store_tests::start_loading(&s),
+        Ok(super::Readiness::Loading),
+        "premise: a storage that is coming up"
+    );
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Ok(Err(Unopened)), None),
+        "a storage still coming up: the PUT waits for the log's open, as its load ends the refusal"
+    );
+    assert_eq!(s.withdraw(), super::Readiness::Withheld);
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Err(Closed), Some(Closed)),
+        "a storage that withdrew"
+    );
+    let s = required();
+    s.readiness
+        .set_authority(crate::failover::serving::State::Withdrawn, 1);
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Err(Withdrawn), Some(Withdrawn)),
+        "a storage whose authority withdrew"
+    );
+    let s = required();
+    s.close();
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Err(Closed), Some(Closed)),
+        "a storage that closed admission"
+    );
+}
+#[test]
+fn a_pass_emits_each_entry_s_tail_without_the_four_bits_above_it() {
+    use super::tables::TAIL_BITS;
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    let ids: Vec<_> = (0..10)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let pass = |number| {
+        s.start_capture(16, true, 16).unwrap();
+        let mut entries = Vec::new();
+        while s
+            .capture_visit(number, 5, |entry| entries.push(entry.clone()))
+            .unwrap()
+            > 0
+        {}
+        finish(&s);
+        entries
+    };
+    let before = pass(1);
+    let live = s.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    for id in &ids {
+        access.tables().tails[id.slot_index()] |= !TAIL_BITS;
+    }
+    access.release();
+    let after = pass(2);
+    assert!(
+        before.len() == 10 && before.iter().all(|entry| entry.tail & !TAIL_BITS == 0),
+        "premise: ten entries whose tails lie within twelve bits"
+    );
+    assert_eq!(
+        after, before,
+        "each resident's tails entry carries its four high bits set, and the pass emits the tails it \
+         emitted before. The wrong form copies the entry whole, so a checkpoint would carry a clearing's \
+         stamp into the next tenure as a tail of 61,440 bytes or more"
+    );
 }

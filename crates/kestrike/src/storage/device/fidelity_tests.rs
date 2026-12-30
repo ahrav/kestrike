@@ -225,10 +225,10 @@ const DIFFERENCES: [Difference; 12] = [
     Difference {
         id: "controller-events",
         simulated: "a scripted abort status reaches the caller as written, and the device keeps accepting and completing commands",
-        production: "an abort or queue-deletion status, or a failed poll, records a controller event and turns the driver gone",
+        production: "an abort or queue-deletion status, a failed poll, or a set PCI removal flag that a pick with room in its sink reads, records a controller event and turns the driver gone",
         reason: "the simulated device reports a status without reading it; the driver ends its incarnation at a controller event",
         treatment: Treatment::Outside(
-            "every leg runs with faults off, so every status the contract reads is a success",
+            "every leg runs with faults off, so every status the contract reads is a success; the contract asserts the device not lost behind each pick that issues an outstanding command ahead of a stop, so a leg whose pick read a set removal flag fails there",
         ),
         simulated_pin: "storage::device::sim_tests::an_abort_status_reaches_the_caller_and_the_device_keeps_serving",
         production_pin: Pin::Test(
@@ -640,7 +640,7 @@ fn naming_other_than(kind: Device) -> Vec<Cause> {
 #[test]
 fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
     let table = fault_kinds(SIM).expect("the committed documentation parses");
-    assert_eq!(table.len(), 16, "{table:?}");
+    assert_eq!(table.len(), 17, "{table:?}");
     assert!(
         table
             .iter()

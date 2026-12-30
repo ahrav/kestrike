@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-closed-gates-rule-reads-the-c-crate-s-tests-and-names-the-test-it-passes-whole",
+  "kind": "contract-change",
+  "changed": "The closed-gates rule of crates/kestrike/src/gates_closed_tests.rs reads each Rust file under crates/kestrike-c/tests beside the files it read, and holds such a file as one that can set a cfg for a build, since the cases of the shipped library start a build of that crate, which depends on the kernel crate. The invariants of a-lab-qualification-admits-a-lab-host-alone and of a-lab-cfg-without-its-setter-s-marker-fails-the-kernel-build each gain a test of that crate among the files that hold the lab cfg's name, or the lab guard's marker, nowhere, and the transition of each record names a test of crates/kestrike-c among the files whose change it covers. The conclusion of each invariant is narrowed to what the rule judges: no file the rule reads sets the cfg, or the marker, beside the lane's lab step, apart from the listed test crates/kestrike-tools/tests/rust_lane_text.rs, which the rule passes whole and so does not judge. The rule's module text states the same exception in its opening sentence and in its fourth clause. Every clause on the files the rule read before stands as it was: the narrowed conclusion states a limit that the rule and each record's reference already held.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-lab-qualification-admits-a-lab-host-alone",
+    "reason": "A test of crates/kestrike-c that starts a build of that crate with the lab cfg, or with the lab guard's marker, stood outside what the rule read, so neither record held it. Each record now holds the tests of that crate to the absence of its name, and the record on the lab constructors gains a control of the planted case: a build start with the cfg's name planted in the cases of the shipped library, which the rule finds as a file that can set a cfg. The last clause of each invariant said of every file the rule reads what the rule does not judge of the one listed test, and now names that test as its exception."
+  }
+}

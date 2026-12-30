@@ -8,6 +8,24 @@ use serde_json::{Map, Value, json};
 use crate::health::{Health, Phase};
 
 pub const SHARE_FLOOR: f64 = 0.9;
+/// The most bytes of a record's text one reason quotes.
+pub const CAUSE_MAX: usize = 256;
+
+/// `caused` appends the record's `text` to `reason`, so a reader that copies
+/// the reason keeps its cause. A text longer than [`CAUSE_MAX`] bytes is
+/// quoted up to that bound, followed by its whole length. An absent or
+/// empty text returns `reason` unchanged.
+fn caused(reason: String, text: Option<&str>) -> String {
+    match text.filter(|text| !text.is_empty()) {
+        None => reason,
+        Some(text) if text.len() <= CAUSE_MAX => format!("{reason}: {text}"),
+        Some(text) => format!(
+            "{reason}: {} (cut from {} bytes)",
+            crate::file::cut(text, CAUSE_MAX),
+            text.len()
+        ),
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Verdict {
@@ -15,10 +33,36 @@ pub struct Verdict {
     pub report: Value,
 }
 
+/// What `status` says where the open of `record` finds no entry: a
+/// `--state` at which nothing stands, as at a mistyped path, is told from
+/// the state directory of a runner that has written no record. The
+/// command line refuses an empty `--state`, which would name the current
+/// directory and read here as one that does not exist.
+fn absent(state: &Path, record: &Path) -> String {
+    match state.is_dir() {
+        true => format!("no health record: {} does not exist", record.display()),
+        false => format!(
+            "no health record: the state directory {} does not exist",
+            state.display()
+        ),
+    }
+}
+
+/// The verdict of the health record in `state` at `now`. Where the record
+/// does not read, the report's `error` names its path: the path stands
+/// ahead of an error of the operating system, which carries none, and
+/// ahead of the record reader's refusal, which states what the record is
+/// not; an error that `file::read` makes itself names the path it read.
 pub fn status(state: &Path, now: u64) -> Verdict {
-    let health = match crate::file::read(&crate::health::path(state), crate::health::BOUND) {
-        Ok(Some(bytes)) => crate::health::parse(&bytes),
-        Ok(None) => Err("no health record".to_owned()),
+    let record = crate::health::path(state);
+    let health = match crate::file::read(&record, crate::health::BOUND) {
+        Ok(Some(bytes)) => {
+            crate::health::parse(&bytes).map_err(|error| format!("{} {error}", record.display()))
+        }
+        Ok(None) => Err(absent(state, &record)),
+        Err(error) if error.raw_os_error().is_some() => {
+            Err(format!("{}: {error}", record.display()))
+        }
         Err(error) => Err(error.to_string()),
     };
     match health {
@@ -39,7 +83,13 @@ pub fn share(cpu: Option<u64>, capacity: Option<u64>) -> Option<f64> {
 
 /// A record written after `now` is of age 0.
 pub fn stale(written: u64, stint_seconds: u64, now: u64) -> bool {
-    now.saturating_sub(written) > stint_seconds.saturating_mul(2)
+    older(written, stint_seconds.saturating_mul(2), now)
+}
+
+/// Whether a record written at `written` is more than `bound` seconds
+/// old at `now`. A record written after `now` is of age 0.
+pub fn older(written: u64, bound: u64, now: u64) -> bool {
+    now.saturating_sub(written) > bound
 }
 
 pub fn judge(health: &Health, now: u64) -> Verdict {
@@ -77,6 +127,10 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
         _ => None,
     };
     report.insert("stale".into(), stale.map_or("unknown".into(), Value::from));
+    // The seconds a reader would otherwise take from `written` and a clock
+    // of its own, to learn for how long the runner has written no record.
+    let age = health.written.and_then(|written| now.checked_sub(written));
+    report.insert("age".into(), age.map_or("unknown".into(), Value::from));
     let mut critical = Vec::new();
     let mut warning = Vec::new();
     if health.format != Some(1) {
@@ -96,7 +150,7 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
         .map(|name| (name, Phase::parse(name)))
     {
         Some((_, Some(phase))) if !phase.critical() => {}
-        Some((name, _)) => critical.push(format!("phase {name}")),
+        Some((name, _)) => critical.push(caused(format!("phase {name}"), health.reason.as_deref())),
         None => critical.push("phase unknown".to_owned()),
     }
     match stale {
@@ -107,12 +161,17 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
     if health.sweep_overdue == Some(true) {
         critical.push("sweep overdue".to_owned());
     }
+    let outcome = |name: &str| {
+        caused(
+            format!("confirmation {name}"),
+            health.confirmation_reason.as_deref(),
+        )
+    };
     match health.confirmation.as_deref() {
         None if health.root.is_some() => critical.push("confirmation unknown".to_owned()),
         None | Some("idle" | "running") => {}
-        Some("held") => critical.push("confirmation held".to_owned()),
-        Some(name @ ("backlog" | "failed")) => warning.push(format!("confirmation {name}")),
-        Some(name) => critical.push(format!("confirmation {name}")),
+        Some(name @ ("backlog" | "failed")) => warning.push(outcome(name)),
+        Some(name) => critical.push(outcome(name)),
     }
     if let Some(share) = stint_share
         && share < SHARE_FLOOR
@@ -125,8 +184,8 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
         ("fetch", &health.fetch_error),
         ("cleanup", &health.cleanup_error),
     ] {
-        if error.is_some() {
-            warning.push(format!("{name} error"));
+        if let Some(error) = error {
+            warning.push(caused(format!("{name} error"), Some(error)));
         }
     }
     let (code, verdict) = if !critical.is_empty() {
@@ -248,6 +307,105 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_names_the_text_its_record_holds() {
+        type Change = fn(&mut Health);
+        let cases: [(Change, &str); 10] = [
+            (
+                |health| {
+                    health.phase = Some("blocked".into());
+                    health.reason = Some("current.json: the object is missing".into());
+                },
+                "phase blocked: current.json: the object is missing",
+            ),
+            (
+                |health| {
+                    health.phase = Some("swept".into());
+                    health.reason = Some("no such phase".into());
+                },
+                "phase swept: no such phase",
+            ),
+            (
+                |health| health.phase = Some("waiting".into()),
+                "phase waiting",
+            ),
+            (
+                |health| {
+                    health.phase = Some("held".into());
+                    health.reason = Some(String::new());
+                },
+                "phase held",
+            ),
+            (
+                |health| {
+                    health.confirmation = Some("failed".into());
+                    health.confirmation_reason = Some("confirm exited 2".into());
+                },
+                "confirmation failed: confirm exited 2",
+            ),
+            (
+                |health| health.confirmation = Some("held".into()),
+                "confirmation held",
+            ),
+            (
+                |health| health.assignment_error = Some("assignment.json: refused".into()),
+                "assignment error: assignment.json: refused",
+            ),
+            (
+                |health| health.upload_error = Some("put failed".into()),
+                "upload error: put failed",
+            ),
+            (
+                |health| health.fetch_error = Some("get failed".into()),
+                "fetch error: get failed",
+            ),
+            (
+                |health| health.cleanup_error = Some("busy".into()),
+                "cleanup error: busy",
+            ),
+        ];
+        for (change, reason) in cases {
+            let mut health = healthy();
+            change(&mut health);
+            assert_eq!(
+                judge(&health, 1_100).report["reasons"],
+                json!([reason]),
+                "{health:?}"
+            );
+        }
+        let mut sweeping = healthy();
+        sweeping.reason = Some("an earlier pause".into());
+        sweeping.confirmation_reason = Some("an earlier outcome".into());
+        assert_eq!(judge(&sweeping, 1_100).report["reasons"], json!([]));
+    }
+
+    #[test]
+    fn a_reason_quotes_a_long_text_up_to_its_bound_and_states_its_length() {
+        let reason = |text: String| {
+            let mut health = healthy();
+            health.upload_error = Some(text);
+            judge(&health, 1_100).report["reasons"][0].clone()
+        };
+        let whole = "u".repeat(CAUSE_MAX);
+        assert_eq!(reason(whole.clone()), format!("upload error: {whole}"));
+        assert_eq!(
+            reason(format!("{whole}v")),
+            format!("upload error: {whole} (cut from {} bytes)", CAUSE_MAX + 1)
+        );
+        let split = format!("{}\u{e9}", "u".repeat(CAUSE_MAX - 1));
+        assert_eq!(
+            reason(split),
+            format!(
+                "upload error: {} (cut from {} bytes)",
+                "u".repeat(CAUSE_MAX - 1),
+                CAUSE_MAX + 1
+            )
+        );
+        let longest = reason("e".repeat(crate::health::TEXT_MAX));
+        let longest = longest.as_str().expect("a reason");
+        assert!(longest.len() < crate::health::TEXT_MAX, "{longest}");
+    }
+
+    #[test]
     fn a_record_is_stale_past_two_stint_lengths() {
         for (now, stale) in [
             (1_000, false),
@@ -284,6 +442,29 @@ mod tests {
         }
     }
 
+    /// `age` is the whole seconds from the record's `written` to the
+    /// clock's second, whatever the stint length says, and `unknown` for a
+    /// record written ahead of the clock or with no `written`.
+    #[test]
+    fn the_age_is_the_seconds_since_the_record_was_written() {
+        for (now, age) in [
+            (1_000, json!(0)),
+            (1_201, json!(201)),
+            (999, json!("unknown")),
+        ] {
+            assert_eq!(judge(&healthy(), now).report["age"], age, "at {now}");
+        }
+        let mut health = healthy();
+        health.stint_seconds = None;
+        assert_eq!(
+            judge(&health, 1_100).report["age"],
+            100,
+            "a record with no stint length"
+        );
+        health.written = None;
+        assert_eq!(judge(&health, 1_100).report["age"], "unknown");
+    }
+
     /// The local reader refuses the positional array of a healthy record,
     /// as the report does.
     #[test]
@@ -297,7 +478,10 @@ mod tests {
         let verdict = status(&dir, 1_000);
         assert_eq!(verdict.code, 2);
         assert_eq!(verdict.report["verdict"], "unknown");
-        assert_eq!(verdict.report["error"], "is not a JSON object");
+        assert_eq!(
+            verdict.report["error"],
+            format!("{} is not a JSON object", dir.join("health.json").display())
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

@@ -4,7 +4,9 @@
 //! hardware manifest with that row supported.
 //!
 //! The stand-in test executable lists each case it is asked for once and runs a case by writing
-//! `plan.out` to standard output and `plan.err` to standard error. [`State::lane`] restarts the
+//! `plan.out` to standard output and `plan.err` to standard error and then running the shell text
+//! of `plan.then`, which is empty until a case writes one. A copy that fails is the stand-in's
+//! exit status, and `plan.then` does not run behind it. [`State::lane`] restarts the
 //! Rust test harness in the checkout, where [`lane_role`] calls the library's `run` with the
 //! arguments of `args.json` and writes its exit code and both streams to the state.
 
@@ -25,7 +27,8 @@ use crate::restart::{Start, bounded, executable, started_again};
 use crate::scratch_support::scratch_root;
 
 const ROLE: &str = "HARDWARE_RUN_LANE_START";
-const STATE: &str = "HARDWARE_RUN_LANE_STATE";
+/// The variable by which [`State::lane`] gives the role its state directory.
+pub const STATE: &str = "HARDWARE_RUN_LANE_STATE";
 const ROLE_TEST: &str = "hardware_run::fixture::lane_role";
 const LIMIT: Duration = Duration::from_secs(120);
 pub const ROW: &str = "x86_64-nitro-ebs";
@@ -66,6 +69,10 @@ pub struct State {
     pub manifest: Object,
     pub revision: String,
     pub environment: Vec<(String, String)>,
+    /// Whether [`State::lane`] starts the role's process with SIGTERM blocked. The role's thread
+    /// unblocks the signal where the lane records it, and each other thread of the process
+    /// inherits the block, so a SIGTERM sent to the process reaches the role's thread alone.
+    pub term_blocked: bool,
 }
 
 impl Drop for State {
@@ -104,7 +111,7 @@ impl Lane {
 
 fn git(tree: &Path, args: &[&str]) -> String {
     let mut command = Command::new("/usr/bin/git");
-    command
+    crate::git_support::unmaintained(&mut command)
         .args([
             "-c",
             "user.name=lane",
@@ -182,11 +189,12 @@ impl State {
                 ("checkout/tracked", "tracked\n"),
                 ("plan.out", ""),
                 ("plan.err", ""),
+                ("plan.then", ""),
             ],
         );
         let listing = "if [ \"$1\" = --list ]; then\n    for last; do :; done\n    echo \"$last: test\"\n    exit 0\nfi\n";
         let stands = format!(
-            "#!/bin/sh\n{listing}/usr/bin/cat '{root}/plan.out'\n/usr/bin/cat '{root}/plan.err' >&2\n"
+            "#!/bin/sh\n{listing}/usr/bin/cat '{root}/plan.out' &&\n/usr/bin/cat '{root}/plan.err' >&2 &&\n. '{root}/plan.then'\n"
         );
         executable(&path.join("kestrike-stand-in"), &stands);
         let metadata = format!(
@@ -239,6 +247,7 @@ impl State {
         row.insert("envelope", Value::Object(envelope));
         let mut state = Self {
             environment: vec![("KESTRIKE_MAPPINGS".to_owned(), format!("{root}/mappings"))],
+            term_blocked: false,
             path,
             manifest,
             revision,
@@ -276,6 +285,13 @@ impl State {
 
     pub fn at(&self, name: &str) -> PathBuf {
         self.path.join(name)
+    }
+
+    /// The observer directory at the place a sweep gives it by default: `observer` under the
+    /// artifacts directory that [`State::lane`] names, beside the run directory of each role.
+    pub fn observer(&self) -> String {
+        let root = self.path.to_str().expect("the scratch path is UTF-8");
+        format!("{root}/artifacts/observer")
     }
 
     pub fn disposition(&mut self, profile: &str, disposition: &str) {
@@ -318,7 +334,8 @@ impl State {
     /// `lane` runs the role `owner` of `profile` in the checkout with `more` behind the fixture's
     /// own arguments. `lane` clears the inherited environment, prepends the fixture's `bin` to
     /// `/usr/bin:/bin`, sets `HOME` and `STATE` to `self.path`, disables system and global Git
-    /// configuration, and applies `self.environment` last.
+    /// configuration, and applies `self.environment` last. With `self.term_blocked` it starts the
+    /// role through `env --block-signal=TERM`.
     pub fn lane(&mut self, profile: &str, more: &[&str]) -> Lane {
         let manifest = self.manifest_path();
         let root = self
@@ -353,7 +370,15 @@ impl State {
         for name in ["code", "out", "err"] {
             let _ = fs::remove_file(self.at(name));
         }
-        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        let executable = std::env::current_exe().expect("the test executable");
+        let mut command = match self.term_blocked {
+            true => {
+                let mut command = Command::new("/usr/bin/env");
+                command.arg("--block-signal=TERM").arg(executable);
+                command
+            }
+            false => Command::new(executable),
+        };
         command
             .args(["--exact", ROLE_TEST, "--test-threads", "1"])
             .current_dir(self.at("checkout"))

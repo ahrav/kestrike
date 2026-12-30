@@ -1,11 +1,11 @@
-//! Principal keys, frame tags and boot entropy: every frame is authenticated by its principal's key before any session or request state reads it.
+//! Principal keys, frame tags and boot entropy. Session and request processing require whole-frame authentication for frame kinds other than PUT DATA. For PUT DATA, the owner verifies the header tag before processing the header and the frame tag before acknowledging, serving, or publishing the body.
 //!
 //! Invariants owned by this module:
 //!
 //! - A [`KeyRing`] holds exactly one distinct 32-byte key per configured peer, in arrays allocated and charged once at initialization and rewritten in place by a re-key; loading refuses a missing, malformed, unknown or duplicated principal and two principals sharing one key, and changes nothing on refusal.
 //! - A tag is HMAC-SHA256 (RFC 2104 with FIPS 180-4 SHA-256) over a frame's MAC input, keyed by the peer's key, truncated to its leftmost 16 bytes; verification compares those bytes in constant time.
-//! - A GET DATA frame's tag covers its body through a 16-byte digest that takes the covered body's place in the MAC input. The digest is POLYVAL (RFC 8452) of the body, its two slices read as one stream zero-padded to whole 16-byte blocks, under the session's data key. The data key is the leftmost 16 bytes of HMAC-SHA256 under the peer's key over the owner-to-client domain block and one 176-byte block of a fixed label and the session's owner and client boot nonces. The header carries the body length, which separates bodies that differ only in trailing zeros, and the send sequence; it enters the HMAC beside the digest, so the tag is HMAC applied to a universal hash of the body, and the digest stays inside the tag computation. Each peer key keeps the data key of the last session for which it tagged a DATA frame or authenticated a received one, and derives a new key when a frame names another owner endpoint or session. A received frame's derived key replaces the kept one only after its tag verifies, and a re-key empties the kept key. A received DATA frame whose tag fails costs one POLYVAL pass over its body, plus one derivation when it names an owner endpoint or session other than the kept key's, and leaves the kept key in place. The data key and the digest stay in the peer key's memory and the tag computation; diagnostics and wire bytes carry the tag alone.
-//! - [`Authenticated`] is the only way to read a received frame's header for session and request processing, and only the ring's authenticate methods build one, after the tag verified under the frame's principal and the ring's key epoch. [`KeyRing::authenticate_tagged`] verifies a tag the caller computed over the frame's bytes under the peer's key with [`KeyRing::tag`] or [`KeyRing::tag_pair`], and is callable only within `net`.
+//! - A GET DATA frame's tag covers its body through a 16-byte digest that takes the covered body's place in the MAC input. The digest is POLYVAL (RFC 8452) of the body, its two slices read as one stream zero-padded to whole 16-byte blocks, under the session's data key. The data key is the tag, under the peer's key and in the owner-to-client direction, of one 176-byte block taken as a header with an empty covered body: a fixed label, the session's owner and client boot nonces and zero bytes. The label holds `DA` at the version field, so the block is no accepted frame's header. The header carries the object's total length and the fragment's offset, which fix the body length of an accepted frame and so separate bodies that differ only in trailing zeros, and the send sequence; they enter the HMAC beside the digest, so the tag is HMAC applied to a universal hash of the body, and the digest stays inside the tag computation. Each peer key keeps the data key of the last session for which it tagged a DATA frame or authenticated a received one, and derives a new key when a frame names another owner endpoint or session. A received frame's derived key replaces the kept one only after its tag verifies, and a re-key empties the kept key. A received DATA frame whose tag fails costs one POLYVAL pass over its body, plus one derivation when it names an owner endpoint or session other than the kept key's, and leaves the kept key in place. Through [`KeyRing::authenticate_with_crc`] and [`KeyRing::authenticate_pair`], that pass also folds the body's crc32c where [`DataHash::digest_with_crc`] returns one, and only an [`Authenticated`] frame keeps the checksum. The data key and the digest stay in the peer key's memory and the tag computation; diagnostics and wire bytes carry the tag alone.
+//! - Session and request processing require an [`Authenticated`] frame. For PUT DATA, [`Sessions::admit_header`](super::Sessions::admit_header) accepts a [`HeaderAuthenticated`] header after header-tag verification; [`Sessions::admit`](super::Sessions::admit) still requires whole-frame authentication. Only the ring's authenticate methods build either value. [`KeyRing::authenticate_tagged`] verifies a tag the caller computed over the frame's bytes under the peer's key with [`KeyRing::tag`] or [`KeyRing::tag_pair`], and is callable only within `net`.
 //!
 //!   ```compile_fail,E0624
 //!   # use kestrike::net::*;
@@ -13,9 +13,17 @@
 //!   let forged = ring.authenticate_tagged(frame, peer, frame.header().tag);
 //!   # }
 //!   ```
+//!
+//!   ```compile_fail,E0308
+//!   # use kestrike::net::*;
+//!   # fn f(sessions: &mut Sessions, opened: &HeaderAuthenticated<'_, '_>) {
+//!   let admitted = sessions.admit(opened);
+//!   # }
+//!   ```
+//! - A PUT DATA frame's header tag uses the leftmost 16 bytes of HMAC-SHA256 under the peer's key. [`HeaderTagInput::blocks`] supplies the 116-byte input: the domain block followed by header bytes `[8, 72)`, `[88, 96)`, `[104, 112)`, `[164, 168)`, and `[176, 192)`, in that order. The header-tag domain block uses [`HEADER_TAG_LABEL`](super::HEADER_TAG_LABEL) in byte 13; [`MacInput::domain`] uses zero there.
 //! - Diagnostics from this module carry no key or tag bytes: `Debug` of a ring prints its principals and epoch, `Debug` of an [`Authenticated`] prints peer, kind, principal, session epoch and sequence, and refusals name principals, epochs and lengths.
-//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, START, DATA, ACK and COMPLETE, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding; a covered body whose first slice holds 16 bytes and whose second is empty, a DATA frame's digest among them, ends its inner hash on one block copied from the constant [`PAD_DATA`] in [`KeyRing::tag`], [`KeyRing::authenticate`] and the one input [`KeyRing::tags`] hashes alone; the group path, which serves [`KeyRing::tag_pair`], [`KeyRing::authenticate_pair`], [`KeyRing::authenticate_group`] and the groups of four, three and two of [`KeyRing::tags`], and the vector pass assemble the same block in the stack buffer. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame gets two batches before the header's middle blocks, then, with a covered body, one before each run of up to 16 whole body blocks or before the one block of a 16-byte single-slice body, or, with no covered body, one before each of the last two compressions. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
-//! - [`KeyRing::authenticate_group`] verifies frames whose tags cover their bodies through the group path, and [`KeyRing::tag_pair`] and [`KeyRing::authenticate_pair`] compute two frames' tags through it with two chains: after each chain's first block, up to four frames' chains compress every later block together. The header's middle blocks take one pass. When every covered body is shorter than 56 bytes, as for header-only frames and DATA digests, each chain's one last inner block takes one pass; otherwise the whole blocks at the start of each body take one pass per run the live chains share, and every later block, from the straddling block through the padding, takes one pass per block, each pass holding the chains with blocks left. The outer blocks take one pass. On aarch64 with `sha2`, a group of two to four frames whose covered bodies are all empty, the shape of GET, ACK and CANCEL frames, runs as one kernel pass from each chain's middle blocks through its outer block. Each chain compresses its own blocks in order from its own state, so each tag is the same function of its frame as alone, and the processor's pipeline overlaps the chains' compressions.
+//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, DATA and ACK, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized and whose MAC input is 180 bytes costs three chained compressions: the header's second block, the last inner block and the outer block. Every other frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding. A 180-byte MAC input ends its inner hash on one block assembled on the stack from the constant [`PAD_SUFFIX`]: the 52 bytes behind the header's second block, then the padding. On little-endian aarch64 with `sha2` and `sha3`, a 180-byte input tagged or authenticated alone, a session's data key among them, runs from its second block through its outer block in one kernel pass. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame with body bytes to hint gets up to two batches before the header's middle blocks, then one before each run of up to 16 whole body blocks while lines remain. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
+//! - [`KeyRing::authenticate_group`] verifies frames whose tags cover their bodies through the group path, and [`KeyRing::tag_pair`] and [`KeyRing::authenticate_pair`] compute two frames' tags through it with two chains: after each chain's first block, up to four frames' chains compress every later block together. When every MAC input is 180 bytes, as for frames with no covered body and DATA digests, the header's second block takes one pass and each chain's last inner block takes one pass; otherwise the header blocks every chain has take one pass, and each chain's remaining header block and the whole blocks at the start of its body take one pass per run the live chains share, and every later block, from the straddling block through the padding, takes one pass per block, each pass holding the chains with blocks left. The outer blocks take one pass. On aarch64 with `sha2`, a group of two to four frames whose MAC inputs are all 180 bytes, the shape of GET, ACK, CANCEL and DATA frames, runs as one kernel pass from each chain's second block through its outer block. Each chain compresses its own blocks in order from its own state, so each tag is the same function of its frame as alone, and the processor's pipeline overlaps the chains' compressions.
 //! - [`KeyRing::tags`] gives each input the tag [`KeyRing::tag`] gives it. On x86_64 with `avx512f`, `avx512bw` and `vpclmulqdq`, groups of fifteen or sixteen inputs run their inner hash chains in the sixteen 32-bit lanes of AVX-512 registers, one message block per lane per step, while every lane has a block left; each chain then finishes and takes its outer hash alone. The other inputs, on every architecture, hash through the group path [`KeyRing::authenticate_group`] uses: four chains at a time, with a remainder of five as three chains and two, of three as three chains and of two as two chains, and an input alone only when it is the one input left.
 //! - Boot nonces come from the operating system's entropy through `getrandom`, and an all-zero nonce is refused, because zero marks an absent nonce on the wire.
 
@@ -27,19 +35,21 @@ use subtle::ConstantTimeEq;
 pub use crate::entropy::EntropyError;
 pub(super) use crate::entropy::{nonce_from, os_entropy};
 use crate::storage::prefetch::{LINE, hint_read};
-use crate::storage::{EngineBudget, EngineBudgetExceeded};
+use crate::storage::{Crc32c, EngineBudget, EngineBudgetExceeded};
 
+use super::body_check::Verdict;
 use super::data_hash::DataHash;
 use super::datagram::HEADER_LEN;
 use super::datagram::PeerId;
 use super::frame::{
-    AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, Frame, Header, KIND_AT, Kind, MacInput,
-    data_mac_input, data_session, mac_input_for,
+    AUTHENTICATED_LEN, BODY_CRC_AT, DATA_DIGEST_LEN, DATAGRAM_AT, Direction, Frame, FrameError,
+    HEADER_TAG_INPUT_LEN, Header, HeaderTagInput, KEY_AT, KIND_AT, Kind, MacInput, Suffix, array,
+    be32, data_mac_input, data_session, digest_direction, mac_input_for,
 };
 use super::linear_probe::{probe, spread, table_len};
-use super::sha_lanes::{self, BLOCK_LEN, Block, LANES, Lanes, State};
 #[cfg(target_arch = "aarch64")]
-use super::sha_lanes::{FixedBlock, Tail};
+use super::sha_lanes::Tail;
+use super::sha_lanes::{self, BLOCK_LEN, Block, LANES, Lanes, State};
 
 /// Bytes of every principal key.
 pub const KEY_LEN: usize = 32;
@@ -58,24 +68,26 @@ const HEADER_IN_FIRST: usize = BLOCK_LEN - DOMAIN_LEN;
 const RUN: usize = 16;
 const HINTS: usize = RUN;
 
-/// Memo slots per peer: one for each of GET, START, DATA, ACK and COMPLETE and one for each of PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT DATA, PUT ACK and PUT RESULT, a transfer's ordinary traffic, and one that every other kind shares. A frame's first block holds the endpoint, the direction and the header's first 48 bytes: the magic, the version, the kind, the principal, the key epoch, the owner boot nonce and the first eight bytes of the client boot nonce. The request ID and every later field lie in later blocks, so the frames of one kind in one session and direction share one block: concurrent uploads of one peer, whose control frames alternate in kind, each find their kind's block memoized. Whole-block comparisons on lookup preserve correctness across slot collisions.
+/// Within a peer session and direction, frames of the same kind share a first block because the request ID lies in a later block. Per-kind slots retain that block's midstate as concurrent uploads alternate control kinds. Lookup reuses a midstate only when the entire first block matches.
 const MIDSTATES: usize = 13;
 
-/// Last blocks with FIPS 180-4 padding in place: for an inner hash with no covered body, the case of every GET kind, and for the outer hash over the inner digest.
-const PAD_HEADER: [u8; BLOCK_LEN] = padded(0, DOMAIN_LEN + AUTHENTICATED_LEN);
+/// FIPS 180-4 padding follows the 32-byte inner digest in the final outer hash block.
 const PAD_DIGEST: [u8; BLOCK_LEN] = padded(32, 32);
 
-/// [`PAD_HEADER`] with its round words, the block that ends the inner hash of every chain of a header-only group.
-#[cfg(target_arch = "aarch64")]
-static HEADER_END: FixedBlock = FixedBlock::new(PAD_HEADER);
+/// Three 16-byte words and the body CRC form the suffix of the 180-byte MAC input.
+const SUFFIX_LEN: usize = 52;
 
-/// The inner hash's last block for a covered body of one 16-byte slice, a DATA frame's digest among them: [`digest_block`] copies the body into its first 16 bytes, and the padding follows them.
-const PAD_DATA: [u8; BLOCK_LEN] = padded(
-    DATA_DIGEST_LEN,
-    DOMAIN_LEN + AUTHENTICATED_LEN + DATA_DIGEST_LEN,
-);
+/// FIPS 180-4 padding follows the 52 suffix bytes in the final inner hash block of a 180-byte MAC input.
+const PAD_SUFFIX: [u8; BLOCK_LEN] = padded(SUFFIX_LEN, 2 * BLOCK_LEN + SUFFIX_LEN);
+const _: () = assert!(2 * BLOCK_LEN + SUFFIX_LEN == 180 && SUFFIX_LEN < BLOCK_LEN - 8);
 
-/// Bytes of the inner hash's message before the covered body: the key's pad block, the domain block and the header. It fills whole blocks, so the covered body starts on a block boundary.
+const HEADER_SUFFIX_LEN: usize = HEADER_TAG_INPUT_LEN - BLOCK_LEN;
+
+/// FIPS 180-4 padding follows the [`HEADER_SUFFIX_LEN`] bytes in the final inner hash block of a header tag's MAC input.
+const PAD_HEADER_SUFFIX: [u8; BLOCK_LEN] = padded(HEADER_SUFFIX_LEN, HEADER_TAG_INPUT_LEN);
+const _: () = assert!(HEADER_SUFFIX_LEN < BLOCK_LEN - 8);
+
+/// When the inner hash covers the whole header, the key's pad block, the domain block and the header together fill whole blocks, so the covered body starts on a block boundary.
 const PREFIX_LEN: usize = BLOCK_LEN + DOMAIN_LEN + AUTHENTICATED_LEN;
 
 /// A block whose first `used` bytes the caller fills, followed by the padding of a message of the pad block and `len` bytes.
@@ -125,14 +137,12 @@ impl Midstate {
         Self { block, state }
     }
 
-    /// Whether `block` is `input`'s first block, compared as 128-bit words read in place from `block` and the input's header, plus one computed domain word.
+    /// Returns `true` when `self.block` matches the first MAC input block: the domain (endpoint, direction, and session epoch) followed by `input.header[..48]`.
     #[inline(always)]
     fn names(&self, input: &MacInput<'_>) -> bool {
-        let domain =
-            u128::from(input.endpoint) << 96 | u128::from(input.direction as u8) << (96 - 8);
         let (words, _) = self.block.as_chunks::<16>();
         let (lead, _) = input.header[..HEADER_IN_FIRST].as_chunks::<16>();
-        let mut same = u128::from_be_bytes(words[0]) == domain;
+        let mut same = u128::from_ne_bytes(words[0]) == u128::from_ne_bytes(input.domain());
         for (word, header) in words[1..].iter().zip(lead) {
             same &= u128::from_ne_bytes(*word) == u128::from_ne_bytes(*header);
         }
@@ -144,6 +154,8 @@ struct PeerKey {
     keyed: Keyed,
     /// Empty until a frame of the slot's kinds is tagged or checked, and emptied by a re-key.
     first: [Cell<Option<Midstate>>; MIDSTATES],
+    /// Re-keying clears the cached header midstate.
+    header_first: Cell<Option<Midstate>>,
     /// The data key of the last session for which this key tagged or authenticated a DATA frame, as a keyed POLYVAL hash with the owner endpoint and boot nonces that name it; emptied by a re-key.
     ///
     /// A digest borrows the kept key in place, and its borrow ends before [`install`](PeerKey::install) takes the cell's one runtime mutable borrow, so no borrow panics; a re-key empties the cell through `&mut self`.
@@ -176,6 +188,7 @@ impl PeerKey {
         Self {
             keyed,
             first: std::array::from_fn(|_| Cell::new(None)),
+            header_first: Cell::new(None),
             data: RefCell::new(None),
         }
     }
@@ -187,6 +200,7 @@ impl PeerKey {
         for slot in &mut self.first {
             *slot.get_mut() = None;
         }
+        *self.header_first.get_mut() = None;
         *self.data.get_mut() = None;
     }
 
@@ -203,6 +217,30 @@ impl PeerKey {
             };
         }
         self.derive(endpoint, nonces, body)
+    }
+
+    /// The digest matches [`digest`](Self::digest) of `[body, &[]]`. When the kept key names `endpoint` and `nonces`, the second result is the crc32c that [`DataHash::digest_with_crc`] returns, if any. Deriving a data key returns `None` there.
+    fn digest_with_crc(
+        &self,
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        body: &[u8],
+        to: Option<&mut [u8]>,
+    ) -> (BodyDigest, Option<u32>) {
+        if let Some(data) = self.data.borrow().as_ref()
+            && (data.endpoint, data.nonces) == (endpoint, nonces)
+        {
+            let (bytes, crc) = match to {
+                Some(to) => data.hash.digest_with_crc_into(body, to),
+                None => data.hash.digest_with_crc(body),
+            };
+            let digest = BodyDigest {
+                bytes,
+                derived: None,
+            };
+            return (digest, crc);
+        }
+        (self.derive(endpoint, nonces, [body, &[]]), None)
     }
 
     /// [`digest`](Self::digest) under a data key derived for the session, taken when no key is kept or the kept key names another endpoint or session; out of line so the kept-key path stays small.
@@ -238,7 +276,26 @@ impl PeerKey {
         });
     }
 
-    /// The data key of the session named by `nonces`: the leftmost 16 bytes of HMAC-SHA256 under this key over the owner-to-client domain block of owner `endpoint` and a 176-byte block of [`DATA_KEY_LABEL`], the owner boot nonce, the client boot nonce and zeros.
+    fn with_data_hash<R>(
+        &self,
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R> {
+        let kept = |data: &DataKey| (data.endpoint, data.nonces) == (endpoint, nonces);
+        if !self.data.borrow().as_ref().is_some_and(kept) {
+            let derived = self.data_key(endpoint, nonces);
+            self.install(Derived {
+                endpoint,
+                nonces,
+                key: derived,
+            });
+        }
+        let data = self.data.borrow();
+        data.as_ref().map(|data| run(&data.hash))
+    }
+
+    /// Owner `endpoint` and session nonces `nonces` together identify the data key.
     ///
     /// The label's version bytes separate this derivation input from every accepted frame's MAC input. Its kind byte selects the memo slot the unlisted kinds share.
     fn data_key(&self, endpoint: u32, (owner, client): ([u8; 16], [u8; 16])) -> [u8; 16] {
@@ -333,10 +390,49 @@ impl std::fmt::Debug for KeyRing {
 }
 
 /// A received frame whose tag verified under its principal's key and the ring's epoch, from peer `peer`; it borrows the frame, so a verified view costs no copy of the header.
+///
+/// The `repr(C)` layout keeps `Authenticated` at two words with both `folded` and `body_crc`.
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub struct Authenticated<'f, 'b> {
     frame: &'f Frame<'b>,
     peer: PeerId,
+    /// When `folded` is true, `body_crc` holds the body crc32c that [`PeerKey::digest_with_crc`] computed alongside the digest covered by the verified tag.
+    folded: bool,
+    copied: bool,
+    body_crc: u32,
+}
+
+const _: () = assert!(size_of::<Authenticated<'_, '_>>() == 2 * size_of::<usize>());
+
+/// For a received PUT DATA frame from `peer`, `HeaderAuthenticated` establishes header authenticity only. Trusting the body requires frame-tag verification.
+#[derive(Clone, Copy)]
+pub struct HeaderAuthenticated<'f, 'b> {
+    frame: &'f Frame<'b>,
+    peer: PeerId,
+}
+
+impl std::fmt::Debug for HeaderAuthenticated<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let header = self.frame.header();
+        f.debug_struct("HeaderAuthenticated")
+            .field("peer", &self.peer)
+            .field("principal", &header.principal)
+            .field("epoch", &header.epoch)
+            .field("sequence", &header.sequence)
+            .finish()
+    }
+}
+
+impl HeaderAuthenticated<'_, '_> {
+    #[inline(always)]
+    pub fn header(&self) -> Header {
+        self.frame.header()
+    }
+
+    pub fn peer(&self) -> PeerId {
+        self.peer
+    }
 }
 
 impl std::fmt::Debug for Authenticated<'_, '_> {
@@ -364,6 +460,45 @@ impl<'f, 'b> Authenticated<'f, 'b> {
 
     pub fn frame(&self) -> &'f Frame<'b> {
         self.frame
+    }
+
+    /// This method checks and returns the body as [`Frame::check_body`] does. When `folded` is true, the check reuses `body_crc`; otherwise, `crc` computes the body's crc32c.
+    ///
+    /// # Errors
+    ///
+    /// The check returns `BodyCrc` when the frame's stored crc differs from the crc32c computed over its body.
+    #[inline]
+    pub(super) fn check_body(&self, crc: Crc32c) -> Result<&'b [u8], FrameError> {
+        if !self.folded {
+            return self.frame.check_body(crc);
+        }
+        let (stored, computed) = (self.frame.body_crc(), self.body_crc);
+        if computed != stored {
+            return Err(FrameError::BodyCrc { stored, computed });
+        }
+        Ok(self.frame.raw_body())
+    }
+
+    /// Whether the digest pass copied the body to the target the caller lent.
+    #[inline]
+    pub(super) fn copied(&self) -> bool {
+        self.copied
+    }
+}
+
+/// The targets a pair's two digest passes may copy their bodies to.
+pub(super) trait BodyTargets {
+    /// The target for frame `at` (0 or 1), of that frame's body length; `None` keeps the body in its datagram.
+    fn target(&mut self, at: usize) -> Option<&mut [u8]>;
+}
+
+/// `NoTargets` leaves both frame bodies in their datagrams.
+pub(super) struct NoTargets;
+
+impl BodyTargets for NoTargets {
+    #[inline(always)]
+    fn target(&mut self, _at: usize) -> Option<&mut [u8]> {
+        None
     }
 }
 
@@ -454,7 +589,7 @@ impl KeyRing {
 
     /// The 16-byte POLYVAL of `body` under the data key of the session whose boot nonces are `nonces`, owner then client, between owner `endpoint` and `peer`: the covered body of that session's DATA frames. `peer`'s key keeps the data key for the session's next frame. `None` for a peer outside the ring.
     #[inline]
-    pub(super) fn data_digest(
+    pub(crate) fn data_digest(
         &self,
         peer: PeerId,
         endpoint: u32,
@@ -467,9 +602,21 @@ impl KeyRing {
         Some(digest.bytes)
     }
 
-    /// The MAC input of the encoded header `encoded` sent with `payload` between owner `endpoint` and `peer`: [`mac_input_for`]'s, or for DATA the domain block, `encoded[..176]` and the [`data_digest`](Self::data_digest) of `payload` under the session the header names, written to `digest`. `None` where `mac_input_for` refuses a kind other than DATA, for DATA travelling client to owner, for a DATA payload whose length differs from the header's datagram body length, or for a peer outside the ring.
+    /// Runs `run` with the keyed hash that [`data_digest`](Self::data_digest) uses for the same session. `peer`'s key keeps that data key. Returns `None` for a peer outside the ring.
+    pub(super) fn with_data_hash<R>(
+        &self,
+        peer: PeerId,
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R> {
+        let key = self.keyed.get(usize::from(peer.0))?;
+        key.with_data_hash(endpoint, nonces, run)
+    }
+
+    /// When [`digest_direction`] returns `None` for the frame kind, this method returns [`mac_input_for`]'s result. When [`digest_direction`] returns `Some(travels)`, the method returns `None` if `direction != travels`, `peer` is outside the ring, or the combined payload length differs from the header's datagram body length. On success, the method writes the header session's [`data_digest`](Self::data_digest) of `payload` to `digest` and returns an input that holds `encoded[..176]` with `digest` as its covered body.
     #[inline]
-    pub(super) fn mac_input<'s>(
+    pub(crate) fn mac_input<'s>(
         &self,
         peer: PeerId,
         encoded: &'s [u8; HEADER_LEN],
@@ -477,10 +624,10 @@ impl KeyRing {
         (endpoint, direction): (u32, Direction),
         digest: &'s mut [u8; DATA_DIGEST_LEN],
     ) -> Option<MacInput<'s>> {
-        if encoded[KIND_AT] != Kind::Data as u8 {
+        let Some(travels) = digest_direction(encoded[KIND_AT]) else {
             return mac_input_for(encoded, payload, endpoint, direction);
-        }
-        if direction != Direction::OwnerToClient {
+        };
+        if direction != travels {
             return None;
         }
         let nonces = data_session(encoded, payload[0].len() + payload[1].len())?;
@@ -493,16 +640,16 @@ impl KeyRing {
         ))
     }
 
-    /// Returns the same input as [`mac_input`](Self::mac_input) using the supplied body digest. The caller must compute `digest` with [`data_digest`](Self::data_digest) over the same payload bytes under the session named by the header, which also confirmed the peer is in the ring. Returns `None` when the kind differs from DATA, the direction differs from owner to client, or `payload_len` differs from the header's datagram body length.
+    /// Returns the same input as [`mac_input`](Self::mac_input) using the supplied body digest. The caller must compute `digest` with [`data_digest`](Self::data_digest) over the same payload bytes under the session named by the header, which also confirmed the peer is in the ring. Returns `None` when [`digest_direction`] returns a value other than `Some(direction)` for the frame kind, or `payload_len` differs from the header's datagram body length.
     #[inline]
-    pub(super) fn mac_input_digested<'s>(
+    pub(crate) fn mac_input_digested<'s>(
         &self,
         encoded: &'s [u8; HEADER_LEN],
         payload_len: usize,
         (endpoint, direction): (u32, Direction),
         digest: &'s [u8; DATA_DIGEST_LEN],
     ) -> Option<MacInput<'s>> {
-        if encoded[KIND_AT] != Kind::Data as u8 || direction != Direction::OwnerToClient {
+        if digest_direction(encoded[KIND_AT]) != Some(direction) {
             return None;
         }
         data_session(encoded, payload_len)?;
@@ -514,9 +661,9 @@ impl KeyRing {
         ))
     }
 
-    /// The covered-body digest of a DATA frame received from `peer` for owner `endpoint` travelling `direction`, computed from its raw body before its tag is checked.
+    /// The covered-body digest of a DATA or PUT DATA frame received from `peer` for owner `endpoint` travelling `direction`, computed from its raw body before its tag is checked.
     ///
-    /// Zeros for every other kind and for a DATA frame travelling client to owner, whose input carries zeros in the digest's place. [`mac_input`](Self::mac_input) returns `None` for client-to-owner DATA when sending, and the owner drops such a frame at dispatch.
+    /// Zeros for every other kind, for a PUT DATA frame travelling owner to client and for a DATA frame travelling client to owner, whose input carries zeros in the digest's place. [`mac_input`](Self::mac_input) returns `None` for client-to-owner DATA when sending, and the owner drops such a frame at dispatch.
     #[inline]
     fn frame_digest(
         &self,
@@ -526,7 +673,7 @@ impl KeyRing {
         direction: Direction,
     ) -> BodyDigest {
         let header = frame.header();
-        if header.kind != Kind::Data || direction != Direction::OwnerToClient {
+        if digest_direction(header.kind as u8) != Some(direction) {
             return BodyDigest {
                 bytes: [0; DATA_DIGEST_LEN],
                 derived: None,
@@ -537,6 +684,36 @@ impl KeyRing {
             (header.owner_nonce, header.client_nonce),
             [frame.raw_body(), &[]],
         )
+    }
+
+    /// The first result equals [`frame_digest`](Self::frame_digest). When `digest_direction(header.kind as u8) == Some(direction)`, the second result is the optional body CRC32C from [`PeerKey::digest_with_crc`]. All other cases return `None` as the second result.
+    #[inline]
+    fn frame_digest_with_crc(
+        &self,
+        frame: &Frame<'_>,
+        peer: PeerId,
+        endpoint: u32,
+        direction: Direction,
+        to: Option<&mut [u8]>,
+    ) -> (BodyDigest, Option<u32>, bool) {
+        let header = frame.header();
+        let folds = match digest_direction(header.kind as u8) {
+            Some(Direction::OwnerToClient) => direction == Direction::OwnerToClient,
+            Some(Direction::ClientToOwner) => direction == Direction::ClientToOwner,
+            None => false,
+        };
+        if !folds {
+            let digest = self.frame_digest(frame, peer, endpoint, direction);
+            return (digest, None, false);
+        }
+        let lent = to.is_some();
+        let (digest, crc) = self.keyed[usize::from(peer.0)].digest_with_crc(
+            endpoint,
+            (header.owner_nonce, header.client_nonce),
+            frame.raw_body(),
+            to,
+        );
+        (digest, crc, lent && crc.is_some())
     }
 
     /// `result`, after `peer`'s key stores the data key `digest` derived when `result` is `Ok`; a frame that fails authentication leaves the kept key in place.
@@ -708,7 +885,179 @@ impl KeyRing {
         let mut digest = self.frame_digest(frame, peer, endpoint, direction);
         let input = input_of(frame, &digest.bytes, endpoint, direction);
         let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
-        self.kept(verified(tag, frame, peer), peer, &mut digest)
+        let verdict = self.kept(verified(tag, frame, peer, (None, false)), peer, &mut digest);
+        self.with_header(verdict, endpoint, direction)
+    }
+
+    /// This method performs the same checks as [`authenticate`](Self::authenticate) and retains the body crc32c when [`frame_digest_with_crc`](Self::frame_digest_with_crc) returns one. With `Some(to)`, the digest pass may copy a DATA body to `to` before tag verification, so `to` may contain the body even on `Tag`. On success, [`Authenticated::copied`] reports whether the pass copied the body.
+    ///
+    /// # Errors
+    ///
+    /// `Principal`, `KeyEpoch` or `Tag`, in that order.
+    #[inline]
+    pub(super) fn authenticate_with_crc<'f, 'b>(
+        &self,
+        frame: &'f Frame<'b>,
+        peer: PeerId,
+        endpoint: u32,
+        direction: Direction,
+        to: Option<&mut [u8]>,
+    ) -> Result<Authenticated<'f, 'b>, AuthError> {
+        self.admit(frame, peer)?;
+        let verdict = self.tag_verified(frame, peer, endpoint, direction, to);
+        self.with_header(verdict, endpoint, direction)
+    }
+
+    /// Callers must obtain `Ok` from [`admit`](Self::admit) for the same `frame` and `peer` before calling `tag_verified`.
+    #[inline]
+    fn tag_verified<'f, 'b>(
+        &self,
+        frame: &'f Frame<'b>,
+        peer: PeerId,
+        endpoint: u32,
+        direction: Direction,
+        to: Option<&mut [u8]>,
+    ) -> Result<Authenticated<'f, 'b>, AuthError> {
+        let (mut digest, body_crc, copied) =
+            self.frame_digest_with_crc(frame, peer, endpoint, direction, to);
+        let input = input_of(frame, &digest.bytes, endpoint, direction);
+        let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
+        self.kept(
+            verified(tag, frame, peer, (body_crc, copied)),
+            peer,
+            &mut digest,
+        )
+    }
+
+    /// `with_header` preserves an incoming error. For an authenticated frame that carries a header tag, a tag mismatch yields `AuthError::Tag`.
+    #[inline(always)]
+    fn with_header<'f, 'b>(
+        &self,
+        verdict: Result<Authenticated<'f, 'b>, AuthError>,
+        endpoint: u32,
+        direction: Direction,
+    ) -> Result<Authenticated<'f, 'b>, AuthError> {
+        let frame = verdict?;
+        let Some(carried) = frame.frame.header_tag() else {
+            return Ok(frame);
+        };
+        let input = HeaderTagInput {
+            endpoint,
+            direction,
+            header: frame.frame.encoded(),
+        };
+        let tag = header_tag_of(&self.keyed[usize::from(frame.peer.0)], &input);
+        if tags_equal(tag, carried) {
+            Ok(frame)
+        } else {
+            Err(AuthError::Tag)
+        }
+    }
+
+    /// The header tag of `input` under `peer`'s key; `None` for a peer outside the ring.
+    #[inline]
+    pub fn header_tag(&self, peer: PeerId, input: &HeaderTagInput<'_>) -> Option<[u8; TAG_LEN]> {
+        Some(header_tag_of(self.keyed.get(usize::from(peer.0))?, input))
+    }
+
+    /// The caller supplies a sealed header in `encoded`. For PUT DATA, `peer`'s key authenticates that header for `endpoint` and `direction`; the tag and the zero bytes of the frame's pad sit between `encoded` and `body`.
+    #[cfg(test)]
+    pub(crate) fn datagram(
+        &self,
+        peer: PeerId,
+        (endpoint, direction): (u32, Direction),
+        encoded: &[u8; HEADER_LEN],
+        body: &[u8],
+    ) -> Vec<u8> {
+        let mut datagram = encoded.to_vec();
+        if encoded[KIND_AT] == Kind::PutData as u8 {
+            let input = HeaderTagInput {
+                endpoint,
+                direction,
+                header: encoded,
+            };
+            let tag = self.header_tag(peer, &input).expect("a peer of the ring");
+            datagram.extend_from_slice(&tag);
+            datagram.resize(super::frame::put_body_at(encoded), 0);
+        }
+        datagram.extend_from_slice(body);
+        datagram
+    }
+
+    /// `tags[i]` receives the header tag of `headers[i]`, an encoded PUT DATA header that holds its frame tag, for owner `endpoint` under `peer`'s key, travelling client to owner. Returns `None`, with `tags` unchanged, for a peer outside the ring or slices of different lengths.
+    pub fn header_tags(
+        &self,
+        peer: PeerId,
+        endpoint: u32,
+        headers: &[[u8; HEADER_LEN]],
+        tags: &mut [[u8; TAG_LEN]],
+    ) -> Option<()> {
+        let key = self.keyed.get(usize::from(peer.0))?;
+        if headers.len() != tags.len() {
+            return None;
+        }
+        let input = |header| HeaderTagInput {
+            endpoint,
+            direction: Direction::ClientToOwner,
+            header,
+        };
+        let (quads, rest) = headers.as_chunks::<LANES>();
+        let (quad_tags, rest_tags) = tags.as_chunks_mut::<LANES>();
+        for (quad, out) in quads.iter().zip(quad_tags) {
+            let inputs = quad.each_ref().map(input);
+            *out = header_tags_of(self.lanes, [key; LANES], inputs.each_ref());
+        }
+        match (rest, rest_tags) {
+            ([a, b, c], [x, y, z]) => {
+                let inputs = [a, b, c].map(input);
+                [*x, *y, *z] = header_tags_of(self.lanes, [key; 3], inputs.each_ref());
+            }
+            ([a, b], [x, y]) => {
+                let inputs = [a, b].map(input);
+                [*x, *y] = header_tags_of(self.lanes, [key; 2], inputs.each_ref());
+            }
+            ([a], [x]) => *x = header_tag_of(key, &input(a)),
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// For each PUT DATA frame in `frames`, the principal must match the peer's principal and the key epoch must match the ring's epoch. The carried header tag must match the tag computed with the peer's key over `endpoint`, `direction`, and the encoded header.
+    pub fn authenticate_headers<'f, 'b, const N: usize>(
+        &self,
+        frames: [(&'f Frame<'b>, PeerId); N],
+        endpoint: u32,
+        direction: Direction,
+    ) -> [Result<HeaderAuthenticated<'f, 'b>, AuthError>; N] {
+        let admitted = frames.map(|(frame, peer)| {
+            self.admit(frame, peer)?;
+            frame.header_tag().ok_or(AuthError::Tag)
+        });
+        let input = |at: usize| HeaderTagInput {
+            endpoint,
+            direction,
+            header: frames[at].0.encoded(),
+        };
+        let key = |at: usize| &self.keyed[usize::from(frames[at].1.0)];
+        let tags: [Option<[u8; TAG_LEN]>; N] = if N > 1 && admitted.iter().all(Result::is_ok) {
+            let inputs: [HeaderTagInput<'_>; N] = std::array::from_fn(input);
+            let keys: [&PeerKey; N] = std::array::from_fn(key);
+            header_tags_of(self.lanes, keys, inputs.each_ref()).map(Some)
+        } else {
+            std::array::from_fn(|at| {
+                admitted[at]
+                    .is_ok()
+                    .then(|| header_tag_of(key(at), &input(at)))
+            })
+        };
+        std::array::from_fn(|at| {
+            let carried = admitted[at]?;
+            let (frame, peer) = frames[at];
+            match tags[at] {
+                Some(tag) if tags_equal(tag, carried) => Ok(HeaderAuthenticated { frame, peer }),
+                _ => Err(AuthError::Tag),
+            }
+        })
     }
 
     /// [`authenticate`](Self::authenticate) given `tag`, which the caller computed over `frame`'s bytes under `peer`'s key with [`tag`](Self::tag) or [`tag_pair`](Self::tag_pair).
@@ -724,7 +1073,61 @@ impl KeyRing {
         tag: [u8; TAG_LEN],
     ) -> Result<Authenticated<'f, 'b>, AuthError> {
         self.admit(frame, peer)?;
-        verified(tag, frame, peer)
+        // A PUT DATA frame authenticates through `authenticate_headers` and `authenticate_claimed`.
+        if frame.header_tag().is_some() {
+            return Err(AuthError::Tag);
+        }
+        verified(tag, frame, peer, (None, false))
+    }
+
+    /// The owner's body-check thread gets a copy of each peer's key for the ring's epoch. Each copy starts with empty memos and derives each session's data key on first use.
+    pub(super) fn body_keys(&self) -> BodyKeys {
+        BodyKeys {
+            epoch: self.epoch,
+            keyed: (self.keyed.iter())
+                .map(|key| PeerKey::new(key.keyed))
+                .collect(),
+            crc: Crc32c::detect(),
+        }
+    }
+
+    pub(super) fn body_keys_charge(peers: usize) -> usize {
+        size_of::<BodyKeys>() + peers * size_of::<PeerKey>()
+    }
+
+    /// `authenticate_checked` rechecks principal and key-epoch admission before using a PUT DATA result from [`BodyKeys::check`] on another thread. It accepts a passing result only when its epoch matches the ring's and its peer, header address, body address, and body length match the call.
+    ///
+    /// # Errors
+    ///
+    /// `authenticate_checked` returns admission errors as [`authenticate`](Self::authenticate) does. After admission, an epoch mismatch yields `KeyEpoch`; otherwise, a failed check or a mismatch in peer, header address, body address, or body length yields `Tag`.
+    #[inline]
+    pub fn authenticate_checked<'f, 'b, P>(
+        &self,
+        frame: &'f Frame<'b>,
+        peer: PeerId,
+        verdict: &Verdict<P>,
+    ) -> Result<Authenticated<'f, 'b>, AuthError> {
+        let checked = verdict.checked();
+        self.admit(frame, peer)?;
+        if checked.key_epoch != self.epoch {
+            return Err(AuthError::KeyEpoch {
+                found: checked.key_epoch,
+            });
+        }
+        let body = frame.raw_body();
+        let named = checked.peer == peer
+            && std::ptr::eq(frame.encoded(), verdict.header())
+            && (checked.body, checked.len) == (body.as_ptr().addr(), body.len());
+        if !(checked.passed && named) {
+            return Err(AuthError::Tag);
+        }
+        Ok(Authenticated {
+            frame,
+            peer,
+            folded: true,
+            copied: false,
+            body_crc: checked.checksum,
+        })
     }
 
     pub(super) fn tag_group<const N: usize>(
@@ -741,8 +1144,19 @@ impl KeyRing {
         Some(laned(self.lanes, keys, inputs.map(|(_, input)| input)))
     }
 
-    /// Authenticates frames whose tags cover their bodies, such as PUT DATA frames, as [`authenticate`](Self::authenticate) does.
+    /// Authenticates frames whose tags cover their bodies, such as PUT DATA frames, as [`authenticate_with_crc`](Self::authenticate_with_crc) does.
     pub fn authenticate_group<'f, 'b, const N: usize>(
+        &self,
+        frames: [(&'f Frame<'b>, PeerId); N],
+        endpoint: u32,
+        direction: Direction,
+    ) -> [Result<Authenticated<'f, 'b>, AuthError>; N] {
+        self.authenticate_claimed(frames, endpoint, direction)
+            .map(|verdict| self.with_header(verdict, endpoint, direction))
+    }
+
+    /// Callers that accept a PUT DATA frame directly from `authenticate_claimed` must also obtain `Ok` from [`authenticate_headers`](Self::authenticate_headers) for the same frame bytes and peer.
+    pub(super) fn authenticate_claimed<'f, 'b, const N: usize>(
         &self,
         frames: [(&'f Frame<'b>, PeerId); N],
         endpoint: u32,
@@ -752,12 +1166,16 @@ impl KeyRing {
         if admitted.iter().any(Result::is_err) {
             return std::array::from_fn(|at| {
                 admitted[at].and_then(|()| {
-                    self.authenticate(frames[at].0, frames[at].1, endpoint, direction)
+                    self.tag_verified(frames[at].0, frames[at].1, endpoint, direction, None)
                 })
             });
         }
+        let mut crcs = [None; N];
         let mut digests: [BodyDigest; N] = std::array::from_fn(|at| {
-            self.frame_digest(frames[at].0, frames[at].1, endpoint, direction)
+            let (digest, crc, _) =
+                self.frame_digest_with_crc(frames[at].0, frames[at].1, endpoint, direction, None);
+            crcs[at] = crc;
+            digest
         });
         let inputs: [MacInput<'_>; N] = std::array::from_fn(|at| {
             input_of(frames[at].0, &digests[at].bytes, endpoint, direction)
@@ -770,11 +1188,15 @@ impl KeyRing {
         let tags = laned(self.lanes, keys, inputs.each_ref());
         std::array::from_fn(|at| {
             let (frame, peer) = frames[at];
-            self.kept(verified(tags[at], frame, peer), peer, &mut digests[at])
+            self.kept(
+                verified(tags[at], frame, peer, (crcs[at], false)),
+                peer,
+                &mut digests[at],
+            )
         })
     }
 
-    /// [`authenticate`](Self::authenticate) for two frames, their tags computed through the group path with two chains; each frame's result is the one `authenticate` gives it alone.
+    /// `authenticate_pair` computes both tags through the two-chain group path. For each frame, the verdict matches [`authenticate`](Self::authenticate), and the retained body crc32c matches [`authenticate_with_crc`](Self::authenticate_with_crc).
     #[inline]
     pub fn authenticate_pair<'f, 'b, 'g, 'c>(
         &self,
@@ -786,21 +1208,42 @@ impl KeyRing {
         Result<Authenticated<'f, 'b>, AuthError>,
         Result<Authenticated<'g, 'c>, AuthError>,
     ) {
+        self.authenticate_pair_into(first, second, endpoint, direction, &mut NoTargets)
+    }
+
+    /// `authenticate_pair_into` matches the verdicts and retained body CRCs of [`authenticate_pair`](Self::authenticate_pair). It requests targets for admitted frames in frame-index order. Each digest pass may copy a DATA body before tag verification, as in [`authenticate_with_crc`](Self::authenticate_with_crc).
+    #[inline]
+    pub(super) fn authenticate_pair_into<'f, 'b, 'g, 'c>(
+        &self,
+        first: (&'f Frame<'b>, PeerId),
+        second: (&'g Frame<'c>, PeerId),
+        endpoint: u32,
+        direction: Direction,
+        targets: &mut impl BodyTargets,
+    ) -> (
+        Result<Authenticated<'f, 'b>, AuthError>,
+        Result<Authenticated<'g, 'c>, AuthError>,
+    ) {
         let admitted = (self.admit(first.0, first.1), self.admit(second.0, second.1));
         let (Ok(()), Ok(())) = admitted else {
             return (
-                admitted
-                    .0
-                    .and_then(|()| self.authenticate(first.0, first.1, endpoint, direction)),
-                admitted
-                    .1
-                    .and_then(|()| self.authenticate(second.0, second.1, endpoint, direction)),
+                admitted.0.and_then(|()| {
+                    let to = targets.target(0);
+                    let verdict = self.tag_verified(first.0, first.1, endpoint, direction, to);
+                    self.with_header(verdict, endpoint, direction)
+                }),
+                admitted.1.and_then(|()| {
+                    let to = targets.target(1);
+                    let verdict = self.tag_verified(second.0, second.1, endpoint, direction, to);
+                    self.with_header(verdict, endpoint, direction)
+                }),
             );
         };
-        let mut digests = (
-            self.frame_digest(first.0, first.1, endpoint, direction),
-            self.frame_digest(second.0, second.1, endpoint, direction),
-        );
+        let (first_digest, first_crc, first_copied) =
+            self.frame_digest_with_crc(first.0, first.1, endpoint, direction, targets.target(0));
+        let (second_digest, second_crc, second_copied) =
+            self.frame_digest_with_crc(second.0, second.1, endpoint, direction, targets.target(1));
+        let mut digests = (first_digest, second_digest);
         let inputs = (
             input_of(first.0, &digests.0.bytes, endpoint, direction),
             input_of(second.0, &digests.1.bytes, endpoint, direction),
@@ -816,11 +1259,23 @@ impl KeyRing {
             [&inputs.0, &inputs.1],
         );
         (
-            self.kept(verified(tags[0], first.0, first.1), first.1, &mut digests.0),
-            self.kept(
-                verified(tags[1], second.0, second.1),
-                second.1,
-                &mut digests.1,
+            self.with_header(
+                self.kept(
+                    verified(tags[0], first.0, first.1, (first_crc, first_copied)),
+                    first.1,
+                    &mut digests.0,
+                ),
+                endpoint,
+                direction,
+            ),
+            self.with_header(
+                self.kept(
+                    verified(tags[1], second.0, second.1, (second_crc, second_copied)),
+                    second.1,
+                    &mut digests.1,
+                ),
+                endpoint,
+                direction,
             ),
         )
     }
@@ -877,6 +1332,103 @@ fn find(peers: &[u32], index: &[u16], principal: u32) -> Option<usize> {
 
 fn vacant(word: u16) -> bool {
     word == EMPTY
+}
+
+pub(crate) struct BodyKeys {
+    epoch: u32,
+    keyed: Box<[PeerKey]>,
+    crc: Crc32c,
+}
+
+/// `BodyChecked` identifies the checked body by address and length and records the peer for which it was checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BodyChecked {
+    body: usize,
+    len: usize,
+    peer: PeerId,
+    key_epoch: u32,
+    tagged: bool,
+    passed: bool,
+    checksum: u32,
+}
+
+impl BodyChecked {
+    pub(super) fn tagged(&self) -> bool {
+        self.tagged
+    }
+
+    pub(super) fn passed(&self) -> bool {
+        self.passed
+    }
+
+    pub(super) fn checksum(&self) -> u32 {
+        self.checksum
+    }
+
+    pub(super) fn key_epoch(&self) -> u32 {
+        self.key_epoch
+    }
+
+    pub(super) fn body(&self) -> (usize, usize) {
+        (self.body, self.len)
+    }
+}
+
+impl BodyKeys {
+    /// `with_data_hash` runs `run` with the same session hash as [`KeyRing::with_data_hash`]. It returns `None` if `key_epoch != self.epoch` or `self.keyed` has no entry for `peer`.
+    pub(crate) fn with_data_hash<R>(
+        &self,
+        (peer, key_epoch): (PeerId, u32),
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R> {
+        let key = (self.keyed.get(usize::from(peer.0))).filter(|_| key_epoch == self.epoch)?;
+        key.with_data_hash(endpoint, nonces, run)
+    }
+
+    /// `check` verifies a PUT DATA tag using the authenticated header prefix, body digest, endpoint, and `ClientToOwner` direction. A passing result also requires the computed body CRC32C to match the header's CRC32C.
+    ///
+    /// Every result carries the computed body CRC32C, including failures that occur before tag verification.
+    pub(super) fn check(
+        &self,
+        (peer, key_epoch): (PeerId, u32),
+        endpoint: u32,
+        header: &[u8; HEADER_LEN],
+        body: &[u8],
+    ) -> BodyChecked {
+        let found = |tagged: bool, passed: bool, checksum: u32| BodyChecked {
+            body: body.as_ptr().addr(),
+            len: body.len(),
+            peer,
+            key_epoch,
+            tagged,
+            passed,
+            checksum,
+        };
+        let (authenticated, tag) = header.split_at(AUTHENTICATED_LEN);
+        let authenticated = authenticated.first_chunk::<AUTHENTICATED_LEN>();
+        let held = (self.keyed.get(usize::from(peer.0)))
+            .filter(|_| key_epoch == self.epoch && header[KIND_AT] == Kind::PutData as u8);
+        let (Some(key), Some(nonces), Some(authenticated)) =
+            (held, data_session(header, body.len()), authenticated)
+        else {
+            return found(false, false, self.crc.checksum(body));
+        };
+        let (mut digest, folded) = key.digest_with_crc(endpoint, nonces, body, None);
+        let direction = Direction::ClientToOwner;
+        let input = data_mac_input(authenticated, &digest.bytes, endpoint, direction);
+        let equal = tags_equal(unhinted(key, &input), array(tag, 0));
+        if equal {
+            key.keep(&mut digest);
+        }
+        let checksum = folded.unwrap_or_else(|| self.crc.checksum(body));
+        found(
+            equal,
+            equal && checksum == be32(header, BODY_CRC_AT),
+            checksum,
+        )
+    }
 }
 
 /// Checks that `entries` hold exactly one distinct, well-formed key per peer of the distinct `peers`, and on success leaves `scratch[p]` the index of peer `p`'s entry.
@@ -948,14 +1500,14 @@ fn key_hash(key: &[u8]) -> usize {
 /// The bytes a received frame's verification hints ahead of reading them: its raw body, which the body crc check reads next, except for DATA, whose digest already read the body.
 #[inline]
 fn ahead_of<'b>(frame: &Frame<'b>) -> &'b [u8] {
-    if frame.header().kind == Kind::Data {
+    if digest_direction(frame.header().kind as u8).is_some() {
         &[]
     } else {
         frame.raw_body()
     }
 }
 
-/// The MAC input of a received `frame` for `endpoint` and `direction`: [`Frame::mac_input`]'s, or for DATA, which that method leaves to the caller, the domain block and the authenticated header with `digest` as the covered body.
+/// [`Frame::mac_input`] delegates DATA to its caller. For DATA, `input_of` combines the authenticated header with `digest` as the covered body.
 fn input_of<'s>(
     frame: &'s Frame<'_>,
     digest: &'s [u8; DATA_DIGEST_LEN],
@@ -985,61 +1537,74 @@ fn verified<'f, 'b>(
     tag: [u8; TAG_LEN],
     frame: &'f Frame<'b>,
     peer: PeerId,
+    (body_crc, copied): (Option<u32>, bool),
 ) -> Result<Authenticated<'f, 'b>, AuthError> {
     if !tags_equal(tag, frame.header().tag) {
         return Err(AuthError::Tag);
     }
-    Ok(Authenticated { frame, peer })
+    Ok(Authenticated {
+        frame,
+        peer,
+        folded: body_crc.is_some(),
+        copied,
+        body_crc: body_crc.unwrap_or(0),
+    })
 }
 
 /// Whole body blocks reach the compression in place, [`RUN`] at a time; the straddling, partial and padding blocks go one at a time.
 fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN] {
+    if ahead.is_empty() || !matches!(input.suffix(), Suffix::Body) {
+        return unhinted(key, input);
+    }
     let mut ahead = Ahead::new(ahead);
     let mut inner = first_state(key, input);
     ahead.step();
     ahead.step();
     sha_lanes::lone(&mut inner, rest_blocks(input));
-    if input.body_len() == 0 {
-        ahead.step();
-        sha_lanes::lone(&mut inner, &[PAD_HEADER]);
-        ahead.step();
-    } else if let Some(block) = digest_block(input) {
-        ahead.step();
-        sha_lanes::lone(&mut inner, &[block]);
-    } else {
-        let mut body = Body::of(input);
-        loop {
-            let run = body.run(RUN);
-            if !run.is_empty() {
-                ahead.step();
-                sha_lanes::lone(&mut inner, run);
-                continue;
-            }
-            let Some(block) = body.next_block() else {
-                break;
-            };
-            sha_lanes::lone(&mut inner, std::slice::from_ref(block));
+    let mut body = Body::covered(input);
+    loop {
+        let run = body.run(RUN);
+        if !run.is_empty() {
+            ahead.step();
+            sha_lanes::lone(&mut inner, run);
+            continue;
         }
+        let Some(block) = body.next_block() else {
+            break;
+        };
+        sha_lanes::lone(&mut inner, std::slice::from_ref(block));
     }
     tag_of(&outer_hash(&key.keyed, &inner))
 }
 
-/// [`truncated`] with no bytes to hint, each run of whole blocks compressed in one call so the hash keeps its state in registers across the run.
+/// A 180-byte MAC input needs one middle block and one final inner block after the first block.
 fn unhinted(key: &PeerKey, input: &MacInput<'_>) -> [u8; TAG_LEN] {
     let mut inner = first_state(key, input);
+    if let Some(last) = last_block(input) {
+        return ended(key, &mut inner, rest_blocks(input), &last);
+    }
     sha_lanes::lone(&mut inner, rest_blocks(input));
-    if input.body_len() == 0 {
-        sha_lanes::lone(&mut inner, &[PAD_HEADER]);
-    } else if let Some(block) = digest_block(input) {
-        sha_lanes::lone(&mut inner, &[block]);
-    } else {
-        let mut body = Body::of(input);
-        sha_lanes::lone(&mut inner, body.run(usize::MAX));
-        while let Some(block) = body.next_block() {
-            sha_lanes::lone(&mut inner, std::slice::from_ref(block));
-        }
+    let mut body = Body::covered(input);
+    sha_lanes::lone(&mut inner, body.run(usize::MAX));
+    while let Some(block) = body.next_block() {
+        sha_lanes::lone(&mut inner, std::slice::from_ref(block));
     }
     tag_of(&outer_hash(&key.keyed, &inner))
+}
+
+/// `inner` is the inner hash state before `middle`, the blocks preceding `last`, the final padded inner block.
+fn ended(key: &PeerKey, inner: &mut State, middle: &[Block], last: &Block) -> [u8; TAG_LEN] {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+    {
+        let pad = PAD_DIGEST.last_chunk().expect("a block's second half");
+        let mut tag = [0; TAG_LEN];
+        if sha_lanes::lone_tail(inner, middle, last, &key.keyed.outer, pad, &mut tag) {
+            return tag;
+        }
+    }
+    sha_lanes::lone(inner, middle);
+    sha_lanes::lone(inner, std::slice::from_ref(last));
+    tag_of(&outer_hash(&key.keyed, inner))
 }
 
 impl Lanes {
@@ -1073,9 +1638,7 @@ impl Lanes {
     }
 }
 
-/// The tags of `inputs` under `keys`, after each chain's memoized or freshly compressed first block: the header's two middle blocks of every chain in one pass, then the covered body, then the outer block of every chain in one pass. When every covered body is shorter than 56 bytes, each chain's body takes one block, the fixed [`PAD_HEADER`] for an empty body and an assembled block otherwise, compressed in one pass. Otherwise `body_passes` compresses the bodies. Each pass compresses its live chains through [`Lanes::each`].
-///
-/// On aarch64 with `sha2`, `Lanes::tail` handles two to four inputs with empty covered bodies in one kernel pass. For each chain, the kernel preserves the separate passes' compression order: the chain's two middle blocks, [`PAD_HEADER`] using `HEADER_END`'s round words, then the chain's outer block.
+/// Each chain starts from its first-block state. When every input is 180 bytes, each chain consumes one middle block and one assembled last block before outer compression. Otherwise, the chains consume their common-length header prefix together, and `body_passes` finishes each inner hash.
 #[inline]
 fn laned<'b, const N: usize>(
     lanes: Lanes,
@@ -1086,35 +1649,39 @@ fn laned<'b, const N: usize>(
     for at in 0..N {
         states[at] = first_state(keys[at], inputs[at]);
     }
-    // Header-only groups, the shape of polled control frames, end every chain on the fixed padding block and assemble none.
-    let header_only = inputs.iter().all(|input| input.body_len() == 0);
-    #[cfg(target_arch = "aarch64")]
-    if header_only {
-        let tail = Tail {
-            middle: inputs.map(rest_blocks),
-            last: &HEADER_END,
-            outer: keys.map(|key| &key.keyed.outer),
-            pad: PAD_DIGEST.last_chunk().expect("a block's second half"),
-        };
-        if lanes.tail(&mut states, &tail) {
-            return states.map(|outer| tag_of(&outer));
-        }
-    }
-    lanes.each(&mut states, &inputs.map(rest_blocks));
-    if header_only {
-        lanes.each(&mut states, &[std::slice::from_ref(&PAD_HEADER); N]);
-    } else if inputs.iter().all(|input| input.body_len() < BLOCK_LEN - 8) {
-        let mut assembled = [[0; BLOCK_LEN]; N];
-        let mut tails: [&[Block]; N] = [std::slice::from_ref(&PAD_HEADER); N];
-        for ((tail, block), input) in tails.iter_mut().zip(&mut assembled).zip(inputs) {
-            if input.body_len() > 0 {
-                short_tail(input, block);
-                *tail = std::slice::from_ref(block);
+    let rests = inputs.map(rest_blocks);
+    let short = rests.map(|rest| rest.len() == 1);
+    if short.iter().all(|&short| short) {
+        let lasts = inputs.map(|input| last_block(input).unwrap_or(PAD_SUFFIX));
+        #[cfg(target_arch = "aarch64")]
+        {
+            let tail = Tail {
+                middle: rests,
+                last: lasts.each_ref(),
+                outer: keys.map(|key| &key.keyed.outer),
+                pad: PAD_DIGEST.last_chunk().expect("a block's second half"),
+            };
+            if lanes.tail(&mut states, &tail) {
+                return states.map(|outer| tag_of(&outer));
             }
         }
-        lanes.each(&mut states, &tails);
+        lanes.each(&mut states, &rests);
+        lanes.each(&mut states, &lasts.each_ref().map(std::slice::from_ref));
     } else {
-        body_passes(lanes, &mut states, inputs);
+        let shared = rests.iter().map(|rest| rest.len()).min().unwrap_or(0);
+        lanes.each(&mut states, &rests.map(|rest| &rest[..shared]));
+        let mut bodies = inputs.map(Body::covered);
+        for at in 0..N {
+            if let Some(last) = last_block(inputs[at]) {
+                bodies[at] = Body::last(last);
+            }
+        }
+        body_passes(
+            lanes,
+            &mut states,
+            &mut bodies,
+            rests.map(|rest| &rest[shared..]),
+        );
     }
     let blocks: [Block; N] = std::array::from_fn(|at| outer_block(&states[at]));
     let mut outer = keys.map(|key| key.keyed.outer);
@@ -1122,15 +1689,82 @@ fn laned<'b, const N: usize>(
     std::array::from_fn(|at| tag_of(&outer[at]))
 }
 
-/// Compresses each covered body of `inputs` into `states`, the chains in lockstep: the whole blocks at the start of each body in place, each pass as long as the shortest live run, then every block `Body::next_block` yields, one block per live chain a pass.
-fn body_passes<const N: usize>(lanes: Lanes, states: &mut [State; N], inputs: [&MacInput<'_>; N]) {
-    let mut bodies = inputs.map(Body::of);
-    let mut runs: [&[Block]; N] = std::array::from_fn(|at| bodies[at].run(usize::MAX));
+fn header_tag_of(key: &PeerKey, input: &HeaderTagInput<'_>) -> [u8; TAG_LEN] {
+    let (first, suffix) = input.blocks();
+    let mut inner = header_first_state(key, &first);
+    ended(key, &mut inner, &[], &header_last(&suffix))
+}
+
+/// Each result at index `at` equals `header_tag_of(keys[at], inputs[at])`.
+#[inline]
+fn header_tags_of<const N: usize>(
+    lanes: Lanes,
+    keys: [&PeerKey; N],
+    inputs: [&HeaderTagInput<'_>; N],
+) -> [[u8; TAG_LEN]; N] {
+    let mut states: [State; N] = [[0; 8]; N];
+    let mut lasts: [Block; N] = [[0; BLOCK_LEN]; N];
+    for at in 0..N {
+        let (first, suffix) = inputs[at].blocks();
+        states[at] = header_first_state(keys[at], &first);
+        lasts[at] = header_last(&suffix);
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let tail = Tail {
+            middle: [&[][..]; N],
+            last: lasts.each_ref(),
+            outer: keys.map(|key| &key.keyed.outer),
+            pad: PAD_DIGEST.last_chunk().expect("a block's second half"),
+        };
+        if lanes.tail(&mut states, &tail) {
+            return states.map(|outer| tag_of(&outer));
+        }
+    }
+    lanes.each(&mut states, &lasts.each_ref().map(std::slice::from_ref));
+    let blocks: [Block; N] = std::array::from_fn(|at| outer_block(&states[at]));
+    let mut outer = keys.map(|key| key.keyed.outer);
+    lanes.each(&mut outer, &blocks.each_ref().map(std::slice::from_ref));
+    std::array::from_fn(|at| tag_of(&outer[at]))
+}
+
+/// `header_last` builds the final inner hash block from `suffix`.
+#[inline(always)]
+fn header_last(suffix: &[u8; HEADER_SUFFIX_LEN]) -> Block {
+    let mut block = PAD_HEADER_SUFFIX;
+    block[..HEADER_SUFFIX_LEN].copy_from_slice(suffix);
+    block
+}
+
+#[inline(always)]
+fn header_first_state(key: &PeerKey, first: &Block) -> State {
+    if let Some(memo) = key.header_first.get().filter(|memo| memo.block == *first) {
+        return memo.state;
+    }
+    #[cfg(test)]
+    FRESH_FIRST_BLOCKS.with(|count| count.set(count.get() + 1));
+    let fresh = Midstate::of(&key.keyed, *first);
+    key.header_first.set(Some(fresh));
+    fresh.state
+}
+
+/// Finishes each chain's inner hash. Chain `at` consumes `runs[at]`, its remaining in-place header blocks, then the whole blocks at the start of its covered body, then the blocks `Body::next_block` yields.
+fn body_passes<'b, const N: usize>(
+    lanes: Lanes,
+    states: &mut [State; N],
+    bodies: &mut [Body<'b>; N],
+    mut runs: [&'b [Block]; N],
+) {
+    let mut taken = [false; N];
     let mut live = [0; N];
     loop {
         let mut count = 0;
-        for (at, run) in runs.iter().enumerate() {
-            if !run.is_empty() {
+        for at in 0..N {
+            if runs[at].is_empty() && !taken[at] {
+                runs[at] = bodies[at].run(usize::MAX);
+                taken[at] = true;
+            }
+            if !runs[at].is_empty() {
                 live[count] = at;
                 count += 1;
             }
@@ -1176,16 +1810,24 @@ fn body_passes<const N: usize>(lanes: Lanes, states: &mut [State; N], inputs: [&
     }
 }
 
-/// The inner hash's one block after the header when `input`'s first body slice holds 16 bytes and its second is empty: those bytes and [`PAD_DATA`]'s padding; `None` for every other covered body.
+/// Assembles the final inner hash block of a 180-byte MAC input: the suffix's three 16-byte words, the body CRC and the padding of [`PAD_SUFFIX`]. Returns `None` for every other input.
 #[inline(always)]
-fn digest_block(input: &MacInput<'_>) -> Option<[u8; BLOCK_LEN]> {
-    let [body, rest] = input.body;
-    let body: &[u8; DATA_DIGEST_LEN] = body.try_into().ok()?;
-    if !rest.is_empty() {
-        return None;
+fn last_block(input: &MacInput<'_>) -> Option<Block> {
+    let header = input.header;
+    let words: [[u8; 16]; 3] = match input.suffix() {
+        Suffix::Header => [
+            array(header, DATAGRAM_AT),
+            array(header, KEY_AT),
+            array(header, KEY_AT + 16),
+        ],
+        Suffix::Digest(digest) => [array(header, KEY_AT), array(header, KEY_AT + 16), digest],
+        Suffix::Body => return None,
+    };
+    let mut block = PAD_SUFFIX;
+    for (word, out) in words.iter().zip(block.as_chunks_mut::<16>().0) {
+        *out = *word;
     }
-    let mut block = PAD_DATA;
-    block[..DATA_DIGEST_LEN].copy_from_slice(body);
+    block[SUFFIX_LEN - 4..SUFFIX_LEN].copy_from_slice(&header[BODY_CRC_AT..BODY_CRC_AT + 4]);
     Some(block)
 }
 
@@ -1207,12 +1849,30 @@ enum Stage {
     Body,
     /// The `0x80` byte filled the last body block, so a block holding only the length remains.
     Length,
+    Last,
     /// The length went out.
     Done,
 }
 
 impl<'b> Body<'b> {
+    #[cfg(target_arch = "x86_64")]
     fn of(input: &MacInput<'b>) -> Self {
+        match last_block(input) {
+            Some(last) => Self::last(last),
+            None => Self::covered(input),
+        }
+    }
+
+    fn last(block: Block) -> Self {
+        Self {
+            body: [&[], &[]],
+            bits: 0,
+            stage: Stage::Last,
+            scratch: block,
+        }
+    }
+
+    fn covered(input: &MacInput<'b>) -> Self {
         Self {
             body: input.body,
             bits: ((PREFIX_LEN + input.body_len()) as u64) * 8,
@@ -1226,7 +1886,7 @@ impl<'b> Body<'b> {
     fn blocks(&self) -> usize {
         match self.stage {
             Stage::Done => 0,
-            Stage::Length => 1,
+            Stage::Length | Stage::Last => 1,
             Stage::Body => (self.body[0].len() + self.body[1].len() + 9).div_ceil(BLOCK_LEN),
         }
     }
@@ -1255,11 +1915,15 @@ impl<'b> Body<'b> {
             self.body[0] = rest;
             return Some(block);
         }
-        self.scratch = [0; BLOCK_LEN];
         match self.stage {
             Stage::Done => return None,
-            Stage::Length => {}
+            Stage::Last => {
+                self.stage = Stage::Done;
+                return Some(&self.scratch);
+            }
+            Stage::Length => self.scratch = [0; BLOCK_LEN],
             Stage::Body => {
+                self.scratch = [0; BLOCK_LEN];
                 let mut used = 0;
                 for piece in &mut self.body {
                     let take = piece.len().min(BLOCK_LEN - used);
@@ -1280,36 +1944,6 @@ impl<'b> Body<'b> {
         self.scratch[BLOCK_LEN - 8..].copy_from_slice(&self.bits.to_be_bytes());
         self.stage = Stage::Done;
         Some(&self.scratch)
-    }
-}
-
-/// Writes into the zeroed `block` the inner hash's one block after the header for a covered body of at most 55 bytes in one or two slices: the body's bytes, `0x80` and the message length, the block `Body` assembles for that body.
-#[inline(always)]
-fn short_tail(input: &MacInput<'_>, block: &mut Block) {
-    let len = input.body_len();
-    debug_assert!(len < BLOCK_LEN - 8);
-    let [first, second] = input.body;
-    copy_short(&mut block[..first.len()], first);
-    copy_short(&mut block[first.len()..len], second);
-    block[len] = 0x80;
-    block[BLOCK_LEN - 8..].copy_from_slice(&(((PREFIX_LEN + len) * 8) as u64).to_be_bytes());
-}
-
-/// Copies `src` into `dst`, slices of equal length, in fixed-width 16-, 8-, 4-, 2- and 1-byte moves, which compile to inline loads and stores for the at most 55 bytes `short_tail` copies; `len` takes the shorter slice so every move indexes in bounds.
-#[inline(always)]
-fn copy_short(dst: &mut [u8], src: &[u8]) {
-    debug_assert_eq!(dst.len(), src.len());
-    let len = src.len().min(dst.len());
-    let mut at = 0;
-    while at + 16 <= len {
-        dst[at..at + 16].copy_from_slice(&src[at..at + 16]);
-        at += 16;
-    }
-    for width in [8, 4, 2, 1] {
-        if at + width <= len {
-            dst[at..at + width].copy_from_slice(&src[at..at + width]);
-            at += width;
-        }
     }
 }
 
@@ -1367,16 +2001,16 @@ fn first_state(key: &PeerKey, input: &MacInput<'_>) -> [u32; 8] {
     fresh.state
 }
 
-/// Blocks of the header after the inner hash's first block.
-#[cfg(target_arch = "x86_64")]
-const REST_BLOCKS: usize = (AUTHENTICATED_LEN - HEADER_IN_FIRST) / BLOCK_LEN;
-const _: () = assert!((AUTHENTICATED_LEN - HEADER_IN_FIRST).is_multiple_of(BLOCK_LEN));
-
-/// The header bytes after the first `HEADER_IN_FIRST` bytes form the inner hash's middle blocks.
+/// Each chain hashes these header blocks in place after its first block.
 #[inline(always)]
 fn rest_blocks<'b>(input: &MacInput<'b>) -> &'b [[u8; BLOCK_LEN]] {
-    input.header[HEADER_IN_FIRST..].as_chunks::<BLOCK_LEN>().0
+    let (blocks, _) = input.header[HEADER_IN_FIRST..].as_chunks::<BLOCK_LEN>();
+    match input.suffix() {
+        Suffix::Body => blocks,
+        Suffix::Header | Suffix::Digest(_) => &blocks[..1],
+    }
 }
+const _: () = assert!(AUTHENTICATED_LEN - HEADER_IN_FIRST == 2 * BLOCK_LEN);
 
 /// The leftmost [`TAG_LEN`] bytes of the outer digest.
 #[inline(always)]
@@ -1386,20 +2020,28 @@ fn tag_of(outer: &[u32; 8]) -> [u8; TAG_LEN] {
     tag
 }
 
-/// The memo slots: GET through COMPLETE in kind order from slot 0, then PUT BEGIN through PUT RESULT in kind order from `PUT_SLOT`, then the one every other kind shares.
-const PUT_SLOT: usize = (Kind::Complete as u8 - Kind::Get as u8 + 1) as usize;
-const SHARED_SLOT: usize = PUT_SLOT + (Kind::PutResult as u8 - Kind::PutBegin as u8 + 1) as usize;
+const PUT_SLOT: usize = 3;
+const INVALIDATE_SLOT: usize =
+    PUT_SLOT + (Kind::PutResult as u8 - Kind::PutBegin as u8 + 1) as usize;
+const SHARED_SLOT: usize =
+    INVALIDATE_SLOT + (Kind::Invalidated as u8 - Kind::Invalidate as u8 + 1) as usize;
 const _: () = assert!(SHARED_SLOT == MIDSTATES - 1);
 
 /// The memo slot of `input`'s first block, from the kind byte.
 fn slot_of(input: &MacInput<'_>) -> usize {
     const GET: u8 = Kind::Get as u8;
-    const COMPLETE: u8 = Kind::Complete as u8;
+    const DATA: u8 = Kind::Data as u8;
+    const ACK: u8 = Kind::Ack as u8;
     const PUT_BEGIN: u8 = Kind::PutBegin as u8;
     const PUT_RESULT: u8 = Kind::PutResult as u8;
+    const INVALIDATE: u8 = Kind::Invalidate as u8;
+    const INVALIDATED: u8 = Kind::Invalidated as u8;
     match input.header[KIND_AT] {
-        kind @ GET..=COMPLETE => usize::from(kind - GET),
+        GET => 0,
+        DATA => 1,
+        ACK => 2,
         kind @ PUT_BEGIN..=PUT_RESULT => PUT_SLOT + usize::from(kind - PUT_BEGIN),
+        kind @ INVALIDATE..=INVALIDATED => INVALIDATE_SLOT + usize::from(kind - INVALIDATE),
         _ => SHARED_SLOT,
     }
 }
@@ -1458,13 +2100,12 @@ mod wide {
 
     use super::super::sha_lanes::K;
     use super::{
-        BLOCK_LEN, Body, MacInput, PeerKey, REST_BLOCKS, TAG_LEN, first_state, outer_hash,
-        rest_blocks, tag_of,
+        BLOCK_LEN, Body, MacInput, PeerKey, TAG_LEN, first_state, outer_hash, rest_blocks, tag_of,
     };
 
     const LANES: usize = 16;
 
-    /// A pass costs about as much as fifteen 8 KiB PUT DATA tags hashed two chains at a time through the SHA extensions, regardless of lane count. The threshold serves full-fragment PUT DATA batches.
+    /// A pass over inputs with an 8 KiB covered body costs about as much as fifteen of their tags hashed two chains at a time through the SHA extensions, regardless of lane count. A DATA or PUT DATA input is 180 bytes, a length that figure does not cover.
     const LANES_MIN: usize = 15;
 
     /// Writes the tags of the leading inputs, in passes of up to [`LANES`] while at least [`LANES_MIN`] remain, and returns how many it wrote; none on a CPU without `avx512f`, `avx512bw` and `vpclmulqdq`.
@@ -1523,6 +2164,7 @@ mod wide {
         let input = |lane: usize| &inputs[lane.min(inputs.len() - 1)];
         let mut states: [[u32; 8]; LANES] =
             std::array::from_fn(|lane| first_state(key, input(lane)));
+        let rests: [_; LANES] = std::array::from_fn(|lane| rest_blocks(input(lane)));
         let mut parts: [_; LANES] = std::array::from_fn(|lane| {
             let mut tail = Body::of(input(lane));
             (tail.run(usize::MAX), tail)
@@ -1530,7 +2172,8 @@ mod wide {
         // Each lane's message after its first block: the header blocks, the whole body blocks, then the tail with its padding.
         let common = parts
             .iter()
-            .map(|(whole, tail)| REST_BLOCKS + whole.len() + tail.blocks())
+            .zip(&rests)
+            .map(|((whole, tail), rest)| rest.len() + whole.len() + tail.blocks())
             .min()
             .unwrap_or(0);
         let mut lanes = [[0u32; LANES]; 8];
@@ -1547,16 +2190,16 @@ mod wide {
         let mut owned = [[0u8; BLOCK_LEN]; LANES];
         for step in 0..common {
             for (lane, (whole, tail)) in parts.iter_mut().enumerate() {
-                if step >= REST_BLOCKS + whole.len() {
+                if step >= rests[lane].len() + whole.len() {
                     owned[lane] = tail.next_block().copied().unwrap_or([0; BLOCK_LEN]);
                 }
             }
             let rows: [&[u8; BLOCK_LEN]; LANES] = std::array::from_fn(|lane| {
-                let whole = parts[lane].0;
-                if step < REST_BLOCKS {
-                    &rest_blocks(input(lane))[step]
-                } else if step < REST_BLOCKS + whole.len() {
-                    &whole[step - REST_BLOCKS]
+                let (rest, whole) = (rests[lane], parts[lane].0);
+                if step < rest.len() {
+                    &rest[step]
+                } else if step < rest.len() + whole.len() {
+                    &whole[step - rest.len()]
                 } else {
                     &owned[lane]
                 }
@@ -1575,7 +2218,7 @@ mod wide {
         {
             *state = std::array::from_fn(|word| lanes[word][lane]);
             let mut step = common;
-            while let Some(block) = leading(input(lane), whole, step) {
+            while let Some(block) = leading(rests[lane], whole, step) {
                 compress256(state, std::slice::from_ref(block));
                 step += 1;
             }
@@ -1586,14 +2229,14 @@ mod wide {
         }
     }
 
-    /// Block `step` of an input's message after its first block, among its header blocks and then its whole body blocks; `None` once the tail begins.
+    /// `step` counts header and whole body blocks starting just after the first block. `leading` returns `None` for steps at or beyond the tail boundary.
     fn leading<'b>(
-        input: &MacInput<'b>,
+        rest: &'b [[u8; BLOCK_LEN]],
         whole: &'b [[u8; BLOCK_LEN]],
         step: usize,
     ) -> Option<&'b [u8; BLOCK_LEN]> {
-        match step.checked_sub(REST_BLOCKS) {
-            None => Some(&rest_blocks(input)[step]),
+        match step.checked_sub(rest.len()) {
+            None => Some(&rest[step]),
             Some(at) => whole.get(at),
         }
     }

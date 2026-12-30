@@ -131,8 +131,8 @@ fn every_recorded_standbys_call_places_the_exact_trace_and_binds_it() {
     let stub = scratch.0.join("stub");
     let traces = list(field(&RECORD, "traces"));
     let declaration = standbys::declaration().unwrap();
-    assert_eq!(traces.len(), 97);
-    assert_eq!(declaration.traces().len(), 97);
+    assert_eq!(traces.len(), 113);
+    assert_eq!(declaration.traces().len(), 113);
     verify_fixtures(
         &top().join(declaration.directory()),
         &top().join("quint"),
@@ -189,7 +189,7 @@ fn every_recorded_standbys_call_places_the_exact_trace_and_binds_it() {
     assert!(done.stdout.is_empty());
     assert!(done.stderr.is_empty());
     assert_eq!(fs::read_to_string(scratch.0.join("calls")).unwrap(), names);
-    assert_eq!(fs::read_dir(&output).unwrap().count(), 194);
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 226);
     let model = fs::read(top().join("quint/standbys.qnt")).unwrap();
     for row in traces {
         let [name, _, _, sha, case_sha, _] = list(row) else {
@@ -337,7 +337,7 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
             }
             "nonzero" => "standbys_fixtures: run_capRefusesSecond: Quint ended with exit status: 4",
             "timeout" if cfg!(target_os = "linux") => {
-                "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds; its process group was stopped"
+                "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds; its leader ended and its process group was sent the stop's signals"
             }
             "timeout" => {
                 "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds and was sent SIGKILL"

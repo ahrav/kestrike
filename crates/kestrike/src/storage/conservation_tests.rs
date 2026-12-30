@@ -104,6 +104,32 @@ fn a_clean_snapshot_and_an_abandoned_resident_pass() {
     assert_eq!(judged(|holdings, _| holdings.words[0] |= ABANDONED), Ok(()));
 }
 
+#[test]
+fn unheld_units_outside_the_free_runs_pass_exactly_as_the_count_of_kept_units() {
+    // The clean snapshot leaves units 3..8 and 9..13 unheld.
+    type Runs = &'static [(u64, u64)];
+    let rows: [(Runs, u64, bool); 9] = [
+        (&[(3, 4), (9, 4)], 1, true),
+        (&[(4, 4), (9, 4)], 1, true),
+        (&[(3, 2), (6, 2), (9, 4)], 1, true),
+        (&[(3, 5)], 4, true),
+        (&[(3, 4), (9, 4)], 0, false),
+        (&[(3, 4), (9, 4)], 2, false),
+        (&[(3, 5), (9, 4)], 1, false),
+        (&[(3, 2), (5, 2), (9, 4)], 1, false),
+        (&[(3, 4), (8, 5)], 1, false),
+    ];
+    for (runs, kept, passes) in rows {
+        let judgment = judged(|holdings, _| {
+            holdings.free_runs = runs.to_vec();
+            holdings.kept_units = kept;
+            holdings.raw.free = (9 - kept.min(4) as usize) * super::IO_UNIT;
+        });
+        let expected = if passes { Ok(()) } else { Err(Fault::FreeRuns) };
+        assert_eq!(judgment, expected, "{runs:?} with {kept} kept units");
+    }
+}
+
 /// Each edited snapshot fails by its own fault, with every check before it
 /// passing.
 #[test]
@@ -493,18 +519,54 @@ fn the_free_slot_copy_covers_level_0_of_a_64_and_a_65_slot_set() {
     padded.holdings_into(&mut holdings);
     assert_eq!(holdings.judge(&[]), Ok(()));
     assert_eq!(holdings.free_slots.len(), 128, "one padded word");
-    for bit in [65, 127] {
-        edit_tables(&padded, |tables| tables.free_slots().give(bit));
-        padded.holdings_into(&mut holdings);
+    each_bit_past_the_last_slot_fails_at_the_bit(&padded, &mut holdings, [65, 127]);
+}
+
+/// Sets each of `bits`, which lie past the last slot, in the live free-slot
+/// set in turn: the copy fails the rule at that bit and passes once the bit
+/// is taken back.
+fn each_bit_past_the_last_slot_fails_at_the_bit(
+    storage: &Storage<TestPlatform>,
+    holdings: &mut Holdings,
+    bits: [usize; 2],
+) {
+    for bit in bits {
+        edit_tables(storage, |tables| tables.free_slots().give(bit));
+        storage.holdings_into(holdings);
         assert_eq!(
             holdings.judge(&[]),
             Err(Fault::FreeSlots { slot: bit as u32 }),
             "bit {bit}"
         );
-        edit_tables(&padded, |tables| tables.free_slots().take(bit));
-        padded.holdings_into(&mut holdings);
+        edit_tables(storage, |tables| tables.free_slots().take(bit));
+        storage.holdings_into(holdings);
         assert_eq!(holdings.judge(&[]), Ok(()), "bit {bit} restored");
     }
+}
+
+/// The copy reaches a third level-0 word: a 129-slot set copies 192
+/// flags, its last slot's among them, a slot of the second word taken out
+/// of the set fails the rule at that slot, and a bit set past the last
+/// slot fails the rule at the bit.
+#[test]
+fn the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set() {
+    let wide = sized(129);
+    let mut holdings = Holdings::default();
+    wide.holdings_into(&mut holdings);
+    assert_eq!(holdings.judge(&[]), Ok(()));
+    assert_eq!(holdings.free_slots.len(), 192, "three level-0 words");
+    assert!(holdings.free_slots[128], "the last slot is free");
+    edit_tables(&wide, |tables| tables.free_slots().take(70));
+    wide.holdings_into(&mut holdings);
+    assert_eq!(
+        holdings.judge(&[]),
+        Err(Fault::FreeSlots { slot: 70 }),
+        "slot 70 taken out of the set"
+    );
+    edit_tables(&wide, |tables| tables.free_slots().give(70));
+    wide.holdings_into(&mut holdings);
+    assert_eq!(holdings.judge(&[]), Ok(()), "slot 70 restored");
+    each_bit_past_the_last_slot_fails_at_the_bit(&wide, &mut holdings, [129, 191]);
 }
 
 /// The judge accepts a published three-extent sequence beside a direct

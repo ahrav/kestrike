@@ -23,8 +23,8 @@ use super::{
 use crate::client::Client;
 use crate::credentials::Role;
 use crate::ec2::replay::{
-    Answer, Replay, Sent, ZONE, ZONE_NAMES, assert_each_fault_gives, bounds_of, bounds_with,
-    client, client_in, fixture, offline, ok, unusable,
+    Answer, Replay, Sent, ZONE, ZONE_NAMES, assert_each_fault_gives, bounds_of, client, client_in,
+    fixture, offline, ok, unusable,
 };
 use crate::loopback::{Manual, Resend, origin, refused, reset};
 use crate::wire::{Https, LostAt, Wire};
@@ -161,7 +161,7 @@ fn owning() -> ShardRecord {
 
 fn witness() -> Detachable {
     let witness = reconciler(EventKind::Ended)
-        .detachable(&owning(), volume(), host())
+        .detachable(ZONE, &owning(), volume(), host(), &[], &[])
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),
@@ -404,6 +404,22 @@ fn an_unsendable_create_is_unknown_before_any_request() {
                 ..LAYOUT
             },
         ),
+        (
+            "one delta block",
+            TOKEN,
+            Layout {
+                units: 30,
+                ..LAYOUT
+            },
+        ),
+        (
+            "five delta blocks",
+            TOKEN,
+            Layout {
+                units: 34,
+                ..LAYOUT
+            },
+        ),
     ] {
         let replay = Replay::default();
         let outcome = actions(&replay).create(token, layout);
@@ -411,7 +427,7 @@ fn an_unsendable_create_is_unknown_before_any_request() {
         assert_eq!(replay.count(), 0, "{name}");
     }
     let longest = "a".repeat(64);
-    for (fits, tag) in [(units - 2, "131071998"), (30, "30")] {
+    for (fits, tag) in [(units - 2, "131071998"), (35, "35")] {
         let replay = Replay::new([ok(&fixture("create-volume.xml"))]);
         let layout = Layout {
             units: fits,
@@ -432,6 +448,24 @@ fn an_unsendable_create_is_unknown_before_any_request() {
 
 /// `admits` reports layout refusals locally using the adapter's `VolumeSpec`, which `create` checks before
 /// sending a request.
+/// The rates a spec states for its volumes, worked by hand from the two
+/// figures `io2` provisions: 0.256 MiB a second for each provisioned IOPS,
+/// 268,435.456 bytes, and at most 4,000 MiB a second, 4,194,304,000 bytes.
+/// 100 IOPS give 26,843,545 bytes with the fraction dropped and 3,000 give
+/// 805,306,368; 15,625 give the most exactly, and 16,000 and 256,000 stay
+/// there. A rate with no most would state 68,719,476,736 bytes for 256,000
+/// IOPS, 16 times what the volume completes.
+#[test]
+fn a_spec_states_the_two_rates_io2_provisions_for_its_iops() {
+    let rates = |iops: u32| VolumeSpec { iops, ..spec() }.rates();
+    assert_eq!(rates(100), (100, 26_843_545));
+    assert_eq!(rates(3_000), (3_000, 805_306_368));
+    assert_eq!(rates(15_624), (15_624, 4_194_035_564));
+    assert_eq!(rates(15_625), (15_625, 4_194_304_000));
+    assert_eq!(rates(16_000), (16_000, 4_194_304_000));
+    assert_eq!(rates(256_000), (256_000, 4_194_304_000));
+}
+
 #[test]
 fn admits_reports_the_refusal_of_a_layout_the_volume_spec_does_not_hold() {
     use kestrike::failover::records::LayoutRefusal;
@@ -445,9 +479,14 @@ fn admits_reports_the_refusal_of_a_layout_the_volume_spec_does_not_hold() {
     };
     assert_eq!(adapter.admits(&layout_of(units - 1)), Err(narrow));
     assert_eq!(adapter.admits(&layout_of(units - 2)), Ok(()));
-    let floor = LayoutRefusal::NoDeltaBlock { units: 29 };
-    assert_eq!(adapter.admits(&layout_of(29)), Err(floor));
-    assert_eq!(adapter.admits(&layout_of(30)), Ok(()));
+    for below in [29, 30, 34] {
+        let floor = LayoutRefusal::TooFewDeltaBlocks {
+            units: below,
+            least: 35,
+        };
+        assert_eq!(adapter.admits(&layout_of(below)), Err(floor));
+    }
+    assert_eq!(adapter.admits(&layout_of(35)), Ok(()));
     assert_eq!(replay.count(), 0);
 }
 
@@ -1809,7 +1848,7 @@ fn a_detach_names_the_instance_without_force_and_maps_its_replies() {
 
 fn relisted() -> Relisted {
     let witness = reconciler(EventKind::Gone)
-        .relisted(&owning(), volume(), host())
+        .relisted(ZONE, &owning(), volume(), host(), &[], &[], &[])
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),
@@ -2150,9 +2189,10 @@ fn a_wire_that_sends_again_fails_the_one_attempt_check() {
 }
 
 /// The adapter builds for an EC2 client of the zone's region with a spec of
-/// `io2` values that holds the replacement layout.
+/// `io2` values, and `create` refuses a layout wider than a volume of the
+/// spec holds.
 #[test]
-fn the_adapter_builds_only_for_its_zone_and_a_spec_that_holds_the_layout() {
+fn the_adapter_builds_only_for_its_zone_and_an_io2_spec_and_creates_only_a_layout_the_spec_holds() {
     for (region, name, served) in ZONE_NAMES {
         let standard = name
             .strip_prefix(region)
@@ -2236,20 +2276,23 @@ fn the_adapter_builds_only_for_its_zone_and_a_spec_that_holds_the_layout() {
         iops: 4_000,
         kms_key: None,
     };
-    for (units, built) in [
-        ((4 << 18) - 2, true),
-        ((4 << 18) - 1, false),
-        (4 << 18, false),
-    ] {
-        let replacement = Layout {
+    // A volume of 4 GiB holds 4 << 18 units, and a layout fits it with two payload units left.
+    for (units, sends) in [(4 << 18, 0), ((4 << 18) - 1, 0), ((4 << 18) - 2, 1)] {
+        let replay = Replay::new([ok(&fixture("create-volume.xml"))]);
+        let mut adapter = actions_with(client(replay.clone(), "fake", DEADLINE), four.clone());
+        let layout = Layout {
             units,
             slots: 3,
             slot_units: 3,
             entries: 64,
         };
-        let bounds = bounds_with(ZONE, "us-east-1a", replacement);
-        let built_actions = VolumeActions::new(offline("us-east-1"), &bounds, four.clone());
-        assert_eq!(built_actions.is_some(), built, "{units} units");
+        let created = adapter.create(TOKEN, layout);
+        let expected = match sends {
+            0 => Err(CreateError::Unknown),
+            _ => Ok(VolumeId::new(CREATED).unwrap()),
+        };
+        assert_eq!(created, expected, "{units} units");
+        assert_eq!(replay.count(), sends, "{units} units");
     }
 }
 

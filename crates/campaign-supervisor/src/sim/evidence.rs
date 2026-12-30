@@ -126,7 +126,7 @@ pub(super) fn evidence_read_error(path: &Path, error: crate::store::Error) -> St
             incomplete(format!("{} cannot be read: {error}", path.display()))
         }
         crate::store::Error::Refused(error) => incomplete(format!(
-            "{} evidence path is refused: {error:?}",
+            "{} evidence path is refused: {error}",
             path.display()
         )),
         error => incomplete(format!(

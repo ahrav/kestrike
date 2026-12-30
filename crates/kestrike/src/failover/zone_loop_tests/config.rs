@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
-use crate::failover::records::{Layout, LayoutRefusal};
-use crate::failover::sim::layout;
+
+use crate::failover::single_reach::WINDOW_MAX_US;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::config::*;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -30,7 +30,6 @@ fn config_with(shards: usize, report_period_us: u64) -> ZoneConfig {
         name,
         shards,
         owner(),
-        layout(),
         directory,
         report_period_us,
         Controller::Absent,
@@ -49,28 +48,6 @@ fn refusal(change: impl FnOnce(&mut ZoneConfig)) -> ConfigRefusal {
     let mut config = config_of(8);
     change(&mut config);
     config.validate().unwrap_err()
-}
-
-/// LAYOUT-CREATED: a replacement layout the configuration admits is one a validated volume can hold, so its prefix
-/// stops at `PREFIX_UNIT_MAX` units and the successor step of a single-reach shard admits it.
-#[test]
-fn a_replacement_layout_past_the_widest_prefix_a_validated_volume_holds_is_refused() {
-    use crate::storage::PREFIX_UNIT_MAX;
-    let validated = |units: u64| {
-        let mut config = config_of(8);
-        config.replacement.units = units;
-        assert_eq!(config.replacement.check_floor(), Ok(()), "{units}");
-        config.validate().map(|_| ())
-    };
-    assert_eq!(validated(PREFIX_UNIT_MAX), Ok(()));
-    for units in [PREFIX_UNIT_MAX + 1, PREFIX_UNIT_MAX + 2, u64::MAX] {
-        let max = PREFIX_UNIT_MAX;
-        assert_eq!(
-            validated(units),
-            Err(ConfigRefusal::Layout(LayoutRefusal::TooWide { units, max })),
-            "{units}: the configuration admitted a replacement prefix no validated volume holds"
-        );
-    }
 }
 
 #[test]
@@ -113,12 +90,13 @@ fn the_default_configuration_validates() {
             denominator: 4
         }
     );
-    assert_eq!((c.standbys_per_host_max, HOST_ROLES_MAX), (6, 10));
+    assert_eq!((c.standbys_per_host_max, HOST_ROLES_MAX), (10, 10));
     assert_eq!(c.population_cap, 8);
     assert_eq!((c.writes_per_tick, c.calls_per_tick), (32, 8));
     assert_eq!(c.controller, Controller::Absent);
     assert_eq!(bounds.fresh_us(), 30_000_000);
     assert_eq!(bounds.silent_us(), 60_000_000);
+    assert_eq!(bounds.unserved_us(), 1_083_000_000);
     assert_eq!(bounds.cap_below_shards(&directory(4, 8)), None);
     assert_eq!(*bounds.bounds(), Bounds::new(8, 2, 36, 10, 20, 5).unwrap());
     assert_eq!(bounds.bounds().pair_cap(), 8);
@@ -188,16 +166,11 @@ fn zone_directory(zone: Zone, shards: u32) -> Directory<ReconcilerProjection> {
 
 #[test]
 fn validation_keeps_the_values_the_caller_supplies() {
-    let replacement = Layout {
-        units: 19,
-        ..layout()
-    };
     let mut config = ZoneConfig::defaults(
         Zone(2),
         "eu-west-3c".into(),
         8,
         owner(),
-        replacement,
         PathBuf::from("/srv/zone-2/directory"),
         REPORT_PERIOD_US,
         Controller::Serves,
@@ -209,14 +182,6 @@ fn validation_keeps_the_values_the_caller_supplies() {
     assert_eq!((c.zone, c.name.as_str()), (Zone(2), "eu-west-3c"));
     assert_eq!(c.directory, PathBuf::from("/srv/zone-2/directory"));
     assert_eq!(c.controller, Controller::Serves);
-    assert_eq!(
-        (
-            c.replacement.units,
-            c.replacement.slots,
-            c.replacement.entries
-        ),
-        (19, 3, 64)
-    );
     assert_eq!((c.loss_ticks, c.population_cap), (3, 5));
     assert_eq!(
         bounds.cap_below_shards(&zone_directory(Zone(2), 8)),
@@ -313,17 +278,6 @@ fn each_invalid_relation_refuses_naming_it() {
     assert_eq!(
         refusal(|c| c.owner.registrant_max = 2),
         ConfigRefusal::PairCap
-    );
-    assert_eq!(
-        refusal(|c| c.replacement.units = 18),
-        ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units: 18 })
-    );
-    assert_eq!(
-        refusal(|c| {
-            c.replacement.slots = 4;
-            c.replacement.units = 21;
-        }),
-        ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units: 21 })
     );
     assert_eq!(
         refusal(|c| c.tick_us = c.report_period_us + 1),
@@ -434,6 +388,21 @@ fn each_invalid_relation_refuses_naming_it() {
         }),
         ConfigRefusal::Silence
     );
+    assert_eq!(
+        refusal(|c| {
+            c.detach_settle_us = c.standby_target_us;
+            c.debt_max_us = c.detach_settle_us + 1;
+        }),
+        ConfigRefusal::Dwell(Field::DetachSettleUs)
+    );
+    assert_eq!(
+        refusal(|c| c.create_settle_us = c.standby_target_us),
+        ConfigRefusal::Dwell(Field::CreateSettleUs)
+    );
+    assert_eq!(
+        refusal(|c| c.enroll_stuck_us = STANDBY_WAIT_US),
+        ConfigRefusal::EnrollStuck
+    );
 }
 
 #[test]
@@ -443,6 +412,8 @@ fn an_absence_span_past_u64_refuses_and_one_below_it_validates() {
         config.tick_us = tick_us;
         config.absent_ticks = u32::MAX;
         config.standby_target_us = u64::MAX;
+        config.detach_settle_us = DETACH_SETTLE_FLOOR_US + tick_us + 1;
+        config.debt_max_us = config.detach_settle_us + 1;
         config.validate().err()
     };
     assert_eq!(span(1 << 32), None);
@@ -454,7 +425,7 @@ fn an_absence_span_past_u64_refuses_and_one_below_it_validates() {
 
 #[test]
 fn each_relation_validates_at_its_inside_edge() {
-    let inside: [fn(&mut ZoneConfig); 24] = [
+    let inside: [fn(&mut ZoneConfig); 25] = [
         |c| c.report_period_us = c.standby_target_us / 6 - 1,
         |c| c.fresh_periods = 2,
         |c| c.silent_periods = c.fresh_periods + 1,
@@ -465,17 +436,12 @@ fn each_relation_validates_at_its_inside_edge() {
         |c| c.absent_ticks = 1,
         |c| c.loss_ticks = 60,
         |c| c.owner.registrant_max = 3,
-        |c| c.replacement.units = 19,
-        |c| {
-            c.replacement.slots = 4;
-            c.replacement.units = 22;
-        },
         |c| {
             c.standby_target_us = 700_000_000;
             c.stopped_dwell_us = 650_000_000;
         },
         |c| c.attach_stuck_us = c.attach_settle_us + 1,
-        |c| c.detach_settle_us = DETACH_SETTLE_FLOOR_US + 1,
+        |c| c.detach_settle_us = DETACH_SETTLE_FLOOR_US + c.tick_us + 1,
         |c| c.debt_max_us = c.detach_settle_us + 1,
         |c| c.create_backoff_max_us = c.create_backoff_us,
         |c| {
@@ -490,6 +456,9 @@ fn each_relation_validates_at_its_inside_edge() {
         |c| c.name = "us-west-2-lax-1a".into(),
         |c| c.name = "0".into(),
         |c| c.silent_periods = 4,
+        |c| c.detach_settle_us = c.standby_target_us - 1,
+        |c| c.create_settle_us = c.standby_target_us - 1,
+        |c| c.enroll_stuck_us = STANDBY_WAIT_US + 1,
     ];
     for (row, change) in inside.into_iter().enumerate() {
         let mut config = config_with(8, 2 * TICK_US);
@@ -506,13 +475,14 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
     assert_eq!(debt_max_default(DETACH_SETTLE_US), DEBT_MAX_US);
     let validated = |settle_us: u64| {
         let mut config = config_of(8);
+        config.standby_target_us = u64::MAX;
         config.detach_settle_us = settle_us;
         config.debt_max_us = debt_max_default(settle_us);
         config.validate()
     };
     let largest = u64::MAX / FENCE_PERIODS;
     for (settle_us, bound_us) in [
-        (DETACH_SETTLE_FLOOR_US + 1, DEBT_MAX_US),
+        (DETACH_SETTLE_FLOOR_US + TICK_US + 1, DEBT_MAX_US),
         (DEBT_MAX_US / 3 + 1, DEBT_MAX_US + 3),
         (DEBT_MAX_US, 3 * DEBT_MAX_US),
         (largest, u64::MAX),
@@ -534,7 +504,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
 #[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 29] = [
+    let cases: [(Change, ConfigRefusal); 33] = [
         (
             |c| {
                 c.name.clear();
@@ -573,40 +543,9 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
         (
             |c| {
                 c.owner.registrant_max = 1;
-                c.replacement.slots = 2;
+                c.fresh_periods = 1;
             },
             ConfigRefusal::PairCap,
-        ),
-        (
-            |c| {
-                c.replacement.slots = 2;
-                c.fresh_periods = 1;
-            },
-            ConfigRefusal::Layout(LayoutRefusal::TooFewSlots { slots: 2 }),
-        ),
-        (
-            |c| c.replacement.units = 17,
-            ConfigRefusal::Layout(LayoutRefusal::BelowFloor {
-                units: 17,
-                floor: 18,
-            }),
-        ),
-        (
-            |c| {
-                c.replacement.units = 18;
-                c.fresh_periods = 1;
-            },
-            ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units: 18 }),
-        ),
-        (
-            |c| {
-                c.replacement.units = crate::storage::PREFIX_UNIT_MAX + 1;
-                c.fresh_periods = 1;
-            },
-            ConfigRefusal::Layout(LayoutRefusal::TooWide {
-                units: crate::storage::PREFIX_UNIT_MAX + 1,
-                max: crate::storage::PREFIX_UNIT_MAX,
-            }),
         ),
         (
             |c| {
@@ -642,6 +581,21 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.stopped_dwell_us = c.standby_target_us;
             },
             ConfigRefusal::Tick,
+        ),
+        (
+            |c| {
+                c.report_period_us = 3_000_000;
+                c.tick_us = 3_000_001;
+            },
+            ConfigRefusal::ReportPeriod,
+        ),
+        (
+            |c| {
+                c.report_period_us = 3_000_000;
+                c.tick_us = 1_000_000;
+                c.stopped_dwell_us = c.standby_target_us;
+            },
+            ConfigRefusal::ReportPeriod,
         ),
         (
             |c| {
@@ -684,6 +638,30 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.debt_max_us = 1;
             },
             ConfigRefusal::DetachSettle,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = DETACH_SETTLE_FLOOR_US;
+                c.owner.window = DETACH_SETTLE_FLOOR_US;
+            },
+            ConfigRefusal::DetachSettle,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = u64::MAX / FENCE_PERIODS + 1;
+                c.owner.window = u64::MAX;
+            },
+            ConfigRefusal::FenceBound,
+        ),
+        (
+            |c| {
+                c.owner.window = 300_000_000;
+                c.debt_max_us = c.detach_settle_us;
+            },
+            ConfigRefusal::WindowSettle {
+                window: 300_000_000,
+                detach_settle_us: 300_000_000,
+            },
         ),
         (
             |c| {
@@ -741,6 +719,27 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
             },
             ConfigRefusal::Overflow,
         ),
+        (
+            |c| {
+                c.report_period_us = c.standby_target_us / 6;
+                c.create_settle_us = c.standby_target_us;
+            },
+            ConfigRefusal::Silence,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = c.standby_target_us;
+                c.create_settle_us = c.standby_target_us;
+            },
+            ConfigRefusal::Dwell(Field::DetachSettleUs),
+        ),
+        (
+            |c| {
+                c.create_settle_us = c.standby_target_us;
+                c.enroll_stuck_us = STANDBY_WAIT_US;
+            },
+            ConfigRefusal::Dwell(Field::CreateSettleUs),
+        ),
     ];
     for (row, (change, expected)) in cases.into_iter().enumerate() {
         assert_eq!(refusal(change), expected, "row {row}");
@@ -748,7 +747,7 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
 }
 
 #[test]
-fn the_name_path_owner_bounds_and_layout_refuse() {
+fn the_name_path_and_owner_bounds_refuse() {
     let names = [
         String::new(),
         "us east".into(),
@@ -779,10 +778,6 @@ fn the_name_path_owner_bounds_and_layout_refuse() {
             window: 36,
             needed_above: 36
         })
-    );
-    assert_eq!(
-        refusal(|c| c.replacement.slots = 2),
-        ConfigRefusal::Layout(LayoutRefusal::TooFewSlots { slots: 2 })
     );
 }
 
@@ -852,8 +847,9 @@ fn the_settle_floor_seam_under_the_production_floor_judges_as_validate() {
             .clone()
             .validate()
             .map(|bounds| bounds.config().clone());
-        let seamed = (config.validate_under_settle_floor(DETACH_SETTLE_FLOOR_US))
-            .map(|bounds| bounds.config().clone());
+        let floor_us = DETACH_SETTLE_FLOOR_US + config.tick_us;
+        let seamed =
+            (config.validate_under_settle_floor(floor_us)).map(|bounds| bounds.config().clone());
         assert_eq!(seamed, validated, "change {at}");
     }
     let at_floor = |c: &mut ZoneConfig| c.detach_settle_us = DETACH_SETTLE_FLOOR_US;
@@ -874,4 +870,191 @@ fn the_settle_floor_seam_refuses_a_settle_time_at_or_under_its_floor() {
     assert_eq!(judged(FLOOR_US), Err(ConfigRefusal::DetachSettle));
     assert_eq!(judged(FLOOR_US - 1), Err(ConfigRefusal::DetachSettle));
     assert_eq!(judged(FLOOR_US + 1), Ok(FLOOR_US + 1));
+}
+
+#[test]
+fn validation_refuses_a_settle_time_at_or_under_the_settle_floor_plus_a_tick_period() {
+    const TICK: u64 = 30_000_000;
+    const FLOOR: u64 = DETACH_SETTLE_FLOOR_US + TICK;
+    let judged = |settle_us: u64| {
+        let mut config = config_with(8, TICK);
+        config.tick_us = TICK;
+        config.standby_target_us = u64::MAX;
+        config.debt_max_us = u64::MAX;
+        config.detach_settle_us = settle_us;
+        config
+            .validate()
+            .map(|bounds| bounds.config().detach_settle_us)
+    };
+    assert_eq!(
+        judged(DETACH_SETTLE_FLOOR_US + 1),
+        Err(ConfigRefusal::DetachSettle)
+    );
+    assert_eq!(judged(FLOOR), Err(ConfigRefusal::DetachSettle));
+    assert_eq!(judged(FLOOR + 1), Ok(FLOOR + 1));
+}
+
+#[test]
+fn a_tick_under_one_millisecond_is_refused_and_the_test_seam_admits_it() {
+    let judged = |tick_us: u64, seam: bool| {
+        let mut config = config_of(8);
+        config.tick_us = tick_us;
+        let bounds = match seam {
+            true => config.validate_under_settle_floor(DETACH_SETTLE_FLOOR_US),
+            false => config.validate(),
+        };
+        bounds.map(|bounds| bounds.config().tick_us)
+    };
+    assert_eq!(TICK_FLOOR_US, 1_000);
+    for tick_us in [1, 10, 999] {
+        assert_eq!(judged(tick_us, false), Err(ConfigRefusal::TickFloor));
+        assert_eq!(judged(tick_us, true), Ok(tick_us));
+    }
+    assert_eq!(judged(1_000, false), Ok(1_000));
+    assert_eq!(judged(0, true), Err(ConfigRefusal::Zero(Field::TickUs)));
+}
+
+#[test]
+fn a_report_period_at_or_under_three_seconds_is_refused_and_the_test_seam_admits_it() {
+    const TICK: u64 = 1_000_000;
+    let judged = |report_period_us: u64, seam: bool| {
+        let mut config = config_with(8, report_period_us);
+        config.tick_us = TICK;
+        let bounds = match seam {
+            true => config.validate_under_settle_floor(DETACH_SETTLE_FLOOR_US + TICK),
+            false => config.validate(),
+        };
+        bounds.map(|bounds| bounds.config().report_period_us)
+    };
+    assert_eq!(REPORT_PERIOD_FLOOR_US, 3_000_000);
+    for report_period_us in [TICK, 2_999_999, 3_000_000] {
+        let refused = Err(ConfigRefusal::ReportPeriod);
+        assert_eq!(judged(report_period_us, false), refused);
+        assert_eq!(judged(report_period_us, true), Ok(report_period_us));
+    }
+    assert_eq!(judged(3_000_001, false), Ok(3_000_001));
+}
+
+#[test]
+fn the_unserved_bound_follows_the_silent_window_and_the_settle_time_and_saturates() {
+    let of = |report_period_us, detach_settle_us: u64| {
+        let mut config = config_with(8, report_period_us);
+        (config.detach_settle_us, config.debt_max_us) = (detach_settle_us, u64::MAX);
+        config.standby_target_us = u64::MAX;
+        config.validate().unwrap().unserved_us()
+    };
+    let s = 1_000_000;
+    assert_eq!(of(20 * s, 150 * s), (120 + 63 + 450 + 120) * s);
+    assert_eq!(of(10 * s, u64::MAX / 3), u64::MAX);
+}
+
+#[test]
+fn a_window_that_reaches_the_settle_time_on_drifting_clocks_is_refused_and_one_microsecond_less_validates()
+ {
+    const SETTLE_US: u64 = 306_500_000;
+    const WINDOW_US: u64 = 193_500_000;
+    let judged = |window: u64, detach_settle_us: u64| {
+        let mut config = config_of(8);
+        (config.owner.window, config.detach_settle_us) = (window, detach_settle_us);
+        config.validate().map(|bounds| bounds.bounds().window())
+    };
+    let refused = |window, detach_settle_us| {
+        Err(ConfigRefusal::WindowSettle {
+            window,
+            detach_settle_us,
+        })
+    };
+    let bound = "both fields in microseconds: 193,500,000 times 1,226,000 and 306,500,000 times 774,000 are \
+                 237,231,000,000,000 each";
+    assert_eq!(
+        judged(WINDOW_US - 1, SETTLE_US),
+        Ok(WINDOW_US - 1),
+        "{bound}"
+    );
+    assert_eq!(
+        judged(WINDOW_US, SETTLE_US),
+        refused(WINDOW_US, SETTLE_US),
+        "{bound}"
+    );
+    assert_eq!(
+        judged(WINDOW_US + 1, SETTLE_US),
+        refused(WINDOW_US + 1, SETTLE_US),
+        "{bound}"
+    );
+    assert_eq!(judged(SETTLE_US, SETTLE_US), refused(SETTLE_US, SETTLE_US));
+    assert_eq!(
+        judged(SETTLE_US - 1, SETTLE_US),
+        refused(SETTLE_US - 1, SETTLE_US)
+    );
+    let default =
+        "232,200,000,000,000 / 1,226,000 is 189,396,411.09 under the default settle time of 300 s";
+    assert_eq!(
+        judged(189_396_411, DETACH_SETTLE_US),
+        Ok(189_396_411),
+        "{default}"
+    );
+    assert_eq!(
+        judged(189_396_412, DETACH_SETTLE_US),
+        refused(189_396_412, DETACH_SETTLE_US),
+        "{default}"
+    );
+    let least_us = DETACH_SETTLE_FLOOR_US + TICK_US + 1;
+    for settle_us in [DETACH_SETTLE_US, least_us] {
+        assert_eq!(
+            judged(WINDOW_MAX_US, settle_us),
+            Ok(WINDOW_MAX_US),
+            "a window of 10 s under a settle time of {settle_us} us"
+        );
+    }
+}
+
+#[test]
+fn a_window_whose_scaled_product_passes_64_bits_is_refused() {
+    for window in [15_046_283_910_041, u64::MAX - 5, u64::MAX] {
+        let mut config = config_of(8);
+        (config.owner.window, config.owner.clock_error) = (window, 0);
+        assert_eq!(
+            config.validate().err(),
+            Some(ConfigRefusal::WindowSettle {
+                window,
+                detach_settle_us: DETACH_SETTLE_US,
+            }),
+            "a window of {window} us: 15,046,283,910,041 times 1,226,000 is 2^64 + 714,384, and 714,384 is below \
+             the default settle time's 232,200,000,000,000"
+        );
+    }
+}
+
+#[test]
+fn the_window_refusal_prints_both_values_and_the_fields_to_change() {
+    let refusal = ConfigRefusal::WindowSettle {
+        window: 250_000_000,
+        detach_settle_us: 300_000_000,
+    };
+    assert_eq!(
+        refusal.to_string(),
+        "`owner.window`, 250000000, times 1226000 must be below `detach_settle_us`, 300000000, times 774000: \
+         raise `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+    );
+}
+
+/// WINDOW-BELOW-SETTLE over the defaults. A serving window at the single-reach ceiling, on a clock 226,000 parts
+/// per million slow, ends inside the default settle time and the default stopped dwell, each on a clock as fast.
+/// The least settle time `validate` admits passes the same comparison, so each settle time a zone runs with
+/// covers a window at that ceiling. A default lowered to an owner's window fails here, and so does a ceiling
+/// raised to the settle floor.
+#[test]
+fn the_default_settle_time_and_stopped_dwell_outlast_a_window_at_the_ceiling_on_drifting_clocks() {
+    let config = config_of(8);
+    let (fastest, slowest) = (1_000_000 - 226_000, 1_000_000 + 226_000);
+    for (name, time_us) in [
+        ("the default `detach_settle_us`", config.detach_settle_us),
+        ("the default `stopped_dwell_us`", config.stopped_dwell_us),
+        ("`DETACH_SETTLE_FLOOR_US`", DETACH_SETTLE_FLOOR_US),
+    ] {
+        assert!(
+            time_us * fastest > WINDOW_MAX_US * slowest,
+            "{name}, {time_us} us on the fastest clock, outlasts a window of {WINDOW_MAX_US} us on the slowest"
+        );
+    }
 }

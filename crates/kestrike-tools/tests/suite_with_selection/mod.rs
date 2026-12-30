@@ -814,24 +814,21 @@ impl Case {
     /// A case under the scratch root `root`, or why none is made there, with nothing made. The
     /// root's links are resolved first, and the case's directory is made under the resolved
     /// path: that is the path the case keeps and that its drop removes with all under it. A
-    /// root is refused where the library's `shared_directories` names a member of its resolved
-    /// lineage, a directory that another user than this one and root owns or that its group or
-    /// other users can write: such a user can put another directory at a name of that lineage,
+    /// root is refused where the test support's `judgment` refuses its resolved lineage for a
+    /// member that another user than this one and root owns or that its group or other users
+    /// can write: such a user can put another directory at a name of that lineage,
     /// the case's own among them, between the case's making and its removal, and the removal
     /// would then take a directory that is none of the case's.
     fn rooted(root: &Path, tmp: impl AsRef<OsStr>) -> Result<Self, String> {
         let resolved = root
             .canonicalize()
             .map_err(|error| format!("the scratch root {}: {error}", root.display()))?;
-        let shared = kestrike_tools::ownership::shared_directories(&resolved)
-            .map_err(|error| error.to_string())?;
-        if !shared.is_empty() {
-            return Err(format!(
-                "no case is made under the scratch root {}: another user owns or can write \
-                 {shared:?}; build under a target directory of your own",
+        let resolved = crate::scratch_support::judgment(&resolved).map_err(|refusal| {
+            format!(
+                "no case is made under the scratch root {}: {refusal}",
                 resolved.display()
-            ));
-        }
+            )
+        })?;
         let dir = make_temp_dir("suite-with-selection-", &resolved)
             .expect("the case's directory is made");
         let tmp = dir.join(tmp.as_ref());
@@ -1138,6 +1135,8 @@ fn unread(end: &impl AsRawFd) -> usize {
     usize::try_from(held).expect("a count of bytes")
 }
 
+/// `poll` reports `POLLERR` on a pipe's write end once every read end is closed. A child that another test thread
+/// forks holds a copy of the read end until its `execve`.
 fn readerless(end: &impl AsRawFd) -> bool {
     let mut state = libc::pollfd {
         fd: end.as_raw_fd(),
@@ -3870,6 +3869,9 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
 /// error's line. This case reads the tool's text up to the first stream's first line, closes its end of
 /// standard output and lets that stream print its next chunk, which the tool cannot write. The three
 /// streams' calls would run ten minutes more; the processes that were they are gone when the tool ends.
+///
+/// The test waits for `readerless` to return true before releasing the chunk because the tool's write can
+/// succeed while a forked child holds a copy of the read end.
 #[test]
 fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     let case = Case::new();

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-closed-admission-model-keeps-a-drained-entry",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-closed-admission-model says that a recovery loads each entry that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses that Retained admits (DrainedEntryRetained). It named a capture behind the drain as absent from the model. A returned unit is held to the bytes it was returned with, where it was held to its entry's bytes, since an entry that damage brought back need not have its own. One search is two that part the schedules by the unit of the first entry.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-closed-admission-model",
+    "reason": "The record gains DrainedEntryRetained with the control capture-starts-behind-the-drain, and a reach case that loads a drained entry from a checkpoint whose cut was proved ahead of the drain."
+  }
+}

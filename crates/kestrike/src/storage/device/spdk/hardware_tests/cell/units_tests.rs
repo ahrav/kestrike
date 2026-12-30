@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::exercise::{
-    Ended, end_record, end_status, open_record, opening, pending_end_record, record_name,
+    Ended, end_record, end_status, open_record, open_row, opening, pending_end_record, record_name,
     start_record, started, tenure_record,
 };
 use super::exercise_tests::base;
@@ -354,6 +354,12 @@ fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_envi
         "no state"
     );
     assert!(!own_unit("", state, 3, None), "a unit with no environment");
+    let replaced = Path::new("/var/lib/cell\u{fffd}");
+    let shown = |state: &str| format!("\"KESTRIKE_CELL_STATE={state}\" KESTRIKE_CELL_ORDINAL=3\n");
+    let outside = own_unit(&shown("/var/lib/cell\\377"), replaced, 3, None);
+    assert!(!outside, "a byte outside UTF-8 is no replacement character");
+    let literal = own_unit(&shown("/var/lib/cell\u{fffd}"), replaced, 3, None);
+    assert!(literal, "a shown replacement character is the path's own");
     let quoted = "KESTRIKE_CELL_STATE=/var/lib/other \
                   \"KESTRIKE_CELL_WORKLOAD=/w/a KESTRIKE_CELL_STATE=/var/lib/cell KESTRIKE_CELL_ORDINAL=3 b\" \
                   KESTRIKE_CELL_ORDINAL=4\n";
@@ -770,6 +776,36 @@ fn the_pinned_record_lines_read_back() {
     assert_eq!(ready_record(&base, 1, &digest), confirmed);
     std::fs::write(dir.join(record_name("ready", 1)), confirmed).unwrap();
     assert_eq!(ready_digest(dir, 1, &base), Ok(Some(digest)));
+}
+
+#[test]
+fn a_warm_open_record_prints_its_peak_and_reads_back() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let warm = record(Opened::Warm);
+    let line = open_row(&base, 1, warm.row(Some(8)));
+    assert!(line.contains(",\"warm_reads_peak\":8}"), "{line}");
+    std::fs::write(dir.join(record_name("open", 1)), &line).unwrap();
+    let read = opening(dir, 1, &base).unwrap().unwrap();
+    assert_eq!((read.0.open, read.1), (Opened::Warm, line.clone()));
+    let bare = open_row(&base, 1, warm.row(None));
+    assert_eq!(bare, line.replace(",\"warm_reads_peak\":8}", "}"));
+    assert_eq!(bare, open_record(&base, 1, &warm));
+    std::fs::write(dir.join(record_name("open", 1)), &bare).unwrap();
+    let read = opening(dir, 1, &base).unwrap().unwrap();
+    assert_eq!((read.0.open, read.1), (Opened::Warm, bare));
+    let null = line.replace(",\"warm_reads_peak\":8}", ",\"warm_reads_peak\":null}");
+    assert_ne!(null, line);
+    std::fs::write(dir.join(record_name("open", 1)), &null).unwrap();
+    assert!(opening(dir, 1, &base).is_err(), "{null}");
+    for unwarmed in [Opened::Cold, Opened::Refused] {
+        let cold = record(unwarmed);
+        let line = open_row(&base, 1, cold.row(Some(8)));
+        assert!(line.contains(",\"warm_reads_peak\":null}"), "{line}");
+        assert_eq!(line, open_row(&base, 1, cold.row(None)));
+        let bare = line.replace(",\"warm_reads_peak\":null}", "}");
+        assert_eq!(bare, open_record(&base, 1, &cold));
+    }
 }
 
 /// A start's wait admits the ready record and the open record of its own launch alone. A ready record of another launch, or one of no launch, ends the wait with an error that names the ready record, and so does an open record of another launch or of none beside a ready record of the launch. A reader of no launch reads the records of every launch.
@@ -2326,6 +2362,55 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
     );
 }
 
+/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
+/// command writes it, so an entry at its name above the last start is of a tenure this history cannot place,
+/// empty or ending in a cut line. `none_above` refuses it by name, and stop returns that refusal whether it
+/// ended a unit now or not, in the place of the 0 that the last start's clean end gives where no such entry
+/// stands. The last start's own endings entry is none above it: beside that start's accepted open and clean
+/// end, `none_above` passes it and stop answers 0.
+#[test]
+fn stop_refuses_an_endings_entry_above_the_last_start_ahead_of_that_start_s_clean_end() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(&scratch.anchored(), "start", 1, &start);
+    publish(&scratch.anchored(), "tenure", 1, &tenure_record(&base, 1));
+    let open = open_record(&base, 1, &record(Opened::Warm));
+    publish(&scratch.anchored(), "open", 1, &open);
+    let end = end_record(&base, 1, Ended::Clean);
+    publish(&scratch.anchored(), "end", 1, &end);
+    let read = || {
+        let stop = |ended_now| stop_exit(dir, &base, ended_now);
+        (none_above(dir, 1), stop(false), stop(true))
+    };
+    assert_eq!(read(), (Ok(()), Ok(0), Ok(0)), "no entry above the start 1");
+    let above = dir.join(record_name("endings", 2));
+    let (empty, cut) = (&b""[..], &b"{\"form\":1,\"run\":\"made"[..]);
+    let counted = [empty, cut].map(|held| {
+        std::fs::write(&above, held).unwrap();
+        read()
+    });
+    let refused = || {
+        let why = "cell-endings.2 stands above the last start 1".to_owned();
+        (Err(why.clone()), Err(why.clone()), Err(why))
+    };
+    assert_eq!(
+        counted,
+        [refused(), refused()],
+        "an empty entry and one that ends in a cut line"
+    );
+    std::fs::remove_file(above).unwrap();
+    assert_eq!(read(), (Ok(()), Ok(0), Ok(0)), "the endings entry gone");
+    // A reader that takes the first endings ordinal it lists for one above the last start, with no comparison,
+    // gives every answer above and refuses this entry, and with it the stop of a clean gated run's one start.
+    std::fs::write(dir.join(record_name("endings", 1)), cut).unwrap();
+    assert_eq!(
+        read(),
+        (Ok(()), Ok(0), Ok(0)),
+        "the start 1's own endings entry"
+    );
+}
+
 #[test]
 fn each_systemd_call_takes_a_fresh_window_of_the_limit() {
     let units = Systemd::new(60);
@@ -2746,9 +2831,9 @@ impl Watched for Watch {
         }
     }
 
-    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+    fn wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         self.ran.push("wait");
-        Ok(ExitStatus::from_raw(9))
+        Ok(Some(ExitStatus::from_raw(9)))
     }
 }
 
@@ -2899,7 +2984,8 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
         (&env, &[]),
         executable,
         (OWNER_CASE, super::subcommands::Started::Case),
-    );
+    )
+    .unwrap();
     assert_eq!(words, ebs);
     let unset = ["KESTRIKE_CELL_KEYS", "KESTRIKE_CELL_EVENT"].map(str::to_owned);
     let mut unsetting = cased_words(
@@ -2908,7 +2994,8 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
         (&env, &unset),
         executable,
         (OWNER_CASE, super::subcommands::Started::Case),
-    );
+    )
+    .unwrap();
     let at = unsetting
         .iter()
         .position(|word| word == executable)
@@ -2930,7 +3017,8 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
         (&env, &[]),
         executable,
         (case, super::subcommands::Started::Case),
-    );
+    )
+    .unwrap();
     let exact = other.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(other[exact + 1], case);
     assert_eq!(
@@ -3045,7 +3133,6 @@ pub(crate) struct Placed {
     pub(crate) read: Vec<(String, (u64, u64))>,
     pub(crate) listings: u32,
     pub(crate) stuck: bool,
-    pub(crate) unloaded_at_read: Vec<String>,
 }
 
 impl Placed {
@@ -3056,7 +3143,6 @@ impl Placed {
             read: Vec::new(),
             listings: 0,
             stuck: false,
-            unloaded_at_read: Vec::new(),
         }
     }
 }
@@ -3064,10 +3150,7 @@ impl Placed {
 impl Units for Placed {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
         self.listings += 1;
-        let gone = |unit: &String| {
-            self.unloaded_at_read.contains(unit) && self.read.iter().any(|(read, _)| read == unit)
-        };
-        let listed = |unit: &&String| (self.stuck || !self.stopped.contains(unit)) && !gone(unit);
+        let listed = |unit: &&String| self.stuck || !self.stopped.contains(unit);
         let shown = |unit: &String| Live {
             unit: unit.clone(),
             state: Some("active".to_owned()),
@@ -3084,9 +3167,6 @@ impl Units for Placed {
 
     fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
         self.read.push((unit.to_owned(), state));
-        if self.unloaded_at_read.iter().any(|gone| gone == unit) {
-            return stated_over("", state);
-        }
         let listed = self.live.iter().find(|(live, _)| live == unit);
         let (_, environment) = listed.expect("a listed unit");
         stated_over(environment.as_ref().map_err(Clone::clone)?, state)
@@ -3157,10 +3237,48 @@ fn a_unit_is_launched_over_a_state_directory_only_where_one_entry_states_its_dev
             format!("\"{name}=64768:77"),
             "a quote that never closes",
         ),
+        (
+            "each lettered escape",
+            format!("\"{name}=\\a\\b\\t\\n\\v\\f\\r\""),
+            "directory, \"\\u{7}\\u{8}\\t\\n\\u{b}\\u{c}\\r\"",
+        ),
+        (
+            "each escaped printable byte",
+            format!("\"{name}=\\\\\\\"\\`\\$\""),
+            "directory, \"\\\\\\\"`$\"",
+        ),
+        (
+            "the octal escapes at their bounds",
+            format!("\"{name}=\\033\\037\\177\""),
+            "directory, \"\\u{1b}\\u{1f}\\u{7f}\"",
+        ),
+        (
+            "an octal escape of a byte outside UTF-8",
+            format!("\"{name}=64768:7\\3777\""),
+            "directory, \"64768:7\u{fffd}7\"",
+        ),
     ];
+    let shown = format!("\"{name}=64768:7\\0017\"");
+    for held in [(64_768, 70_017), held] {
+        let refused = stated_over(&shown, held).expect_err("an octal escape of a control byte");
+        let another = format!("its {name} names another state directory, \"64768:7\\u{{1}}7\"");
+        assert_eq!(refused, another, "{held:?}");
+    }
     for (what, environment, why) in rows {
         let refused = stated_over(&environment, held).expect_err(what);
         assert!(refused.contains(why), "{what}: {refused}");
+    }
+    let unwritten = [
+        "\\q", "\\'", "\\x01", "\\8", "\\04", "\\048", "\\400", "\\067", "\\012", "\\", "\\e",
+        "\\040", "\\176",
+    ];
+    for escape in unwritten {
+        let environment = format!("\"{name}=64768:7{escape}7\"");
+        let refused = stated_over(&environment, held).expect_err(escape);
+        assert!(
+            refused.contains("an escape systemctl does not write"),
+            "{escape}: {refused}"
+        );
     }
     let quoted = format!("KESTRIKE_CELL_RUN=r\t\"{name}=64768:77\"\n");
     assert_eq!(stated_over(&quoted, held), Ok(()), "a quoted entry");
@@ -3171,6 +3289,9 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     let scratch = Scratch::new();
     let base = base(scratch.path());
     let other = (STATE.0, STATE.1 + 1);
+    let unslept = |state, units: &mut Placed, clock: &mut dyn FnMut() -> Option<u64>| {
+        ended_by(&base, state, units, (clock, 3), &mut |_| {})
+    };
     let unit = |ordinal: u64| unit_name(&base, ordinal);
     let unread = "systemctl show made-run-1-4-6: exit status: 1";
     let twice = format!(
@@ -3214,7 +3335,7 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
         readings += 1;
         Some(readings)
     };
-    let refusal = ended(&base, STATE, &mut units, (&mut counted, 3)).unwrap_err();
+    let refusal = unslept(STATE, &mut units, &mut counted).unwrap_err();
     named(&refusal);
     assert_eq!(units.stopped, [unit(1), unit(5)], "the held directory's");
     let read: Vec<String> = units.read.iter().map(|(unit, _)| unit.clone()).collect();
@@ -3223,7 +3344,7 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     assert_eq!((units.listings, readings), (2, 2), "no wait on a unit left");
 
     let mut foreign = Placed::of(listed().into_iter().skip(1).take(3).collect());
-    let refusal = ended(&base, STATE, &mut foreign, (&mut clock(), 3)).unwrap_err();
+    let refusal = unslept(STATE, &mut foreign, &mut clock()).unwrap_err();
     assert_eq!(
         refusal.matches("stop left the unit").count(),
         3,
@@ -3232,16 +3353,16 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     assert_eq!((foreign.stopped.len(), foreign.listings), (0, 2));
 
     let mut own = Placed::of(vec![(unit(1), Ok(launched_at(STATE)))]);
-    assert_eq!(ended(&base, STATE, &mut own, (&mut clock(), 3)), Ok(true));
+    assert_eq!(unslept(STATE, &mut own, &mut clock()), Ok(true));
     assert_eq!(own.stopped, [unit(1)]);
-    let held_elsewhere = ended(&base, other, &mut Placed::of(listed()), (&mut clock(), 3));
+    let held_elsewhere = unslept(other, &mut Placed::of(listed()), &mut clock());
     let held_elsewhere = held_elsewhere.unwrap_err();
     assert!(held_elsewhere.contains(&format!("unit {} running", unit(1))));
     assert!(!held_elsewhere.contains(&format!("unit {} running", unit(2))));
 
     let mut stuck = Placed::of(listed());
     stuck.stuck = true;
-    let late = ended(&base, STATE, &mut stuck, (&mut clock(), 3)).unwrap_err();
+    let late = unslept(STATE, &mut stuck, &mut clock()).unwrap_err();
     assert!(
         late.starts_with("a unit of the cycle stayed active past the limit; "),
         "{late}"
@@ -3261,96 +3382,111 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
         unit_name(&base, 3),
     );
     let left = format!("stop left the unit {stays} running: it states no KESTRIKE_CELL_STATE_ID");
-    let placed = |listed: &[&String], unloaded: &[&String]| {
-        let environment = |unit: &String| match *unit == stays {
-            true => String::new(),
-            false => launched_at(STATE),
-        };
-        let live = listed
-            .iter()
-            .map(|unit| ((*unit).clone(), Ok(environment(unit))));
-        let mut units = Placed::of(live.collect());
-        units.unloaded_at_read = unloaded.iter().map(|unit| (*unit).clone()).collect();
-        units
-    };
+    let held = launched_at(STATE);
+    // The clock reads the count of listings, so a pause behind listing `n` is what is left of the limit there.
+    let list = || "list".to_owned();
+    let pause = |left_us: u64| format!("pause {:?}", Duration::from_micros(left_us));
+    let read_of = |unit: &String| format!("read {unit}");
+    let stop_of = |unit: &String| format!("stop {unit}");
     type Row<'r> = (
         &'r str,
-        &'r [&'r String],
-        &'r [&'r String],
+        &'r [&'r [&'r String]],
+        &'r [(&'r String, &'r str)],
+        u64,
         Result<bool, String>,
-        &'r [&'r String],
+        Vec<String>,
     );
-    let rows: [Row<'_>; 5] = [
+    let listed_late = format!("the cycle's units were listed at or past the limit; {left}");
+    let rows: [Row<'_>; 8] = [
         (
             "a unit unloaded at its read",
-            &[&gone],
-            &[&gone],
+            &[&[&gone], &[]],
+            &[(&gone, "")],
+            3,
             Ok(false),
-            &[],
+            vec![list(), read_of(&gone), pause(2), list()],
         ),
         (
             "the same unit read ahead of its end",
-            &[&gone],
-            &[],
+            &[&[&gone], &[]],
+            &[(&gone, held.as_str())],
+            3,
             Ok(true),
-            &[&gone],
+            vec![list(), read_of(&gone), stop_of(&gone), pause(2), list()],
         ),
         (
             "beside a unit it stops",
-            &[&own, &gone],
-            &[&gone],
+            &[&[&own, &gone], &[]],
+            &[(&own, held.as_str()), (&gone, "")],
+            3,
             Ok(true),
-            &[&own],
+            vec![
+                list(),
+                read_of(&own),
+                stop_of(&own),
+                read_of(&gone),
+                pause(2),
+                list(),
+            ],
         ),
         (
             "a refused unit still listed",
-            &[&stays],
-            &[],
+            &[&[&stays], &[&stays]],
+            &[(&stays, "")],
+            3,
             Err(left.clone()),
-            &[],
+            vec![list(), read_of(&stays), pause(2), list()],
         ),
         (
             "beside a refused unit still listed",
-            &[&gone, &stays],
-            &[&gone],
+            &[&[&gone, &stays], &[&stays]],
+            &[(&gone, ""), (&stays, "")],
+            3,
             Err(left.clone()),
-            &[],
+            vec![list(), read_of(&gone), read_of(&stays), pause(2), list()],
+        ),
+        (
+            "a refused unit still listed at the limit",
+            &[&[&stays], &[&stays]],
+            &[(&stays, "")],
+            2,
+            Err(listed_late),
+            vec![list(), read_of(&stays), pause(1), list()],
+        ),
+        (
+            "a refused unit that the listing at the limit first omits",
+            &[&[&gone], &[]],
+            &[(&gone, "")],
+            2,
+            Err("the cycle's units were listed at or past the limit".to_owned()),
+            vec![list(), read_of(&gone), pause(1), list()],
+        ),
+        (
+            "a gone unit at the limit",
+            &[&[&own, &gone], &[&own], &[&own]],
+            &[(&own, held.as_str()), (&gone, "")],
+            3,
+            Err("a unit of the cycle stayed active past the limit".to_owned()),
+            vec![
+                list(),
+                read_of(&own),
+                stop_of(&own),
+                read_of(&gone),
+                pause(2),
+                list(),
+                pause(1),
+                list(),
+            ],
         ),
     ];
-    for (what, listed, unloaded, outcome, stopped) in rows {
-        let mut units = placed(listed, unloaded);
-        let ended_now = ended(&base, STATE, &mut units, (&mut clock(), 3));
-        assert_eq!(ended_now, outcome, "{what}");
-        let asked: Vec<&String> = units.stopped.iter().collect();
-        assert_eq!(asked, stopped, "{what}: the stop requests");
-        let read: Vec<&String> = units.read.iter().map(|(unit, _)| unit).collect();
-        assert_eq!(read, listed, "{what}: one read of each listed unit");
-        assert_eq!(
-            units.listings, 2,
-            "{what}: a listing behind the refused read"
-        );
+    for (what, listings, launches, limit_us, outcome, log) in rows {
+        let mut units = Scripted::of(listings, launches);
+        assert_eq!(units.ended_within(&base, limit_us), outcome, "{what}");
+        assert_eq!(*units.log.borrow(), log, "{what}");
+        assert!(units.listings.is_empty(), "{what}: each scripted listing");
+        assert!(units.launches.is_empty(), "{what}: each scripted read");
     }
-
-    let mut late = placed(&[&stays], &[]);
-    let listed_late = ended(&base, STATE, &mut late, (&mut clock(), 2));
-    let listed_late_text = format!("the cycle's units were listed at or past the limit; {left}");
-    assert_eq!(listed_late, Err(listed_late_text));
-    assert_eq!((late.stopped.len(), late.listings), (0, 2));
-    let mut stuck = placed(&[&own, &gone], &[&gone]);
-    stuck.stuck = true;
-    let stayed = ended(&base, STATE, &mut stuck, (&mut clock(), 3));
-    let stayed_text = "a unit of the cycle stayed active past the limit";
-    assert_eq!(
-        stayed,
-        Err(stayed_text.to_owned()),
-        "a gone unit at the limit"
-    );
-    assert_eq!(
-        (stuck.stopped.clone(), stuck.listings),
-        (vec![own.clone()], 3)
-    );
-
-    let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
+    let (list, pause) = (list(), format!("pause {POLL:?}"));
     let read = format!("read {stays}");
     let mut unnamed = Scripted::of(&[&[&stays]], &[(&stays, "")]);
     let row = Live {
@@ -3386,7 +3522,8 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
         &[&[&gone], &[&own]],
         &[(&gone, ""), (&own, &launched_at(STATE))],
     );
-    failing.failing.push(own.clone());
+    let failed = format!("systemctl stop {own}: exit status: 1");
+    failing.stops.push((own.clone(), Err(failed)));
     let refused = failing.ended(&base);
     assert_eq!(
         refused,
@@ -3410,9 +3547,9 @@ const UNSCRIPTED: &str = "the stand-in holds no further listing";
 struct Scripted {
     listings: std::collections::VecDeque<Result<Vec<Live>, String>>,
     launches: Vec<(String, String)>,
-    failing: Vec<String>,
-    absent: Vec<String>,
+    stops: Vec<(String, Result<Stopped, String>)>,
     log: Rc<RefCell<Vec<String>>>,
+    listed: Rc<Cell<u64>>,
 }
 
 impl Scripted {
@@ -3433,29 +3570,29 @@ impl Scripted {
     }
 
     fn ended(&mut self, base: &super::inputs::Base) -> Result<bool, String> {
-        let log = Rc::clone(&self.log);
+        self.ended_within(base, u64::MAX)
+    }
+
+    fn ended_within(&mut self, base: &super::inputs::Base, limit_us: u64) -> Result<bool, String> {
+        let (log, listed) = (Rc::clone(&self.log), Rc::clone(&self.listed));
         let mut pause = |pause: Duration| log.borrow_mut().push(format!("pause {pause:?}"));
-        ended_by(base, STATE, self, (&mut clock(), u64::MAX), &mut pause)
+        let mut listings = || Some(listed.get());
+        ended_by(base, STATE, self, (&mut listings, limit_us), &mut pause)
     }
 }
 
 impl Units for Scripted {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
         self.log.borrow_mut().push("list".to_owned());
+        self.listed.set(self.listed.get() + 1);
         let next = self.listings.pop_front();
         next.unwrap_or_else(|| Err(UNSCRIPTED.to_owned()))
     }
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         self.log.borrow_mut().push(format!("stop {unit}"));
-        if self.failing.iter().any(|failing| failing == unit) {
-            return Err(format!("systemctl stop {unit}: exit status: 1"));
-        }
-        match self.absent.iter().position(|absent| absent == unit) {
-            Some(at) => {
-                self.absent.remove(at);
-                Ok(Stopped::Absent)
-            }
+        match self.stops.iter().position(|(stopped, _)| stopped == unit) {
+            Some(at) => self.stops.remove(at).1,
             None => Ok(Stopped::Ended),
         }
     }
@@ -3466,6 +3603,28 @@ impl Units for Scripted {
         let (_, environment) = self.launches.remove(at.expect("a scripted read"));
         stated_over(&environment, state)
     }
+}
+
+/// The second listing reaches the limit and is the first to show `own`. The queued reply for `own` verifies that `ended_by` returns the limit's error after listing `own` and before reading its launch state.
+#[test]
+fn a_unit_first_listed_at_the_limit_is_neither_read_nor_asked_to_stop() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (own, gone) = (unit_name(&base, 1), unit_name(&base, 2));
+    let held = launched_at(STATE);
+    let launches = [(&gone, ""), (&own, held.as_str())];
+    let mut units = Scripted::of(&[&[&gone], &[&own]], &launches);
+    assert_eq!(
+        units.ended_within(&base, 2),
+        Err("a unit of the cycle stayed active past the limit".to_owned())
+    );
+    // The first listing reads 1 of the limit's 2 us, so the pause is the 1 us that is left.
+    let left = Duration::from_micros(1);
+    let (list, pause) = ("list".to_owned(), format!("pause {left:?}"));
+    let log = [&list, &format!("read {gone}"), &pause, &list];
+    assert_eq!(*units.log.borrow(), log.map(String::clone));
+    assert!(units.listings.is_empty(), "each scripted listing");
+    assert_eq!(units.launches, [(own, held)], "the late unit's reply");
 }
 
 #[test]
@@ -3525,17 +3684,13 @@ fn a_refused_name_that_leaves_the_listing_and_returns_is_read_again() {
     let scratch = Scratch::new();
     let base = base(scratch.path());
     let (own, named) = (unit_name(&base, 1), unit_name(&base, 2));
-    let foreign = launched_at((STATE.0, STATE.1 + 1));
+    let (held, foreign) = (launched_at(STATE), launched_at((STATE.0, STATE.1 + 1)));
     let listings: [&[&String]; 4] = [&[&own, &named], &[&own], &[&own, &named], &[&named]];
     let launches = [
-        (&own, launched_at(STATE)),
-        (&named, UNSTATED.to_owned()),
-        (&named, foreign),
+        (&own, held.as_str()),
+        (&named, UNSTATED),
+        (&named, foreign.as_str()),
     ];
-    let launches: Vec<(&String, &str)> = launches
-        .iter()
-        .map(|(unit, environment)| (*unit, environment.as_str()))
-        .collect();
     let mut units = Scripted::of(&listings, &launches);
     let refused = format!(
         "stop left the unit {named} running: its KESTRIKE_CELL_STATE_ID names another state directory, \"64768:78\""
@@ -3560,18 +3715,100 @@ fn a_refused_name_that_leaves_the_listing_and_returns_is_read_again() {
 }
 
 #[test]
+fn of_two_stopped_names_the_one_that_leaves_the_listing_and_returns_is_read_again() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (left, stayed) = (unit_name(&base, 1), unit_name(&base, 2));
+    let held = launched_at(STATE);
+    let listings: [&[&String]; 4] = [&[&left, &stayed], &[&stayed], &[&left, &stayed], &[]];
+    let launches = [
+        (&left, held.as_str()),
+        (&stayed, held.as_str()),
+        (&left, held.as_str()),
+    ];
+    let mut units = Scripted::of(&listings, &launches);
+    assert_eq!(units.ended(&base), Ok(true));
+    let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
+    let (read, stop) = (format!("read {left}"), format!("stop {left}"));
+    let log = [
+        &list,
+        &read,
+        &stop,
+        &format!("read {stayed}"),
+        &format!("stop {stayed}"),
+        &pause,
+        &list,
+        &pause,
+        &list,
+        &read,
+        &stop,
+        &pause,
+        &list,
+    ];
+    assert_eq!(*units.log.borrow(), log.map(String::clone));
+}
+
+#[test]
+fn ended_sleeps_one_poll_between_two_listings() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let own = unit_name(&base, 1);
+    let mut units = Placed::of(vec![(own.clone(), Ok(launched_at(STATE)))]);
+    let mut read_at = Vec::new();
+    let mut stamped = || {
+        read_at.push(Instant::now());
+        u64::try_from(read_at.len()).ok()
+    };
+    let ended_now = ended(&base, STATE, &mut units, (&mut stamped, u64::MAX));
+    assert_eq!(ended_now, Ok(true));
+    assert_eq!((units.stopped.clone(), units.listings), (vec![own], 2));
+    assert_eq!(read_at.len(), 2, "one reading behind each listing");
+    let apart = read_at[1].duration_since(read_at[0]);
+    assert!(apart >= POLL, "two listings {apart:?} apart");
+}
+
+/// A pause of a whole poll where less of the limit is left sleeps past the limit.
+#[test]
+fn ended_pauses_for_what_is_left_of_its_limit_where_that_is_less_than_a_poll() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let gone = unit_name(&base, 2);
+    // The clock reads 1 us behind the first listing.
+    let rows = [
+        (20_001, Duration::from_millis(20)),
+        (50_001, POLL),
+        (u64::MAX, POLL),
+    ];
+    for (limit_us, slept) in rows {
+        let mut units = Scripted::of(&[&[&gone], &[]], &[(&gone, "")]);
+        assert_eq!(units.ended_within(&base, limit_us), Ok(false), "{limit_us}");
+        let log = [
+            "list".to_owned(),
+            format!("read {gone}"),
+            format!("pause {slept:?}"),
+            "list".to_owned(),
+        ];
+        assert_eq!(*units.log.borrow(), log, "{limit_us}");
+    }
+}
+
+#[test]
 fn a_name_whose_stop_answers_not_loaded_is_read_again_at_the_next_listing() {
     let scratch = Scratch::new();
     let base = base(scratch.path());
     let (named, other) = (unit_name(&base, 1), unit_name(&base, 2));
     let (own, foreign) = (launched_at(STATE), launched_at((STATE.0, STATE.1 + 1)));
-    let ended = |listings: &[&[&String]], launches: &[(&String, &str)]| {
+    let ended_behind = |absent: usize, listings: &[&[&String]], launches: &[(&String, &str)]| {
         let mut units = Scripted::of(listings, launches);
-        units.absent.push(named.clone());
+        let absent = std::iter::repeat_n((named.clone(), Ok(Stopped::Absent)), absent);
+        units.stops.extend(absent);
         let outcome = units.ended(&base);
         let log = units.log.borrow().clone();
+        assert_eq!(units.stops, [], "each scripted answer");
         (outcome, log)
     };
+    let ended =
+        |listings: &[&[&String]], launches: &[(&String, &str)]| ended_behind(1, listings, launches);
     let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
     let (read, stop) = (format!("read {named}"), format!("stop {named}"));
 
@@ -3596,6 +3833,12 @@ fn a_name_whose_stop_answers_not_loaded_is_read_again_at_the_next_listing() {
     let stopped_twice = [
         &list, &read, &stop, &pause, &list, &read, &stop, &pause, &list,
     ];
+    assert_eq!(log, stopped_twice.map(String::clone), "{what}");
+
+    let launches = [(&named, own.as_str()), (&named, own.as_str())];
+    let (outcome, log) = ended_behind(2, &[&[&named], &[&named], &[]], &launches);
+    let what = "a listed name that answers not loaded twice";
+    assert_eq!(outcome, Ok(false), "{what}");
     assert_eq!(log, stopped_twice.map(String::clone), "{what}");
 
     let (outcome, log) = ended(&[&[&named], &[]], &[(&named, own.as_str())]);
