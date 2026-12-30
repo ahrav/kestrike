@@ -2734,14 +2734,15 @@ impl<'m> PutCore<'m> {
             Ok((_, wait)) => {
                 if let Some(Stage::Filling(filling @ Filling::Priming, fill)) = &mut put.stage {
                     let total = put.fingerprint.manifest().total();
-                    let lent = (fill.lends(volume))
+                    let may_lend = self.references
+                        && put.class != Some(PutClass::Small)
+                        && put.ahead == Ahead::Unasked;
+                    let lent = (may_lend.then(|| fill.lends(volume)).flatten())
                         .and_then(|first| u32::try_from(first).ok())
-                        .filter(|first| self.references && (1..FRAGMENT_LEN).contains(first))
-                        .filter(|_| put.class != Some(PutClass::Small))
+                        .filter(|first| (1..FRAGMENT_LEN).contains(first))
                         .filter(|&first| {
                             FragmentGeometry::cut_fragments(first, total) <= u64::from(LENT)
-                        })
-                        .filter(|_| put.ahead == Ahead::Unasked);
+                        });
                     *filling = Filling::Ready;
                     put.first = lent.unwrap_or(FRAGMENT_LEN);
                     put.granted = put.count().min(put.window);
