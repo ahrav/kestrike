@@ -1,13 +1,13 @@
 //! The read commands a volume keeps at its device, followed from the time the device holds them.
 //!
-//! A device that ends commands at a provisioned rate holds back what it is sent above that rate, and it need not end what it holds in the order it took it. A deeper table then adds no throughput and lengthens the time single commands stand at the device, while a read that waits in the volume for a command is served in slot order. [`ReadDepth`] keeps the read commands out a quarter above the count the device is working on: it estimates how many commands the device holds beyond those, lowers its limit by half of what that estimate stands above the quarter and raises it by one command while the estimate stands under it, as a sender sizes its window from its round trip (Brakmo and Peterson, *TCP Vegas: End to End Congestion Avoidance on a Global Internet*, 1995). The quarter is for a device that paces its rate command by command: working times vary, and with no command held such a device finds none to end at some of its turns. The depth reads the least holding time again at half the commands out, since a time measured at a depth the device cannot serve already holds a wait (Cardwell, Cheng, Gunn, Yeganeh and Jacobson, *BBR: Congestion-Based Congestion Control*, 2016).
+//! The depth serves a device that ends commands at a provisioned rate, holds back what it is sent above that rate and ends what it holds in an order of its own. A deeper table there keeps the throughput it had and lengthens the time single commands stand at the device, while a read that waits in the volume for a command is served in slot order. [`ReadDepth`] keeps the read commands out a quarter above the count the device is working on: it estimates how many commands the device holds beyond those, lowers its limit by half of what that estimate stands above the quarter and raises it by one command while the estimate stands under it, as a sender sizes its window from its round trip (Brakmo and Peterson, *TCP Vegas: End to End Congestion Avoidance on a Global Internet*, 1995). The quarter keeps a command held for each turn of a device that paces its rate command by command, whose commands' working times vary. The depth reads the least holding time again at half the commands out, since a time read at a depth above what the device serves includes a wait (Cardwell, Cheng, Gunn, Yeganeh and Jacobson, *BBR: Congestion-Based Congestion Control*, 2016).
 //!
 //! Invariants owned by this module:
 //!
 //! - BOUNDED: the limit stays within `floor..=most` and [`ReadDepth::limit`] is at least 1, so a volume with no read command out may submit one.
-//! - LITTLE: an epoch's mean holding time is the time-sum of the commands out over the commands that ended in it (Little, *A Proof for the Queuing Formula L = λW*, 1961). Both come from readings of counts the volume keeps, so no command carries a time and a reading's work does not grow with the commands out.
+//! - LITTLE: an epoch's mean holding time is the time-sum of the commands out over the commands that ended in it (Little, *A Proof for the Queuing Formula L = λW*, 1961). Both come from readings of two counts the volume keeps, so a reading takes the same work whatever stands out.
 //! - HELD: the commands an epoch reads as held are its time-sum of commands out, less its ended commands times the least holding time, over its time, rounded down; its mean commands out less those are the commands the device worked on, and a quarter of these, rounded down, is the epoch's slack. An epoch that reads [`HELD_MOST`] held commands or more above its slack lowers the limit: from the lesser of the limit and one above the epoch's mean commands out, by half of what the held commands stand above the slack, rounded down. An epoch that reads fewer held commands than its slack, or none, while a reading found the limit reached raises the limit by one. Every other epoch leaves it.
-//! - LEAST: the least holding time is the last probe's, lowered by each later epoch that read less. A probe holds the limit at half of the lesser of the limit and one above the last epoch's mean commands out, rounded up, waits until no more commands than that are out and those have ended, and then reads [`PROBE`] ended commands. A probe starts behind the first epoch, then [`WATCH`] epochs behind the probe before it, [`WATCH_SHORT`] epochs where that probe read under seven eighths of the least time before it, and behind two epochs in a row that read enough held commands to lower the limit: a holding time that rose makes every epoch read held commands that the device does not hold, and the probe's reading replaces the least time.
+//! - LEAST: the least holding time is the first epoch's until a probe ends and the last probe's from then on, lowered by each later epoch that read less. A probe holds the limit at half of the lesser of the limit and one above the last epoch's mean commands out, rounded up, waits until at most that many commands are out and those have ended, and then reads [`PROBE`] ended commands. A probe starts behind the first epoch, then [`WATCH`] epochs behind the probe before it, [`WATCH_SHORT`] epochs where that probe read under seven eighths of the least time before it, and behind two epochs in a row that read enough held commands to lower the limit: behind a holding time that rose every epoch reads the rise as held commands, and the probe's reading replaces the least time.
 
 use super::super::device::Disk;
 use super::super::os::Platform;
@@ -16,13 +16,13 @@ use super::Volume;
 /// Read commands that end in one epoch.
 const EPOCH: u64 = 1024;
 
-/// Read commands that end in one probe's reading: as many as in an epoch, so that a device which ends its commands in bursts moves a probe's time no further than an epoch's.
+/// Read commands that end in one probe's reading: as many as in an epoch, so a probe's time and an epoch's carry the same error on a device that ends its commands in bursts.
 const PROBE: u64 = EPOCH;
 
-/// Epochs between two probes while a probe reads no less than seven eighths of the least time before it.
+/// Epochs between two probes where the earlier one read at least seven eighths of the least time before it.
 const WATCH: u32 = 128;
 
-/// Epochs behind a probe that read less than seven eighths of the least time before it: such a probe stood above what the device serves, and the next one stands lower.
+/// Epochs behind a probe that read under seven eighths of the least time before it: the next probe reads again at half of what those epochs leave out.
 const WATCH_SHORT: u32 = 8;
 
 /// Held commands above an epoch's slack from which the epoch lowers the limit.
@@ -34,7 +34,7 @@ const FRACTION: u32 = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Probe {
     Off,
-    /// The limit stands at the probe's until no more commands than that are out.
+    /// The limit stands at the probe's until at most that many commands are out.
     Drain,
     /// The limit stands at the probe's while the commands the drain left end and the probe reads.
     Measure,
@@ -77,7 +77,7 @@ pub(crate) struct ReadDepth {
 }
 
 impl ReadDepth {
-    /// A depth that starts at `most`, the volume's read share, and never falls under `floor`; `most` counts as at least 1 and `floor` as within `1..=most`.
+    /// A depth that starts at `most`, the volume's read share, and stays at or above `floor`; `most` counts as at least 1 and `floor` as within `1..=most`.
     pub(crate) fn new(floor: u32, most: u32) -> Self {
         let most = most.max(1);
         Self {
@@ -98,7 +98,7 @@ impl ReadDepth {
         }
     }
 
-    /// The most read commands out now: the limit, or while a probe runs the probe's, which LEAST states, and no fewer than the floor.
+    /// The most read commands out now: the limit, or while a probe runs the probe's, which LEAST states, and at least the floor.
     #[inline]
     pub(crate) fn limit(&self) -> u32 {
         match self.probe {
@@ -116,7 +116,7 @@ impl ReadDepth {
         out >= self.limit()
     }
 
-    /// Takes one reading: at `now`, on the timeline of the volume's ticks, `out` read commands stand at the device, those whose terminals the tick at `now` applies among them, and the volume has submitted `submitted` read commands in all. Readings come in the order of their times; one at the time of the reading before adds no time.
+    /// Takes one reading: at `now`, on the timeline of the volume's ticks, `out` read commands stand at the device, those whose terminals the tick at `now` applies among them, and the volume has submitted `submitted` read commands in all. Readings come in the order of their times; a reading at the time of the one before adds its ended commands alone.
     pub(crate) fn read(&mut self, now: u64, out: u32, submitted: u64) {
         let reading = Reading {
             at: now,
@@ -198,7 +198,7 @@ impl ReadDepth {
 }
 
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
-    /// From this call on the volume keeps no more read commands out than a [`ReadDepth`] between `floor` and its read share admits; a read past that limit waits in the waiting set as a read past the share does. A read command that is out stays out.
+    /// From this call on the volume keeps at most the read commands out that a [`ReadDepth`] between `floor` and its read share admits; a read past that limit waits in the waiting set as a read past the share does. A read command that is out stays out.
     pub(crate) fn follow_read_depth(&mut self, floor: u32) {
         self.depth = Some(ReadDepth::new(floor, self.read_commands));
     }

@@ -34,7 +34,7 @@ impl Script {
             let stay = self.out.saturating_sub(ended);
             assert!(
                 out >= stay,
-                "premise: the commands out fall by no more than those that end"
+                "premise: the commands out fall by at most those that end"
             );
             self.submitted += u64::from(out - stay);
             self.out = out;
@@ -47,7 +47,7 @@ impl Script {
     fn reading(&mut self, span: u64, out: u32, ended: u32) {
         assert!(
             out + ended >= self.out,
-            "premise: the commands out fall by no more than those that end"
+            "premise: the commands out fall by at most those that end"
         );
         self.submitted += u64::from(out + ended - self.out);
         self.out = out;
@@ -74,7 +74,7 @@ impl Script {
 fn an_epoch_lowers_the_limit_by_half_the_held_commands_above_a_quarter_of_those_worked_on() {
     let mut script = Script::new(ReadDepth::new(4, 96));
     script.least_of_four_ticks();
-    // Nine out are 4.5 ticks a command: the device works on 8 and holds one, and no reading found 96 out.
+    // Nine out are 4.5 ticks a command: the device works on 8 and holds one, and every reading found fewer than 96 out.
     script.run(9, 2, 512);
     assert_eq!(script.depth.limit(), 96);
     // Sixteen out are 8 ticks a command: the device works on 8, whose quarter is 2, and holds 8, so the limit falls to 16 + 1 - (8 - 2) / 2.
@@ -118,7 +118,7 @@ fn two_epochs_in_a_row_that_lower_the_limit_start_a_probe_whose_reading_replaces
         script.run(6, 1, 1);
     }
     assert_eq!(script.depth.limit(), 11, "the probe ended");
-    // Twenty-four out with 2 ending a tick are 12 ticks a command: at the probe's time none is held and the limit of 11 is reached, so it rises. At the 4 ticks the probe replaced, the same readings hold 16 of the 24.
+    // Twenty-four out with 2 ending a tick are 12 ticks a command: at the probe's time the device works on all 24 and the limit of 11 is reached, so it rises. At the 4 ticks the probe replaced, the same readings hold 16 of the 24.
     script.run(24, 2, 512);
     assert_eq!(script.depth.limit(), 12);
 }
@@ -130,10 +130,10 @@ fn an_epoch_that_reads_fewer_held_commands_than_its_quarter_raises_the_limit_onl
     script.least_of_four_ticks();
     script.run(16, 2, 512);
     assert_eq!(script.depth.limit(), 14, "premise: 8 held of 16 out");
-    // Four end at each tick now: 16 out are 4 ticks a command, none held, and 16 stand at the limit of 14.
+    // Four end at each tick now: 16 out are 4 ticks a command, the device works on all of them, and 16 stand at the limit of 14.
     script.run(16, 4, 256);
     assert_eq!(script.depth.limit(), 15);
-    // Twelve and then 8 out with 4 ending a tick hold none either, and no reading finds 15 out.
+    // Twelve and then 8 out with 4 ending a tick are worked on as well, and every reading finds fewer than 15 out.
     script.run(12, 4, 1);
     script.run(8, 4, 255);
     assert_eq!(script.depth.limit(), 15);
@@ -210,7 +210,7 @@ fn a_device_that_ends_each_command_after_10_ticks_at_any_depth_keeps_the_whole_s
     let mut run = Loop::new((10, 96));
     run.run(100_000);
     let (ended, most) = run.run(100_000);
-    assert_eq!(most, 96, "no epoch read a held command");
+    assert_eq!(most, 96, "every epoch read its commands as worked on");
     // 96 commands of 10 ticks are 9.6 a tick. A probe stands at half the share for the 48 commands its drain left and its 1,024, once in 128 epochs of 1,024.
     assert!(
         ended >= 940_800,
@@ -295,7 +295,7 @@ fn a_volume_that_follows_its_depth_keeps_three_commands_at_a_device_that_ends_on
     let (most, ended, limit) = closed_loop(false);
     assert_eq!(most, 4, "premise: the reads fill their share of four");
     assert!(ended >= LAST - 1, "premise: a read ends at each tick");
-    assert_eq!(limit, None, "premise: the volume follows no depth");
+    assert_eq!(limit, None, "premise: the volume keeps its whole share");
     // The probe stands at two commands, which the device ends in two ticks each, so four out read two worked on, whose quarter rounds down to none, and two held: the limit falls to three, which read one held. The next probe is due 8 epochs of 1,024 commands behind the first, past the last tick.
     let (most, followed, limit) = closed_loop(true);
     assert_eq!((most, limit), (3, Some(3)));
