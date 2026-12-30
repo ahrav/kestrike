@@ -1,5 +1,7 @@
 //! Parked GETs: requests whose lookup proved the key missing and that joined
-//! the key's fill in progress, waiting for its producer's terminal.
+//! a joinable fill of the key: a fill in progress, whose producer's terminal
+//! they wait for, or one that departed with its own publication, which the
+//! visit that the join owes them reads.
 //!
 //! Invariants owned by this module:
 //!
@@ -208,9 +210,17 @@
 //!
 //! - A GET parks when its lookup proves its key missing and the join that
 //!   follows finds a joinable fill of the key. While it is parked it holds
-//!   one place in each of the three follower counts, which a wake that
-//!   acquires its read or a visit that detaches its ended request's
-//!   follower releases. Its request-table entry and one request of its
+//!   one place in each of the three follower counts. Three visits release
+//!   them: one that detaches its ended request's follower, one that ends
+//!   the request where it stands, with the owner's admission status, its
+//!   deadline, the producer's terminal or the observation's refusal, and a
+//!   wake's, which
+//!   takes the follower for the acquisition of the published version; an
+//!   acquisition that a busy gate or a short budget turns back parks the
+//!   follower again. Its wire slot's binding has a release of its own,
+//!   ahead of the drain: the send of the ERROR it ends with unbinds the
+//!   slot, and so does a GET, a CANCEL or a PUT BEGIN of a later generation
+//!   on that slot. Its request-table entry and one request of its
 //!   peer's share last until the request
 //!   drains, so a peer whose parked GETs fill its share has its next GET or
 //!   PUT refused `RequestPressure` until one of them has ended and drained.
@@ -249,10 +259,17 @@
 //!   visit. Every other refusal there, and a refusal of the joined read,
 //!   ends it with the refusal's status, pressure among them
 //!   (`ObjectPressure` at the object's rights, the read's own pressure
-//!   after the acquisition); a corrupt joined read ends it
-//!   `OwnerUnavailable`.
+//!   after the acquisition). A fill record or a row that no longer
+//!   describes the joined fill, `Corrupt` at the observation or the
+//!   acquisition, ends it `OwnerUnavailable` and counts as an owner defect;
+//!   an integrity failure of the read itself ends it with the read's own
+//!   status, `IntegrityError` for a chunk that fails its checksum, as it
+//!   ends any read.
 //! - Each of those endings but the read of the published version leaves
-//!   the owner as one ERROR. Where that ERROR reaches the reader ahead of
+//!   the owner as one ERROR, in a send round that the serving authority
+//!   admits: under a denial of the owner's replies a round stages no frame,
+//!   and the ERROR stays due for a later poll. Where that ERROR reaches the
+//!   reader ahead of
 //!   an ending of its own, the reader records the owner as its decider
 //!   ([`Decider::Owner`](super::Decider::Owner)), an answering owner's own
 //!   `OwnerUnavailable` included.
@@ -263,13 +280,19 @@
 //!   (`TimedOut`, with a CANCEL), its caller's cancel (`Cancelled`, with a
 //!   CANCEL), its session's end (`SessionMismatch`, with none), and a spent
 //!   ladder (with a CANCEL). The ladder is spent
-//!   once `attempts` retries of its GET in a row fell due with no PARKED
-//!   answer and the wait behind the last of them passed: the GET then ends
+//!   once `attempts` retries of its GET in a row fell due with no answer
+//!   that the reader accepts and the wait behind the last of them passed:
+//!   the GET then ends
 //!   `OwnerUnavailable` by the reader's wait
-//!   ([`Decider::Wait`](super::Decider::Wait)). An owner that answers keeps
+//!   ([`Decider::Wait`](super::Decider::Wait)). The reader accepts a PARKED
+//!   frame as an answer where its session and its shard's route admit the
+//!   frame and it names the undecided GET by its session, its wire request
+//!   and its key; any other PARKED frame counts as none. An owner whose
+//!   answers the reader accepts keeps
 //!   the ladder open, so the reader's own `OwnerUnavailable` means an owner
-//!   whose answers did not arrive, and its decider tells it from the status
-//!   of an owner that answered.
+//!   whose answers the reader did not accept, lost on the way or refused at
+//!   its session or its route among them, and its decider tells it from the
+//!   status of an owner that answered.
 
 use crate::index::ShardIndex;
 use crate::storage::{FillFailure, FillFollower, JoinedReadError, Platform};
