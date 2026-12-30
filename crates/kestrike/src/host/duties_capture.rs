@@ -1034,13 +1034,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 !differs || UNSEEN.with(std::cell::Cell::get).is_some(),
                 "the kept projection differs from a run on the turn's inputs: {asked:?}"
             );
-            (
-                capture.lets,
-                capture.due_ahead,
-                capture.takes_ns,
-                capture.slow,
-                capture.paced_lets,
-            ) = ran;
             let (kepts, runs, differed) = AHEAD_TURNS.with(std::cell::Cell::get);
             let turns = (
                 kepts + u64::from(kept),
