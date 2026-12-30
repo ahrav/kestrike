@@ -234,21 +234,42 @@ int main(void)
 }
 "#;
 
+pub(crate) fn controller() -> &'static str {
+    PROBE
+        .split_once("/*\n * The I/O queue pair's controller")
+        .unwrap()
+        .0
+}
+
+pub(crate) fn attached() -> &'static str {
+    let (_, from) = PROBE
+        .split_once("int rc = -EAGAIN, round, retried;\n\tuint16_t qid;\n")
+        .unwrap();
+    from.split_once("\tqid = spdk_nvme_qpair_get_id(qpair);\n")
+        .unwrap()
+        .0
+}
+
 fn ran() -> String {
-    let dir = crate::generators_tests::scratch("reap");
-    let files =
-        ["reap_probe.c", "reap_probe.o", "reap_probe", "stub.rs"].map(|name| dir.join(name));
-    let flags = crate::generated_tests::install_answers().cflags;
     let source = std::format!("{}{PROBE}", crate::doorbell_tests::device());
+    printed("reap_probe", &source)
+}
+
+pub(crate) fn printed(stem: &str, source: &str) -> String {
+    let dir = crate::generators_tests::scratch(stem);
+    let files = ["c", "o"].map(|kind| dir.join(stem).with_extension(kind));
+    let files = files
+        .into_iter()
+        .chain([dir.join(stem), dir.join("stub.rs")]);
+    let flags = crate::generated_tests::install_answers().cflags;
     let wrapped: Vec<&str> = crate::doorbell_tests::WRAPPED
         .into_iter()
         .chain(WRAPPED)
         .collect();
-    let binary =
-        crate::registry_tests::compiled_probe(&dir, "reap_probe", &source, &flags, &wrapped);
+    let binary = crate::registry_tests::compiled_probe(&dir, stem, source, &flags, &wrapped);
     let (status, stdout, stderr) =
         crate::doorbell_tests::contained(&dir, &mut Command::new(&binary));
-    for file in &files {
+    for file in files {
         std::fs::remove_file(file).unwrap();
     }
     std::fs::remove_dir(&dir).unwrap();

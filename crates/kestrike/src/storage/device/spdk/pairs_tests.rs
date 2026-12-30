@@ -1176,6 +1176,32 @@ fn a_write_list_that_crosses_the_namespace_s_optimal_boundary_is_refused_ahead_o
 }
 
 #[test]
+fn a_write_list_of_the_greatest_transfer_is_taken_and_one_a_page_longer_reaches_no_native_call() {
+    let mut memory = vec![0u8; 6 * PAGE];
+    let skew = memory.as_ptr().align_offset(PAGE);
+    let pages = &mut memory[skew..skew + 4 * PAGE];
+    let stated = NamespaceFacts {
+        max_transfer: 2 * PAGE as u32,
+        ..facts()
+    };
+    let limits = stated.limits(8).unwrap();
+    let mut disk = driver("scripted:pairs-list-transfer", limits, 1, pages);
+    let base = NonNull::new(pages.as_mut_ptr()).unwrap();
+    // SAFETY: each page lies inside the four.
+    let page = |at: usize| DmaRange::new(unsafe { base.add(at * PAGE) }, at * PAGE, PAGE as u32);
+    let answers = [2, 3].map(|count| {
+        let pieces: Vec<DmaRange> = (0..count).map(page).collect();
+        let device = DeviceRange::new(0, (count * PAGE) as u32).unwrap();
+        // SAFETY: The pages stay mapped and unchanged, and the scripted layer reads them inside the call.
+        unsafe { disk.submit_write_list(CommandToken::from_raw(count as u64), device, &pieces) }
+            .map_err(|refusal| refusal.reason)
+    });
+    assert_eq!(answers, [Ok(()), Err(RefusalReason::InvalidRange)]);
+    assert_eq!(SCRIPT.with_borrow(|script| script.submits.len()), 1);
+    assert_eq!(pick(&mut disk, 4), [2]);
+}
+
+#[test]
 fn a_write_list_is_refused_where_the_controller_s_page_is_larger_or_its_sgl_takes_no_more_segments_than_the_list_holds()
  {
     for ((sgl, sges, page), taken) in [
