@@ -31,14 +31,17 @@
 //!   up to one ceiling while the checkpoint remains current. A turn on which those triggers alone make a start
 //!   due and the duty reaches no decision restarts the owner's age alone where the checkpoint is current: a turn
 //!   whose last view did not read the tenure's record, as in a store outage, and a turn on which a planned exit
-//!   holds every elective start, while a roll is active, a restart is accepted or a roll starts. Such a turn
-//!   leaves the policy, its ceiling and every hold of a start as they stand, and reads the log at most once a view
-//!   period, so through an outage or a roll the age of an unchanged tenure restarts about once a view period. No
-//!   decision of the duties or the owner reads the age. The age of an unchanged tenure keeps counting where
-//!   neither a deferral nor such a turn comes: between two ceilings, while the open
-//!   has not reached `Opened`, while the duties hold no read of the record behind a Publish or a suffix step
-//!   whose store call failed, while a settling write waits, while the storage is off `Live`, on a turn a lane
-//!   job holds the set, and once the tenure refuses every later start.
+//!   holds every elective start, while a restart is accepted or a planned exit runs. Such a turn leaves the
+//!   policy, its ceiling and every hold of a start as they stand, and reads the log at most once a view period,
+//!   so through an outage or a requested exit the age of an unchanged tenure restarts about once a view period.
+//!   A try of that reading that finds the capture mutex held counts among the pool's lost tries. No decision of
+//!   the duties or the owner reads the age. The age of an unchanged tenure keeps counting where neither a
+//!   deferral nor such a turn comes: between two ceilings, while the open has not reached `Opened`, while the
+//!   duties hold no read of the record behind a Publish, a suffix step or a planned exit's certify whose store
+//!   call failed, while a settling write waits, while a roll is due at the tenure's bound and the log stands
+//!   within the exit reach of the tenure's cut, where the start ends at its reading of the log ahead
+//!   (`publish_ahead`), and once the tenure refuses every later start, as with its storage off `Live`. A turn
+//!   on which a lane job holds the set makes no such reading, and the next turn makes it.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
 //!   changed membership waits until a record view submitted after the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
@@ -687,7 +690,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// at the read of the log keeps the start owed. A turn on which the policy's triggers alone make a start due
     /// and the duty reaches no decision, because its last view did not read the tenure's record or a planned exit
     /// holds every elective start, restarts the owner's age alone where the checkpoint is current, reads the log
-    /// for it at most once a view period, and stays idle.
+    /// for it at most once a view period, and stays idle. Under a roll that is due at the tenure's bound the turn
+    /// ends ahead of that, at the reading of the log ahead, while the log stands within the exit reach of the cut.
     /// A refused start waits one view period. `StartBehindView` holds a start that the time ceiling alone makes due
     /// over a changed membership, while `publish_due` is clear and the set holds a free slot, until a view submitted
     /// after the start's first read of the log completes. Each turn between that read and the completion returns

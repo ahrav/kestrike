@@ -2,7 +2,7 @@
  "record": "alarm-catalog",
  "version": 1,
  "contracts": {
-  "report": {"path": "failover/report/contract.json", "schema": 14, "sha256": "5d856df5227070132a87e73b6760e4403dd43ff0bb3ef8e572d6aac0ed3ad78b"},
+  "report": {"path": "failover/report/contract.json", "schema": 14, "sha256": "f79d31a27a2d41b56b9b67ce3784ac87ccf3d56dc0cd0e1efeb100718eb3b741"},
   "status": {"path": "failover/report/status_contract.json", "schema": 12, "sha256": "a7076abeec9ee04316d390e4b23eb5825cd95658637f53e4050b91e968788464"}
  },
  "routes": ["ownership", "recovery", "standby-capacity", "store", "device", "control-plane", "network", "telemetry", "deploy"],
