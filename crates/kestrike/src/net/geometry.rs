@@ -31,22 +31,24 @@ pub(crate) const FLOWS: u32 = 8;
 /// The most backing buffers one fragment intersects, and so the whole response buffers a network read reserves while it holds one command; a read that reads ahead reserves one more per command ahead.
 pub const BUFFERS_PER_READ: u32 = AttachShape::BUFFERS_PER_READ;
 
-/// The GET records a volume's reads back at once: the lesser of its read operation records and its response buffers over one read's, [`BUFFERS_PER_READ`] and one for each of the `read_ahead` commands the volume reads ahead.
-pub(crate) fn read_backed(read_ops: u32, response_buffers: u32, read_ahead: u8) -> u32 {
-    read_ops.min(response_buffers / (BUFFERS_PER_READ + u32::from(read_ahead)))
+/// The response buffers kept for one GET's read: [`BUFFERS_PER_READ`] and one for each of the `read_ahead` commands the volume reads ahead, and no more than `commands`, the read commands of the largest object the owner admits where they are fewer (`ReadShape::record_commands`).
+///
+/// A command holds one buffer. The second look at a failed command takes the buffer that it gave back where its first window failed. Where a later one failed, the windows ahead of it still hold that buffer: the look takes one more from the pool or, where none is free, is not made, and the end of the GET gives the other back in the same turn.
+pub(crate) fn buffers_a_read(read_ahead: u8, commands: u32) -> u32 {
+    (BUFFERS_PER_READ + u32::from(read_ahead)).min(commands.max(1))
 }
 
-/// Each concurrent GET requires one read operation record. When `by_bytes` is true, each GET requires one response buffer; otherwise, each requires `BUFFERS_PER_READ + read_ahead` buffers.
-pub(crate) fn gets_backed(
-    read_ops: u32,
-    response_buffers: u32,
-    read_ahead: u8,
-    by_bytes: bool,
-) -> u32 {
+/// The GET records a volume's reads back at once: the lesser of its read operation records and its response buffers over the `held` of one read ([`buffers_a_read`]).
+pub(crate) fn read_backed(read_ops: u32, response_buffers: u32, held: u32) -> u32 {
+    read_ops.min(response_buffers / held)
+}
+
+/// Each concurrent GET requires one read operation record. When `by_bytes` is true, each GET requires one response buffer; otherwise, each requires the `held` of one read.
+pub(crate) fn gets_backed(read_ops: u32, response_buffers: u32, held: u32, by_bytes: bool) -> u32 {
     if by_bytes {
         read_ops.min(response_buffers)
     } else {
-        read_backed(read_ops, response_buffers, read_ahead)
+        read_backed(read_ops, response_buffers, held)
     }
 }
 
