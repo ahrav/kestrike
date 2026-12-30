@@ -1287,60 +1287,63 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
 
 /// WHAT-STANDS for a name that cannot be read. A key file whose look fails otherwise than by finding nothing
 /// ends the provision ahead of its first write. A key file whose write fails and whose look behind the
-/// failure fails too is reported as unread, and neither as written nor as absent.
+/// failure fails too is reported as unread, and neither as written nor as absent. The look is the
+/// provision's own, by the key file's name through the descriptor it holds of the key file's directory, so
+/// the case fails the read behind that look by the script: over a key file that stands, and behind a write
+/// whose sync of the directory failed with the file under its name.
 #[test]
 fn a_key_file_whose_name_cannot_be_read_is_reported_as_unread_and_never_as_absent() {
-    let below = |rig: &Rig| {
-        let below = rig.files.path("keys.d");
-        fs::DirBuilder::new().mode(0o700).create(&below).unwrap();
-        let keys = below.join("principals.1");
-        let (path, config) = rig.configured("owner.conf", &keys, &[]);
-        let provision = Provision::admitted(&path, &config, &Host::system());
-        (below, provision.expect("the rig's places"))
-    };
-    // A regular file in the place of the directory that held the key file's name: a look below it fails.
-    let replaced = |below: &Path| {
-        fs::remove_dir(below).unwrap();
-        fs::write(below, b"").unwrap();
+    // From its call on, the read behind a look at the key file's name fails with `EIO`.
+    let unread = || {
+        crate::bind::STAND_IN_READ.set(Some(Box::new(|asked, opened| {
+            (asked == "fstat" && opened.to_string() == "principals.1").then_some(libc::EIO)
+        })));
     };
     let rig = Rig::new();
-    let (dir, provision) = below(&rig);
-    replaced(&dir);
+    let (provision, _) = rig.provision();
+    drop(rig.files.file("principals.1", b"a key file", 0o600));
     let lock = rig.lock();
     let before = rig.entries();
-    assert_eq!(
-        provision.written(&lock, HOST, draws()),
-        Err(Unprovisioned::Look(File::Keys))
-    );
+    unread();
+    let ended = provision.written(&lock, HOST, draws());
+    crate::bind::STAND_IN_READ.set(None);
+    assert_eq!(ended, Err(Unprovisioned::Look(File::Keys)));
     assert_eq!(rig.entries(), before);
 
     let rig = Rig::new();
-    let (dir, provision) = below(&rig);
+    let (provision, _) = rig.provision();
     let lock = rig.lock();
+    let files = fs::metadata(rig.files.path("")).unwrap();
+    let on_files = Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: files.dev(),
+        inode: files.ino(),
+    };
     let once = Cell::new(false);
     let observe = move |at| {
-        if at == RecordStep::Create && !once.replace(true) {
-            replaced(&dir);
+        if at == RecordStep::DirectorySync && !once.replace(true) {
+            unread();
         }
     };
-    let outcomes = [(RecordStep::Create, Scripted::Errno(libc::EACCES))];
+    let outcomes = [(RecordStep::DirectorySync, on_files)];
     let written = || provision.written(&lock, HOST, draws());
     let (ended, _) = scripted_run(&outcomes, observe, written);
-    let denied = io::Error::from_raw_os_error(libc::EACCES).to_string();
-    let below_a_file = io::Error::from_raw_os_error(libc::ENOTDIR).to_string();
+    let failed = io::Error::from_raw_os_error(libc::EIO).to_string();
     assert_eq!(
         ended,
         Err(Unprovisioned::Unread(
             File::Keys,
-            denied.clone(),
-            below_a_file.clone()
+            failed.clone(),
+            failed.clone()
         ))
     );
+    let stood = line(ended, || provision.stand(&lock));
+    crate::bind::STAND_IN_READ.set(None);
     assert_eq!(
-        line(ended, || provision.stand(&lock)),
+        stood,
         Err(format!(
-            "the write or the sync of the principal key file failed ({denied}) and its name cannot be read \
-             behind it ({below_a_file}), so whether it stands is unknown; it is not reported as absent; \
+            "the write or the sync of the principal key file failed ({failed}) and its name cannot be read \
+             behind it ({failed}), so whether it stands is unknown; it is not reported as absent; \
              none of the three files is read as standing; the names of these cannot be read: the principal \
              key file"
         ))
@@ -1674,10 +1677,14 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
             &places,
             user,
             std::slice::from_ref(&leaf)
-        ),
+        )
+        .map(drop),
         Err(Unplaced::Above(Place::Keys, leaf.clone()))
     );
-    assert_eq!(placed(Place::Keys, &own, &places, user, &[]), Ok(()));
+    assert_eq!(
+        placed(Place::Keys, &own, &places, user, &[]).map(drop),
+        Ok(())
+    );
     // The same for the configuration's own name.
     let mounted = files.join("owner.conf");
     assert_eq!(
@@ -1687,7 +1694,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
             &places,
             user,
             std::slice::from_ref(&mounted)
-        ),
+        )
+        .map(drop),
         Err(Unplaced::Above(Place::Configuration, mounted.clone()))
     );
     // The admission itself, on a host whose mount table names a `proc` file system at the key file's own
@@ -2646,13 +2654,14 @@ fn a_staging_file_whose_open_fails_ends_the_provision_unremoved_with_the_file_st
     );
 }
 
-/// The test sets `provision.keys` after admission so `written` exercises the staging-name lookup. The key file's
-/// name holds 252 bytes and its staging name 256, so that lookup fails with `ENAMETOOLONG`.
+/// The test sets the key file's name after admission so `written` exercises the staging-name lookup, in the
+/// directory the admission holds. The name holds 252 bytes and its staging name 256, so that lookup fails with
+/// `ENAMETOOLONG`.
 #[test]
 fn a_failed_look_at_the_key_file_s_staging_name_ends_the_provision_with_nothing_written() {
     let rig = Rig::new();
     let (mut provision, _) = rig.provision();
-    provision.keys = rig.files.path(&"k".repeat(252));
+    provision.name = OsString::from("k".repeat(252));
     let lock = rig.lock();
     let before = rig.entries();
     let ended = provision.written(&lock, HOST, draws());

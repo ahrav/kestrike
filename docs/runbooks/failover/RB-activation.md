@@ -179,9 +179,9 @@ spellings by ASCII case and by a trailing period or space that `init` and `reset
 guard beyond that premise, and a file system that gives a name a second spelling by another rule is outside
 what they tell. `init` and `reset` judge the places once, at their admission, and
 guard their paths against other users alone: they read the configuration through one descriptor and admit
-its place by a second resolution of its path, and they resolve the key file's
-directory by its path behind the admission, so a move of it by the same user or root between the two
-is not seen; where its admission read a store directory, `reset` compares the directory under the store's
+its place by a second resolution of its path, so a move of it by the same user or root between the two
+is not seen; they hold the key file's directory from its walk on, by the descriptor through which the walk judged it, and look up, stage, load, create and sync the key file through that descriptor, so a link on the `keys` path that names another directory behind the walk sends no file of theirs there, while a start resolves the path again by the loader's rules;
+where its admission read a store directory, `reset` compares the directory under the store's
 name with it once, ahead of its first removal, and refuses another one with nothing removed; the admitted
 store directory is held open from the admission through the reset, so a directory made under the name
 behind the admitted one's removal is another one, whatever inode number the file system gives it. Over a
