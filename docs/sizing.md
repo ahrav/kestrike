@@ -1375,8 +1375,8 @@ bytes and reads it in one command, as an owner with no stated rate does. The
 table's shares, the gets and the puts are those of whole buffers at each
 count, so a read's commands take read commands that stand free. On `ebs` a
 read that finds fewer free than it has commands waits until it finds them all,
-the reads that come later wait behind it, and its commands leave one behind
-another.
+the reads that come later wait behind it, and its commands then leave
+together, ahead of each of them.
 
 A volume of 256,000 operations and the same bytes has 16 for each 262,144. A
 read there holds 7 commands ahead of its first, over the same 1,024 buffers. A
@@ -2956,11 +2956,11 @@ so the pass has two commands out: where a command takes 2.2 ms, the 584 runs
 of 1,532,000 objects take 1.3 seconds, and 2.6
 one command at a time. The second command takes a place of the fills' writes
 while it is out. A pressed pass asks up to 1,024 commands of 262,144 bytes a
-second. Under some 1,000 stated operations a second that is more than the
-volume carries, and the pass can hold uploads back: on a simulated volume four
-uploads of 241,664 bytes at once kept 0.76 of their rate beside a pass at 500
-operations, 0.75 at 1,000, 0.76 at 1,500, 0.91 at 2,000 and 0.97 at 4,000. One
-run each; no device ran.
+second. Under some 2,000 stated operations a second the pass and the uploads
+together can ask more than the volume carries, and the pass holds uploads back:
+on a simulated volume four uploads of 241,664 bytes at once kept 0.76 of their
+rate beside a pass at 500 operations, 0.75 at 1,000, 0.76 at 1,500, 0.91 at
+2,000 and 0.97 at 4,000. One run each; no device ran.
 Where one pass follows another, two pressed passes fill the
 16,387 blocks of a table of 960,920 keys at 5,381 blocks a second on a
 volume that states no rate, by a count of the pass's units and 840
