@@ -249,7 +249,8 @@ fn sorted<T: Ord + Copy + Default>(
     let top = items.clone().map(|item| name(&item).0).max().unwrap_or(0);
     let bits = count.next_power_of_two().trailing_zeros();
     let spare = (u64::BITS - top.leading_zeros()).saturating_sub(bits);
-    Bucketed::laid(count, items, |item| (name(item).0 >> spare) as usize).items
+    let bucket = |item: &T| name(item).0.checked_shr(spare).unwrap_or(0) as usize;
+    Bucketed::laid(count, items, bucket).items
 }
 
 fn merged(
