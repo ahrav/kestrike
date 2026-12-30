@@ -105,7 +105,6 @@ pub struct PoolReport {
     pub capture_lost: usize,
     /// The pool counts refused holds on failed-write extents.
     pub holds_refused: u64,
-    /// Each refused hold of a failed write's extent adds its units, one at least. A nonzero count stops pool fills.
     pub kept_units: u64,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
