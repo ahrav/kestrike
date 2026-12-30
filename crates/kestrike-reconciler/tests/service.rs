@@ -1469,7 +1469,7 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
-            "family=Report reads=9-14".to_owned(),
+            "family=Report reads=9-15".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
             format!(
@@ -6590,10 +6590,6 @@ mod unread_shards {
         "zones.flags.store",
     ];
 
-    /// `History` configures one child run. Each `shown` entry specifies a shard, first tick, optional inclusive last
-    /// tick, and `Shown` value. The first matching entry applies. `unlisted` specifies the inclusive tick ranges when
-    /// volume listing fails. `unread` specifies a shard and the inclusive tick range when reads of that shard's
-    /// record fail.
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
     pub(super) struct History {
         pub(super) ticks: usize,
@@ -6603,16 +6599,11 @@ mod unread_shards {
         pub(super) bound: Option<u64>,
     }
 
-    /// `Shown` selects the row that the volume listing returns for a shard's volume.
     #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
     pub(super) enum Shown {
-        /// The row reads state `error` and status `impaired`.
         Error,
-        /// The row reads state `error` and status `insufficient-data`.
         ErrorUnvalued,
-        /// The row reads state `in-use` and status `insufficient-data`.
         Unvalued,
-        /// The listing returns no row for the volume.
         Omitted,
     }
 

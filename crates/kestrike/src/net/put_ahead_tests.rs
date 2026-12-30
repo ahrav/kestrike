@@ -45,7 +45,7 @@ pub(super) fn set(
     set_of(scene, (PEER, NAME), at, object)
 }
 
-fn set_of(
+pub(super) fn set_of(
     scene: &mut Scene<'_, '_>,
     (peer, name): (usize, u8),
     at: u64,
@@ -76,6 +76,41 @@ fn ahead(report: &PutReport) -> (u64, u64, u64, u64) {
         report.ahead_dropped,
         report.ahead_returned,
     )
+}
+
+#[test]
+fn a_ready_states_one_more_than_the_session_s_upload_share_in_its_low_byte() {
+    let stated = |ahead, ahead_large, slots| {
+        let put = PutConfig {
+            ahead,
+            ahead_large,
+            ..OWNER.put
+        };
+        put.stated_ahead(slots)
+    };
+    for (ahead, large, slots, word) in [
+        (0, 0, 132, 0),
+        (1, 0, 132, 1),
+        (1, 1, 132, 0x0101),
+        (129, 0, 132, 129),
+        (129, 1, 132, 0x0181),
+        (129, 0, 64, 65),
+        (33, 0, 48, 33),
+        (33, 0, 32, 33),
+        (33, 0, 31, 32),
+        (129, 0, 1, 2),
+        (2, 0, 5, 2),
+        (5, 0, 4, 5),
+        (255, 0, 512, 255),
+        (301, 0, 512, 255),
+        (301, 1, 512, 0x01FF),
+    ] {
+        assert_eq!(
+            stated(ahead, large, slots),
+            word,
+            "{ahead} and {large} at {slots} slots"
+        );
+    }
 }
 
 #[test]
@@ -1170,7 +1205,7 @@ fn a_fitted_owner_states_a_nonzero_word_exactly_where_it_holds_one_fragment_ahea
             ahead_large,
             ..OWNER.put
         };
-        assert_eq!(put.stated_ahead(), stated);
+        assert_eq!(put.stated_ahead(4), stated);
         assert_eq!(stated != 0, ahead == 1, "read whole as a count");
     }
 }
@@ -1357,4 +1392,108 @@ fn a_larger_body_s_flagged_fragments_are_dropped_ahead_of_its_grant_and_behind_i
             assert_eq!(scene.owner.put_report().published, 1);
         },
     );
+}
+
+fn windowed() -> OwnerConfig {
+    let base = acting(OWNER.put.run_wait_us);
+    OwnerConfig {
+        put: PutConfig {
+            ahead_large: 2,
+            ..base.put
+        },
+        ..base
+    }
+}
+
+/// BEGIN, the flagged PREPARE that asks for a window of two, and both flagged fragments, behind the upload's end by `way`.
+fn recorded_window(scene: &mut Scene<'_, '_>, way: Way) -> Recorded {
+    let at = request(1, 1);
+    let object = payload(TWO, 78);
+    let other = (way == Way::Refused).then(|| scene.begin(PEER, request(0, 1), NAME));
+    let begin = scene.frame(PEER, Kind::PutBegin, at, NAME, |header| {
+        header.remaining_ms = 10;
+    });
+    let lengths = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
+        prepare(0, object.len() as u32, 60_000)(header);
+        (header.flags, header.grant) = (PUT_AHEAD, 2);
+    });
+    let mut set = vec![(begin, Vec::new()), (lengths, Vec::new())];
+    for index in 0..2 {
+        let (data, body) = scene.fragment(at, 0, &object, index);
+        let data = Header {
+            flags: PUT_AHEAD,
+            ..data
+        };
+        set.push((data, body));
+    }
+    scene.inject(PEER, &begin);
+    scene.inject(PEER, &lengths);
+    let mut datagrams: Vec<Vec<u8>> = (set[2..].iter())
+        .map(|(data, body)| scene.sealed(PEER, data, body, |_| {}))
+        .collect();
+    match way {
+        Way::Cancelled | Way::Expired => datagrams.clear(),
+        Way::FalseTag => {
+            let last = datagrams[0].len() - 1;
+            datagrams[0][last] ^= 1;
+        }
+        _ => {}
+    }
+    for datagram in &datagrams {
+        scene.nets[PEER].borrow_mut().inject(1, datagram);
+    }
+    scene.polls(2);
+    let ready = scene.replies(PEER).last().copied();
+    let ended = match way {
+        Way::Refused => scene.frame(PEER, Kind::PutCancel, request(0, 1), NAME, |header| {
+            header.allocation = other.expect("the upload that holds the key");
+        }),
+        _ => scene.frame(PEER, Kind::PutCancel, at, NAME, |header| {
+            header.allocation = ready.map_or(0, |ready| ready.allocation);
+        }),
+    };
+    if matches!(way, Way::Refused | Way::Cancelled) {
+        assert_eq!(error(&scene.one(PEER, &ended)), Some(Status::Cancelled));
+    }
+    scene.turns(136);
+    let last = scene.replies(PEER).last().copied();
+    match way {
+        Way::Published => assert_eq!(last.map(|last| last.kind), Some(Kind::PutResult)),
+        Way::Expired | Way::FalseTag => {
+            assert_eq!(
+                last.as_ref().and_then(error),
+                Some(Status::TimedOut),
+                "{way:?}"
+            );
+        }
+        _ => {}
+    }
+    assert_eq!(scene.visible(NAME), way == Way::Published, "{way:?}");
+    assert_eq!(scene.live(), 0, "{way:?}");
+    set
+}
+
+#[test]
+fn a_window_s_set_replayed_in_every_order_behind_each_end_and_an_acknowledged_invalidate_begins_nothing()
+ {
+    let ways = [
+        Way::Refused,
+        Way::Cancelled,
+        Way::Expired,
+        Way::FalseTag,
+        Way::Published,
+    ];
+    for way in ways {
+        for order in orders(4) {
+            for (resealed, forgotten) in EACH {
+                let told = Replay {
+                    way,
+                    order: &order,
+                    resealed,
+                    forgotten,
+                };
+                replay_behind_an_acknowledged_invalidate(windowed(), told, recorded_window, 2);
+            }
+        }
+    }
 }

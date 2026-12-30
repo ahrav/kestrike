@@ -42,7 +42,7 @@ use kestrike::failover::records::{
     VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::single_reach::SingleReachCheck;
-use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
+use kestrike::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabListing, LabStop, lab_clock, lab_layout, lab_seed, lab_store};
@@ -163,6 +163,8 @@ fn configured(attachment: &str) -> Config {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        clock: ClockSource::Fixture,
+        store_call_us: 0,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
@@ -214,7 +216,7 @@ fn scratch_base(home: Option<std::ffi::OsString>) -> PathBuf {
 /// under this package's directory where the environment names no absolute home. The directory is made with
 /// one exclusive `mkdir` under a name with a random part, so it belongs to this call alone, whichever process
 /// shares the root: a name another entry holds is passed over, and that entry stays as it is.
-fn state_dir(row: &str) -> PathBuf {
+pub(crate) fn state_dir(row: &str) -> PathBuf {
     let base = scratch_base(std::env::var_os("HOME"));
     let root = base.join(".tmp/kestrike-owner-lab-tests");
     let owner = std::fs::metadata("/proc/self").expect("this process").uid();
@@ -409,9 +411,9 @@ fn fixture_rules() {
 
 /// The refusal of a single-reach mapping, which the store session's case expects.
 fn single(kind: &str, reach: Reach) -> String {
-    let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
+    let code = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
     format!(
-        "the mappings record kind {kind} on reach {reach:?}, which a lab owner does not open since it fences through reservations: {code}"
+        "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: {code}"
     )
 }
 
@@ -648,6 +650,10 @@ fn bumped(table: &Tabled) -> u64 {
 /// Bytes no watermark log decodes from.
 const DAMAGED: &[u8] = b"damaged";
 
+/// The least time of a store call that the session's case hands the door: long beside a read of the
+/// double with its log's write, which takes well under a tenth of it.
+const PACE: Duration = Duration::from_millis(300);
+
 /// The lab door's store session over the store its caller built, here the double over a table of the row's
 /// own. A mapping of a single reach, one the driver does not attach and one the locked directory does not
 /// record are each refused by the open and by the seed alike, ahead of the log and of the store: the state
@@ -662,7 +668,9 @@ const DAMAGED: &[u8] = b"damaged";
 /// standing records, behind a bump of the shard's record, states that record at version 2 and creates and
 /// writes no record, where a seed that printed a constant version states version 1; an empty staging entry
 /// of the log stands behind each refused mapping's open and seed, which a sweep ahead of the mapping check
-/// would remove, and the recorded mapping's open sweeps it; and an
+/// would remove, and the recorded mapping's open sweeps it; a session opened with a pace of [`PACE`] takes
+/// that long or longer for one read of the shard's record, and a session opened with none answers sooner,
+/// so a door that dropped the pace it was handed, or paced every session, fails; and an
 /// open over a damaged log is refused and leaves its bytes. The case reads and damages the log by its name
 /// only where a look taken anew finds the fixture's own regular file there ([`read_own`], [`own_file`]);
 /// [`fixture_rules`] holds the fixture's helpers to their own rules first.
@@ -766,7 +774,7 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         let (log, staged) = (state.join("watermark"), state.join("watermark.tmp"));
         std::fs::write(&staged, b"").expect("the log's staging entry");
         let seed = (seed_layout(), 1024);
-        let unseeded = lab_store(&mut lock, &nvme, store()).map(drop);
+        let unseeded = lab_store(&mut lock, &nvme, store(), 0).map(drop);
         let unsown = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
         let early = (read_own(&log), table.calls());
         if refusal.is_none() {
@@ -777,21 +785,22 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         // The view the open returns reads the directory's record while the client lives: a lane thread of a
         // scope the lock outlives owns the client until the caller's read is done, which the closed channel
         // tells it.
-        let first = lab_store(&mut lock, &nvme, store()).map(|(view, client, (shard, swept))| {
-            std::thread::scope(|lanes| {
-                let (done, read_done) = std::sync::mpsc::channel::<()>();
-                let lane = lanes.spawn(move || {
-                    let _ = read_done.recv();
-                    drop(client);
-                });
-                let read = view.mappings().ok().and_then(|mappings| mappings.nvme);
-                drop(done);
-                lane.join().expect("the lane's thread");
-                (read, shard.get(), swept.len())
-            })
-        });
+        let first =
+            lab_store(&mut lock, &nvme, store(), 0).map(|(view, client, (shard, swept))| {
+                std::thread::scope(|lanes| {
+                    let (done, read_done) = std::sync::mpsc::channel::<()>();
+                    let lane = lanes.spawn(move || {
+                        let _ = read_done.recv();
+                        drop(client);
+                    });
+                    let read = view.mappings().ok().and_then(|mappings| mappings.nvme);
+                    drop(done);
+                    lane.join().expect("the lane's thread");
+                    (read, shard.get(), swept.len())
+                })
+            });
         let written = (read_own(&log), table.keys(), table.calls());
-        let second = lab_store(&mut lock, &nvme, store()).map(drop);
+        let second = lab_store(&mut lock, &nvme, store(), 0).map(drop);
         let reopened = (read_own(&log), table.keys(), table.calls());
         // A session's bump stands between the two seeds, so the second seed's line states version 2.
         let version = refusal.is_none().then(|| bumped(&table));
@@ -799,12 +808,26 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         let again = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
         let kept = (table.keys(), table.calls().1 - writes);
         let swept = !staged.exists();
+        // STORE-PACED: a session opened with a pace of 300 ms takes that long or longer for its one read of
+        // the shard's record, and a session opened with none answers sooner.
+        let paced = |lock: &mut OwnerLock, least: Duration| {
+            let opened = lab_store(lock, &nvme, store(), least.as_micros() as u64);
+            opened.map(|(_, mut client, (shard, _))| {
+                let began = Instant::now();
+                let read = client.read::<ShardRecord>(Key::Shard(shard)).is_ok();
+                (read, began.elapsed() >= PACE)
+            })
+        };
+        let pace = refusal.is_none().then(|| {
+            let held = paced(&mut lock, PACE);
+            (held, paced(&mut lock, Duration::ZERO))
+        });
         // The log is damaged only where the row's opens returned clients and a look taken anew finds the
         // fixture's own file at its name.
         let admitted = refusal.is_none() && first.is_ok() && second.is_ok() && own_file(&log);
         let damaged = admitted.then(|| {
             std::fs::write(&log, DAMAGED).expect("the fixture's own file");
-            lab_store(&mut lock, &nvme, store()).map(drop)
+            lab_store(&mut lock, &nvme, store(), 0).map(drop)
         });
         let left = read_own(&log);
         drop(lock);
@@ -839,6 +862,11 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
             assert!(
                 swept,
                 "{row}: the recorded mapping's open sweeps the log's staging entry"
+            );
+            assert_eq!(
+                pace,
+                Some((Ok((true, true)), Ok((true, false)))),
+                "{row}: a read of a session with a pace, and of one with none"
             );
             let unread = damaged
                 .expect("an admitted row")
@@ -1329,6 +1357,35 @@ fn invoked_by(
     let status = lab.invoked(&words);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
     (status, text(out), text(err))
+}
+
+/// A lab build loads the key `store_call_us` up to the file's own deadline of a store call, here 5,000 us, and a
+/// file without the key asks no pace. A value above that deadline is refused by the key's name, since no call of a
+/// table lasts longer, and so is a text that is no number.
+#[test]
+fn a_lab_build_loads_the_key_store_call_us_up_to_the_file_s_store_deadline() {
+    let (files, state, config) = lab_host("store-paced", None);
+    let text = std::fs::read_to_string(&config).expect("the configuration's text");
+    let loaded = |line: &str| {
+        let path = config.with_file_name("paced.conf");
+        crate::run::tests::private(&path, &format!("{text}{line}"));
+        let loaded = Config::load(&path).map(|config| config.store_call_us);
+        std::fs::remove_file(path).expect("the file's removal");
+        loaded.map_err(|refused| format!("{refused:?}"))
+    };
+    assert_eq!(loaded(""), Ok(0));
+    assert_eq!(loaded("store_call_us=0\n"), Ok(0));
+    assert_eq!(loaded("store_call_us=5000\n"), Ok(5_000));
+    for value in ["5001", "", "x"] {
+        let refused = loaded(&format!("store_call_us={value}\n")).expect_err(value);
+        assert!(
+            refused.contains("Value") && refused.contains("store_call_us"),
+            "{refused}"
+        );
+    }
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
 }
 
 /// `init` in a temporary state directory writes the principal key file, the host key and the assignment, each
@@ -1922,7 +1979,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     assert_eq!(bytes(), kept);
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
     lock.verified_assignment().expect("the assignment verifies");
-    let opened = lab_store(&mut lock, &nvme, Dynamo(table.clone())).map(drop);
+    let opened = lab_store(&mut lock, &nvme, Dynamo(table.clone()), 0).map(drop);
     let unseeded = "a session opens behind the reset of a host that seeds nothing";
     assert_eq!(opened, Ok(()), "{unseeded}");
     assert_eq!(
@@ -2176,7 +2233,7 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let planned = Plan::starting(&loaded, cpus, Some(&nvme)).expect("the configuration's plan");
     assert_eq!(lab_layout(&mut store, &nvme), Ok(Some(planned.layout())));
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
-    let opened = lab_store(&mut lock, &nvme, Dynamo(table.clone())).map(drop);
+    let opened = lab_store(&mut lock, &nvme, Dynamo(table.clone()), 0).map(drop);
     assert_eq!(opened, Ok(()), "a session opens behind the seed");
     drop(lock);
     // A session's bump stands between the two seed words: the second word's line states version 2, and it
@@ -2253,7 +2310,7 @@ fn seed_records(state: &Path) {
         (layout, 1024),
     );
     assert_eq!(seeded, Ok(SEEDED.to_owned()));
-    let opened = lab_store(&mut lock, &nvme, Dynamo(table));
+    let opened = lab_store(&mut lock, &nvme, Dynamo(table), 0);
     let (_, mut client, (own, _)) = opened.expect("the store's client");
     let generation = |number| ShardGeneration::new(number).expect("a generation");
     let record = |name: &str, state: VolumeState, named: u32| VolumeRecord {

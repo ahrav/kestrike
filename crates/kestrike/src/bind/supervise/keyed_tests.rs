@@ -372,8 +372,8 @@ fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other()
                 assert!(reads_stood, "{row}: a read behind the first start's words");
                 assert_eq!(stage.starts().len(), 2, "{row}");
                 let record = stage.record();
-                let [first, ended_first, second, ended_second] = &record[..] else {
-                    panic!("{row}: four lines: {record:#?}");
+                let [first, _, ended_first, second, _, ended_second] = &record[..] else {
+                    panic!("{row}: six lines: {record:#?}");
                 };
                 assert!(first.starts_with("start "), "{row}: {first}");
                 assert!(

@@ -385,12 +385,13 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 33] = [
+const LAB_SOURCES: [&str; 36] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
     "crates/kestrike/src/bind/boot_mark.rs",
     "crates/kestrike/src/bind/held_memory.rs",
+    "crates/kestrike/src/bind/owners_root.rs",
     ASSIGNMENT,
     RECONCILE,
     RULE,
@@ -405,6 +406,8 @@ const LAB_SOURCES: [&str; 33] = [
     "crates/kestrike/src/native/pci.rs",
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
+    "crates/kestrike/src/storage/store/mod.rs",
+    "crates/kestrike/src/storage/store/watermark.rs",
     ACCEPTANCE,
     DEVICE_MOD,
     PORTABLE,
@@ -455,7 +458,7 @@ const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
 /// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
 /// ahead of its handle for the same reason.
-const LAB_ITEMS: [(&str, &str); 16] = [
+const LAB_ITEMS: [(&str, &str); 17] = [
     ("lab_store", OWNER_STORE),
     ("lab_seed", OWNER_STORE),
     ("lab_layout", OWNER_STORE),
@@ -472,6 +475,7 @@ const LAB_ITEMS: [(&str, &str); 16] = [
     ("LabHanded", WITHHELD),
     ("LabStopped", WITHHELD),
     ("LabHeldDrive", HELD),
+    ("LabRangesStore", STORE),
 ];
 
 /// The lab clock's provider, which is private to its file.
@@ -491,7 +495,7 @@ const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
 /// The withheld attach's three types are
 /// aliases of types its module compiles for tests as well, so they take a row each as a `type` and no `impl`
 /// is theirs alone.
-const LAB_DECLARED: [(&str, &str, &str); 21] = [
+const LAB_DECLARED: [(&str, &str, &str); 22] = [
     (OWNER_STORE, "fn", "lab_store"),
     (OWNER_STORE, "fn", "lab_seed"),
     (OWNER_STORE, "fn", "lab_layout"),
@@ -513,6 +517,7 @@ const LAB_DECLARED: [(&str, &str, &str); 21] = [
     (WITHHELD, "type", "LabHanded"),
     (WITHHELD, "type", "LabStopped"),
     (HELD, "type", "LabHeldDrive"),
+    (STORE, "type", "LabRangesStore"),
 ];
 
 /// The lab door, the one library file beside the declaring files that names a lab item, and its declaration in
@@ -3176,7 +3181,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 172] = [
+    let plants: [(&str, &str, &str, &str); 173] = [
         (
             OWNER_STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(",
@@ -3206,6 +3211,12 @@ fn each_planted_opening_fails_its_own_clause() {
             "#[cfg(kestrike_lab)]\npub fn lab_paged<S: Store>(",
             "pub fn lab_paged<S: Store>(",
             "clause 7: crates/kestrike/src/host/owner_store.rs: a build without kestrike_lab compiles lab_paged",
+        ),
+        (
+            STORE,
+            "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
+            "#[cfg(any(test, kestrike_lab))]\npub type LabRangesStore<'l> = RangesStore<'l>;",
+            "clause 7: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles LabRangesStore",
         ),
         (
             HELD,
@@ -3606,8 +3617,8 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             OWNER_STORE,
-            "    opened(lock, nvme, store)\n",
-            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    opened(lock, nvme, store)\n",
+            "    opened(lock, nvme, Paced::over(store, call_us))\n",
+            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    opened(lock, nvme, Paced::over(store, call_us))\n",
             "clause 7: crates/kestrike/src/host/owner_store.rs: fn lab_store holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
         ),
         (

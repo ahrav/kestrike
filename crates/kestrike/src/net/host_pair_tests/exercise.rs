@@ -61,7 +61,9 @@
 //! one closing line that says in words whether the port's DMA stop was proven; an end without that proof
 //! fails the case. Under the lane's supervisor, which panics where a stop is lost, such a stop ends in
 //! that panic with no closing line, so the line's words for a stop that is not proven are reached only
-//! where the stop returns its error. At the first PUT that does not end `Published` it fails, with that
+//! where the stop returns its error. The line is written behind the runner's return: where neither the
+//! body's stop nor the runner's own is shown, the runner holds the process, and no closing line is
+//! written. At the first PUT that does not end `Published` it fails, with that
 //! PUT's key, the generation that was tried and the outcome's word in the line: a PUT that ended
 //! `Unknown`, or with no outcome inside the patience, may or may not have published, so the line names
 //! no generation that the key stands at. At the end of its passes it waits the owner's capture ceiling
@@ -82,9 +84,13 @@
 //! back, stops its port and fails with the closing line of a fill that opened no session, which names
 //! the cause of a refused initialization; `check` ends there with `check:session` and writes the same
 //! words, behind its port's stop as its other lines. The words of
-//! the load, the client's index, the key file, the mappings file and the owner's address, and for
-//! `check` the open file, are read ahead of the bring-up: one that is refused fails the case as the
-//! module's other client cases fail theirs, with no port to stop. The key file and the open file are
+//! the load, the client's index, the key file, the mappings file and the owner's address are read ahead
+//! of the bring-up: one that is refused fails the case as the
+//! module's other client cases fail theirs, with no port to stop. `check` reads the open file there as
+//! well, and fails there where `KESTRIKE_OPEN_LINE` is unset. A file that is refused, or that holds no
+//! open line, fails nothing at that place: the case brings its port up, opens no session, stops the
+//! port and writes its `RESULT` line with `ok` false and `check:open-line`, behind that stop as its
+//! other lines. The key file and the open file are
 //! read there as regular files of a bounded length, opened without a wait: a path that is a FIFO, a
 //! directory or a device is refused, so no case waits on such a path with its port up. Behind the
 //! bring-up a client case reads no file, and a body that unwinds ends the case behind the runner's own
@@ -95,21 +101,44 @@
 //! runner's fallback stop behind a body that unwound. A `SIGTERM` during
 //! the bring-up or the opening of the session ends the load ahead of its first PUT, behind the same close
 //! and stop, and a `SIGTERM` anywhere in that span, a second one among them, sets the flag and ends
-//! nothing by itself. Under its port a client case writes nothing to its standard streams, since a write
-//! that no reader takes would wait with the port up: `fill` keeps its pass lines, the close report and
-//! the closing line, `check` the close report and the `RESULT` line, and each writes them behind its
-//! runner's return, a failed case among them; `fill` fails there too, so a failed fill has run the
-//! runner's release. A `SIGKILL`, as every other end that the handler does not serve, is a kill of a
+//! nothing by itself. `check` runs its runner in the same frame, under the same handler, from its
+//! bring-up until the runner has returned or unwound. It reads no flag: a `SIGTERM` during `check` sets
+//! the flag and ends nothing, and the case's one pass ends by its own bounds, behind its port's stop.
+//! Under its port a client case's own code writes nothing to its standard streams, since a write
+//! that no reader takes would wait with the port up: `fill` keeps the count of its passes that published
+//! whole, the close report and the closing line, `check` the close report and the `RESULT` line, and
+//! each writes them behind its runner's return, a failed case among them. What `fill` keeps is the same
+//! for every count of passes, a load that no run ends among them: it holds no line for a pass. `fill`
+//! fails there too, so a failed fill has run the
+//! runner's release. Two writes stand under the port all the same, neither of them the case's own code.
+//! The runner writes its startup report to standard error, once, behind the bring-up and ahead of the
+//! body: `check_report` of `net/ena_hardware_tests.rs`, the first act of the callback that
+//! `served_under` gives the bring-up. And a panic under the port, as that of a body's `unwrap` or of
+//! the assertion on a GET with no outcome inside the patience, writes its message through the panic
+//! hook ahead of the unwind, with the runner's fallback stop behind it. Where the reader of standard
+//! error has stopped taking, each of the two waits with the port up: the first ahead of every reading
+//! of the flag, so a `SIGTERM` ends nothing until the reader takes again, and the second ahead of the
+//! fallback stop. The cases install no panic hook of their own, which would reach every case of the
+//! test executable. A `SIGKILL`, as every other end that the handler does not serve, is a kill of a
 //! process that holds a card's queues: the card can go on writing into memory that was the process's and
-//! can send such memory to the other host. So `fill` runs on a host that carries no other measured owner,
+//! can send such memory to the other host. So `fill` and `check` each run on a host that carries no
+//! other measured owner,
 //! no other job and no process whose memory matters, and no counted run is taken on that host behind such
-//! an end ahead of a reboot of the host by a platform reset; a kexec is none. A process whose port's
+//! an end of either ahead of a reboot of the host by a platform reset; a kexec is none. A process of
+//! either case whose port's
 //! stop has not returned inside the case's patience is
 //! ended by no signal either: the plan of its run names a stop of the run there, the host is held, and
 //! its restoration is that reboot, by the request of the hold-device runbook's step M1 for a program
 //! that holds no named files, as a hosted client (`docs/runbooks/failover/RB-hold-device.md`). Neither
-//! sentence is of a host whose IOMMU contains the function: there the end of the process takes the
-//! function's reach away, and no reboot is asked.
+//! sentence asks that reboot of a host that reads an IOMMU that contains the function: there the end of
+//! the process takes the function's reach away. The mark of the boot stands on such a host all the
+//! same. The runner's start lays the mark in the state directory of the mappings file whatever IOMMU
+//! its host reads, where an owner lays it only on a host that reads none that contains its devices,
+//! and lifts it behind a release that shows the port's stop; a process that ended otherwise, by a kill
+//! or held, leaves it. Under a mark of the running boot the next start over that directory is refused,
+//! as are the directory's binds and releases, and no case's start proves a client's function quiet: the
+//! way past the mark is a boot of the host, behind which the next start removes the mark as a stale
+//! one.
 //!
 //! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], one hour, so an object ends its
 //! life an hour of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
@@ -149,7 +178,9 @@
 //! `check` passes where it printed its line and its port's stop was proven. The line is written behind
 //! that stop and behind the runner's return, also where the stop was not proven or the runner unwound
 //! behind the body, at its release of the dataplane; either fails the case behind the line, so its
-//! reader takes it together with the case's own end. A read whose request gives no outcome inside the module's patience
+//! reader takes it together with the case's own end. The line is written only where the runner comes
+//! back: where neither the body's stop nor the runner's own is shown, the runner holds the process, and
+//! no line is written. A read whose request gives no outcome inside the module's patience
 //! fails the case, and one whose request does not retire holds it to its caller's deadline: in both no
 //! `RESULT` line is printed, which a reader takes as no result.
 //!
@@ -159,9 +190,12 @@
 //! `owner-supervised` and `owner-supervised-sigkill`. Each drives the lab build of the owner program by
 //! its words and binds the volume inside itself, so it is given no mappings file. The volume is one whose
 //! data may be lost, and `scripts/bind-holders.sh` showed no process that holds it right ahead of the
-//! case's start. In the first case one probe runs between that scan and the bind: the default build's
-//! `start`, which binds nothing and ends at status 2. Each case runs on a host that carries no other measured owner, no client of another
-//! run, no other job and no process whose memory matters. Behind a kill on a host with no IOMMU the mark
+//! case's start. In the first case one probe runs between that scan and the bind: the `start` of the
+//! program that `KESTRIKE_OWNER_DEFAULT_BINARY` names, which as a default build binds nothing and ends
+//! at status 2. Each case runs on a host that carries no other measured owner, no client of another
+//! run, no other job and no process whose memory matters. An owner lays the mark of the boot where its
+//! configuration sets `no_iommu` and its host reads no IOMMU that contains its devices. Behind a kill of
+//! an owner that laid it the mark
 //! of the boot and the pool's files are left, and that host is restored as the profiles' texts state: by
 //! the owner's next start under the mark, which proves its devices quiet and lifts the mark, or, where
 //! that start is refused, by what the hold-device runbook asks. No time and no rate taken on that host
@@ -176,11 +210,12 @@
 //!   between two.
 //! - `KESTRIKE_OWNER_STATE` is the owner's state directory, where the bind writes its mappings file. Each
 //!   case requires that file absent ahead of its `start` and present behind it, so a directory that the
-//!   bind never wrote gives no witness of a release. The cases load no configuration, so they do not
-//!   hold this word to the state directory that the configuration names, which the owner program's
-//!   words and the serving child use: whoever sets the three words holds them to one directory. A run
-//!   whose bind writes into one directory beside a configuration over another is not these cases', and
-//!   no reading of a case tells it apart. No plain case holds the two readings: they are of the bound
+//!   bind never wrote gives no witness of a release. Ahead of its first act on the host each case loads
+//!   the file of `KESTRIKE_OWNER_CONFIG` with the owner's loader and requires its state directory, which
+//!   the owner program's words and the serving child use, to be this word: a configuration that does
+//!   not load and one over another directory fail the case by the words' names, with nothing run. The
+//!   bind's directory is held to the same word by the two readings of the mappings file, so the three
+//!   words name one directory. No plain case holds the two readings: they are of the bound
 //!   host alone.
 //! - `KESTRIKE_OWNER_DEFAULT_BINARY`, for the first case alone, is a default build of the owner program.
 //! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset; a value
@@ -195,22 +230,28 @@
 //! probe does not show that a default build binds nothing. The case then runs the lab build's `start`
 //! with the bind command, prints that word's report of a bind at status 0 as
 //! `observe: bind status=0 line=...` and its readiness line, `owner supervised and serving`, serves its
-//! time, runs `stop`, and releases the binding with the bind program's `--release --state-dir`; once the
-//! tool has ended at status 0 with its verdict `released` and the mappings file is gone it prints
+//! time, runs `stop`, and releases the binding with the bind program's `--release --state-dir` and
+//! `--volume`, which names the volume of the readiness line: the tool holds the directory's record to
+//! that volume ahead of every device lock and refuses a record of another. Once the
+//! tool has ended at status 0 with `released` as its one verdict and the mappings file is gone it prints
 //! `observe: release status 0 ...`. A refused bind, a release that left its record and a release whose
-//! verdict is another, as where the tool found nothing to release, print no such line. The second case runs no default build; half its time behind its
-//! readiness line it runs `kill`
-//! and `supervised-restart` and prints the kill's note and the restart's line as `observe:` lines, both
-//! behind its reading that each names the volume and the incarnation of the readiness line: witnesses
-//! of another child's kill are printed by no run.
+//! verdict is another or stands beside another, as where the tool found nothing to release, print no
+//! such line. The second case runs no default build; half its time behind its readiness line it runs
+//! `kill` and `supervised-restart` and prints the kill's note and the restart's line as `observe:`
+//! lines: of each command's output the one line that opens with the command's word, both behind its
+//! reading that each names the volume and the incarnation of the readiness line. Witnesses of another
+//! child's kill are printed by no run.
 //!
-//! Both cases run under a configuration that sets `no_iommu` as under any other. With that key set,
-//! whatever IOMMU the host has, each start of the owner lays the mark of the boot ahead of its bring-up
-//! and lifts it behind a stop that it proved; a killed owner lifts none. So behind the second case's
-//! kill the supervisor's next start runs under that mark: it proves its devices quiet, lifts the mark
+//! Both cases run under a configuration that sets `no_iommu` as under any other. An owner lays the mark
+//! of the boot ahead of its bring-up where that key is set and its host reads no IOMMU that contains its
+//! devices, and lifts it behind a stop that it proved; a killed owner lifts none. Where the killed owner
+//! had laid the mark, the supervisor's next start behind the second case's
+//! kill runs under that mark: it proves its devices quiet, lifts the mark
 //! and ends with status 10, and the start behind it serves. The restart's line can then name a successor
 //! two incarnations behind the killed one, with that successor's start and service as its times, so the
-//! time from the kill to the service holds the start that proved. The case holds the line to the killed
+//! time from the kill to the service holds the start that proved. Where the killed owner had laid no
+//! mark, under a configuration without the key or on a host whose IOMMU contains its devices, the
+//! supervisor's next child serves. The case holds the line to the killed
 //! child alone and to no number of the successor. Where the start under the mark is refused, it ends
 //! with status 10 as well and leaves the mark; the supervisor starts the next child behind it, and while
 //! each is refused `supervised-restart` waits, up to the lane's deadline of the case. The hold-device
@@ -239,15 +280,32 @@
 //! the child that the kill's note and the restart's line name.
 //!
 //! A case that ends short restores nothing, and what restores the host follows from the stage the case
-//! reached. A case that ended ahead of its `start`, at the default build's probe or on a mappings file
-//! that stood there, bound nothing: no unit is stopped and nothing is released for it, and such a file
-//! is an earlier run's. From its `start` on the volume can be bound and the unit started:
+//! reached. A case that ended ahead of its `start`, on a mappings file that stood there or at a probe of
+//! the default build that ended with status 2 and nothing on its standard output, bound nothing: no unit
+//! is stopped and nothing is released for it, and such a file
+//! is an earlier run's. One end ahead of the `start` is otherwise: the probe hands its program the words
+//! `start --config FILE --` and the bind program, so a program that did start there, which another
+//! status of the probe or a line on its standard output shows, may have bound; that end is restored as
+//! one from the `start` on. From its `start` on the volume can be bound and the unit started:
 //! `kestrike-owner stop --config` stops the unit, and
 //! `kestrike-bind --release --state-dir` of the state directory restores the devices its mappings file
-//! records. Under a mark of the running boot that release is refused: the owner's next start under the
-//! mark lifts it where its proofs pass, and where that start is refused the hold-device runbook restores
-//! the host. Behind the second case's kill the host first awaits the deployment owner's containment: a
-//! failure behind the kill stops nothing and releases nothing. The lane's gate reads the deployment
+//! records. Where the transcript holds a readiness line, that release names the line's volume as well,
+//! `--volume V`, as the case's own does, so that it restores a record of that volume and no other.
+//! Under a mark of the running boot that release is refused, and with the unit stopped no
+//! supervisor starts an owner: a start of the supervisor's unit,
+//! `systemctl start kestrike-owner@<i>.service` for the configuration `<i>.conf`, makes the owner's next
+//! start under the mark, which lifts it where its proofs pass, and the unit's stop and the release
+//! follow it; where that start is refused the hold-device runbook restores
+//! the host. From the second case's readiness line on, the kill is taken as sent: the case prints its
+//! kill's line only behind a restart that ended at 0, so a transcript that ends at the readiness line
+//! does not show that no kill was sent. From that line on the host first awaits the deployment owner's
+//! containment and is restored as behind a kill. What a failure behind the kill leaves follows from its
+//! place. One ahead of the `stop`, at the status of `kill` or of `supervised-restart` or at the child
+//! that their lines name, has stopped nothing and released nothing. One at the `stop` has run it: the
+//! unit stands as that `stop` left it, and nothing is released. One at the release has stopped the unit
+//! and run the release, and the case's message names what the release gave: another status, another
+//! verdict or a second one, or a mappings file that still stands; the record and the devices stand as
+//! that release left them. The lane's gate reads the deployment
 //! owner's abrupt-death evidence for a
 //! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
 //! evidence first.
@@ -257,6 +315,7 @@ use std::io::Write as _;
 use serde_json::{Value, json};
 
 use super::super::client::ClientError;
+use super::super::geometry::FragmentGeometry;
 use super::*;
 use crate::exact_child;
 use crate::host::incarnation::OPEN;
@@ -389,11 +448,26 @@ fn object(n: u8, generation: u64, bytes: usize) -> Vec<u8> {
     object
 }
 
+/// Fragment `index` of `body` under a first fragment of `first` bytes, the length the owner grants with
+/// its READY, or `None` behind the last: the first fragment holds up to `first` bytes and each later one
+/// up to a whole fragment, by the crate's own cut. An owner that grants a first fragment shorter than a
+/// whole one refuses a first fragment of another length.
+fn piece(body: &[u8], first: u32, index: u32) -> Option<&[u8]> {
+    let total = body.len() as u64;
+    if u64::from(index) >= FragmentGeometry::cut_fragments(first, total) {
+        return None;
+    }
+    let range = FragmentGeometry::cut_fragment(first, index, total);
+    Some(&body[range.start as usize..range.end as usize])
+}
+
 /// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
+/// The object is cut by the first fragment's length that the owner grants.
 ///
 /// # Errors
 ///
-/// The outcome's words, where the PUT did not end `Published`.
+/// The outcome's words, where the PUT did not end `Published`; and both counts where it ended
+/// `Published` with fewer fragments supplied than the object has, which is no PUT of the object.
 fn put<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
@@ -417,7 +491,8 @@ fn put<'m, D: Datagrams<'m>>(
         }
         pump.turn(client);
     }
-    let count = body.len().div_ceil(FRAGMENT_LEN as usize) as u32;
+    // The count under a whole first fragment stands until the owner grants the first fragment's length.
+    let mut count = FragmentGeometry::fragments(body.len() as u64);
     let mut next = 0;
     let outcome = loop {
         if let Some(outcome) = client.put_outcome(id) {
@@ -428,19 +503,25 @@ fn put<'m, D: Datagrams<'m>>(
                 "no outcome inside the patience, {next} of {count} fragments supplied"
             ));
         }
-        while next < count {
-            let start = next as usize * FRAGMENT_LEN as usize;
-            let piece = &body[start..body.len().min(start + FRAGMENT_LEN as usize)];
-            match client.supply(id, next, piece) {
-                Ok(_) => next += 1,
-                Err(SupplyRefused::Slots | SupplyRefused::NotReady) => break,
-                Err(refused) => return Err(format!("fragment {next}: {refused:?}")),
+        if let Some(first) = client.put_first(id) {
+            count = FragmentGeometry::cut_fragments(first, body.len() as u64);
+            while let Some(piece) = piece(body, first, next) {
+                match client.supply(id, next, piece) {
+                    Ok(_) => next += 1,
+                    Err(SupplyRefused::Slots | SupplyRefused::NotReady) => break,
+                    Err(refused) => return Err(format!("fragment {next}: {refused:?}")),
+                }
             }
         }
         pump.turn(client);
     };
     if outcome != UploadOutcome::Published {
         return Err(format!("{outcome:?}"));
+    }
+    if u64::from(next) != count {
+        return Err(format!(
+            "Published with {next} of {count} fragments supplied"
+        ));
     }
     retire_put(client, id, pump);
     Ok(())
@@ -646,18 +727,18 @@ impl OpenLine {
     }
 
     /// The line of `text`, the whole of a carried open file: one line of the owner's form and its line
-    /// feed. `None` for an empty file, as a reset leaves it, and for every other text.
+    /// feed. `None` for an empty file, as a reset leaves it, and for every other text. The volume and
+    /// the incarnation are held to the types the owner prints them from: a volume that is no canonical
+    /// volume name and an incarnation of 0 are identities that no owner prints, and such a line is none.
     fn read(text: &str) -> Option<Self> {
         let line = text
             .strip_suffix('\n')
             .filter(|line| !line.contains('\n'))?;
         let mut words = line.strip_prefix(OPEN)?.splitn(3, ' ');
         let volume = words.next()?.strip_prefix("volume=")?;
-        if volume.is_empty() {
-            return None;
-        }
+        crate::failover::records::VolumeId::new(volume)?;
         let incarnation = words.next()?.strip_prefix("incarnation=")?;
-        incarnation.parse::<u64>().ok()?;
+        crate::host::link::Incarnation::new(incarnation.parse::<u64>().ok()?)?;
         let rest = words.next()?;
         if let Some(cause) = rest.strip_prefix("refused ") {
             let code = cause.split(' ').next().filter(|code| !code.is_empty())?;
@@ -919,12 +1000,16 @@ fn fill() {
     if let Err(unwound) = ran {
         std::panic::resume_unwind(unwound);
     }
-    let (line, passed) = closing.expect("the body's closing line");
-    assert!(passed, "{line}");
+    let (_, passed) = closing.expect("the body's closing line");
+    assert!(
+        passed,
+        "the fill did not pass: its closing line stands above"
+    );
 }
 
 /// Runs `run`, a client case's work with its runner, under the load's handler of `SIGTERM`, and gives
-/// what `run` returned or the panic it unwound with. The handler is installed ahead of `run` and stands
+/// what `run` returned or the panic it unwound with. `fill` and `check` both run their runner here. The
+/// handler is installed ahead of `run` and stands
 /// in this frame until `run` has returned or unwound, so it stands through the runner's own stop of the
 /// port, its fallback stop behind a body that unwound among them: a guard that the body held would be
 /// dropped by that unwind, ahead of the fallback stop, and a `SIGTERM` there would end a process whose
@@ -936,8 +1021,9 @@ fn under_the_handler<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
     ran
 }
 
-/// The body of `fill` over the bound port. It writes nothing to a standard stream: its pass lines and
-/// the close report go to `kept`, in their order. It hands back the port behind its stop, whether or not
+/// The body of `fill` over the bound port. It writes nothing to a standard stream: one line with the
+/// count of the passes that published whole and the close report go to `kept`, in that order, so what
+/// it keeps does not grow with the load's passes. It hands back the port behind its stop, whether or not
 /// that stop was proven, with the closing line and whether the case passes; the runner stops a port that
 /// is not stopped once more and holds where that stop is not shown.
 fn fill_the_keys<'e>(
@@ -963,15 +1049,18 @@ fn fill_the_keys<'e>(
     };
     let closing = match carried_client(who, view, &releases, sources, burst, &mut pump) {
         Ok(mut client) => {
+            // A pass counts once its last key ended published: `loaded` tells a pass at its end.
+            let mut whole = 0u32;
             let ended = loaded(
                 &mut client,
                 &mut pump,
                 load,
                 (WAIT_US, SETTLE_US),
                 Serving::requested,
-                |pass, _| kept.push(format!("fill: pass {pass} published")),
+                |_, _| whole += 1,
             );
             let (report, closing) = finished(client, pump.now_us(), &ended, Serving::asked(), stop);
+            kept.push(format!("fill: passes published whole: {whole}"));
             kept.push(report);
             closing
         }
@@ -999,29 +1088,33 @@ fn check() {
     let (mappings, lock) = mappings();
     eprintln!("check: {load:?}");
     let owner = [(peer(), OWNER_PORT)];
-    let (mut kept, mut ended) = (Vec::new(), None);
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let (mut kept, mut found, mut stopped) = (Vec::new(), None, None);
+    // The handler stands across the runner as in `fill`; `check` reads no flag, so a `SIGTERM` ends
+    // nothing and the one pass ends by its own bounds, behind the port's stop.
+    let ran = under_the_handler(|| {
         served_alone(&mappings, lock, (CLIENT_PORT, &owner), |dataplane| {
             let carried = (who, line.as_ref());
-            let (port, found, stopped) =
-                check_the_keys(dataplane, &load, started, carried, &mut kept);
-            ended = Some((found, stopped));
+            let kept = (&mut kept, &mut found);
+            let (port, proven) = check_the_keys(dataplane, &load, started, carried, kept);
+            stopped = Some(proven);
             port
         });
-    }));
-    // Behind the runner's return or its unwind no port of this case is up: the close report and the
+    });
+    // Behind the runner's return or its unwind no port of this case is up, and the signal's earlier
+    // action is back: the close report and the
     // `RESULT` line are written now, whether or not the port's stop was proven, ahead of the case's
-    // failure for a stop that was not.
+    // failure for a stop that was not. What the body found stands here ahead of the port's stop, so
+    // the line is written behind a stop that unwound as well.
     for line in &kept {
         eprintln!("{line}");
     }
-    if let Some((found, _)) = &ended {
+    if let Some(found) = &found {
         printed(&mut std::io::stdout(), found).expect("standard output takes the RESULT line");
     }
     if let Err(unwound) = ran {
         std::panic::resume_unwind(unwound);
     }
-    let (_, stopped) = ended.expect("the body's result");
+    let stopped = stopped.expect("the body's result");
     stopped.expect("the port's DMA stop is proven");
 }
 
@@ -1057,15 +1150,16 @@ fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
 /// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
 /// first hit's time holds the bring-up that ran ahead of the body. `carried` is what the case read ahead
 /// of its bring-up: the client's principal and key, and the open line. It writes nothing to a standard
-/// stream: the close report goes to `kept`, and it hands back the port behind its stop with the result
-/// and with what that stop gave, which the case reads behind its runner.
+/// stream: the close report goes to `kept` and the result to `result`, the case's own, ahead of the
+/// port's stop ([`kept_ahead`]). It hands back the port behind its stop with what that stop gave, which
+/// the case reads behind its runner.
 fn check_the_keys<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     load: &Load,
     started: Instant,
     (who, line): ((u32, [u8; crate::net::KEY_LEN]), Option<&OpenLine>),
-    kept: &mut Vec<String>,
-) -> (EnaPort<'e>, Checked, Result<(), String>) {
+    (kept, result): (&mut Vec<String>, &mut Option<Checked>),
+) -> (EnaPort<'e>, Result<(), String>) {
     let Dataplane {
         transport: burst,
         view,
@@ -1094,9 +1188,19 @@ fn check_the_keys<'e>(
             }
         },
     };
-    let mut port = burst.into_port();
-    let stopped = port.stop_once().map_err(|unproven| format!("{unproven:?}"));
-    (port, found, stopped)
+    kept_ahead(result, found, || {
+        let mut port = burst.into_port();
+        let stopped = port.stop_once().map_err(|unproven| format!("{unproven:?}"));
+        (port, stopped)
+    })
+}
+
+/// Keeps `found`, what `check` found, in `result` and then runs `stop`, the stop of the case's port. The
+/// result stands in its caller's place ahead of the stop, so a stop that unwinds leaves it there, and
+/// the case writes its `RESULT` line behind that unwind.
+fn kept_ahead<T>(result: &mut Option<Checked>, found: Checked, stop: impl FnOnce() -> T) -> T {
+    *result = Some(found);
+    stop()
 }
 
 /// Runs `body` over the module's simulated owner with the client at `peer` of its two peers, of which
@@ -1185,42 +1289,77 @@ fn a_refused_initialization_hands_its_transport_back_with_its_cause() {
     assert_eq!(unopened(None), "no session opened");
 }
 
+/// The wrapper of the module's standing cases drops no cause. Where the initialization of its client is
+/// refused, here for a receive pool whose control reserve is one buffer, it panics and names the cause,
+/// as the unwrap in its place did. A wrapper that handed the transport back there would read to its
+/// callers as a session that did not open, and a case that takes that for an owner's stop would pass.
+#[test]
+#[should_panic(expected = "the client's initialization was refused: Pool")]
+fn the_standing_cases_client_panics_on_a_refused_initialization_and_names_its_cause() {
+    let small = super::super::packet::test_pool(32, 1).unwrap();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (end, _owner, _net) = network(64, 8400, SESSION, [Faults::default(); 2]);
+    let _ = client(1, &small, &releases, Box::default(), end, &mut Wall::new());
+}
+
 /// A read states a metadata cap of 0. The owner's volume holds key 9 with the bytes of the load's own
-/// object, of which the first sixteen are metadata: the read ends otherwise than complete. A read under
-/// a cap that admitted those sixteen bytes would be complete and, the bytes being the object's, exact,
-/// so a check would pass over an object that no `fill` wrote, since `fill` PUTs with no metadata.
+/// object, of which the first one is metadata, the least an object can carry: the read fails as too
+/// large, which is what a cap under an object's metadata gives, and no other end of a read passes the
+/// row. A read under a cap of one byte, the least above 0, would be complete and, the bytes being the
+/// object's, exact, so a check would pass over an object that no `fill` wrote, since `fill` PUTs with
+/// no metadata.
 #[test]
 fn a_read_of_an_object_that_carries_metadata_is_not_complete() {
     let load = load_of(9, 1);
     let bytes = object(9, load.generation, load.bytes);
-    simulated_over(1, &[(key(9), 16, &bytes)], |mut client, pump| {
+    simulated_over(1, &[(key(9), 1, &bytes)], |mut client, pump| {
         let read = read(&mut client, pump, &load, 9, SIM_WAIT_US);
-        assert!(matches!(read, Read::Other(_)), "{read:?}");
+        assert_eq!(read, Read::Other("Failed(TooLarge)".to_owned()));
         drop(client.close(pump.now_us()));
     });
 }
 
+/// An object is cut by the first fragment's length that the owner grants ([`piece`]). Under a first
+/// fragment of 100 bytes an object of 20,000 bytes has four fragments, of 100 bytes, twice 8,192 and the
+/// 3,516 left, and joined they are the object; under a whole first fragment it has three. A cut at
+/// whole fragments alone gives a first fragment of 8,192 bytes under the shorter grant, which an owner
+/// that granted 100 refuses. The simulated owner grants a whole first fragment for every object, so no
+/// plain case shows a PUT under a shorter one.
+#[test]
+fn an_object_is_cut_by_the_first_fragment_the_owner_grants() {
+    let body = object(3, 7, 20_000);
+    let whole = body.as_slice();
+    let pieces = |first: u32| (0..).map_while(move |index| piece(whole, first, index));
+    let lengths = |first: u32| pieces(first).map(<[u8]>::len).collect::<Vec<_>>();
+    assert_eq!(lengths(100), [100, 8_192, 8_192, 3_516]);
+    assert_eq!(lengths(8_192), [8_192, 8_192, 3_616]);
+    assert_eq!(pieces(100).collect::<Vec<_>>().concat(), body);
+}
+
 /// The carried open file is read as a regular file of a bounded length, opened without a wait. A file
 /// that holds an accepted line reads as that line, and a refused line that fills the bound to its last
-/// byte reads with its code. The same line one byte longer reads as no line, where a read with no bound
-/// would take it. A FIFO with no writer at the path reads as no line, at once: a plain open of it waits
-/// for a writer, which under `check` would be a wait with the case's port up.
+/// byte, 4,096 bytes and their line feed, reads with its code. The same line one byte longer, 4,098
+/// bytes, reads as no line, where a read with no bound or with a longer one would take it. The two
+/// lengths are written here as numbers: lengths taken from the reader's own bound would move with it.
+/// A FIFO with no writer at the path reads as no line, at once: a plain open of it waits for a writer,
+/// which under `check` would be a wait with the case's port up. The case's files stand in a directory
+/// of its own making, which one exclusive `mkdir` gives it, and it removes that one alone.
 #[test]
 fn the_open_file_is_read_as_a_bounded_regular_file_without_a_wait() {
-    let name = format!("kestrike-exercise-open-{}", std::process::id());
-    let dir = crate::bind::fixture::temp_base().join(name);
-    std::fs::create_dir_all(&dir).unwrap();
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "exercise-open", 0o700);
     let file = dir.join("open");
     std::fs::write(&file, line_of("opened warm", (5, 4))).unwrap();
     let warm = OpenLine::Accepted(Opened::Warm, (5, 4));
     assert_eq!(open_line_at(&file), Some(warm));
     let mut refused = b"open volume=vol-0a incarnation=3 refused restart::Check::Held ".to_vec();
-    refused.resize(OPEN_BYTES as usize - 1, b'x');
+    refused.resize(4_096, b'x');
     refused.push(b'\n');
     std::fs::write(&file, &refused).unwrap();
     let held = OpenLine::Refused("restart::Check::Held".to_owned());
     assert_eq!(open_line_at(&file), Some(held));
-    refused.insert(refused.len() - 1, b'x');
+    refused.insert(4_096, b'x');
+    assert_eq!(refused.len(), 4_098);
     std::fs::write(&file, &refused).unwrap();
     assert_eq!(open_line_at(&file), None, "one byte past the bound");
     let fifo = dir.join("fifo");
@@ -1370,9 +1509,20 @@ fn a_fill_from_a_first_key_above_the_filled_keys_leaves_every_filled_key_as_the_
 /// object carries a head of its key's number and its generation, and at the least length, the head's
 /// own, two generations and two keys still differ: a check at generation 165 over key 0 as a fill at
 /// generation 164 left it reads other bytes, where an object with no generation in its head would read
-/// as exact and the check would pass.
+/// as exact and the check would pass. The nine bytes of the head are held as written: the key's number
+/// and then the eight bytes of the generation, the most significant first, so two generations of one
+/// key that differ in their second byte alone give two heads that differ in that byte alone. A head
+/// that held one byte of the generation would give the two the same nine bytes.
 #[test]
 fn two_passes_end_at_the_second_generation() {
+    assert_eq!(
+        object(3, 0x0102_0304_0506_0708, 9),
+        [3, 1, 2, 3, 4, 5, 6, 7, 8]
+    );
+    assert_eq!(
+        object(3, 0x0112_0304_0506_0708, 9),
+        [3, 1, 0x12, 3, 4, 5, 6, 7, 8]
+    );
     let of = |n, generation| object(n, generation, 64);
     assert_ne!(of(0, 7), of(1, 7), "an object holds its key's number");
     assert_ne!(of(0, 7), of(0, 8), "an object holds its generation");
@@ -1535,7 +1685,9 @@ fn a_load_ends_at_its_first_put_that_is_not_published_with_that_put_on_one_line(
 
 /// A load that is asked to stop starts no further PUT and keeps no wait. Over a load of three passes of
 /// two keys, a request that reads true from its fourth reading on ends the load behind three PUTs, with
-/// the third, key 0 of the second pass, named as its last; the test owner answered three PUTs and no
+/// the third, key 0 of the second pass, named as its last; the load told one pass as ended, the first,
+/// which is the count `fill` keeps: a load that told a pass at its first PUT would count two. The test
+/// owner answered three PUTs and no
 /// more, and the pump's clock stays below the wait. A request that stands ahead of the first PUT ends the
 /// load with none named and none made. A request ends a wait the load keeps: over one pass of two keys,
 /// whose third reading stands ahead of the wait, a request that reads true from the fifth reading on,
@@ -1567,8 +1719,10 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
         };
         let began = pump.now_us();
         let waits = (SIM_WAIT_US, SIM_SETTLE_US);
-        let ended = loaded(client, pump, &load, waits, from(4), |_, _| ());
+        let mut whole = 0;
+        let ended = loaded(client, pump, &load, waits, from(4), |_, _| whole += 1);
         assert_eq!(ended, third);
+        assert_eq!(whole, 1, "the passes that published whole");
         assert_eq!(pump.owner.answered(), 3);
         assert!(
             pump.now_us() - began < SIM_SETTLE_US,
@@ -1794,7 +1948,9 @@ fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number()
 /// the three accepted opens with the `(g, a)` of their tenure, and a refused open with its cause's first
 /// word. An empty file, as a reset leaves it, a line without its line feed, two lines, a line of another
 /// tag, a missing volume, an incarnation or a tenure that is no number, and words behind the tenure each
-/// read as no line. The three accepted words are the ones the owner's open reason prints. A refused open
+/// read as no line. So do a volume that is no volume name and an incarnation of 0, identities that no
+/// owner prints: a reader that held neither to the owner's types would read an accepted warm open at
+/// (5, 4) from each. The three accepted words are the ones the owner's open reason prints. A refused open
 /// whose cause was cut inside a character reads with its code, and a tenure with such bytes reads as no
 /// line. An accepted open whose volume holds a byte that is no text reads as no line either, and gives
 /// `check:open-line`: a reader that took every file with the replacement character would accept it, and
@@ -1856,6 +2012,8 @@ fn the_carried_file_reads_as_one_open_line_of_the_owner_s_form_or_as_none() {
         "",
         "\n",
         "open volume= incarnation=3 opened warm tenure=5.4\n",
+        "open volume=owner-1 incarnation=3 opened warm tenure=5.4\n",
+        "open volume=vol-0a incarnation=0 opened warm tenure=5.4\n",
         "open volume=vol-0a incarnation=x opened warm tenure=5.4\n",
         "open incarnation=3 volume=vol-0a opened warm tenure=5.4\n",
         "status volume=vol-0a incarnation=3 at_us=5 phase=Serving\n",
@@ -2066,6 +2224,23 @@ fn the_result_line_holds_the_six_members_alone_and_null_for_each_value_that_was_
     assert!(printed(&mut full, &refused).is_err());
 }
 
+/// What `check` found stands in the case's own place ahead of the stop of its port ([`kept_ahead`]): a
+/// stop that unwinds leaves the result there, and the case writes its `RESULT` line behind the unwind.
+/// A body that handed the result back beside the stopped port would lose it to that unwind, and the
+/// case would end with no line.
+#[test]
+fn what_check_found_stands_ahead_of_a_stop_that_unwinds() {
+    let found = Checked::failed(Some("warm"), "miss", Some(7));
+    let mut result = None;
+    let unwinds = std::panic::AssertUnwindSafe(|| {
+        kept_ahead::<()>(&mut result, found.clone(), || {
+            std::panic::resume_unwind(Box::new("the stop"))
+        });
+    });
+    assert!(std::panic::catch_unwind(unwinds).is_err());
+    assert_eq!(result, Some(found));
+}
+
 /// The case whose child runs a load that no run ends.
 const TERM_CASE: &str =
     "net::host_pair_tests::exercise::a_load_that_no_run_ends_stops_itself_on_sigterm_and_ends_at_0";
@@ -2085,6 +2260,7 @@ const TERM_CASE: &str =
 #[test]
 fn a_load_that_no_run_ends_stops_itself_on_sigterm_and_ends_at_0() {
     if exact_child::is_child(TERM_CASE) {
+        exact_child::child_only();
         let ran = under_the_handler(|| {
             simulated(1, |mut client, pump| {
                 let endless = Load {
@@ -2164,8 +2340,10 @@ const WORDS_CASE: &str =
 
 /// A word that is set and is no text is refused by its name, and never read as unset. A process that
 /// runs this case alone is given the load's count of keys, the serve time of the owner-side cases and
-/// the client's index each as the one byte 0xff, and reads them as the cases do, from its environment.
-/// The load is refused at its count of keys, and the serve time and the index each by name. A reader
+/// the client's index each as the one byte 0xff, and reads them through the cases' own readers: the
+/// load's, the owner-side cases' reader of the serve time ([`serve_seconds`]) and the module's reader of
+/// the client's index. The load is refused at its count of keys, and the two readers each panic with
+/// the refusal by the word's name, which the child catches and reports. A reader
 /// that took a value that is no text as unset would say that the count is not set, and would give the
 /// serve time and the index their values where unset, 600 seconds and client 0.
 #[test]
@@ -2173,10 +2351,18 @@ fn a_word_that_is_set_and_is_no_text_is_refused_by_its_name() {
     use std::os::unix::ffi::OsStrExt;
 
     if exact_child::is_child(WORDS_CASE) {
+        exact_child::child_only();
         exact_child::report(&format!("{:?}", Load::of(&word).err()));
-        for (name, unset) in [("KESTRIKE_SERVE_SECONDS", 600), ("KESTRIKE_CLIENT", 0)] {
-            exact_child::report(&format!("{:?}", counted(&word, name, unset)));
-        }
+        // What a reader gave: the number it read, or the message of the panic it refused with.
+        let said = |read: std::thread::Result<u64>| match read {
+            Ok(number) => format!("read {number}"),
+            Err(refused) => refused
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default(),
+        };
+        exact_child::report(&said(std::panic::catch_unwind(serve_seconds)));
+        exact_child::report(&said(std::panic::catch_unwind(|| client_index() as u64)));
         return;
     }
     let damaged = std::ffi::OsStr::from_bytes(b"\xff");
@@ -2192,8 +2378,8 @@ fn a_word_that_is_set_and_is_no_text_is_refused_by_its_name() {
     };
     let refused = [
         "Some(\"KESTRIKE_EXERCISE_KEYS=\u{fffd} is no whole number up to 255\")",
-        "Err(\"KESTRIKE_SERVE_SECONDS=\u{fffd} is no whole number\")",
-        "Err(\"KESTRIKE_CLIENT=\u{fffd} is no whole number\")",
+        "KESTRIKE_SERVE_SECONDS=\u{fffd} is no whole number; see the module docs",
+        "KESTRIKE_CLIENT=\u{fffd} is no whole number; see the module docs",
     ];
     assert_eq!(reports[..], refused.map(str::to_owned));
 }
@@ -2213,27 +2399,35 @@ fn sigterm_action() -> libc::sighandler_t {
     }
 }
 
-/// The frame of `fill` holds the load's handler across its runner ([`under_the_handler`]). In a process
-/// that runs this case alone, a stand-in for the runner calls a body that unwinds, catches the unwind as
-/// the runner does, reads the action of `SIGTERM` where the runner makes its fallback stop, and lets the
-/// unwind go on. The action there is the handler's and not the one the process had; behind the frame
-/// that earlier action is back, and the frame gives the body's panic. A frame that let its guard go
-/// ahead of its runner, as a body that held the guard does when it unwinds, would show the earlier
-/// action inside the fallback stop, where a `SIGTERM` ends a process whose port is not shown stopped.
+/// The frame of `fill` and of `check` holds the load's handler across its runner
+/// ([`under_the_handler`]). In a process that runs this case alone, a stand-in for the runner calls a
+/// body that unwinds, catches the unwind as the runner does, raises a `SIGTERM` where the runner makes
+/// its fallback stop, and lets the unwind go on. The signal raised there is taken by the load's flag,
+/// which read unset ahead of it, and the process goes on; behind the frame the action that the process
+/// had is back, and the frame gives the body's panic. A frame that let its guard go ahead of its runner,
+/// as a body that held the guard does when it unwinds, would leave the earlier action inside the
+/// fallback stop, where a `SIGTERM` ends a process whose port is not shown stopped. The flag holds the
+/// frame to its own handler: an action that only differs from the one ahead, as that of a frame that
+/// ignored the signal for its span, sets no flag.
 #[test]
 fn the_handler_stands_through_a_fallback_stop_behind_a_body_that_unwound() {
     if exact_child::is_child(UNWIND_CASE) {
+        exact_child::child_only();
         let before = sigterm_action();
         let mut inside = None;
         let ran = under_the_handler(|| {
             let body: std::thread::Result<()> =
                 std::panic::catch_unwind(|| panic!("the body unwinds"));
-            inside = Some(sigterm_action());
+            let ahead = Serving::requested();
+            // SAFETY: `raise` sends the calling thread one signal and touches no memory of the process.
+            // Under the frame's handler the signal sets the load's flag and ends nothing.
+            let raised = unsafe { libc::raise(libc::SIGTERM) } == 0;
+            inside = Some(raised && !ahead && Serving::requested());
             if let Err(unwound) = body {
                 std::panic::resume_unwind(unwound);
             }
         });
-        let held = inside.is_some_and(|action| action != before);
+        let held = inside == Some(true);
         let back = sigterm_action() == before;
         exact_child::report(&format!("unwound={} held={held} back={back}", ran.is_err()));
         return;
@@ -2263,30 +2457,50 @@ fn bound(out: &str) -> Option<&str> {
     (out.lines().next()).filter(|line| line.starts_with("bind status=0 line="))
 }
 
-/// Whether the kill's witnesses name the child that the readiness line named: `serving`, the line
-/// `start volume=V incarnation=N ...`, gives the volume and the incarnation. The volume stands in the
-/// kill's note `note` and in the restart's line `restart` as the word `volume=V`, and the incarnation as
-/// the word `incarnation=N` in the note and `killed=N` in the restart's line, each whole: an incarnation
-/// counts inside one volume, so a line of another volume with that number names another child.
-fn one_child(serving: &str, note: &str, restart: &str) -> bool {
-    let holds = |line: &str, word: &str| line.split_whitespace().any(|held| held == word);
-    let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
-    let (Some(volume), Some(incarnation)) = (named("volume="), named("incarnation=")) else {
-        return false;
-    };
-    let volume = format!("volume={volume}");
-    holds(note, &volume)
-        && holds(note, &format!("incarnation={incarnation}"))
-        && holds(restart, &volume)
-        && holds(restart, &format!("killed={incarnation}"))
+/// The one line of `out`, a command's standard output, that opens with `word` and a space; `None` where
+/// no line of it does, or more than one.
+fn opening_with<'o>(out: &'o str, word: &str) -> Option<&'o str> {
+    let opens = |line: &&str| (line.strip_prefix(word)).is_some_and(|rest| rest.starts_with(' '));
+    let mut lines = out.lines().filter(opens);
+    let line = lines.next()?;
+    lines.next().is_none().then_some(line)
 }
 
-/// Whether `out`, the standard output of the bind tool's release, holds the tool's verdict `released` as
-/// a line of its own. The tool ends at status 0 with another verdict as well: for a function that left
+/// The kill's two witnesses where they name the child that the readiness line named: the kill's note
+/// and the restart's line, each without its line feed. `serving`, the line
+/// `start volume=V incarnation=N ...`, gives the volume and the incarnation. The note is the one line of
+/// `note`, the standard output of `kill`, that opens with the word `kill`, and the restart's line the
+/// one line of `restart`, that of `supervised-restart`, that opens with that word. Each of the two lines
+/// holds the volume as the word `volume=V` and the incarnation beside it, as the word `incarnation=N` in
+/// the note and `killed=N` in the restart's line, each whole: an incarnation counts inside one volume,
+/// so a line of another volume with that number names another child, whatever a further line of the
+/// output holds.
+fn one_child<'o>(serving: &str, note: &'o str, restart: &'o str) -> Option<(&'o str, &'o str)> {
+    let holds = |line: &str, word: &str| line.split(' ').any(|held| held == word);
+    let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
+    let (volume, incarnation) = (named("volume=")?, named("incarnation=")?);
+    let volume = format!("volume={volume}");
+    let (note, restart) = (
+        opening_with(note, "kill")?,
+        opening_with(restart, "supervised-restart")?,
+    );
+    let one = holds(note, &volume)
+        && holds(note, &format!("incarnation={incarnation}"))
+        && holds(restart, &volume)
+        && holds(restart, &format!("killed={incarnation}"));
+    one.then_some((note, restart))
+}
+
+/// Whether `out`, the standard output of the bind tool's release, holds one verdict and that verdict is
+/// `released`. A line of the owner lock is no verdict, and every other line of the output is read as
+/// one. The tool ends at status 0 with another verdict as well: for a function that left
 /// the host, whose record it removes, for a record of an earlier boot, which it clears, and where the
-/// directory holds no record. None of those is a release of the devices that `start` bound.
+/// directory holds no record. None of those is a release of the devices that `start` bound, and an
+/// output that holds one of them beside `released` does not say which of the two the tool did.
 fn released(out: &str) -> bool {
-    out.lines().any(|line| line == "released")
+    let mut verdicts =
+        (out.lines()).filter(|line| !line.starts_with("kestrike-bind: owner lock: "));
+    verdicts.next() == Some("released") && verdicts.next().is_none()
 }
 
 /// What one of the two owner-side cases does beside the start, the serve time, the stop and the release.
@@ -2299,6 +2513,40 @@ enum Beside {
     Kill,
 }
 
+/// The serve time of an owner-side case in seconds, from `KESTRIKE_SERVE_SECONDS`: 600 where unset.
+///
+/// # Panics
+///
+/// With the refusal's line, by the word's name, where the value is set and is no whole number, one that
+/// is no text among them.
+fn serve_seconds() -> u64 {
+    counted(&word, "KESTRIKE_SERVE_SECONDS", 600)
+        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
+}
+
+/// Holds the state word of an owner-side case to its configuration: the file at `config` loads under the
+/// owner's loader, and the state directory it names, which the owner program's words and the serving
+/// child use, is `state`.
+///
+/// # Errors
+///
+/// The refusal's line, by the word's name: `KESTRIKE_OWNER_CONFIG` with the loader's refusal for a file
+/// that does not load, and `KESTRIKE_OWNER_STATE` with both directories for a configuration over
+/// another one.
+fn one_directory(config: &std::path::Path, state: &std::path::Path) -> Result<(), String> {
+    let loaded = crate::host::config::Config::load(config).map_err(|refused| {
+        let config = config.display();
+        format!("KESTRIKE_OWNER_CONFIG={config} does not load: {refused:?}")
+    })?;
+    if loaded.state != state {
+        let (state, named) = (state.display(), loaded.state.display());
+        return Err(format!(
+            "KESTRIKE_OWNER_STATE={state} is not the state directory of KESTRIKE_OWNER_CONFIG, {named}"
+        ));
+    }
+    Ok(())
+}
+
 /// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
 /// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
 /// that `beside` names.
@@ -2307,13 +2555,15 @@ fn supervised(beside: Beside) {
         Beside::Refusal(word) => (Some(word), false),
         Beside::Kill => (None, true),
     };
-    let seconds = counted(&self::word, "KESTRIKE_SERVE_SECONDS", 600)
-        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    let seconds = serve_seconds();
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
     let (binary, config) = (word("KESTRIKE_OWNER_BINARY"), word("KESTRIKE_OWNER_CONFIG"));
     let (bind, state) = (word("KESTRIKE_OWNER_BIND"), word("KESTRIKE_OWNER_STATE"));
+    // Ahead of every act on the host: the configuration loads, and its state directory is the stated one.
+    one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
+        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let serve = Duration::from_secs(seconds);
     let bind: Vec<&str> = bind.split(' ').collect();
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -2358,17 +2608,22 @@ fn supervised(beside: Beside) {
         );
         // A signal was sent: a failure here releases nothing, and the host is restored as the profile's
         // text says.
-        assert!(
-            one_child(serving, &note, &restart),
-            "the kill's note and the restart's line name the child of the readiness line: {note}{restart}"
-        );
-        eprintln!("observe: {}", note.trim_end());
-        eprintln!("observe: {}", restart.trim_end());
+        let Some((note, restart)) = one_child(serving, &note, &restart) else {
+            panic!(
+                "the kill's note and the restart's line name the child of the readiness line: {note}{restart}"
+            );
+        };
+        eprintln!("observe: {note}");
+        eprintln!("observe: {restart}");
     }
     std::thread::sleep(serve.saturating_sub(since.elapsed()));
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
     assert_eq!(status, Some(0), "stop: {out}");
-    let (status, out) = ran(bind[0], &["--release", "--state-dir", &state]);
+    // The release names the volume of the readiness line, so the bind tool holds its record to it.
+    let volume = (serving.split(' ')).find_map(|word| word.strip_prefix("volume="));
+    let volume = volume.expect("the readiness line names its volume");
+    let release = ["--release", "--state-dir", &state, "--volume", volume];
+    let (status, out) = ran(bind[0], &release);
     assert_eq!(status, Some(0), "the release: {out}");
     assert!(released(&out), "the release's verdict: {out}");
     assert!(absent(), "the release left the mappings file");
@@ -2416,13 +2671,17 @@ fn the_bind_s_witness_is_the_first_line_of_start_for_a_bind_that_ended_at_0() {
 /// later child, an incarnation that only begins with the served one's digits, in the note or in the
 /// restart's line, a restart's line with no kill, a note of another volume, a restart's line of another
 /// volume, and a readiness line that names no incarnation give no witness: a reading that held the
-/// incarnation alone would take a line of another volume's child of that number.
+/// incarnation alone would take a line of another volume's child of that number. A note, and a restart's
+/// line, of another volume's child of that number gives none either where a second line of the same
+/// output names the served volume: a reading that joined the words of every line would take the volume
+/// from one line and the incarnation from the other. Two notes in one output give none.
 #[test]
 fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
     let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
     let note = "kill volume=vol-0a incarnation=2 pid=41 start_us=9 before_us=20 after_us=21\n";
     let restart = "supervised-restart volume=vol-0a killed=2 successor=3 signal_sent_us=20..21\n";
-    assert!(one_child(serving, note, restart));
+    let lines = (note.trim_end(), restart.trim_end());
+    assert_eq!(one_child(serving, note, restart), Some(lines));
     let later = note.replace("incarnation=2", "incarnation=3");
     let longer = note.replace("incarnation=2", "incarnation=21");
     let other = restart.replace("killed=2", "killed=3");
@@ -2430,7 +2689,13 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
     let unkilled = "supervised-restart volume=vol-0a serving=2\n";
     let elsewhere = note.replace("volume=vol-0a", "volume=vol-0b");
     let moved = restart.replace("volume=vol-0a", "volume=vol-0b");
+    let beside = format!("{elsewhere}status volume=vol-0a at_us=22\n");
+    let joined = format!("{moved}status volume=vol-0a at_us=22\n");
+    let twice = format!("{note}{note}");
     for (serving, note, restart) in [
+        (serving, beside.as_str(), restart),
+        (serving, note, joined.as_str()),
+        (serving, twice.as_str(), restart),
         (serving, later.as_str(), restart),
         (serving, longer.as_str(), restart),
         (serving, note, other.as_str()),
@@ -2440,14 +2705,16 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
         (serving, note, moved.as_str()),
         ("start volume=vol-0a", note, restart),
     ] {
-        assert!(!one_child(serving, note, restart), "{note}{restart}");
+        assert_eq!(one_child(serving, note, restart), None, "{note}{restart}");
     }
 }
 
 /// The release's witness is the bind tool's verdict `released` on a line of its own. The tool's other
 /// verdicts at status 0, a function that left the host, a record of an earlier boot, a directory with no
 /// record, an empty output and a line that only holds the word give no witness: a case that took status
-/// 0 alone would print the release's line for each of them.
+/// 0 alone would print the release's line for each of them. An output that holds `released` beside
+/// another verdict, ahead of it or behind it, gives none: a reading that took any line `released` would
+/// print the release's line for a tool that also found nothing to release.
 #[test]
 fn the_release_s_witness_is_the_bind_tool_s_verdict_released() {
     assert!(released("released\n"));
@@ -2457,8 +2724,33 @@ fn the_release_s_witness_is_the_bind_tool_s_verdict_released() {
         "skipped the controller 0000:00:1f.0, whose PCI function has left the host, and removed the record\n",
         "cleared the record of the earlier boot 7\n",
         "released by its owner\n",
+        "released\nnothing to release: the state directory /var/lib/kestrike/owner holds no mappings record\n",
+        "nothing to release: the state directory /var/lib/kestrike/owner holds no mappings record\nreleased\n",
         "",
     ] {
         assert!(!released(out), "{out:?}");
     }
+}
+
+/// The owner-side cases hold their state word to the configuration ([`one_directory`]). A configuration
+/// of the loader's own fixture, over `/var/lib/kestrike/owner-1`, passes with that directory as the word
+/// and is refused by the state word's name with another one; a path that holds no file is refused by
+/// the configuration's word, with the loader's refusal. A check that compared nothing would pass the
+/// configuration over the other directory.
+#[test]
+fn the_state_word_is_held_to_the_directory_the_configuration_names() {
+    use crate::host::config::tests::{Scratch, VALID};
+
+    let scratch = Scratch::new("exercise-config");
+    let config = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
+    let own = std::path::Path::new("/var/lib/kestrike/owner-1");
+    assert_eq!(one_directory(&config, own), Ok(()));
+    let other = one_directory(&config, std::path::Path::new("/var/lib/kestrike/owner-2"));
+    let refused = "KESTRIKE_OWNER_STATE=/var/lib/kestrike/owner-2 is not the state directory of \
+                   KESTRIKE_OWNER_CONFIG, /var/lib/kestrike/owner-1";
+    assert_eq!(other, Err(refused.to_owned()));
+    let absent = one_directory(&scratch.path("absent.conf"), own);
+    let absent = absent.expect_err("a path with no file does not load");
+    assert!(absent.starts_with("KESTRIKE_OWNER_CONFIG="), "{absent}");
+    assert!(absent.ends_with(" does not load: File(Open)"), "{absent}");
 }

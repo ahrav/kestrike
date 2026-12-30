@@ -20,14 +20,16 @@ use super::disk::{
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, device_handle, ready_masks};
 use super::withheld::{Handed, Pending, StopCause};
 use crate::bind::authority_tests::{Placement, Setup};
-use crate::bind::{DEVICE_LOCKS, INSTANCE_MARK, InstanceMark};
+use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, INSTANCE_MARK, InstanceMark};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
+use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::ControllerEvent;
 use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange};
+use crate::storage::device::{Exclusion, assume_supplies};
 use crate::storage::gate_fixture::{Ticking, foreign, limits};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -36,6 +38,7 @@ use crate::storage::{
 };
 
 const PATIENCE: Duration = Duration::from_secs(5);
+const RESERVES: Exclusion = Exclusion::Reservations;
 
 /// The mark of the bound instance that each case's device entry carries and its host shows for the function.
 pub(super) const MARK: u64 = 0x5eed;
@@ -1770,7 +1773,13 @@ fn an_install_under_an_authority_formed_before_the_mappings_file_changed_refuses
         mappings.write(&rig.setup.state.join("mappings")).unwrap();
         let mut disk = pending.into_disk();
         let logged = calls().len();
-        let error = match disk.install(host, lock, &registration, (&entry, CONFIG), authority) {
+        let error = match disk.install(
+            host,
+            lock,
+            &registration,
+            (&entry, CONFIG),
+            (authority, RESERVES),
+        ) {
             Err(InstallRefusal::Unready(Unready::Install(error))) => error,
             Err(InstallRefusal::Unready(other)) => panic!("{bdf}: the install refused {other:?}"),
             Err(InstallRefusal::Controller) => panic!("{bdf}: the install refused the controller"),
@@ -1831,7 +1840,13 @@ fn an_install_under_another_slice_than_the_attach_s_refuses_as_under_another_que
             "{bdf}: premise: the driver serves the attach's slice"
         );
         let logged = calls().len();
-        let ended = disk.install(host, lock, &registration, (&entry, install), authority);
+        let ended = disk.install(
+            host,
+            lock,
+            &registration,
+            (&entry, install),
+            (authority, RESERVES),
+        );
         let set = calls()[logged..].contains(&Call::SetFeature);
         if installs {
             assert_eq!(ended.ok(), Some(own), "{bdf}: the attach's slice installs");
@@ -2540,35 +2555,158 @@ fn a_driver_whose_stop_proof_an_earlier_stop_took_reports_the_missing_proof_and_
     assert!(!attached().contains("0000:b8:03.0"));
 }
 
-/// The withheld attach is for a kind whose ownership mechanism is NVMe reservations. A locked mappings file that
-/// records a device of another kind, read as it stands and claimed by its stage, refuses ahead of every native
-/// call: no controller is connected, no lease is taken and the refusal drops the claim, so the device lock is
-/// free.
-#[test]
-fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_ahead_of_every_lock_and_native_call() {
-    const BDF: &str = "0000:b7:1a.0";
-    let local = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
-    let rig = Rig {
-        setup: super::connect_tests::bound_as(BDF, Some(false), Some(local)),
+const SINGLE: [(DeviceKind, (u16, u16), Reach); 2] = [
+    (DeviceKind::Nvme, (0x1d0f, 0xcd01), Reach::Instance),
+    (DeviceKind::Hdd, (0x1d0f, 0x8061), Reach::Attached),
+];
+
+fn single_rig(bdf: &str, row: usize) -> Rig {
+    let setup = super::attach_tests::recorded_owner_attach(row, bdf);
+    stamp_mark(setup.host(), bdf, MARK);
+    record_mark(&setup.state, MARK);
+    SCRIPT.with_borrow_mut(|script| script.registers.extend([ready_masks(); 8]));
+    Rig {
+        setup,
         env: Environment::detached(),
         arena: crate::storage::gate_fixture::arena(),
-    };
-    super::attach_tests::stamp_pci(rig.setup.host(), BDF, local.1);
-    stamp_mark(rig.setup.host(), BDF, MARK);
+    }
+}
+
+#[test]
+fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_ahead_of_every_lock_and_native_call() {
+    let rows = [(1, SINGLE[0]), (3, SINGLE[1])];
+    for (row, (kind, pci, _)) in rows {
+        let bdf = format!("0000:b7:1a.{row}");
+        let rig = single_rig(&bdf, row);
+        let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
+        assert_eq!((entry.kind, entry.pci), (kind, pci), "premise: row {row}");
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let refused = rig.attach(&mut registration).map(|_| ());
+        assert_eq!(
+            refused,
+            Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+            "{kind}"
+        );
+        assert!(calls().is_empty(), "{kind}: {:?}", calls());
+        assert_eq!(registration.devices(), 0, "{kind}: no lease");
+        assert!(!attached().contains(&bdf), "{kind}");
+        assert!(
+            super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
+            "{kind}: the refusal dropped the claim, and the device lock is free"
+        );
+    }
+}
+
+#[test]
+fn a_single_reach_restart_s_install_sends_no_identifier_and_states_the_driver_s_reach() {
+    for (row, (kind, _, reach)) in [(1, SINGLE[0]), (3, SINGLE[1])] {
+        let _assumed = assume_supplies(kind);
+        let rig = single_rig(&format!("0000:b7:1b.{row}"), row);
+        let (record, entry) = (
+            rig.local(),
+            rig.setup.lock.mappings().unwrap().nvme.unwrap(),
+        );
+        let own = record.pair();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let held = (record, reach, &entry);
+        let (disk, pair, _) = pending
+            .install_single_restart(&registration, held)
+            .unwrap_or_else(|error| panic!("{kind}: {error:?}"));
+        assert_eq!((pair, disk.authority_pair()), (own, Some(own)), "{kind}");
+        let connects = calls()
+            .iter()
+            .filter(|call| **call == Call::Connect)
+            .count();
+        assert_eq!((connects, commanded()), (1, false), "{kind}: {:?}", calls());
+        assert!(disk.medium_withheld(), "{kind}");
+        assert_eq!(disk.reservation_limits(), None, "{kind}");
+        let stated = disk
+            .single_reach()
+            .map(|single| (single.own(), single.reach()));
+        assert_eq!(stated, Some((own, reach)), "{kind}");
+        released(Handed::Driver(disk), registration);
+    }
+}
+
+#[test]
+fn an_install_of_one_ownership_mechanism_refuses_an_attachment_of_the_other() {
+    let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let single = single_rig("0000:b7:1c.1", 1);
+    let own = single.local().pair();
+    let mut registration = registration_tests::registered(&single.env, &single.arena);
+    let refused = single
+        .checked(&mut registration)
+        .install_restart(&registration, single.local())
+        .expect_err("a reserving install on a local disk");
+    assert!(!commanded(), "{:?}", calls());
+    let error = install_refusal(handed_back(refused, registration, own, &single.arena));
+    assert_eq!(error, binding, "a reserving install on a local disk");
+
+    let shared = rig("0000:b7:1c.2");
+    let own = shared.local().pair();
+    let entry = shared.setup.lock.mappings().unwrap().nvme.unwrap();
+    let mut registration = registration_tests::registered(&shared.env, &shared.arena);
+    let held = (shared.local(), Reach::Instance, &entry);
+    let refused = shared
+        .checked(&mut registration)
+        .install_single_restart(&registration, held)
+        .map(|_| ())
+        .expect_err("a single-reach install on a shared volume");
+    assert!(!commanded(), "{:?}", calls());
+    let error = install_refusal(handed_back(refused, registration, own, &shared.arena));
+    assert_eq!(error, binding, "a single-reach install on a shared volume");
+}
+
+#[test]
+fn a_withheld_attachment_s_admission_refuses_a_changed_entry_and_an_unwinding_provider_and_keeps_the_handle()
+ {
+    struct Unwinding;
+    impl crate::bind::Metadata for Unwinding {
+        fn get(&self, path: &str) -> std::io::Result<String> {
+            panic!("the metadata provider unwinds at {path}")
+        }
+    }
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let rig = single_rig("0000:b7:1d.1", 1);
+    let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+    let reach = Reach::Instance;
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
-    let refused = rig.attach(&mut registration).map(|_| ());
+    let pending = rig.checked(&mut registration);
+    let entry = lock.mappings().unwrap().nvme.unwrap();
+    let admitted = pending.admit(&Placement, reach).expect("the bound entry");
+    assert_eq!(admitted.entry(), &entry);
+    let standing = super::connect::admit_fresh(host, lock, &Placement, CONFIG, reach);
+    assert_eq!(standing.map(|_| ()), Err(SpdkAttachError::AlreadyAttached));
+    let unanswered = pending.admit(&Unwinding, reach).map(|_| ());
+    let instance = SpdkAttachError::Authority(AdmissionError::Instance);
+    assert_eq!(unanswered, Err(instance));
+    let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    let other = pending.admit(&Placement, Reach::Attached).map(|_| ());
     assert_eq!(
-        refused,
-        Err(SpdkAttachError::Authority(AdmissionError::Binding))
+        other,
+        Err(binding.clone()),
+        "another reach than the entry's"
     );
-    assert!(calls().is_empty(), "the refusal precedes every native call");
-    assert_eq!(registration.devices(), 0, "a refused attach leases nothing");
-    assert!(!attached().contains(BDF));
-    let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
-    assert!(
-        super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
-        "the refusal dropped the claim, and the device lock is free"
+
+    let mut mappings = lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().original_driver = "other".into();
+    mappings.write(&rig.setup.state.join("mappings")).unwrap();
+    let changed = pending.admit(&Placement, reach).map(|_| ());
+    assert_eq!(
+        changed,
+        Err(binding.clone()),
+        "another entry than the attach's"
     );
+    let own = rig.local().pair();
+    let refused = pending
+        .install_single_fresh(&Placement, &registration, (admitted, reach))
+        .map(|_| ())
+        .expect_err("the admission's entry is no longer the locked file's");
+    assert!(!commanded(), "{:?}", calls());
+    let error = install_refusal(handed_back(refused, registration, own, &rig.arena));
+    assert_eq!(error, binding);
 }
 
 /// The checked inventory: an inventory that differs from the locked mappings file, in its boot or in its device
@@ -2926,7 +3064,15 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
     assert!(
         disk.contains("        let authority = restart_authority(host, lock, record, single)?;\n")
     );
-    assert!(withheld.contains("super::disk::restart_authority(&host, lock, record, None)"));
+    assert!(withheld.contains("super::disk::restart_authority(&host, lock, record, single)"));
+    assert!(
+        withheld.contains(
+            "super::disk::single_authority(&host, lock, metadata, admitted, Some(&entry))"
+        )
+    );
+    assert!(disk.contains(
+        "let authority = single_authority(host, lock, metadata, (admitted, reach), None)?;"
+    ));
     assert!(withheld.contains(
         "            let rule = super::disk::Rule::Serving;\n            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true, rule)"
     ));
@@ -3053,9 +3199,10 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
         !stage.contains("short_pairs") && !stage.contains(".queues()"),
         "the stage's check reads no grant of queue pairs, so it refuses none"
     );
-    let taken = "        let Some(pending) = stage.take() else {\n";
-    let said = "        let ((pairs, granted), (depth, kept)) = pending.queues();\n        said(\n            err,\n";
-    let installed = "            None => pending.install_fresh(metadata, registration),\n";
+    let taken = "    let Some(pending) = stage.take() else {\n";
+    let said =
+        "    let ((pairs, granted), (depth, kept)) = pending.queues();\n    said(\n        err,\n";
+    let installed = "    let connected = installed(pending);\n";
     let at = |text: &str| {
         assert_eq!(tenure.matches(text).count(), 1, "{text}");
         tenure.find(text).unwrap()
@@ -3066,11 +3213,47 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
          take and ahead of the install"
     );
     assert_eq!(tenure.matches(".queues()").count(), 1);
-    let line = "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \\\n                 keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}";
+    let line = "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \\\n             keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}";
     assert_eq!(tenure.matches(line).count(), 1, "the one line of the grant");
-    let part = "        if let Some((part, commands)) = pending.part_grant() {\n            said(\n                err,\n";
+    let part = "    if let Some((part, commands)) = pending.part_grant() {\n        said(\n            err,\n";
     assert!(
         at(said) < at(part) && at(part) < at(installed),
         "the connect says the part length of a kind that sends parts once, ahead of the install"
     );
+}
+
+#[test]
+fn the_owner_opens_its_client_ahead_of_its_bring_up_and_composes_a_single_reach_device_by_the_mechanism()
+ {
+    let (start, tenure) = (owner_run("start.rs"), owner_run("tenure.rs"));
+    let once = |text: &str, part: &str| {
+        assert_eq!(text.matches(part).count(), 1, "{part}");
+        text.find(part).unwrap()
+    };
+    let client = once(
+        &start,
+        "match lab_store(lock, &nvme, store, config.store_call_us) {",
+    );
+    let refused = once(
+        &start,
+        "Err(refused) => return short(refused),\n                };\n            for removed in &swept {",
+    );
+    let brought = once(&start, "let ended = bring_up(");
+    assert!(client < refused && refused < brought);
+    let single = once(&tenure, "Some(Exclusion::SingleReach(reach)) => {");
+    let shared = once(&tenure, "Some(Exclusion::Reservations) | None => {");
+    for part in [
+        "pending.install_single_fresh(metadata, registration, (admission, reach))",
+        "pending.install_single_restart(registration, (record, reach, &built))",
+        "Some(Single { mapped, admit })",
+    ] {
+        let at = once(&tenure, part);
+        assert!(single < at && at < shared, "{part}");
+    }
+    assert!(shared < once(&tenure, "(connect, None))"));
+    once(
+        &tenure,
+        "            clock: fencing,\n            single,\n",
+    );
+    once(&tenure, "execution: run.1.execution(),");
 }

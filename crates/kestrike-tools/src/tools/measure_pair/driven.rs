@@ -4,8 +4,12 @@
 //! `end_us` is detected at the phase's closing line and reported at the row's line.
 //!
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
-//! ...},"zero_unix_us":Z,"patches":P,"caller":C,"debug_assertions":B}`. Every stamp of the file
-//! is on the driver's sample clock, which reads
+//! ...},"zero_unix_us":Z,"patches":P,"caller":C,"debug_assertions":B}`. The file holds
+//! stamps of three clocks. Each stamp of a phase line and of a row is on the driver's sample
+//! clock. The two stamps of a page line are written as the driver's client gave them, as
+//! stamps of the clock of the owner that read the page: nothing in the file shows that they
+//! are, and this reader takes any stamps there. `zero_unix_us` is Unix time. The sample
+//! clock reads
 //! 0 as the driver starts, and `zero_unix_us` is the client's wall clock read in the call
 //! directly behind the reading that is that clock's 0, in microseconds since the Unix epoch:
 //! the client's wall clock at its sample clock's zero, to within the gap between the two
@@ -94,7 +98,8 @@
 //!
 //! The last line is `{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`.
 //! Each line holds one JSON value and ends in a line feed, and an object's members stand in any
-//! order, each once. The value starts at the line's first byte and ends directly ahead of the
+//! order, each once, but for a page line, whose members stand in the raw volume case's order.
+//! The value starts at the line's first byte and ends directly ahead of the
 //! line feed: white space between its tokens is taken, and white space around it is refused.
 //! A line that holds an object, line 1 and each opening and closing line of a phase among
 //! them, holds at most [`HEADER_MAX_BYTES`] bytes ahead of its line feed, since it holds the

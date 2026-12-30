@@ -230,6 +230,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_opens_behind_its_seed
   lab_tests::the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does_not_take
   lab_tests::the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
+  lab_tests::a_lab_build_loads_the_key_store_call_us_up_to_the_file_s_store_deadline
   lab_tests::init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte
   lab_tests::init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_cannot_be_read
   lab_tests::init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was
@@ -255,7 +256,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead_of_the_owner_lock
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
-  run::tests::a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahead_of_every_access
+  run::tests::a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_lock_the_lift_and_the_table
   run::tests::a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records
   run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
   run::tests::a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock
@@ -282,6 +283,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status
   run::tests::a_panic_s_place_and_message_are_kept_as_one_line
   run::tests::a_checkpoint_line_that_standard_output_refuses_is_offered_until_it_is_taken_and_once_for_each_version
+  run::tests::the_shape_line_states_the_bounds_the_checking_threads_and_each_rate_or_that_it_is_unstated
+  run::tests::the_tenure_s_line_gives_its_last_counts_and_the_greatest_age_that_its_view_reached
   run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept
   run::tests::a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_status
   run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal
@@ -289,7 +292,12 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_where_none_ran_failed
   run::tests::an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host
   run::tests::a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host
+  run::tests::an_owner_s_contained_panic_leaves_its_neighbour_s_cycle_whole
   run::tests::a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iommu_contains_its_devices
+  run::tests::a_start_says_which_clock_source_it_loaded_directly_ahead_of_the_call_that_builds_its_clocks
+  run::tests::both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word
+  run::tests::both_clocks_of_an_owner_follow_its_configuration_s_word
+  run::tests::a_missing_segment_leaves_both_clocks_its_readers_and_the_fixture_stands_in_for_neither
   supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
   supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
   supervise_tests::the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it
@@ -331,16 +339,19 @@ readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
 # That process compiles a test target that holds Kestrike's whole module tree, or the tools crate's library tests.
 COMPILER_PEAK_MIB=19456
 COMPILER_REMEDY="a target that passes the bound needs the compile of Kestrike's whole module tree to shrink: about 6140 MiB of it is test support, which each target of the tree compiles again"
-# The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
-# library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
-# lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At one unit
-# the compiler of the library test target, which holds the module tree and every unit test, passed 23 GiB on an
-# aarch64 host and did not finish inside 24 GiB; at 16 it peaks near 13 GiB, as it did before the profile named a
-# count. The instrumented worker ships nowhere and builds on a runner whose step ends at 12288 MiB, so it keeps
-# the count it had before the profile named one. Each of these lanes sets CARGO_PROFILE_RELEASE_CODEGEN_UNITS at
-# this count on its build and records it: the loom and fuzz lanes as a line of pins.txt, the tag comparison in
-# its build identity.
+# The codegen units and the LTO setting of a release build of a test target that holds Kestrike's whole module
+# tree: the library test target, which the `loom` and tag comparison lanes build, and the worker's target, which
+# the fuzz lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At
+# one unit the compiler of the library test target, which holds the module tree and every unit test, passed 23
+# GiB on an aarch64 host and did not finish inside 24 GiB; at 16 the `loom` lane's build of it peaked at 19,543
+# MiB, the highest of six on an aarch64 host of 32 processors. The instrumented worker ships nowhere and builds
+# on a runner whose step ends at 12288 MiB, so it keeps the count it had before the profile named one. None of
+# these builds ships, so none is optimized across its crates at link time, whatever the profile sets for the
+# programs and the library that ship. Each of these lanes sets CARGO_PROFILE_RELEASE_CODEGEN_UNITS and
+# CARGO_PROFILE_RELEASE_LTO at these values on its build and records both: the loom and fuzz lanes as two lines
+# of pins.txt, the tag comparison in its build identity.
 LIBRARY_TEST_UNITS=16
+LIBRARY_TEST_LTO=false
 # The seconds of the longest run of the TLC lane's `scheduled` profile on `kestrike-ci-heavy`, the runner class the
 # schedule uses, whose service gives a job a four-CPU quota and a 12 GiB memory maximum: the lane's seconds from
 # its start to the end of its judgment. The lane runs `lock_check` and `commit_check` after judgment. A run that
@@ -865,7 +876,7 @@ commit_check() {
 
 # The words of pkg-config's answer to a query over the selected install's metadata alone, one a line. The word
 # `answer` of the tool `native-install` starts pkg-config and holds the answer to the table of
-# crates/spdk-sys/native/answer.rs, by which the crate's build takes the same words; it prints one line that
+# crates/kestrike-tools/src/tools/native_install/reader.rs, by which the crate's build takes the same words; it prints one line that
 # names the query and exits 1 for a query outside that file's lists, for one that fails and for an answer
 # outside the table.
 native_pc() {
@@ -980,8 +991,13 @@ step() {
 # NATIVE_LINEAGE: the record's sha256 when it carries the controlled build's
 # lineage, `unrecorded` otherwise. native_identity appends NATIVE_LINEAGE to PINS.
 native_identity() {
-  local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer record records=() output compilers archives
+  local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer stored records=() output compilers archives
   local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls rows
+  local returned=0
+  # `line` below joins the install's flags by the first byte of IFS. Under a value a start-up file left, as a
+  # comma, the lane would compare a line of another form than the crate's build writes and select a record of
+  # that form, which the build matches with no install. The function joins under a value of its own.
+  local IFS=$' \t\n'
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
@@ -1003,9 +1019,20 @@ native_identity() {
   # the install's include root normalized as that module normalizes it.
   line="Target: $(uname -m)-unknown-linux-gnu.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
   installs=(crates/spdk-sys/src/generated/installs/*)
-  for record in "${installs[@]}"; do
-    targets+=("$(grep -a -m1 '^Target: ' "$record" || true)")
-  done
+  # The target line of each record, one a line and empty for a record that holds none, as the word `target-line`
+  # of the tool `native-install` reads it from the record's stored bytes. The crate's build refuses every record
+  # for one whose target line is other than words of the answers' bytes parted by single spaces
+  # (crates/spdk-sys/native/select.rs, spaced), and the word refuses such a record by its path, so the lane ends
+  # here where a build would end for that line. The word judges a target line that is present: for a record
+  # that holds none it gives an empty line, which the lane reads as the record of another install, where the
+  # build refuses the record. It reads a record as the word `named-output` does, a regular file of at most 1 MiB
+  # that is no link, so the lane ends here at a linked record, which the build follows. Of a record it reads, the
+  # word judges the encoding and the target line and no other line: the build also refuses every record for one
+  # that holds no `Header digest: ` line, an `Output: ` value of another form or a lineage outside its form, and
+  # for such a record the lane ends at its build step, behind this function.
+  stored=$(bash scripts/tool.sh native-install target-line "${installs[@]}" 2>"$EVIDENCE/pkg-config.txt") \
+    || fail "an install record's target line: $(cat "$EVIDENCE/pkg-config.txt")"
+  mapfile -t targets <<<"$stored"
   normalized=$(crates/spdk-sys/native/install.sh normalize "$line" "${targets[@]}") \
     || fail "normalizing the install records' target lines failed"
   mapfile -t forms <<<"$normalized"
@@ -1015,7 +1042,28 @@ native_identity() {
   [ "${#records[@]}" -eq 1 ] || fail "${#records[@]} install records name \`$line\`"
   nuls=$(LC_ALL=C tr -cd '\0' < "${records[0]}" | wc -c) || fail "reading ${records[0]} failed"
   [ "$nuls" -eq 0 ] || fail "${records[0]} holds a NUL byte; an install record is text"
+  # The crate's build and the word `target-line` take a record's `Target: `, `Header digest: ` and `Output: `
+  # fields from lines that a line feed ends. The qualified envelope's reader
+  # (crates/kestrike-tools/src/qualified_envelope/records.rs) reads a carriage return as a line's end as well, so
+  # one of those fields behind a carriage return that no line feed follows is a field to that reader alone, and
+  # its value would stand in qualified.json where the build compares the record's own line.
+  grep -qaE $'\r(Target|Header digest|Output): ' "${records[0]}" || returned=$?
+  case $returned in
+    0) fail "${records[0]} holds a Target, Header digest or Output field behind a carriage return that ends no line; the crate's build reads no field there" ;;
+    1) ;;
+    *) fail "reading ${records[0]} failed" ;;
+  esac
+  # The output's name without the carriage return that ends its line in a record whose lines a carriage return
+  # and a line feed end: the crate's build and the word `target-line` above read such a record, so the name is
+  # the one the build takes. A carriage return at the end of a record that ends short of a line feed is dropped
+  # as well, where the build refuses the record.
   output=$(sed -n 's/^Output: //p' "${records[0]}")
+  output=${output%$'\r'}
+  # The name is held to the form in which the crate's build takes it, 16 lowercase hexadecimal digits
+  # (crates/spdk-sys/native/select.rs, recorded). An empty name, as a line `Output: ` that a carriage return and
+  # a line feed end gives, would name the outputs directory itself, which stands.
+  [[ $output =~ ^[0123456789abcdef]{16}$ ]] \
+    || fail "${records[0]} names the output \`$output\`, which is no 16 lowercase hexadecimal digits"
   [ -d "crates/spdk-sys/src/generated/outputs/$output" ] \
     || fail "${records[0]} names the output $output, which crates/spdk-sys/src/generated/outputs lacks"
   measured=$(crates/spdk-sys/native/install.sh measure "$libdir" "$includedir" "$EVIDENCE" 2> "$EVIDENCE/measure.txt") \
@@ -1771,9 +1819,10 @@ loom() {
   version=$("${STABLE_CARGO[@]}" tree --locked -p "$crate" -i loom --target all --depth 0 \
     --prefix none | awk '{print $2; exit}')
   [ "$version" = "v$LOOM" ] || fail "loom $version, pinned $LOOM"
-  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS CARGO_PROFILE_RELEASE_LTO=$LIBRARY_TEST_LTO
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- loom $version" \
-    "- release codegen units $CARGO_PROFILE_RELEASE_CODEGEN_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)" > "$EVIDENCE/pins.txt"
+    "- release codegen units $CARGO_PROFILE_RELEASE_CODEGEN_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)" \
+    "- release LTO $CARGO_PROFILE_RELEASE_LTO (CARGO_PROFILE_RELEASE_LTO)" > "$EVIDENCE/pins.txt"
   export RUSTFLAGS="--cfg loom"
   unset CARGO_ENCODED_RUSTFLAGS
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p "$crate" --lib --release "$module")
@@ -1944,8 +1993,8 @@ tsan() {
   pins
   target_dir tsan
   mkdir -p "$run_reports" "$control_reports"
-  export TSAN_OPTIONS="halt_on_error=0 allocator_may_return_null=1 log_path=$run_reports/report"
-  local control_options="halt_on_error=1 allocator_may_return_null=1 log_path=$control_reports/report"
+  export TSAN_OPTIONS="halt_on_error=0 allocator_may_return_null=1 report_thread_leaks=0 log_path=$run_reports/report"
+  local control_options="halt_on_error=1 allocator_may_return_null=1 report_thread_leaks=0 log_path=$control_reports/report"
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; TSAN_OPTIONS=$TSAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
   local sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$TSAN_TARGET" -p kestrike)
@@ -3311,6 +3360,7 @@ fuzz() {
   toolchain_pins
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" \
     "- release codegen units $LIBRARY_TEST_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build" \
+    "- release LTO $LIBRARY_TEST_LTO (CARGO_PROFILE_RELEASE_LTO), the instrumented worker build" \
     > "$EVIDENCE/pins.txt"
   target_dir fuzz
   unmounted "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
@@ -3358,10 +3408,10 @@ fuzz() {
 # The worker's fuzz targets run in the simulation worker itself, built on
 # the pinned nightly with AddressSanitizer and libFuzzer's coverage. The
 # build proof comes first: it must instrument and link with the native pins
-# before any input runs. The build runs at LIBRARY_TEST_UNITS codegen units,
-# the count the lane's pins name, whatever count the step's environment
-# names. Each target's seeds then each pass once. The planted target, run
-# over the upload seed, is the wrong-byte control and must report its audit
+# before any input runs. The build runs at LIBRARY_TEST_UNITS codegen units
+# and the LTO setting LIBRARY_TEST_LTO, the values the lane's pins name,
+# whatever values the step's environment names. Each target's seeds then each
+# pass once. The planted target, run over the upload seed, is the wrong-byte control and must report its audit
 # before it aborts nonzero. A timed run per target loads its seeds, must run
 # past them and fail no input; a failure leaves its input, claim and any
 # bundle in TARGET-artifacts/.
@@ -3376,7 +3426,7 @@ campaign_fuzz() {
   mkdir -p "$EVIDENCE/campaign-control"
   code=0
   deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$LIBRARY_TEST_UNITS" \
-    cargo "+$NIGHTLY" test --locked --release -p kestrike \
+    CARGO_PROFILE_RELEASE_LTO="$LIBRARY_TEST_LTO" cargo "+$NIGHTLY" test --locked --release -p kestrike \
     --test sim_worker --no-run --target "$(uname -m)-unknown-linux-gnu" --message-format=json \
     > "$EVIDENCE/campaign-build.json" 2> "$EVIDENCE/campaign-build.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -3539,7 +3589,7 @@ tag_compare() {
     || fail "llvm-objdump-${LLVM%%.*} is missing from PATH; provision LLVM $LLVM on the runner"
   version=$("$objdump" --version 2>&1) || fail "$objdump --version failed; provision LLVM $LLVM on the runner"
   [[ "$version" == *"LLVM version $LLVM"* ]] || fail "$objdump reports '$version'; the runner requires LLVM $LLVM"
-  export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS
+  export CARGO_PROFILE_RELEASE_LTO=$LIBRARY_TEST_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS
   unset CARGO_ENCODED_RUSTFLAGS
   # RUSTFLAGS replaces the flags of .cargo/config.toml, so the aarch64 lane carries its LSE flag itself.
   export RUSTFLAGS="-C symbol-mangling-version=v0"

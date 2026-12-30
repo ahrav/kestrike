@@ -74,6 +74,7 @@ fn acted<S: Store + Send>(
     lock: &mut OwnerLock,
     words: &Words<'_>,
     store: impl FnOnce() -> Result<S, String>,
+    call_us: u64,
 ) -> Result<Act, String> {
     let assignment =
         (lock.verified_assignment()).map_err(|error| format!("the assignment: {error:?}"))?;
@@ -81,7 +82,7 @@ fn acted<S: Store + Send>(
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
     let nvme = mappings.nvme.ok_or("the mappings record no volume")?;
-    let (_, client, _) = lab_store(lock, &nvme, store()?)?;
+    let (_, client, _) = lab_store(lock, &nvme, store()?, call_us)?;
     let mut reconciler = Reconciler::new(client);
     let (shard, volume) = (words.shard, words.volume);
     Ok(match words.asked {
@@ -151,7 +152,12 @@ impl<S: Store + Send> Lab<'_, S> {
         let word = words.word;
         let (_, config) = self.admitted(word, lab_provision(words.config, self.host))?;
         let (mut lock, swept) = self.locked(word, &config)?;
-        let act = acted(&mut lock, words, || (self.store)(&config));
+        let act = acted(
+            &mut lock,
+            words,
+            || (self.store)(&config),
+            config.store_call_us,
+        );
         drop(lock);
         self.swept(word, &swept, &config.state);
         let act = act.map_err(|short| self.ended(FAILED, format!("{word}: {short}")))?;

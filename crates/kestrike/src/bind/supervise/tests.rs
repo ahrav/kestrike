@@ -737,8 +737,8 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
                 ("none", "fault")
             );
             let record = stage.record();
-            let [start, end, restart, stopped] = &record[..] else {
-                panic!("four lines: {record:#?}");
+            let [start, counts, end, restart, last_counts, stopped] = &record[..] else {
+                panic!("six lines: {record:#?}");
             };
             let head = |kind: &str, began: &Began| {
                 format!(
@@ -762,10 +762,16 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
                 number.is_some_and(|number| number.parse::<RawFd>().is_ok()),
                 "{start}"
             );
+            assert!(counts.starts_with(&head("counts", first)), "{counts}");
+            assert!(counts.ends_with(" reports_late=none"), "{counts}");
             assert!(end.starts_with(&head("end", first)), "{end}");
             assert!(end.ends_with(" signal=9 label=none"), "{end}");
             assert!(restart.starts_with(&head("start", second)), "{restart}");
             assert_eq!(field(restart, "pid="), second.pid.to_string());
+            assert!(
+                last_counts.starts_with(&head("counts", second)),
+                "{last_counts}"
+            );
             assert!(stopped.starts_with(&head("end", second)), "{stopped}");
             assert!(stopped.ends_with(" exit=0 label=stopped"), "{stopped}");
             // The restart stands a backoff behind the end: the second incarnation is the reading of the tick
@@ -897,8 +903,8 @@ fn a_stop_is_forwarded_the_child_is_reaped_and_the_shell_leaves_no_process() {
             assert_eq!(no_child_stands(&stage), Ok(()));
             let (starts, record) = (stage.starts(), stage.record());
             assert_eq!(starts.len(), 1, "{starts:?}");
-            let [_, stopped] = &record[..] else {
-                panic!("two lines: {record:#?}");
+            let [_, _, stopped] = &record[..] else {
+                panic!("three lines: {record:#?}");
             };
             assert!(stopped.ends_with(" exit=0 label=stopped"), "{stopped}");
         },
@@ -1198,8 +1204,8 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 assert_eq!(line.find('\n'), Some(line.len() - 1), "{line:?}");
             }
             let record = stage.record();
-            let [start, end] = &record[..] else {
-                panic!("two lines: {record:#?}");
+            let [start, _, end] = &record[..] else {
+                panic!("three lines: {record:#?}");
             };
             assert!(
                 start.starts_with("start volume=vol-0a incarnation="),
@@ -1470,8 +1476,8 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 format!("open volume=vol-0a incarnation={incarnation} opened-cold tenure=2.1\n");
             assert_eq!(opened, newest);
             let record = stage.record();
-            let [start, line, end] = &record[..] else {
-                panic!("three lines: {record:#?}");
+            let [start, line, _, end] = &record[..] else {
+                panic!("four lines: {record:#?}");
             };
             assert!(start.starts_with("start "), "{start}");
             let head = format!("line volume=vol-0a incarnation={incarnation} at_us=");
@@ -1529,10 +1535,11 @@ fn the_registrant_file_holds_the_newest_registrant_line_beside_the_open_file_and
             let open = format!("open volume=vol-0a incarnation={n} opened-cold tenure=2.1\n");
             assert_eq!(read(OPEN_NAME), open);
             let record = stage.record();
-            let [start, first, second, end] = &record[..] else {
-                panic!("four lines: {record:#?}");
+            let [start, first, second, counts, end] = &record[..] else {
+                panic!("five lines: {record:#?}");
             };
             assert!(start.starts_with("start "), "{start}");
+            assert!(counts.starts_with("counts "), "{counts}");
             let head = format!("line volume=vol-0a incarnation={n} at_us=");
             let tail = format!(" text=registrant volume=vol-0a incarnation={n} local=0a own=");
             for (line, digests) in [(first, "none holder=none"), (second, "0a holder=0a")] {
@@ -2185,15 +2192,17 @@ fn an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_sta
                 "status 1 phase=Serving",
                 "status 1 phase=Withdrawn withdrawal=Conflict",
                 "status 1 phase=Closing",
+                "counts 1 reports_late=none",
                 "end 1 exit=5 label=deposed",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
             let record = stage.record();
             let at_us = |line: &str| field(line, "at_us=").parse::<u64>().unwrap();
             assert!(
-                second.incarnation >= at_us(&record[5]) + BACKOFF_US,
+                second.incarnation >= at_us(&record[6]) + BACKOFF_US,
                 "{record:#?}"
             );
             let reading = newest(&stage.state).unwrap();
@@ -2249,13 +2258,78 @@ fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it()
                 "status 1 phase=Serving",
                 "status 1 phase=Withdrawn withdrawal=Unverified",
                 "status 1 phase=Withdrawn withdrawal=Report",
+                "counts 1 reports_late=none",
                 "end 1 exit=5 label=deposed",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
             let reading = newest(&stage.state).unwrap();
             assert_eq!(reading.withdrawal, Some(Withdrawal::Report));
+        },
+    );
+}
+
+/// Before each `end` line the shell writes a `counts` line with `reports_late` of that child's last status, or
+/// `none` where the child sent no status or its last status holds no count.
+#[test]
+fn the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_end() {
+    exact_child::run(
+        "bind::supervise::tests::the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_end",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-late-reports");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                let counted = |late: Option<u32>| Status {
+                    entry: Some(VolumeEntry {
+                        reports_late: late,
+                        ..bare("vol-0a", RecordedRole::Owner)
+                    }),
+                    ..status(incarnation, Phase::Serving, None)
+                };
+                vec![
+                    ("zero", counted(Some(0))),
+                    ("one", counted(Some(1))),
+                    ("two", counted(Some(2))),
+                    ("three", counted(Some(3))),
+                    ("unknown", counted(None)),
+                ]
+            };
+            let acts = [
+                "f=one,f=three,b,x=3",
+                "b,x=3",
+                "f=two,f=unknown,b,x=3",
+                "f=zero,b,s",
+                "serve",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                until("the fifth start", || stage.starts().get(4).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "status 1 phase=Serving",
+                "counts 1 reports_late=3",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "counts 2 reports_late=none",
+                "end 2 exit=3 label=rerun",
+                "start 3",
+                "status 3 phase=Serving",
+                "counts 3 reports_late=none",
+                "end 3 exit=3 label=rerun",
+                "start 4",
+                "status 4 phase=Serving",
+                "counts 4 reports_late=0",
+                "end 4 signal=9 label=none",
+                "start 5",
+                "counts 5 reports_late=none",
+                "end 5 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
         },
     );
 }
@@ -2317,9 +2391,11 @@ fn held_final_told(code: u8, label: &str) -> Vec<String> {
         "status 1 phase=Starting",
         "status 1 phase=Serving",
         "status 1 phase=Held",
+        "counts 1 reports_late=none",
         &end,
         "start 2",
         "status 2 phase=Starting",
+        "counts 2 reports_late=none",
         "end 2 exit=0 label=stopped",
     ];
     told.map(str::to_owned).to_vec()
@@ -2432,6 +2508,7 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
+                "counts 1 reports_late=none",
                 "end 1 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2456,8 +2533,10 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
+                "counts 1 reports_late=none",
                 "end 1 exit=3 label=rerun",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2504,9 +2583,11 @@ fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
+                "counts 1 reports_late=none",
                 "end 1 exit=3 label=rerun",
                 "start 2",
                 "status 2 phase=Serving",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2552,8 +2633,10 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
                 "status 1 phase=Closing",
+                "counts 1 reports_late=none",
                 "end 1 signal=9 label=none",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2670,6 +2753,7 @@ fn a_second_supervisor_is_refused_while_the_first_one_s_child_serves_and_that_ch
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
+                "counts 1 reports_late=none",
                 "end 1 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -3069,6 +3153,7 @@ fn the_frames_a_child_left_behind_a_blocked_line_are_taken_whole_at_its_end() {
             assert!(one_line, "{said}");
             let mut told = vec!["start 1".to_owned(), "status 1 phase=Starting".to_owned()];
             told.extend(BEHIND.map(|(_, phase)| format!("status 1 phase={phase:?}")));
+            told.push("counts 1 reports_late=none".to_owned());
             told.push("end 1 exit=3 label=rerun".to_owned());
             assert_eq!(stage.told().get(..told.len()), Some(&told[..]));
             assert_eq!(cell.take(), Some(status(running, Phase::Closing, None)));
@@ -3138,6 +3223,7 @@ fn the_backoff_starts_over_behind_each_incarnation_that_served() {
                     format!("start {nth}"),
                     format!("status {nth} phase=Starting"),
                     format!("status {nth} phase=Serving"),
+                    format!("counts {nth} reports_late=none"),
                     format!("end {nth} exit=0 label=stopped"),
                 ]
             };
@@ -3145,6 +3231,7 @@ fn the_backoff_starts_over_behind_each_incarnation_that_served() {
             let last = SERVED + 1;
             told.extend([
                 format!("start {last}"),
+                format!("counts {last} reports_late=none"),
                 format!("end {last} exit=0 label=stopped"),
             ]);
             assert_eq!(stage.told(), told);
@@ -3189,11 +3276,17 @@ fn the_backoff_doubles_behind_each_incarnation_that_published_no_serving_status(
                 [
                     format!("start {nth}"),
                     format!("status {nth} phase=Starting"),
+                    format!("counts {nth} reports_late=none"),
                     format!("end {nth} exit=0 label=stopped"),
                 ]
             };
             let mut told: Vec<String> = (1..=4).flat_map(unserved).collect();
-            told.extend(["start 5", "end 5 exit=0 label=stopped"].map(str::to_owned));
+            let last = [
+                "start 5",
+                "counts 5 reports_late=none",
+                "end 5 exit=0 label=stopped",
+            ];
+            told.extend(last.map(str::to_owned));
             assert_eq!(stage.told(), told);
             let record = stage.record();
             let ends = record.iter().filter(|line| line.starts_with("end "));
@@ -3411,8 +3504,10 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
             let told = [
                 "start 1",
                 "status 1 phase=Starting",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -3621,9 +3716,11 @@ fn a_final_status_handed_over_ahead_of_a_start_is_sealed_where_a_seal_is_due_and
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Parked",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
                 "status 2 phase=Starting",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             let due = handed_over("supervise-handed-due", PAST_THE_PERIOD);
@@ -3738,8 +3835,10 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
             );
             let told = [
                 "start 1",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -3786,8 +3885,10 @@ fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
             );
             let told = [
                 "start 1",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -4001,9 +4102,11 @@ fn a_report_counts_the_recovery_attempts_of_its_writer_s_boot_across_children() 
             let told = [
                 "start 1",
                 "status 1 phase=Held",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
                 "status 2 phase=Held",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -4541,8 +4644,10 @@ fn a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_ent
             let told = [
                 "start 1",
                 "status 1 phase=Held",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -4661,8 +4766,10 @@ fn foreign_bytes_in_the_report_file_change_no_line_of_the_record_and_no_start() 
             assert_eq!(foreign, clean);
             let told = [
                 "start 1",
+                "counts 1 reports_late=none",
                 "end 1 exit=1 label=none",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(
@@ -5057,8 +5164,8 @@ fn a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_comm
             );
             let (ended, record) = started_once(&stage, &script, &[]);
             assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
-            let [start, end] = &record[..] else {
-                panic!("a start and an end: {record:#?}");
+            let [start, _, end] = &record[..] else {
+                panic!("a start, its counts and an end: {record:#?}");
             };
             let (pid, tick) = (field(start, "pid="), field(start, "started="));
             assert!(tick.parse::<u64>().is_ok(), "{start}");
@@ -5100,8 +5207,8 @@ fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unrea
             let waits = "while [ ! -e \"$0\" ]; do sleep 0.01; done; exit 9";
             let (ended, record) = started_once(&stage, &copy, &["-c", waits]);
             assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
-            let [start, end] = &record[..] else {
-                panic!("a start and an end: {record:#?}");
+            let [start, _, end] = &record[..] else {
+                panic!("a start, its counts and an end: {record:#?}");
             };
             let (pid, tick) = (field(start, "pid="), field(start, "started="));
             let own = format!(
@@ -5178,9 +5285,11 @@ fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor
             assert_eq!(said, "");
             let told = [
                 "start 1",
+                "counts 1 reports_late=none",
                 "end 1 exit=3 label=rerun",
                 "start 2",
                 "status 2 phase=Serving",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);

@@ -105,7 +105,7 @@ pub(super) fn audited(scene: &mut Scene<'_, '_>, config: OwnerConfig) -> Rc<Cell
     reached
 }
 
-fn started(config: OwnerConfig) -> Result<(), (OwnerError, bool)> {
+pub(super) fn started(config: OwnerConfig) -> Result<(), (OwnerError, bool)> {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();

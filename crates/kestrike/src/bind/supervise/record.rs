@@ -1,10 +1,7 @@
 //! The record files of a supervised volume, in its state directory: the supervisor's record, to which the
-//! shell appends one line for each start, each end, each status that is a child's first, changes its phase
-//! or is a `Withdrawn` one under another withdrawal label than the child's last `status` line, and each
-//! line of its child's standard output that is no open line, and one where it stopped reading that output
-//! at its bound; the open file, which holds the newest open line the child printed; and the registrant file,
-//! which holds the newest registrant line the child printed, the line of an accepted open that names the
-//! owner's registrant by three digests (`host::incarnation::REGISTRANT`). A registrant line is no open
+//! shell appends; the open file, which holds the newest open line the child printed; and the registrant
+//! file, which holds the newest registrant line the child printed, the line of an accepted open that names
+//! the owner's registrant by three digests (`host::incarnation::REGISTRANT`). A registrant line is no open
 //! line, so it goes into the record as every such line does, and into its file beside that.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
@@ -314,6 +311,17 @@ impl Record {
             _ => format!("phase={phase:?}"),
         };
         self.append("status", incarnation, at_us, fields.as_bytes())
+    }
+
+    pub(super) fn counts(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        reports_late: Option<u32>,
+    ) -> io::Result<()> {
+        let late = reports_late.map_or_else(|| "none".to_owned(), |late| late.to_string());
+        let fields = format!("reports_late={late}");
+        self.append("counts", incarnation, at_us, fields.as_bytes())
     }
 
     /// The `end` line of the child of `incarnation`, whose wait returned `waited` at `at_us`, under `label`.

@@ -18,9 +18,10 @@
 //!   a cycle's start, behind its emptying: a host that seeds nothing opens behind its reset as the host
 //!   that seeds does. No open records one: [`opened`] and [`seeded`] over a state directory with no
 //!   watermark log are refused as an open over a lost log, whatever the store holds.
-//! - MAPPING-BEFORE-STORE: [`opened`] and [`seeded`] refuse a mapping of another reach than `Shared`, one the
-//!   driver does not attach, and one that differs from the binding the locked directory's mappings record,
-//!   in that order, ahead of the log's first read and of the store's first request.
+//! - MAPPING-BEFORE-STORE: [`opened`] and [`seeded`] refuse a mapping of a single reach that this build's
+//!   device acceptance does not serve, one the driver does not attach, and one that differs from the
+//!   binding the locked directory's mappings record, in that order, ahead of the log's first read and of
+//!   the store's first request. A seed's shard record states the mapping's reach.
 //! - LAYOUT-READS-ALONE: [`recorded_layout`] sends the store one read of the volume's record, with no client
 //!   and no watermark, takes no lock and writes nothing: what it returns is held to no mark, and its caller
 //!   plans by it and serves nothing under it. The sequence's own read of the record, through the session's
@@ -38,7 +39,7 @@ use crate::failover::records::{
 };
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::soak::store::{attachable, reach};
+use crate::soak::store::{Paced, attachable, reach};
 use crate::storage::OpenReason;
 use crate::storage::page_coverage::{ENTRY_LEN, fence_fits, page_len};
 use crate::storage::store::{Client, FileLog, Key, Store, StoreError, Tracked, WatermarkLog};
@@ -78,12 +79,11 @@ fn shard() -> Shard {
 /// The volume of `nvme`, behind the three refusals of MAPPING-BEFORE-STORE, each as the text its caller prints.
 fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<VolumeId, String> {
     let single = reach(nvme);
-    if single != Reach::Shared {
-        let check = SingleReachCheck::Reach(single);
+    if single != Reach::Shared && !crate::storage::device::serves_kind(nvme.kind, nvme.pci) {
+        let check = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
         return Err(format!(
-            "the mappings record kind {} on reach {single:?}, which a lab owner does not open since it fences through reservations: {}",
-            nvme.kind,
-            OpenReason::SingleReach(check)
+            "the mappings record kind {} on reach {single:?}, which this build's device acceptance does not serve: {check}",
+            nvme.kind
         ));
     }
     let volume = attachable(nvme)?;
@@ -290,7 +290,7 @@ pub(crate) fn seeded<S: Store>(
         namespace: store.namespace(),
         ancestry: Ancestry::default(),
         standby: None,
-        reach: Reach::Shared,
+        reach: reach(nvme),
         label: None,
         binding: None,
     };
@@ -368,6 +368,8 @@ pub(crate) fn recorded_layout<S: Store>(
 }
 
 /// [`opened`] for a lab build of the owner binary, which builds the store over its table and hands it in.
+/// Each request of the client takes `call_us` microseconds or longer, on the thread that makes it
+/// (STORE-PACED of the configuration): the requests the client sends in one call wait once.
 ///
 /// Three functions are refused, each by the borrow the call takes: one that drops the lock ahead of its
 /// client, one that opens a second session while the first client lives, and one that passes a shared borrow
@@ -382,7 +384,7 @@ pub(crate) fn recorded_layout<S: Store>(
 ///     nvme: &kestrike::bind::NvmeBinding,
 ///     store: S,
 /// ) {
-///     let Ok((_, client, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, store) else {
+///     let Ok((_, client, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, store, 0) else {
 ///         return;
 ///     };
 ///     drop(lock);
@@ -396,10 +398,10 @@ pub(crate) fn recorded_layout<S: Store>(
 ///     nvme: &kestrike::bind::NvmeBinding,
 ///     stores: (S, S),
 /// ) {
-///     let Ok((_, first, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, stores.0) else {
+///     let Ok((_, first, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, stores.0, 0) else {
 ///         return;
 ///     };
-///     let second = kestrike::host::lab::lab_store(&mut lock, nvme, stores.1);
+///     let second = kestrike::host::lab::lab_store(&mut lock, nvme, stores.1, 0);
 ///     drop(first);
 ///     drop(second);
 /// }
@@ -411,7 +413,7 @@ pub(crate) fn recorded_layout<S: Store>(
 ///     nvme: &kestrike::bind::NvmeBinding,
 ///     store: S,
 /// ) {
-///     drop(kestrike::host::lab::lab_store(lock, nvme, store));
+///     drop(kestrike::host::lab::lab_store(lock, nvme, store, 0));
 /// }
 /// ```
 ///
@@ -423,15 +425,16 @@ pub fn lab_store<'l, S: Store + Send>(
     lock: &'l mut OwnerLock,
     nvme: &NvmeBinding,
     store: S,
+    call_us: u64,
 ) -> Result<
     (
         &'l OwnerLock,
-        Client<S, impl WatermarkLog + Send + use<'l, S>>,
+        Client<impl Store + Send + use<'l, S>, impl WatermarkLog + Send + use<'l, S>>,
         Named,
     ),
     String,
 > {
-    opened(lock, nvme, store)
+    opened(lock, nvme, Paced::over(store, call_us))
 }
 
 /// [`seeded`] for a lab build's `reset --config FILE fresh`, behind the reset that removed the session's

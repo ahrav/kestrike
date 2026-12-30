@@ -890,6 +890,13 @@ const QUIET_US: u64 = QUIET.as_micros() as u64;
 const WAIT_US: u64 = 30_000_000;
 const SLOTS: u32 = 2;
 
+/// A client at `index` of the module's fixture, with an active session; or the transport back where no
+/// session opened inside [`PATIENCE`].
+///
+/// # Panics
+///
+/// Where the client's initialization is refused, with the cause: that is a fault of the case's fixture
+/// and no session that did not open, so no caller reads it as one.
 fn client<'m, D: Datagrams<'m>>(
     index: usize,
     view: &'m PacketPool<'m>,
@@ -899,7 +906,11 @@ fn client<'m, D: Datagrams<'m>>(
     pump: &mut impl Pump<'m, D>,
 ) -> Result<Client<'m, D>, Box<D>> {
     let fixture = (client_config(index), entries()[index], 1);
-    client_as(fixture, view, releases, sources, transport, pump).map_err(|(transport, _)| transport)
+    match client_as(fixture, view, releases, sources, transport, pump) {
+        Ok(client) => Ok(client),
+        Err((transport, None)) => Err(transport),
+        Err((_, Some(cause))) => panic!("the client's initialization was refused: {cause:?}"),
+    }
 }
 
 /// A client of `who`, its configuration, its one key and that key's epoch, with an active session; or the

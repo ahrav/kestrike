@@ -148,6 +148,7 @@ impl Ports {
             last: false,
             held,
             lost: held,
+            done: false,
         }
     }
 }
@@ -308,12 +309,16 @@ fn behind_an_owner_s_lost_port_the_other_owner_ends_and_does_not_start_again() {
     };
     let body = |start: Start<'_, Seat<'_>, u64>| ports.incarnation(&stage, start);
     let ended = ran_held(&stage, 2, &mut script, &body);
-    assert_eq!(ended, (Over::Requested, vec![0]));
+    assert_eq!(
+        ended,
+        (Over::Done, vec![0]),
+        "behind a lost port both owners ended for good, so the loop returns with no stop asked"
+    );
     let counts = (stage.count(began(0)), stage.count(began(1)));
     assert_eq!(
         counts,
         (1, 1),
-        "ten backoffs behind its end the other owner has not started"
+        "behind its end the other owner has not started again"
     );
     assert_eq!(
         ports.port(1).stages,

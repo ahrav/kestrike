@@ -38,6 +38,15 @@
 //!   instance stands in the file twice, and a seed's record of the own host's first attach and the
 //!   configured listing name one instance. No two `host.<n>` lines name one instance, so the lookup of a
 //!   host's instance answers no instance for two hosts.
+//! - CLOCK-NAMED: the key `clock` names the clock provider that a lab owner reads, by one of two words matched
+//!   byte for byte: `segment`, the bounded-clock daemon's segment through `SegmentV2`, and `fixture`, the lab
+//!   clock's fixed trusted reading (`lab_clock`). A file without the key reads as `fixture`, so a file written
+//!   ahead of the key keeps the provider its volume was written under. The loader holds the word to its type
+//!   and opens no segment: the owner binary's start builds both providers of an incarnation from the value,
+//!   and no other program of the tree reads it.
+//! - STORE-PACED: the key `store_call_us` is the least time, in microseconds, that a lab build gives each request of
+//!   its store session's client, at most the file's `store_deadline_us`. A file without the key gives none. A build
+//!   without the lab cfg opens no such session and refuses the key by its name.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -91,6 +100,17 @@ pub const ENGINE_BYTES: u64 = 1 << 28;
 
 /// The loader's `owners` for a file that omits the key.
 pub const OWNERS: u8 = 1;
+
+/// The clock provider that the key `clock` names for a lab owner. Reading the word opens neither the
+/// segment nor the marker device: the loader opens the configuration file, and the owner binary's start
+/// builds its providers from this value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockSource {
+    /// `clock=segment`: the bounded-clock daemon's segment, read through the production reader.
+    Segment,
+    /// `clock=fixture`, and a file with no `clock` line: the fixture's fixed trusted reading.
+    Fixture,
+}
 
 /// Why a file was refused before its lines were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,7 +302,8 @@ pub enum ConfigError {
     Repeated(Key),
     /// The key has no line; for `format`, the file's first line is no `format` line.
     Missing(Key),
-    /// The key's value is outside its type, a value that is no text among them.
+    /// The key's value is outside its type, a value that is no text among them; or the key is `store_call_us` in a build
+    /// without the lab cfg.
     Value(Key),
     /// [`ReservationLimits::new`] refused the values of these keys.
     Limits(&'static [Key], ReservationLimitsError),
@@ -361,6 +382,13 @@ pub struct Config {
     /// The storage's engine memory limit in bytes, from the key `engine_bytes`. The loader uses [`ENGINE_BYTES`]
     /// when the file omits the key and accepts any `u64`.
     pub engine_bytes: u64,
+    /// The clock provider a lab owner reads, from the key `clock`, whose value is one of the two words
+    /// `segment` and `fixture`, matched byte for byte. The loader uses [`ClockSource::Fixture`] when the
+    /// file omits the key.
+    pub clock: ClockSource,
+    /// The least time of each request of a lab build's store session, from the key `store_call_us`; 0 without the
+    /// key.
+    pub store_call_us: u64,
     /// The operations the volume is stated to complete in a second, from the optional key `volume_iops`: the
     /// rate the volume is provisioned for, as the control plane states it where it creates the volume. The plan
     /// derives the owner's command table from it, and takes it as a lower bound on what the volume completes.
@@ -421,7 +449,7 @@ const FIELDS: [&str; 27] = [
 ];
 
 /// The keys a file may omit, in the order [`Config::parse`] reads them after [`FIELDS`].
-const DEFAULTED: [&str; 2] = ["engine_bytes", "owners"];
+const DEFAULTED: [&str; 4] = ["engine_bytes", "owners", "clock", "store_call_us"];
 
 /// The keys `endpoint` and `owners`, which [`ConfigError::Endpoints`] names.
 const ENDPOINTS: [Key; 2] = [Key::Field(FIELDS[3]), Key::Field(DEFAULTED[1])];
@@ -556,8 +584,8 @@ type Lines<'t> = (
     BTreeMap<Host, &'t str>,
 );
 
-/// Where a key's value is kept: the place of a field in [`FIELDS`] or in [`OPTIONAL`], a client's number, or an
-/// owner host's.
+/// Where a key's value is kept: the place of a field in [`FIELDS`], in [`DEFAULTED`] or in [`OPTIONAL`], a
+/// client's number, or an owner host's.
 #[derive(Clone, Copy)]
 enum Slot {
     Field(usize),
@@ -663,17 +691,21 @@ impl Config {
     /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
     /// clients behind `port`; `Value` for the first `host.<n>` line, by number, whose value is no instance,
     /// then `Missing` for an own host with no such line, `Own` for one whose line names another instance
-    /// than `attachment`, and `Twice` for two lines that name one instance; `Value` for an `engine_bytes`
-    /// or an `owners` outside its type, then `Endpoints`; `Value` for a rate of the volume that is present
-    /// and no count above zero, then `Rates` for one rate without the other; then `Limits` and `Bounds`
-    /// from the constructors, each with the keys it was handed, `PairCap`, `WindowSettle` and `Periods`;
-    /// and last `Request` for a request deadline above the store call's. No file returns `Disagree`.
+    /// than `attachment`, and `Twice` for two lines that name one instance; `Value` for a key of
+    /// [`DEFAULTED`] that is present and outside its type, in that table's order, with `Endpoints` behind
+    /// `owners`; `Value` for a rate of the volume that is present and no count above zero, then `Rates` for
+    /// one rate without the other; then `Limits` and `Bounds` from their constructors, each with the keys
+    /// it was handed; `PairCap`, naming `registrant_max`, for bounds whose pair cap is below
+    /// `PAIR_CAP_MIN`; `WindowSettle`, naming `window_us`, for a window that reaches the detach settle
+    /// floor (`window_reaches`); `Periods` from its constructor, with the keys it was handed; and last
+    /// `Request` for a request deadline above the store call's. No file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, [engine_bytes, owners], optional, clients, hosts) = lines(bytes)?;
+        let (fields, [engine_bytes, owners, clock, store_call_us], optional, clients, hosts) =
+            lines(bytes)?;
         let [
             _,
             state,
@@ -778,6 +810,21 @@ impl Config {
         if u32::checked_add(endpoint, u32::from(owners) - 1).is_none() {
             return Err(ConfigError::Endpoints(ENDPOINTS));
         }
+        let clock = match clock {
+            None => ClockSource::Fixture,
+            given => typed((DEFAULTED[2], given), |word| match word {
+                "segment" => Some(ClockSource::Segment),
+                "fixture" => Some(ClockSource::Fixture),
+                _ => None,
+            })?,
+        };
+        let store_call_us = match store_call_us {
+            None => 0,
+            given => typed((DEFAULTED[3], given), |text| {
+                let call_us = text.parse().ok();
+                call_us.filter(|call_us| cfg!(kestrike_lab) && *call_us <= deadlines.0)
+            })?,
+        };
         let [volume_iops, volume_bytes_per_sec] =
             std::array::from_fn(|index| (OPTIONAL[index], optional[index]));
         let volume_iops = rate(volume_iops)?;
@@ -832,6 +879,8 @@ impl Config {
             keys_max,
             object_bytes,
             engine_bytes,
+            clock,
+            store_call_us,
             volume_iops,
             volume_bytes_per_sec,
             owners,

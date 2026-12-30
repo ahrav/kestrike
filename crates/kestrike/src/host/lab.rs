@@ -4,13 +4,18 @@
 //!
 //! - [`lab_store`], [`lab_seed`], [`lab_layout`], [`lab_mapped`] and [`lab_paged`]: the owner's store session over the store its caller built
 //!   and hands in, the one two owner hosts read. `lab_store` opens the session's client under the watermark
-//!   log of the locked state directory. It refuses a mapping of another reach than `Shared` or than the one
+//!   log of the locked state directory. It refuses a mapping of a single reach that this build's device
+//!   acceptance does not serve, and one that is not the one
 //!   its locked directory records, takes the owner lock exclusively for the client's life and returns the
 //!   shared view of it, so a lock has one client at a time; it records no watermark, and over a state
 //!   directory with no log it is refused. The lock keeps another process of this host off the log only
 //!   while the state directory's `bind.lock` entry stays bound to the file the lock was taken on, from the
 //!   acquisition's open until no guard of the lock is held, which is the caller's to hold and held by no
-//!   type; the store's own conditional writes are what two hosts share. `lab_seed` is the seed of a cycle's start, behind the reset: it
+//!   type; the store's own conditional writes are what two hosts share.
+//!   Each request of the session's client takes at least the microseconds that its caller gives, on the thread that
+//!   makes it: the key `store_call_us` of the configuration. A start makes requests on the owner's thread ahead of
+//!   its lane and behind the lane's end, in its role reads, its sequence and its park. While the owner serves, the
+//!   thread `store-lane` holds the client and makes every request. `lab_seed` is the seed of a cycle's start, behind the reset: it
 //!   opens over the watermark log the reset recorded and creates the volume's record and the shard's, with
 //!   the host number it is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
 //!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock. `lab_mapped` asks
@@ -26,7 +31,10 @@
 //!   failure. Where that took effect, a later SIGTERM meets that action, whatever it was: the default one
 //!   ends the process where it stands once a thread has the signal open, and a handler runs, the close
 //!   handler among them where an earlier guard's refused restore left it, which still sets the request word.
-//! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
+//! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike. A lab owner
+//!   reads it where the key `clock` of its configuration reads `fixture` or is absent. Where the key reads
+//!   `segment`, the owner binary builds its two providers from `SegmentV2`, which is no item of this door:
+//!   it is the production reader, public under `storage::portable`.
 //! - [`lab_provision`]: the admission of a configuration's places and of its key file, ahead of the owner lock,
 //!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
@@ -56,9 +64,10 @@
 //!   device entry, which the stage takes ahead of the environment's initialization
 //!   (`storage::device::BoundClaim::acquire`): under the device lock the PCI pair and the mark of the function
 //!   at the recorded address read as the entry's, and the mark is the one the entry's bind recorded of the
-//!   instance it bound. The mappings file's format holds no mark, so that claim is refused for every entry
-//!   read from the file, ahead of every lock and native call, and no stage reaches the attach until a bind
-//!   records one. The claim is no item of the door: it holds a device lock and gives no access to the device. It
+//!   instance it bound. A record of mappings format 5, which a bind writes, holds that mark. The claim of an
+//!   entry of a record of format 4, which holds none, is refused ahead of every lock and native call, so no
+//!   stage reaches the attach over such a record. The claim is no item of the door: it holds a device lock
+//!   and gives no access to the device. It
 //!   returns a [`LabPending`], on which the sequence's connect installs its authority, once, through the
 //!   admission the standing attach runs. Every end gives the controller to one stop as a [`LabHanded`], whose
 //!   proven stop is a [`LabStopped`] that detaches against the proof of the registration's undo.
@@ -77,30 +86,42 @@
 //! and its constructor is a method of the configuration, so a lab build can name both beside the door; each
 //! stands under the lab cfg there.
 //!
-//! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
-//! deadlines do not advance across a restart; the listing is configured; a warm restart counts only with the
-//! filled keys covered by a published checkpoint; a volume written under the fixture is wiped before any use
-//! outside the lab. No such run is evidence for a trusted clock on aarch64, for expiry across a restart or a
-//! takeover, or for a control plane that reports the loss of an attachment.
+//! Limits every record of a run under these items states: which clock ran, by the line in which the owner's
+//! start names the clock source it loaded, `fixture` where its file holds no `clock` line; the listing is
+//! configured; a warm restart counts only with the filled keys covered by a published checkpoint. Under the
+//! fixture a lab owner's portable deadlines do not advance across a restart, and a volume written under it
+//! is wiped before any use outside the lab. No run under the fixture is evidence for a trusted clock or for
+//! expiry across a restart or a takeover, and no run under these items is evidence for a control plane that
+//! reports the loss of an attachment.
 //!
-//! The wipe holds inside the lab as well, wherever the provider changes. A lab build still compiles
-//! `SegmentV2`, which the soak's bound run reads, and no record names the provider that wrote a deadline:
-//! every writer's stored clock contract names `SegmentV2`, and a load compares the contract's scale alone. So
-//! every tenure that loads a retained checkpoint and its suffixes, a restart's, a takeover's or another
-//! program's over the same state directory, reads the lab clock, and that covers a deadline a newer
-//! checkpoint carries over from an older one. What a load under the other provider does stands behind that
-//! load's own clock checks, which come ahead of every entry: a stored contract that does not decode or names
-//! another scale, an untrusted reading, a reading wider than the host's bound and a load with no monotonic
-//! sample ahead of its reading each refuse the whole warm load for its clock, and `SegmentV2` reads untrusted
-//! on every aarch64 host. Past those checks a `SegmentV2` reader holds the fixture's deadlines, which lie
+//! The wipe holds inside the lab as well, wherever the provider changes. A lab owner reads `SegmentV2` where
+//! the key `clock` of its configuration reads `segment`, the soak's bound run reads it in every build, and
+//! no record names the provider that wrote a deadline. A root carries the clock contract of its generation,
+//! whose provider field names `SegmentV2` under every writer, and no load judges those bytes: a checkpoint
+//! carries no contract of its writer, and the warm conversion compares the local contract's own encoding
+//! with the local contract. The one check of a provider is the attachment's, which refuses a provider whose
+//! scale is another than the local contract's (`AttachError::ClockScale`) and tells no provider of that
+//! scale from another. So every tenure that loads a retained checkpoint and its suffixes, a restart's, a
+//! takeover's or another program's over the same state directory, must read under the provider that wrote
+//! them, which no code checks: the wipe of the volume and the `reset` are the rule for it. That covers a
+//! deadline a newer checkpoint carries over from an older one. What a load under the other provider does
+//! stands behind that load's own clock checks, which come ahead of every entry: an untrusted reading, a
+//! reading wider than the host's bound and a load with no monotonic sample ahead of its reading each refuse,
+//! for its clock, a warm load that may hold a present pair, in an entry the replay kept or dropped or on a
+//! failed or lost data unit, and no other load, since the conversion omits an absent pair at every
+//! reading. On aarch64 `SegmentV2` reads untrusted wherever the attempt that supplied its snapshot found the
+//! segment's writer to be no audited build (`AUDITED_WRITERS`). The writer is judged at that attempt: a
+//! reader can use an ordered snapshot again for under 100 ms with no new check of the writer's process, so
+//! it can read trusted just behind a change of the writer. Past those checks a `SegmentV2` reader holds the
+//! fixture's deadlines, which lie
 //! within one lifetime of the fixture's fixed instant, against its own reading: where that reading's earliest
 //! bound has reached such a deadline, as a trusted reading of the true time has, it omits the entry from its
 //! warm load as expired, with no refusal. Past the same checks the lab clock refuses, as a backward step,
 //! each pair that was written from an earliest bound later than the lab clock's latest bound, as every pair
 //! is that `SegmentV2` wrote from a trusted reading of the true time. Where its condition holds, neither
 //! direction extends an entry's life. No load detects the change of provider, whichever of these it
-//! answers: a change of provider, and a volume whose history is not known, start on a wiped volume and an
-//! emptied store.
+//! answers: a change of provider, a change of the word of the key `clock` over a kept volume among them, and
+//! a volume whose history is not known, start on a wiped volume and an emptied store.
 //!
 //! Before each cycle, the operator wipes the volume's entire metadata prefix.
 //!
@@ -124,7 +145,7 @@
 //!     let host = kestrike::bind::Host::system();
 //!     let config = std::path::Path::new("owner.conf");
 //!     let (provision, _) = kestrike::host::lab::lab_provision(config, &host).unwrap();
-//!     let Ok((_, client, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, store) else {
+//!     let Ok((_, client, _)) = kestrike::host::lab::lab_store(&mut lock, nvme, store, 0) else {
 //!         return;
 //!     };
 //!     let removed = provision.reset(&mut lock);
@@ -140,6 +161,7 @@ pub use super::owner_store::lab_seed;
 pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
+pub use crate::soak::store::LabRangesStore;
 pub use crate::storage::device::held::LabHeldDrive;
 pub use crate::storage::device::withheld::LabHanded;
 pub use crate::storage::device::withheld::LabPending;

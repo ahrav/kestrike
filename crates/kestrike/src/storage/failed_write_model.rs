@@ -15,7 +15,7 @@
 //! Negative control for the dropped-range bit: a writer that sets [`RANGE_DROPPED`] after the release lets that visit return a word with the mark alone, so the extent rejoins the free set and the bit lands on the `Free` word.
 //!
 //! Run with
-//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release failed_write_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false cargo test -p kestrike --lib --release failed_write_model`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };

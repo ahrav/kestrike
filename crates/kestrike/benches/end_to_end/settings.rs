@@ -2,13 +2,19 @@
 //! default. It states the three paths of the run, every value of the hosted client's
 //! configuration under the path of its field, the adapter's settings, and the owner's
 //! composition as the run's order states it, which the program reads for the header alone.
+//! One name may be absent: `page_command`, the absolute path of the command that answers the
+//! driver's asks of the volume's statistics page. A run whose file holds no such line starts
+//! no child and asks no page.
 //!
 //! Invariants owned by this module:
 //!
 //! - STATED SETTINGS: every setting read as a whole number is a member of the samples header
-//!   under its name, and the file holds each name of this reader once and no other, so no
+//!   under its name, and the file holds each name of this reader once and no other, but for
+//!   `page_command`, which it holds once or not at all, so no
 //!   judged reading rests on a setting its file does not state. A name that is missing, a name
-//!   the reader does not know and a name that stands twice are each refused.
+//!   the reader does not know and a name that stands twice are each refused. `page_command`
+//!   is a path and no number, so the header gains no member for it: the two groups of page
+//!   lines in a run's file show that the run asked.
 //! - NO BYTE OF THE FILE IN A SENTENCE: a refusal names a setting by this reader's own name
 //!   for it, or a line by its number, and no byte of the file. So no sentence this reader
 //!   hands to the error stream holds the credential, also where the credential stands under
@@ -50,6 +56,9 @@ pub(crate) struct Settings {
     pub(crate) plan: PathBuf,
     pub(crate) tape: PathBuf,
     pub(crate) samples: PathBuf,
+    /// The command that answers the driver's asks of the volume's statistics page, an
+    /// absolute path, and `None` where the file names none.
+    pub(crate) page_command: Option<PathBuf>,
     pub(crate) tuning: Tuning,
     /// The longest the program waits for the first active session, in microseconds.
     pub(crate) start_wait_us: u64,
@@ -128,7 +137,8 @@ impl Settings {
     ///
     /// A sentence that names, by its number, the first line that is no name, a space and a
     /// value or whose name a line above it holds; or the first name of this reader's order
-    /// that the file lacks or whose value is out of its form; or, by its number, the first
+    /// that the file lacks or whose value is out of its form, a `page_command` that is no
+    /// absolute path among them; or, by its number, the first
     /// line whose name the reader does not know.
     pub(crate) fn read(text: &str) -> Result<Settings, String> {
         let mut values = BTreeMap::new();
@@ -241,12 +251,19 @@ impl Settings {
         for name in OWNER {
             lines.number::<u64>(name)?;
         }
+        // The one name that a file may leave out.
+        let page_command = match lines.values.remove("page_command") {
+            None => None,
+            Some((_, path)) if path.starts_with('/') => Some(PathBuf::from(path)),
+            Some(_) => return Err("page_command is out of its form".to_owned()),
+        };
         match lines.values.values().map(|(at, _)| *at).min() {
             Some(at) => Err(format!("line {at} names no setting")),
             None => Ok(Settings {
                 plan,
                 tape,
                 samples,
+                page_command,
                 tuning,
                 start_wait_us,
                 config,

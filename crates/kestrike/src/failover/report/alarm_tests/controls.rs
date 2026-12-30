@@ -507,7 +507,6 @@ pub(crate) fn volume_unnamed() -> Twin<Option<u64>> {
     }
 }
 
-/// The fault and clean controls set `zones.volumes.unknown` to 1 and 0, respectively.
 pub(crate) fn volume_unjudged() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }

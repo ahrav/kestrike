@@ -6356,6 +6356,129 @@ fn two_shared_clients_of_a_directory_raise_different_keys_into_one_watermark_log
     );
 }
 
+fn created_for(clients: &RangesStore<'_>, owner: u8, record: &ShardRecord) {
+    let (mut client, (shard, ..)) = clients.client(owner).unwrap();
+    assert_eq!(shard.get(), 1 + u32::from(owner), "a shard of its own");
+    let record = ShardRecord { shard, ..*record };
+    client.create_shard(record).expect("the owner's shard");
+}
+
+#[test]
+fn a_lost_log_beside_any_one_owner_s_shard_record_is_refused_and_seeded_by_no_owner_s_open() {
+    let record = {
+        let state = state("ranges-record");
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let record = shard_record(&state);
+        drop(lock);
+        remove(&state);
+        record
+    };
+    for standing in [0, 1] {
+        let state = state(&format!("ranges-lost-{standing}"));
+        let lock = lock(&state);
+        let store = RangesStore::open(&lock, 2).expect("an empty root seeds its log");
+        created_for(&store, standing, &record);
+        drop(store);
+        let watermark = state.join("soak-store/watermark");
+        let marked = fs::read(&watermark).unwrap();
+        fs::remove_file(&watermark).unwrap();
+        let lost = RangesStore::open(&lock, 2).map(drop);
+        let lost = lost.map_err(|refused| refused.contains(RESTORE));
+        let client = (0..2).map(|owner| {
+            let store = RangesStore::open(&lock, 2).ok()?;
+            store.client(owner).map(drop).ok()
+        });
+        let opened = client.flatten().count();
+        let seeded = watermark.exists();
+        fs::write(&watermark, &marked).unwrap();
+        fs::set_permissions(&watermark, fs::Permissions::from_mode(0o600)).unwrap();
+        let restored = RangesStore::open(&lock, 2).map(drop);
+        drop(lock);
+        remove(&state);
+        assert_eq!(
+            (lost, opened, seeded, restored),
+            (Err(true), 0, false, Ok(())),
+            "with the record of owner {standing} alone: (the open over a lost log names the restore; the \
+             clients it gives; a log stands behind it; the open over the log put back)"
+        );
+    }
+}
+
+#[test]
+fn an_absent_shard_whose_mark_the_shared_log_holds_is_refused_beside_a_standing_one() {
+    let state = state("ranges-absent");
+    let mut held = lock(&state);
+    volume_session(&mut held, "vol-0a").unwrap();
+    let record = shard_record(&state);
+    let store = RangesStore::open(&held, 2).expect("one shard stands and the other was never made");
+    created_for(&store, 1, &record);
+    drop(store);
+    fs::remove_file(state.join("soak-store/shard-2")).unwrap();
+    let refused = RangesStore::open(&held, 2).map(drop);
+    let other = RangesStore::open(&held, 1).map(drop);
+    drop(held);
+    remove(&state);
+    let line =
+        format!("soak store: shard 2 is absent while the watermark holds its mark; {RESTORE}");
+    assert_eq!(refused, Err(line));
+    assert_eq!(other, Ok(()), "control: the standing shard alone opens");
+}
+
+#[test]
+fn a_reset_over_the_store_of_two_owners_empties_each_owner_s_local_records_ahead_of_the_last_entry()
+{
+    let state = state("reset-ranges");
+    let mut held = lock(&state);
+    volume_session(&mut held, "vol-0a").unwrap();
+    let record = shard_record(&state);
+    let store = RangesStore::open(&held, 2).expect("the root's store");
+    created_for(&store, 1, &record);
+    drop(store);
+    let local = ["authority", "authority-refused-0a1b"];
+    let kept = ["assignment", "host.key"];
+    let dirs = [0, 1].map(|owner| state.join(format!("owner.{owner}")));
+    for dir in &dirs {
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        for name in kept.iter().chain(&local) {
+            fs::write(dir.join(name), name).unwrap();
+        }
+    }
+    let locks = [0, 1].map(|owner| lock(&dirs[owner]));
+    let owners = [&*locks[0], &*locks[1]];
+    let stored = state.join(STORE_DIR);
+    let (pass, fail) = (Scripted::Pass, Scripted::Errno(libc::EIO));
+    let unlink = RecordStep::Unlink;
+    let whole = names(&stored).len();
+    let mut outcomes = vec![(unlink, pass); whole - 1 + local.len()];
+    outcomes.push((unlink, fail));
+    let (cut, _) = scripted_run(&outcomes, |_| {}, || emptied_with(&mut held, &owners, &[]));
+    let cut = cut.unwrap_err();
+    assert!(
+        cut.starts_with("owner 1: local records: the entry \"authority\" is not removed"),
+        "{cut}"
+    );
+    assert_eq!(names(&stored), ["shard-1"], "the last entry stands");
+    let refused = RangesStore::open(&held, 2).map(drop);
+    let refused = refused.expect_err("a store with one shard record and no log");
+    assert!(refused.contains(RESTORE), "{refused}");
+    let completed = emptied_with(&mut held, &owners, &[]);
+    let left = [0, 1].map(|owner| names(&dirs[owner]));
+    let stands = names(&stored);
+    let opened = RangesStore::open(&held, 2).map(drop);
+    drop(locks);
+    drop(held);
+    for dir in &dirs {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    remove(&state);
+    assert_eq!(completed, Ok(1 + local.len()), "the reset completes");
+    assert_eq!(stands, [""; 0]);
+    let identity = ["assignment", "bind.lock", "host.key"].map(str::to_owned);
+    assert_eq!(left, [identity.to_vec(), identity.to_vec()]);
+    assert_eq!(opened, Ok(()), "a first run behind the reset");
+}
+
 #[test]
 fn a_failed_write_of_the_shared_log_refuses_every_live_client_and_every_join() {
     let state = state("shared-log-failed");
