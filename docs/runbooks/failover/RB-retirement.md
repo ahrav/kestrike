@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 123 |
+| Revision | 124 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked short of `Live` with a request, of either origin: an authority that stands over a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)), or an authority that withdrew with a flip request ahead of `Live`, whose entry reads `entries.flip` true beside `entries.serving` `withdrawn`. Read the second origin by `entries.flip` true, and infer no cause from a label the entry does not carry. A fresh acquisition's request and a bring-up's are read from the entry their park publishes, and so is the request of a restart that went on to finish an interrupted first acquisition, which is a fresh acquisition's. The request of a restart's own sequence is read from no report entry: its incarnation hands the request to the caller of the driver ahead of its park, and the read of a kept handover is `TBD - BLOCKS EXECUTION` (step 1). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume for the shard's next tenure ([RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold) reads how it ends), and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -304,7 +304,10 @@ later record that closed either. With no such record, or where one of the reads 
   `E + 1` does not distinguish the classes, stop here with the request unconfirmed and the volume retained. Record the
   known target, the shard record if read and any evidence kept for this request. Escalate to `{escalation_owner}` and
   take neither exit. A kept handover whose run is not shown to be the volume's latest gives no known target: stop
-  here the same way, with the handover among the evidence. The entry carries no tenure, as the parked entry of a
+  here the same way, with the handover among the evidence. `Retirement::admit` compares the shard, the target, the
+  volume and the role of the request it is handed with the shard record (`failover/retire.rs`), and allows a
+  recovering request at `E + 1`. It does not check where that target came from, so its result is no part of this
+  proof. The entry carries no tenure, as the parked entry of a
   fresh acquisition at `E = 0` does, so it
   names no `(g, E)` to hold against the record, and no source of the Action's list gives the request's
   `(g, owner, E)` ([RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) names the read of the
@@ -1124,7 +1127,13 @@ later record that closed either. With no such record, or where one of the reads 
   check of `Reconciler::flip_for`). For a request that step 1 confirmed on a kept handover, show now as well, right
   before this attempt and before every retry of it, that the handover's run is still the latest run of the volume
   (step 1): any later run supersedes the handover, and the read that shows the latest run is
-  `TBD - BLOCKS EXECUTION`. Read now as well, right before this attempt and before every retry of it,
+  `TBD - BLOCKS EXECUTION`. The request's `(g, owner, E)` is the target that step 1 confirmed, and no
+  target read from the shard record at this step stands in for it. That target is the paged request's only
+  where the entry that step 1 read is the entry of the alarm's series in the firing report, which the firing
+  names by writer host, writer boot and sequence; step 1 does not bind its target to that report, so the
+  release command stays `TBD - BLOCKS EXECUTION` on that ground as well, and a later entry that reads
+  `entries.flip` true is a request of its own. Read now as
+  well, right before this attempt and before every retry of it,
   `replacement#<shard>` beside that shard record, and apply step 3's rule on the receipt to this read, the
   request's generation first and then `held` and the phase: the flip reads the receipt at call time and stops only
   over a held one at `Created` with its target (`unheld` in `failover/reconcile.rs`), so a receipt that moved
@@ -1177,8 +1186,14 @@ later record that closed either. With no such record, or where one of the reads 
   mismatch needs a new LISTED-SPARE observation and a new approval. For an exit B on a retained refusal it must also
   carry the attempt `E` that the Target proof read and refuse, before any write, a shard read at another attempt, on
   the first round and on every retry: `flip_for` admits a recovering request at `E + 1` too (`Retirement::admit`),
-  so without that check a round flips over the tenure of an owner whose bump committed behind the proof. Behind a
-  receipt at `Created` with the
+  so without that check a round flips over the tenure of an owner whose bump committed behind the proof. The
+  release command must carry as well the
+  request's `(g, owner, E)` as step 1 confirmed it, with whether step 1's evidence showed one of the two
+  recovering cases, and build from them the request that it hands
+  `flip_for`, the exact request for a class that step 1 did not show: `Retirement::admit` holds each record read against the target of the request it is given, so a
+  request built from the shard record at call time can be admitted by a record that
+  the incarnation's request does not name. A command that does not hold that target refuses before any write.
+  Behind a receipt at `Created` with the
   spare, the release command must also list the spare ahead of each round, apply the rule of `listed_layout` to
   the spare's row of that listing, and refuse, before any write of the round, a listing that fails, holds no row
   of the spare or refuses the receipt's layout. `flip_for` repeats a round whose shard write lost its version condition inside one
