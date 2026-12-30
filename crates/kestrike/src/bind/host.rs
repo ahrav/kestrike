@@ -272,8 +272,9 @@ pub trait Kernel {
     /// element for element, as the three arrays of a capture's IPv6
     /// program are: two runs agree where each array holds the same
     /// elements in the same order, with the number of a route's member
-    /// `expires` and the strings `linkdown` and `dead` of a route's member
-    /// `flags` and of each of its next hops' left out and no more, and the
+    /// `expires`, the strings `linkdown` and `dead` of a route's member
+    /// `flags` and of each of its next hops', and a link's member
+    /// `linkinfo` left out and no more, and the
     /// later of the two holds each
     /// element that a run before them printed, in the same array at
     /// whatever place. A number with a sign, a fraction or an exponent,

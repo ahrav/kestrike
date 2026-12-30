@@ -335,8 +335,9 @@ release's route read runs `ip` again on the same commands, six runs at
 the most, until two runs that count print the same listings, with no
 run that counts between them, the count of
 seconds of an expiry and a route's flags `linkdown`
-and `dead` apart, and hold each line or element a run
-before them printed. In a printed listing the word behind `dev` is a
+and `dead` apart, and in a listing of JSON what the paragraph on the
+IPv6 listings below names beside them, and hold each line or element
+a run before them printed. In a printed listing the word behind `dev` is a
 device's name and counts whatever it spells, and a rule's line counts
 as printed. The word `dev` is known by its spelling: where a names
 file gives a table, a protocol, a scope, a realm or a type of service

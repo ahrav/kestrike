@@ -1967,8 +1967,9 @@ fn a_release_whose_route_read_s_first_run_prints_linkdown_on_the_eni_s_routes_se
 /// capture's IPv4 program and a release's route read are fed them.
 const ROUTES_SHOWN: &str = "route show table all\n";
 
-/// What a settled listing run compares of an output leaves out a
-/// countdown's count of seconds and the two flags of a link's state, and
+/// What a settled listing run compares of an output of printed lines
+/// leaves out a countdown's count of seconds and the two flags of a
+/// link's state, and
 /// nothing else. Two outputs that differ in the count behind `expires`, in
 /// a count with a minus sign, or in the
 /// word `linkdown` or `dead` on a route compare equal. Two that differ in
@@ -2914,16 +2915,18 @@ fn settled_through(runs: &[&str]) -> (Ended, usize) {
 
 /// An output that reads as one array for each command fed is compared
 /// element for element, and what the compare leaves out of it is the
-/// number of a route's member `expires` and the strings `linkdown` and
+/// number of a route's member `expires`, the strings `linkdown` and
 /// `dead` of a route's member `flags` and of each of its next hops', and
-/// nothing else. A number with a sign, a fraction or an exponent, or
-/// past 64 bits, counts as one value wherever it stands, since the
-/// closed form reads it as one: its presence counts and its digits do
-/// not. Two outputs of a
-/// capture's IPv6 program that differ in those alone compare equal, a
-/// bridge's timer on a link and a signed number of a route among them:
-/// a compare that kept such a number's digits would hold them apart, and
-/// a host whose bridge timers run would settle no read. Two
+/// a link's member `linkinfo`, and nothing else. A number with a sign, a
+/// fraction or an exponent, or past 64 bits, counts as one value
+/// wherever it stands, since the closed form reads it as one: its
+/// presence counts and its digits do not. Two outputs of a
+/// capture's IPv6 program that differ in a route's expiry, in those
+/// flags or in such a number's digits alone compare equal, a fraction
+/// and a signed number of a route among them: a compare that kept such
+/// a number's digits would hold them apart. What is left out of a link
+/// is held by
+/// `a_link_whose_details_hold_a_count_that_moves_on_every_run_settles_in_two_runs`. Two
 /// that differ in a route that lost its `expires`, in an `expires` that
 /// is a string, in another number of a route, in a plain number against
 /// one of the other form, in a `flags` that holds
@@ -2960,19 +2963,12 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digi
         );
         listed(&[Route::to("2001:db8:5::/64").behind(&hops)])
     };
-    // The fixture's links with a bridge's timer, a fraction that moves on every run, on the
-    // first of them.
-    let bridged = |timer: &str| {
-        let timers = format!(
-            ",\"linkinfo\":{{\"info_kind\":\"bridge\",\"info_data\":{{\"hello_timer\":{timer}}}}}"
-        );
-        let mut links = links6();
-        links[0] = links[0].clone().with(&timers);
-        arrays6(&links, &own6())
-    };
     let alike = [
-        (bridged("98.16"), bridged("97.93")),
         (listed(&route(",\"rtt\":-3")), listed(&route(",\"rtt\":-4"))),
+        (
+            listed(&route(",\"rtt\":98.16")),
+            listed(&route(",\"rtt\":97.93")),
+        ),
         (
             listed(&route(",\"expires\":1797")),
             listed(&route(",\"expires\":1796")),
@@ -3246,7 +3242,7 @@ fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
     );
     assert_ne!(
         one[1], other[1],
-        "a link's element counts whole in the second array"
+        "a link's state counts in the second array"
     );
     assert_eq!(
         (one[1].held(), other[1].held()),
@@ -3335,7 +3331,7 @@ fn a_link_is_held_by_its_ifindex_and_every_other_element_whole() {
         "{\"ifindex\":5,\"ifname\":\"ens5\",\"operstate\":\"UP\"}",
     );
     let (earlier, later) = (units(down, down, down), units(up, up, up));
-    assert_ne!(earlier[0], later[0], "a link's element counts whole");
+    assert_ne!(earlier[0], later[0], "a link's state counts");
     assert_eq!(
         earlier[0].held(),
         later[0].held(),
