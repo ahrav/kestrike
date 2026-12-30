@@ -656,8 +656,8 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        HELD, HOLDS, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, asked,
-        bound, client, entries, held, keyed, probed, ran, reload, scripted, served, shipped,
+        HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
+        asked, bound, client, entries, held, keyed, probed, ran, reload, scripted, served, shipped,
         symlink, valued,
     };
 

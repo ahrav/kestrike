@@ -47,9 +47,9 @@ use crate::storage::{EngineBudgetExceeded, PoolKind};
 pub(super) unsafe trait Plain: Copy {}
 // SAFETY: an integer.
 unsafe impl Plain for u64 {}
-// SAFETY: a runtime's token, two integers.
+// SAFETY: a runtime's token of two integers, two integers and an array of integers.
 unsafe impl Plain for StartResult {}
-// SAFETY: four integers.
+// SAFETY: integers and an array of integers.
 unsafe impl Plain for StopReport {}
 // SAFETY: two integers.
 unsafe impl Plain for HandleToken {}
@@ -93,10 +93,14 @@ impl<T: Plain> Untouched<T> {
         self.0.iter().all(|&word| word == UNTOUCHED)
     }
 
-    /// What a call wrote there, read as a `T`, or `None` where every byte stands as it was made.
-    fn written(&self) -> Option<T> {
+    /// What a call wrote there, or `None` where the `T` reads as [`new`](Self::new) made it. The read is a `T`'s own, which takes none of the bytes between its members: a call that wrote a whole `T` left those without a value.
+    fn written(&self) -> Option<T>
+    where
+        T: PartialEq,
+    {
         // SAFETY: the storage holds the bytes of a `T` on its alignment, and every bit pattern is a value of a `Plain` type.
-        (!self.untouched()).then(|| unsafe { self.0.as_ptr().cast::<T>().read() })
+        let value = unsafe { self.0.as_ptr().cast::<T>().read() };
+        (value != sentinel()).then_some(value)
     }
 }
 
@@ -1119,13 +1123,11 @@ fn refused_with_a_retained_registration(function: Option<u16>) -> Ended {
 /// The case below by its whole name: it runs in a process of its own.
 const IN_REACH: &str = "native::hosted::boundary::calls_tests::a_start_in_reach_returns_its_contained_number_with_its_polling_thread_parked";
 
-/// The stages a scripted start holds where its port's attach refuses: the four of the bring-up ahead of that stage, in the start's order.
-const AHEAD_OF_THE_ATTACH: [bringup::Stage; 4] = [
-    bringup::Stage::Arena,
-    bringup::Stage::Environment,
-    bringup::Stage::Registration,
-    bringup::Stage::CallerAttach,
-];
+/// The stages a scripted start holds where `refused` refuses: the stages of the bring-up ahead of it, in the start's order.
+fn ahead_of(refused: bringup::Stage) -> &'static [bringup::Stage] {
+    let at = UP.iter().position(|stage| *stage == refused);
+    &UP[..at.expect("a stage of the bring-up")]
+}
 
 /// After port attach fails, an unconfirmed bus-mastering clear keeps the polling thread parked after its containment notice. The boundary returns [`START_CONTAINED`] and writes the stages the start holds and no token, because a C caller treats a stage number as permission to exit. If readback confirms the clear, the polling thread exits and the boundary returns the attach error with the caller's output unchanged.
 ///
@@ -1147,7 +1149,7 @@ fn a_start_in_reach_returns_its_contained_number_with_its_polling_thread_parked(
         drop(write);
         let mut line = String::new();
         (read.read_to_string(&mut line)).expect("the error stream's bytes are read");
-        let held = contained(false, &AHEAD_OF_THE_ATTACH);
+        let held = contained(false, ahead_of(bringup::Stage::PortAttach));
         assert_eq!(parked.ok(), Some(held), "a clear not shown");
         assert_eq!(line, IN_REACH_LINES);
     });
@@ -1179,7 +1181,7 @@ fn a_start_refused_at_its_registration_returns_203_only_behind_a_clear_that_read
         assert_eq!(steps.function(), Some(QUIET), "bus mastering reads off");
         assert_eq!(steps.clears(), 1, "one clear");
         let parked = refused_with_a_retained_registration(Some(0));
-        let held = contained(false, &AHEAD_OF_THE_ATTACH[..2]);
+        let held = contained(false, ahead_of(bringup::Stage::Registration));
         assert_eq!(parked, held, "a clear not shown");
     });
 }
@@ -1212,7 +1214,7 @@ fn a_start_in_reach_outlives_its_notice_on_a_pipe_nobody_reads() {
             crate::exact_child::on_standard_error(write.as_fd(), || refused_at_the_attach(Some(0)));
         // SAFETY: `ignored` is the action the process held for the signal before the case set it.
         unsafe { libc::signal(libc::SIGPIPE, ignored) };
-        let alive = Some(contained(true, &AHEAD_OF_THE_ATTACH));
+        let alive = Some(contained(true, ahead_of(bringup::Stage::PortAttach)));
         assert_eq!(parked.ok(), alive, "the park answers behind its notice");
     });
 }

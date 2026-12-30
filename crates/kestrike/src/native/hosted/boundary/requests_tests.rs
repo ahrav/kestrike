@@ -107,7 +107,7 @@ fn rekey(
     deadline_us: u64,
     result: *mut RekeyResult,
 ) -> i32 {
-    // SAFETY: each case passes a null key or 32 bytes of its own frame, and a null pointer or a result of its own frame.
+    // SAFETY: each case passes a null key or the 32 bytes of a constant, and a null pointer, a result of its own frame or a pointer off the record's alignment, which the boundary refuses ahead of any write.
     unsafe { requests::rekey(handle, key_epoch, key, deadline_us, result) }
 }
 
@@ -1287,6 +1287,7 @@ fn each_result_of_a_rekey_has_a_record_of_its_own_with_the_decision_of_each_clai
             false => (ABSENT, 0),
         };
         assert_eq!((record.decision_present, record.decision), decided);
+        assert_eq!(record.result, abi::rekeyed(&result), "{result:?}");
         let refused = match result {
             Rekeyed::Refused { cause, .. } => (PRESENT, abi::cause(cause)),
             Rekeyed::Done { .. }

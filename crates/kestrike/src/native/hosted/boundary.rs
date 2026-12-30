@@ -22,7 +22,7 @@ mod tables;
 mod verification {
     //! The proofs of the boundary's checks, each over every value of the words and the address a C caller can pass.
     //!
-    //! `one_size_and_one_version_are_admitted_the_library_s_own` holds the head words' check and the counters' size check to equalities: the library's own pair is admitted, and any two admitted pairs are one pair. `an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing` holds the five enumerations a caller passes in, both ways: a word that numbers a member is that member's own number, every member's number names it, zero numbers nothing, and a presence member is never zero. Of the supervisors it builds the parking one alone, since the controller one holds two open files: a word that numbers the controller supervisor is held to be neither zero nor the parking one's number, and the cases hold it to the controller's own. `a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any` holds the count a list is read with: zero for a count of zero at any address, the stated count where it is within the cap and the address is neither null nor off the element's alignment, and no read otherwise. It is proved at four element types, one of each alignment the boundary passes a pointer at: a byte's one, a peer's two, a pool's four and a client's eight; the out-records and the configuration record stand on four or on eight. No other instance is proved.
+    //! `one_size_and_one_version_are_admitted_the_library_s_own` holds the head words' check and the counters' size check to equalities: the library's own pair is admitted, and any two admitted pairs are one pair. `an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing` holds the five enumerations a caller passes in, both ways: a word that numbers a member is that member's own number, every member's number names it, zero numbers nothing, and a presence member is never zero. Of the supervisors it builds the parking one alone, since the controller one holds two open files: a word that numbers the controller supervisor is held to be neither zero nor the parking one's number and to be the one word that numbers it, and the cases hold it to the controller's own. `a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any` holds the count a list is read with: zero for a count of zero at any address, the stated count where it is within the cap and the address is neither null nor off the element's alignment, and no read otherwise. It is proved at four element types, one of each alignment the boundary passes a pointer at: a byte's one, a peer's two, a pool's four and a client's eight; the out-records and the configuration record stand on four or on eight. No other instance is proved.
     //!
     //! Each of these three harnesses holds a cover on each branch its assertions guard, the admitted ones among them, so a passing run shows that each assertion ran.
     //!
@@ -84,6 +84,10 @@ mod verification {
             assert!(word != 0 && (word == parking) != controlled);
         }
         assert!(abi::supervisor_of(parking) == Some(false));
+        let other: u32 = kani::any();
+        if abi::supervisor_of(word) == Some(true) && abi::supervisor_of(other) == Some(true) {
+            assert!(word == other);
+        }
         for kind in PoolKind::ALL {
             assert!(abi::pool_kind_of(abi::pool_kind(kind)) == Some(kind));
         }

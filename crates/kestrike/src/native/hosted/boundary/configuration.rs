@@ -36,7 +36,7 @@ unsafe fn path(pointer: *const u8, len: u32) -> Option<PathBuf> {
 
 /// A file over a duplicate of the open descriptor `caller`, or `None` for a number that names no open descriptor and where the process can open no further one. THE CALLER'S DESCRIPTORS STAY THE CALLER'S: the duplicate is this build's own, closed with the file, and `caller` is neither kept nor closed.
 fn duplicated(caller: i32) -> Option<File> {
-    // SAFETY: the call passes three integers and reads no memory of a caller's; the kernel refuses a number that names no open descriptor.
+    // SAFETY: the call passes three integers and reads no memory of a caller's; the kernel refuses a number that names no open descriptor. The third is the least number the duplicate may take, which keeps it off the three standard streams.
     let own = unsafe { libc::fcntl(caller, libc::F_DUPFD_CLOEXEC, 3) };
     // SAFETY: a result that is not negative is a descriptor this call opened, which no other value owns.
     (own >= 0).then(|| unsafe { File::from_raw_fd(own) })

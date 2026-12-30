@@ -158,7 +158,7 @@ pub(super) unsafe fn start_over<H>(
         if !checks::placed(config) {
             return Err(REFUSED);
         }
-        // SAFETY: both head words are the library's own and `config` stands on the record's alignment, so by the caller's contract it points to a whole record of this build's layout with every member initialized, whose lists, paths and credential are readable as the build reads them.
+        // SAFETY: both head words are the library's own and `config` stands on the record's alignment, so by the caller's contract it points to a whole record of this build's layout with every member initialized, whose lists, paths, credential and controller's endpoint id are readable as the build reads them.
         let config = unsafe { configuration::build(&*config) }.ok_or(REFUSED)?;
         let entries = config.entries;
         let held = match reserve(config) {

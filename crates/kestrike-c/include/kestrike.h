@@ -390,7 +390,7 @@ extern "C" {
  * KESTRIKE_CAUSE_CONTAINED identifies refusals of get, invalidate, lend,
  * put and rekey on a contained runtime. KESTRIKE_CAUSE_CONTAINED takes
  * precedence over KESTRIKE_CAUSE_STOPPED even if a stop began before
- * containment. The result of kestrike_stop determines whether the
+ * containment. The report of kestrike_stop determines whether the
  * process may exit.
  */
 #define KESTRIKE_CAUSE_CONTAINED 4
@@ -494,7 +494,7 @@ extern "C" {
  * controller that fences and contains this endpoint, and holds each
  * asking thread until it reads the acknowledgement `contained <id>`, and
  * for good where none comes or the channel is lost. The configuration's
- * three members `controller_*` give the channel.
+ * four members `controller_*` give the channel.
  */
 #define KESTRIKE_SUPERVISOR_CONTROLLER 2
 
@@ -601,7 +601,7 @@ typedef struct kestrike_slot {
  * each inside the call and keeps no pointer of the record; nothing writes
  * the record, or what its pointers name, while the call runs.
  *
- * `supervisor` is a KESTRIKE_SUPERVISOR_* value. The three members
+ * `supervisor` is a KESTRIKE_SUPERVISOR_* value. The four members
  * `controller_*` are read only under KESTRIKE_SUPERVISOR_CONTROLLER:
  * `controller_endpoint`, the endpoint's id that the request and the
  * acknowledgement name, `controller_endpoint_len` bytes of UTF-8 with no
@@ -612,7 +612,11 @@ typedef struct kestrike_slot {
  * its line feed. The library duplicates the two descriptors inside the
  * call and keeps the duplicates alone: the caller's two stay the caller's
  * behind every answer of the start, and the caller may close them once
- * the call has returned. The initializer's zero in the two names
+ * the call has returned. A duplicate shares its original's open file
+ * description, the status flags among them: the two are in blocking mode
+ * at the call and stay so, and the caller reads and writes through
+ * neither behind the call; a read or a write the channel refuses is a
+ * lost channel. The initializer's zero in the two names
  * descriptor 0, so a record that names the controller writes both.
  */
 typedef struct kestrike_config {
@@ -1653,8 +1657,8 @@ typedef struct kestrike_rekey_result {
  * at `key_epoch`, on the client of every endpoint or on none, and writes
  * how the rekey ended into `result`. The call blocks until the rekey is
  * answered or `deadline_us`, an instant on the runtime's clock, has come.
- * The library reads the key's bytes inside the call and keeps none of
- * them, and it is a credential, never an object's key. A null `key` is
+ * The library reads the key's bytes inside the call and keeps no pointer
+ * to them, and it is a credential, never an object's key. A null `key` is
  * refused with KESTRIKE_REFUSED, as a token that names no handle and a
  * `result` that is null or off its alignment are, with nothing written and
  * no rekey asked.
@@ -1673,7 +1677,9 @@ typedef struct kestrike_rekey_result {
  * which succeeds once that owner holds the key at that epoch: the owner
  * is rekeyed first, and until its READY a request that is offered while
  * no endpoint of its slot has a session ends
- * KESTRIKE_OUTCOME_OWNER_UNAVAILABLE, unsent. An error inside the commit
+ * KESTRIKE_OUTCOME_OWNER_UNAVAILABLE, unsent; a put that waits in its
+ * entry to its deadline ends KESTRIKE_OUTCOME_NOT_STARTED, and a cancel
+ * ends its request as at any time. An error inside the commit
  * contains the runtime, and the caller reads KESTRIKE_REKEY_UNKNOWN.
  *
  * A call is answered in this order: a closed admission first,

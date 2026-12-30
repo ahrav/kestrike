@@ -157,7 +157,7 @@ int main(void)
 	 * Four of the five members the initializer's record is refused
 	 * KESTRIKE_REFUSED for, the credential and three of the enumerations:
 	 * the fifth, `key_function`, is written beside the slots below. The
-	 * parking supervisor needs no channel, so the three members
+	 * parking supervisor needs no channel, so the four members
 	 * `controller_*` stay as the initializer wrote them.
 	 */
 	config.key = credential;

@@ -96,7 +96,7 @@ pub struct Client {
     pub batch: u32,
 }
 
-/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. `key_function` is a number of [`key_function`] and `supervisor` one of [`supervisor`]. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is. The three members `controller_*` are the controller supervisor's channel, read only where `supervisor` numbers that one: its endpoint's id, bytes behind a pointer under their length as a path's are, and the two open descriptors its request is written to and its acknowledgement is read from, of which the build keeps duplicates of its own.
+/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. `key_function` is a number of [`key_function`] and `supervisor` one of [`supervisor`]. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is. The four members `controller_*` are the controller supervisor's channel, read only where `supervisor` numbers that one: its endpoint's id, bytes behind a pointer under their length as a path's are, and the two open descriptors its request is written to and its acknowledgement is read from, of which the build keeps duplicates of its own.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Config {

@@ -52,7 +52,7 @@ use kestrike::net::FetchConfig;
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 31] = [
+const LINES: [&str; 32] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -79,6 +79,7 @@ const LINES: [&str; 31] = [
     "wait-nothing",
     "cancel-nothing",
     "completion-release-nothing",
+    "rekey-nothing",
     "submit-entry",
     "lending-slot",
     "written",
