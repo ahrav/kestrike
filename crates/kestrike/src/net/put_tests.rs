@@ -5749,14 +5749,8 @@ fn an_ended_upload_returns_its_ring_for_the_next() {
     });
 }
 
-/// The peer observation reads only the lanes marked as counting a write
-/// command, and names each marked lane's upload by the lane's recorded
-/// holder. So after every turn each upload that counts a command is marked,
-/// and each marked lane's holder is a live upload of that peer on that lane:
-/// a cancelled upload that drains its writes, a published one, and the
-/// uploads that take their lanes next leave no mark behind.
 #[test]
-fn every_marked_lane_names_the_live_upload_that_counts_its_commands() {
+fn the_count_of_grants_stands_through_a_cancel_and_the_uploads_behind_it() {
     scene(&PRINCIPALS, |mut scene| {
         scene.audit = Some(Box::new(|owner| {
             assert_eq!(owner.check_put_holding(), Ok(()));

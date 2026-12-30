@@ -457,6 +457,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) get_bytes: Option<u64>,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
+    pub(super) client_writes: super::write::ClientWrites,
     pub(super) write_strayed: bool,
     pub(super) ended: EndedSets,
     /// A flush sets `refusal_saved` when it saves a refusal; [`take_refusal_saved`](Self::take_refusal_saved) clears the flag.
@@ -819,6 +820,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             open_writes: u32::MAX,
             get_bytes: None,
             write_ends: 0,
+            client_writes: super::write::ClientWrites::default(),
             write_strayed: false,
             ended: EndedSets::new(),
             refusal_saved: false,
