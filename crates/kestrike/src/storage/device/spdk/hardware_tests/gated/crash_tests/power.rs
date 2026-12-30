@@ -673,6 +673,285 @@ fn a_fill_s_watcher_holds_a_record_to_the_end_that_stood_ahead_of_its_read_thoug
     );
 }
 
+/// Under [`Lines::Instant`] the watcher takes the limit's lock ahead of its read of the trip record, so the fill
+/// changes no end between that read and the watcher's look at the limit. The case holds the lock with the end
+/// in place and the clock at that end while the watcher runs on another thread, and counts no open of the
+/// trip record while it holds it. It then clears the end, or replaces it by a later one, and frees the lock:
+/// the watcher reads the record under the end that then stands and prints its line.
+///
+/// The bound is one inside which a wrong watcher must act: a watcher that reads the record ahead of the lock
+/// opens it inside those 300 ms, and a right one opens nothing under the case's lock whatever the scheduling is.
+#[test]
+fn a_fill_s_watcher_opens_no_trip_record_while_the_fill_holds_the_limit_s_lock() {
+    const END: u64 = 160_000_000;
+    const BOUND: Duration = Duration::from_millis(300);
+    let state = State::SegmentWrite;
+    let turns = [None, Some(2 * END)].map(|change| {
+        let cycle = Cycle::new();
+        launched(&cycle, 1);
+        let (dir, base, keys) = (cycle.dir(), cycle.base(), cycle.exercise.keys);
+        let trip = trip_of((dir, base), (1, state));
+        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+        let opens = Opens::watching(&dir.join(TRIP));
+        let limit = Mutex::new(Some(END));
+        let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
+        let (word, mut out) = (std::sync::OnceLock::new(), Vec::new());
+        let (under, relayed) = std::thread::scope(|threads| {
+            let mut held = limit.lock().unwrap();
+            let watcher = threads.spawn(|| {
+                watched(
+                    (dir, base, 1),
+                    (Instant::Point(state), Some(SESSION), keys),
+                    (&asked, &raised),
+                    (&raised, &word),
+                    (&limit, &|| Some(END), &|| Ok(false)),
+                    (Lines::Instant, &mut out),
+                )
+            });
+            std::thread::sleep(BOUND);
+            let under = opens.taken();
+            *held = change;
+            drop(held);
+            (under, watcher.join().unwrap())
+        });
+        (under, relayed, String::from_utf8(out).unwrap())
+    });
+    let line = "\nINSTANT segment-write\n".to_owned();
+    assert_eq!(
+        turns,
+        [(0, Ok(true), line.clone()), (0, Ok(true), line)],
+        "the opens of the trip record while the case held the limit's lock, what the turn behind the lock \
+         returned and what it wrote, under the end that then stood: for an end cleared and for an end replaced"
+    );
+}
+
+/// Under [`Lines::Both`], the crash exercise's fill, the watcher reads its record ahead of the limit's lock, so
+/// its read never keeps the fill's last wait from starting: that wait takes the lock ahead of its clock. The
+/// case holds the lock of an empty limit while the watcher runs on another thread, and the watcher opens the
+/// standing trip record while the case still holds it. Behind the lock it relays both lines.
+///
+/// The bound is one inside which a right watcher must act: 10 s of the real clock, and the wait ends at the
+/// first open. A watcher that takes the lock ahead of its read opens nothing inside it.
+#[test]
+fn the_crash_exercise_s_watcher_reads_its_record_while_the_limit_s_lock_is_held() {
+    const BOUND: Duration = Duration::from_secs(10);
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    launched(&cycle, 1);
+    let (dir, base, keys) = (cycle.dir(), cycle.base(), cycle.exercise.keys);
+    let trip = trip_of((dir, base), (1, state));
+    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    let opens = Opens::watching(&dir.join(TRIP));
+    let limit = Mutex::new(None);
+    let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
+    let (word, mut out) = (std::sync::OnceLock::new(), Vec::new());
+    let (under, relayed) = std::thread::scope(|threads| {
+        let held = limit.lock().unwrap();
+        let watcher = threads.spawn(|| {
+            watched(
+                (dir, base, 1),
+                (Instant::Point(state), Some(SESSION), keys),
+                (&asked, &raised),
+                (&raised, &word),
+                (&limit, &clock_us, &|| Ok(false)),
+                (Lines::Both, &mut out),
+            )
+        });
+        let (begun, mut under) = (Reading::now(), 0);
+        while under == 0 && begun.elapsed() < BOUND {
+            std::thread::sleep(Duration::from_millis(1));
+            under += opens.taken();
+        }
+        drop(held);
+        (under, watcher.join().unwrap())
+    });
+    assert!(
+        under >= 1,
+        "the watcher opened the trip record while the case held the limit's lock"
+    );
+    let lines = format!(
+        "\nHELD {}\n\nINSTANT segment-write\n",
+        trip.line().trim_end()
+    );
+    assert_eq!(
+        (relayed, String::from_utf8(out).unwrap()),
+        (Ok(true), lines)
+    );
+}
+
+/// A connection that notes the watcher's limit as it stands inside its call, and acknowledges the call.
+struct Limited<'l> {
+    limit: &'l Mutex<Option<u64>>,
+    stood: &'l Mutex<Option<Option<u64>>>,
+}
+
+impl Call for Limited<'_> {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        *self.stood.lock().unwrap() = Some(*self.limit.lock().unwrap());
+        Ok(Reply {
+            session: SESSION,
+            replied: Replied::Acked,
+        })
+    }
+}
+
+/// The one fill of key 0 that the cases of the relay send.
+fn one_fill() -> Request {
+    Request {
+        op: Op::Fill,
+        key: 0,
+        version: 1,
+        class: 0,
+    }
+}
+
+/// The relay of a power fill reads the end of its next call under the limit's lock: the end it writes for the
+/// watcher is one limit, 160 s here, behind a reading of the clock that follows its wait for the watcher's turn.
+/// The case holds the lock as the relay's call begins on another thread, moves the clock on by 7 s and frees
+/// the lock, and the connection finds that later reading's end in the limit. A relay that read the clock ahead
+/// of its wait would write an end that the clock had passed by the length of the watcher's turn.
+///
+/// The bound is one inside which a wrong relay must act: the clock raises a flag at each reading, and the case
+/// moves the clock at that flag or behind 300 ms. A right relay reads no clock while the case holds the lock,
+/// whatever the scheduling is.
+#[test]
+fn a_power_fill_s_relay_reads_the_end_of_its_call_behind_its_wait_for_the_limit_s_lock() {
+    const BOUND: Duration = Duration::from_millis(300);
+    const MOVED: u64 = 7_000_000;
+    const LIMIT_S: u64 = 160;
+    let acts = Cycle::new().acts.clone();
+    let (limit, stood) = (Mutex::new(None), Mutex::new(None));
+    let (clock, read) = (AtomicU64::new(0), AtomicBool::new(false));
+    let now = || {
+        read.store(true, Ordering::Release);
+        Some(clock.load(Ordering::Acquire))
+    };
+    let replied = std::thread::scope(|threads| {
+        let held = limit.lock().unwrap();
+        let call = threads.spawn(|| {
+            let connection = Limited {
+                limit: &limit,
+                stood: &stood,
+            };
+            let noted = Noted::connected(connection, acts, SESSION);
+            let mut relay = Relay::bounding(&noted, (&limit, &now, LIMIT_S));
+            relay.call(one_fill()).map(|reply| reply.replied)
+        });
+        let begun = Reading::now();
+        while !read.load(Ordering::Acquire) && begun.elapsed() < BOUND {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        clock.store(MOVED, Ordering::Release);
+        drop(held);
+        call.join().unwrap()
+    });
+    assert_eq!(replied, Ok(Replied::Acked));
+    assert_eq!(
+        *stood.lock().unwrap(),
+        Some(Some(MOVED + LIMIT_S * 1_000_000)),
+        "the end that stood in the limit inside the call"
+    );
+    assert_eq!(
+        *limit.lock().unwrap(),
+        None,
+        "behind an acknowledgment the word is open, and the relay took the end back"
+    );
+}
+
+/// A connection whose call waits for `locked` and then ends as a channel that ended.
+struct Failing<'f> {
+    entered: &'f AtomicBool,
+    locked: &'f AtomicBool,
+}
+
+impl Call for Failing<'_> {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        self.entered.store(true, Ordering::Release);
+        let begun = Reading::now();
+        while !self.locked.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err("the channel ended".to_owned())
+    }
+}
+
+/// A call of a power fill that closed the word returns with no wait for the limit's lock: no line can follow,
+/// so the fill keeps neither its ledger's lock nor its look's copy of the connection for the watcher's turn.
+/// The connection's call fails once the case holds the lock, and the relay's call returns while the case still
+/// holds it. The end of that call stays in the limit, and a turn of the watcher behind it, over a confirmed
+/// record inside that end, finds the word closed and writes nothing.
+///
+/// The bound is one inside which a right relay must act: 10 s of the real clock, and the wait ends at the
+/// call's return. A relay that waits for the lock behind a closed word does not return inside it.
+#[test]
+fn a_power_fill_s_relay_whose_call_closed_the_word_returns_while_the_limit_s_lock_is_held() {
+    const BOUND: Duration = Duration::from_secs(10);
+    const LIMIT_S: u64 = 160;
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    launched(&cycle, 1);
+    let (dir, base, keys) = (cycle.dir(), cycle.base(), cycle.exercise.keys);
+    let acts = cycle.acts.clone();
+    let limit = Mutex::new(None);
+    let (entered, locked) = (AtomicBool::new(false), AtomicBool::new(false));
+    let returned = AtomicBool::new(false);
+    let now = || Some(0);
+    let (inside, ended) = std::thread::scope(|threads| {
+        let call = threads.spawn(|| {
+            let connection = Failing {
+                entered: &entered,
+                locked: &locked,
+            };
+            let noted = Noted::connected(connection, acts, SESSION);
+            let mut relay = Relay::bounding(&noted, (&limit, &now, LIMIT_S));
+            let reply = relay.call(one_fill());
+            returned.store(true, Ordering::Release);
+            (reply, matches!(noted.word.get(), Some(Word::Closed)))
+        });
+        let begun = Reading::now();
+        while !entered.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let held = limit.lock().unwrap();
+        locked.store(true, Ordering::Release);
+        let begun = Reading::now();
+        while !returned.load(Ordering::Acquire) && begun.elapsed() < BOUND {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let inside = returned.load(Ordering::Acquire);
+        drop(held);
+        (inside, call.join().unwrap())
+    });
+    assert!(
+        inside,
+        "the relay's call returned while the case held the limit's lock"
+    );
+    assert_eq!(
+        ended,
+        (Err("the channel ended".to_owned()), true),
+        "the call's error, and the word closed behind it"
+    );
+    let end = LIMIT_S * 1_000_000;
+    assert_eq!(*limit.lock().unwrap(), Some(end), "the end stays");
+    let trip = trip_of((dir, base), (1, state));
+    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
+    let (word, mut out) = (std::sync::OnceLock::new(), Vec::new());
+    assert!(
+        word.set(Word::Closed).is_ok(),
+        "the word as the call left it"
+    );
+    let turn = watched(
+        (dir, base, 1),
+        (Instant::Point(state), Some(SESSION), keys),
+        (&asked, &raised),
+        (&raised, &word),
+        (&limit, &|| Some(end - 1), &|| Ok(false)),
+        (Lines::Instant, &mut out),
+    );
+    assert_eq!((turn, out.len()), (Ok(false), 0), "a turn behind the call");
+}
+
 /// Ahead of its take of the word the fill looks once whether its owner has ended, by the end of its own
 /// connection. An owner that ended behind its confirmed record and ahead of that look gives no `INSTANT` line,
 /// and the fill exits 1 behind its call, which ends with no reply. Beside an owner that has not ended at the

@@ -348,11 +348,13 @@ impl<C> Noted<C> {
 /// taken. A reply that is no acknowledgment under the session closes the word as well, since the standing fill and
 /// the stream each end at it, and `Relay` records no error for it: such a reply is no cut.
 ///
-/// For a fill whose line times a power cut, `Relay` also bounds the watcher while a call is outstanding. Ahead of
-/// each request it writes the end of that call, a reading of the fill's clock and the limit's seconds behind it,
-/// into the watcher's limit, and it takes that end back behind the reply, once a call that failed has closed the
-/// word. The channel arms its own limit behind that reading, so the end is no later than the channel's.
-/// Both writes of the limit wait until [`watched`] releases the limit's lock.
+/// For a fill whose line times a power cut, `Relay` also bounds the watcher while a call is outstanding
+/// ([`Relay::bounding`]). Ahead of each request it takes the limit's lock, which waits until [`watched`] ends its
+/// turn, reads the fill's clock under it, writes the end of that call, that reading and the limit's seconds behind
+/// it, into the watcher's limit, and frees the lock ahead of the request. The channel arms its own limit behind
+/// that reading, so the end is no later than the channel's. Behind the reply it takes that end back only while the
+/// word is open. A call that closed the word, or found it taken, returns with no wait for the watcher's turn: the
+/// end that stays binds no one, since no later turn of the watcher takes the word.
 pub(super) struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
@@ -376,6 +378,18 @@ impl<'n, C> Relay<'n, C> {
             refused: None,
         }
     }
+
+    /// The relay of a fill whose line times a power cut: [`Relay::over`] that also bounds the watcher by the end
+    /// of each call. `ends` is the watcher's limit, the fill's clock and the limit's seconds.
+    pub(super) fn bounding(
+        noted: &'n Noted<C>,
+        ends: (&'n Mutex<Option<u64>>, Shared<'n>, u64),
+    ) -> Self {
+        Self {
+            ends: Some(ends),
+            ..Self::over(noted)
+        }
+    }
 }
 
 impl<C: Call> Call for Relay<'_, C> {
@@ -395,8 +409,8 @@ impl<C: Call> Call for Relay<'_, C> {
         }
         let mut written = false;
         if let Some((limit, now, limit_s)) = self.ends {
-            let end = window(&mut || now(), limit_s).unwrap_or(0);
-            *limit.lock().unwrap_or_else(PoisonError::into_inner) = Some(end);
+            let mut limit = limit.lock().unwrap_or_else(PoisonError::into_inner);
+            *limit = Some(window(&mut || now(), limit_s).unwrap_or(0));
         }
         let reply = call.called(request, &mut || {
             written = true;
@@ -425,7 +439,9 @@ impl<C: Call> Call for Relay<'_, C> {
                 failed.get_or_insert_with(|| (why.clone(), written));
             }
         }
-        if let Some((limit, ..)) = self.ends {
+        if let Some((limit, ..)) = self.ends
+            && noted.word.get().is_none()
+        {
             *limit.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
         reply
@@ -498,13 +514,14 @@ impl Drop for Ended<'_> {
 /// relay, a reading of the clock `now`, it reads `now` behind each matching record and relays none that it read at
 /// or behind the limit; a clock that gives no reading reads as behind it. It looks at the limit and takes the word
 /// under the lock of `limit`, which the fill holds from its reading of the wait's start until the limit stands: a
-/// record that finds no limit there was read ahead of that wait. Under [`Lines::Instant`] the fill's [`Relay`]
+/// record that finds no limit there was read ahead of that wait. Under [`Lines::Both`] it reads the record first
+/// and takes that lock behind a matching record, so its read never keeps the fill's last wait from starting.
+/// Under [`Lines::Instant`] the fill's [`Relay`]
 /// also writes the end of each call it is about to make into `limit`, so the watcher relays no record that it
-/// first read at or behind the end of the call that is outstanding.
-/// `watched` checks each record against the `limit` in effect when it reads the record.
-/// `watched` holds `limit` from the record read through `word.set(Word::Taken)`.
-/// The end in effect at the read governs whether `watched` can take the record, even if the call's
-/// acknowledgment follows the read.
+/// first read at or behind the end of the call that is outstanding. There `watched` takes the lock ahead of its
+/// read of the record and holds it through `word.set(Word::Taken)`: it checks each record against the `limit` in
+/// effect when it reads the record, and that end governs whether `watched` can take the record, even if the
+/// call's acknowledgment follows the read. A turn that finds no record frees the lock ahead of its sleep.
 ///
 /// Behind a record inside the limit and ahead of its take of the word it asks `ended` once, and relays no record
 /// beside an owner whose connection reads as ended: the line then says that the owner had not ended at that look,
@@ -534,7 +551,7 @@ pub(super) fn watched(
 ) -> Result<bool, String> {
     loop {
         let last = done.load(Ordering::Acquire);
-        let limit = limit.lock().unwrap();
+        let early = (lines == Lines::Instant).then(|| limit.lock().unwrap());
         let fits = |record: &Record| {
             let number = asked.load(Ordering::Acquire);
             let named = match instant.held() {
@@ -571,6 +588,7 @@ pub(super) fn watched(
             },
         };
         if let Some(record) = read {
+            let limit = early.unwrap_or_else(|| limit.lock().unwrap());
             if limit.is_some_and(|end| !inside(now(), end)) {
                 return Ok(false);
             }
@@ -590,7 +608,7 @@ pub(super) fn watched(
                 Err(error) => Err(format!("standard output: {:?}", error.kind())),
             };
         }
-        drop(limit);
+        drop(early);
         if last {
             return Ok(false);
         }
@@ -1299,8 +1317,10 @@ fn relaying<C: Call>(
         Ok(Relay {
             ask,
             claim,
-            ends: (lines == Lines::Instant).then_some((limit, now, base.limit_s)),
-            ..Relay::over(&noted)
+            ..match lines {
+                Lines::Instant => Relay::bounding(&noted, (limit, now, base.limit_s)),
+                Lines::Both => Relay::over(&noted),
+            }
         })
     };
     let out = &Mutex::new(out);
