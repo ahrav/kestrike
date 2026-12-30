@@ -115,6 +115,8 @@
 //! order alone, while the stub model in the tests checks the search's four exits and the replay's `Disabled`,
 //! `Violation` and `Unexpected` exits.
 
+use std::sync::Arc;
+
 use super::flip::transferred;
 use super::reconcile::StandbyGate;
 use super::retire::{Retirement, Role, Stale, Target, Trigger};
@@ -427,9 +429,11 @@ pub(crate) struct Event {
     pub(crate) earlier: Option<Commit>,
 }
 
+/// An actor's watermark and held read. A clone shares the watermark with its source until the actor's log records
+/// another.
 #[derive(Clone, Default)]
 struct Holder {
-    mark: Watermark,
+    mark: Arc<Watermark>,
     read: Option<Read<ShardRecord>>,
 }
 
@@ -442,7 +446,8 @@ pub(crate) struct World {
     request: Option<Retirement>,
     faults: u8,
     designations: u8,
-    mints: Vec<Target>,
+    /// The ghost history's mints in `(g, owner, E)` order, which a clone shares with its source until either mints.
+    mints: Arc<Vec<Target>>,
     parked: Option<Pending>,
     lost: Option<(Writer, Version)>,
     /// The transfers the world may still issue; a transfer spends one when its request reaches the store.
@@ -473,16 +478,16 @@ impl Store for Lent<'_> {
     }
 }
 
-struct Kept<'a>(&'a mut Watermark);
+struct Kept<'a>(&'a mut Arc<Watermark>);
 
 impl WatermarkLog for Kept<'_> {
     fn load(&self) -> std::io::Result<Watermark> {
-        Ok(self.0.clone())
+        Ok(Watermark::clone(self.0))
     }
 
     fn record(&mut self, mark: &Watermark) -> std::io::Result<()> {
-        if self.0 != mark {
-            mark.clone_into(self.0);
+        if **self.0 != *mark {
+            *self.0 = Arc::new(mark.clone());
         }
         Ok(())
     }
@@ -532,6 +537,14 @@ impl World {
         self.store.schedule(arm);
     }
 
+    /// Gives the step's next write `arm`. A request that finds no arm scheduled takes `Pass`, so the store is
+    /// scheduled for every other arm alone.
+    fn arm(&mut self, arm: Arm) {
+        if arm != PASS {
+            self.store.schedule(arm);
+        }
+    }
+
     fn current(&self) -> &Item {
         self.store
             .current(&key())
@@ -545,7 +558,7 @@ pub(crate) fn mint(world: &mut World, target: Target) {
     let at = world
         .mints
         .partition_point(|held| key(held) <= key(&target));
-    world.mints.insert(at, target);
+    Arc::make_mut(&mut world.mints).insert(at, target);
 }
 
 fn decoded(item: &Item) -> ShardRecord {
@@ -592,7 +605,7 @@ impl Records {
             _ => arm,
         };
         let after_lost = world.lost == Some((writer, read.version()));
-        world.store.schedule(scheduled);
+        world.arm(scheduled);
         let result = match kind {
             Kind::Bump => {
                 seen.decision("Client::bump");
@@ -654,7 +667,7 @@ impl Records {
             request: None,
         };
         let after_lost = world.lost == Some((writer, read.version()));
-        world.store.schedule(PASS);
+        world.arm(PASS);
         seen.decision("Client::bump");
         let bumped = world.open(writer).bump(&read);
         world.store.unschedule();
@@ -679,7 +692,7 @@ impl Records {
             request: None,
         };
         let requests = world.store.requests(&key());
-        world.store.schedule(PASS);
+        world.arm(PASS);
         let reply = if self.plant == Plant::TransferKeepsE {
             transfer_keeping_e(world, &committed, &session, target)
         } else {
@@ -709,7 +722,7 @@ impl Records {
             request: None,
         };
         let standby = Side::of(read.value().owner).other().host();
-        world.store.schedule(arm);
+        world.arm(arm);
         seen.decision("Client::designate");
         let target = Target::of(read.value());
         let result = world
@@ -740,7 +753,7 @@ impl Records {
             expect: read.version(),
             request: Some(request),
         };
-        world.store.schedule(arm);
+        world.arm(arm);
         seen.decision("Client::flip");
         seen.decision("flip::flipped");
         let result = world.open(Writer::Reconciler).flip(&read);
@@ -949,7 +962,7 @@ fn unnamed_takeover(world: &mut World, read: &Read<ShardRecord>, me: Host, arm: 
         expect: read.version(),
         value: value.encode(),
     };
-    world.store.schedule(arm);
+    world.arm(arm);
     let outcome = world.store.write(&key(), &write);
     world.store.unschedule();
     Reply::Raw(outcome)
@@ -1009,7 +1022,7 @@ impl Model for Records {
             request: None,
             faults: self.bound.faults,
             designations: self.bound.designations,
-            mints: Vec::new(),
+            mints: Arc::default(),
             parked: None,
             lost: None,
             transfers: self.bound.transfers,
@@ -1331,7 +1344,7 @@ impl Model for Records {
             canon.target(handed);
         }
         canon.push(mints.len() as u64);
-        for mint in mints {
+        for mint in mints.iter() {
             canon.target(mint);
         }
         if let (Canonical::Full, Some(pending)) = (self.canonical, parked) {

@@ -1,6 +1,12 @@
 //! The simulated store double. Each request takes the next scheduled [`Arm`], [`Arm::Pass`] when none is
 //! scheduled, and the store keeps every committed version of every record so a stale read can return an older one.
 //!
+//! A clone of a [`SimStore`] shares with its source the tables that few requests change: the committed versions,
+//! their writers, the reply counts, the acknowledged positions, the parked writes and the request counts of every
+//! key but the one that received the latest request. A store copies a table at its first change to it behind the
+//! clone, so nothing one store commits, parks or counts shows in the other, and a clone that commits nothing copies
+//! no version.
+//!
 //! Contract arms: delay, duplication, reorder, a hold that a test releases, a timeout or failure that may commit,
 //! size rejection (any value over [`SimStore::limit`]), a stale read, unavailability and a request that ends
 //! before transmission. Kill arms, which break the
@@ -19,6 +25,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::dynamo::{Dynamo, Exchange, Fault};
 #[cfg(test)]
@@ -89,6 +96,42 @@ pub(crate) enum Arm {
     StaleCurrentRead,
 }
 
+/// The requests each key received. The count of the key that received the latest request stands in `last`, outside
+/// the table a clone shares, so a run of requests on one key writes no table.
+#[derive(Clone, Default)]
+struct Received {
+    /// The count of each key that received a request before `last`'s key did; the entry under `last`'s key is
+    /// stale.
+    earlier: Arc<BTreeMap<Key, u64>>,
+    last: Option<(Key, u64)>,
+}
+
+impl Received {
+    fn count(&self, key: &Key) -> u64 {
+        match &self.last {
+            Some((last, count)) if last == key => *count,
+            _ => self.earlier.get(key).copied().unwrap_or(0),
+        }
+    }
+
+    fn receive(&mut self, key: &Key) {
+        let count = self.count(key) + 1;
+        if let Some((last, kept)) = self.last.replace((*key, count))
+            && last != *key
+        {
+            Arc::make_mut(&mut self.earlier).insert(last, kept);
+        }
+    }
+
+    #[cfg(test)]
+    fn total(&self) -> u64 {
+        let last = self.last.as_ref();
+        let earlier =
+            (self.earlier.iter()).filter(|(key, _)| last.is_none_or(|(last, _)| last != *key));
+        earlier.map(|(_, count)| count).sum::<u64>() + last.map_or(0, |(_, count)| *count)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SimStore {
     /// The largest value the store commits; a larger one is rejected.
@@ -96,29 +139,29 @@ pub(crate) struct SimStore {
     pub(crate) namespace: Namespace,
     arms: VecDeque<Arm>,
     held: VecDeque<(Key, Write)>,
-    parked: VecDeque<(Key, Write)>,
+    parked: Arc<VecDeque<(Key, Write)>>,
     /// `held_serials[i]` is the serial of `held[i]`, and `parked_serials[i]` of `parked[i]`.
     held_serials: VecDeque<u64>,
-    parked_serials: VecDeque<u64>,
+    parked_serials: Arc<VecDeque<u64>>,
     received: u64,
     /// The deadline, in microseconds, of the write under way.
     within_us: u64,
-    history: BTreeMap<Key, Vec<Item>>,
+    history: Arc<BTreeMap<Key, Vec<Item>>>,
     /// `writers[key][i]` is the serial of the write that committed `history[key][i]`.
-    writers: BTreeMap<Key, Vec<u64>>,
+    writers: Arc<BTreeMap<Key, Vec<u64>>>,
     /// The outcome of every held write a later request applied, in order.
     pub(crate) drained: Vec<Outcome>,
-    pub(crate) replied: BTreeMap<Key, usize>,
+    pub(crate) replied: Arc<BTreeMap<Key, usize>>,
     /// For each key, the commit positions, counted from one, of the versions whose write returned an acknowledged
     /// commit to its caller, in commit order. A commit whose reply was unknown, a held write a later request applied,
     /// a parked write [`SimStore::release`] applied and a write acknowledged with no commit hold no position.
-    acknowledged: BTreeMap<Key, Vec<usize>>,
+    acknowledged: Arc<BTreeMap<Key, Vec<usize>>>,
     /// The source generation of every committed shard-record write that changed the generation, in commit order:
     /// the generation of the value at the write's expected version, or of the value it replaced when that version
     /// was never stored.
     pub(crate) flips: Vec<u64>,
     /// The store counts each read and write on receipt, regardless of arm or outcome.
-    requests: BTreeMap<Key, u64>,
+    requests: Received,
     /// While set, the requests of one [`Store::read_all`] or [`Store::write_all`] call reach the store in an order
     /// drawn from this generator. Each request takes the next scheduled arm on arrival, and the results return in
     /// the call's order.
@@ -133,18 +176,18 @@ impl SimStore {
             namespace: NAMESPACE,
             arms: VecDeque::new(),
             held: VecDeque::new(),
-            parked: VecDeque::new(),
+            parked: Arc::default(),
             held_serials: VecDeque::new(),
-            parked_serials: VecDeque::new(),
+            parked_serials: Arc::default(),
             received: 0,
             within_us: FULL_US,
-            history: BTreeMap::new(),
-            writers: BTreeMap::new(),
+            history: Arc::default(),
+            writers: Arc::default(),
             drained: Vec::new(),
-            replied: BTreeMap::new(),
-            acknowledged: BTreeMap::new(),
+            replied: Arc::default(),
+            acknowledged: Arc::default(),
             flips: Vec::new(),
-            requests: BTreeMap::new(),
+            requests: Received::default(),
             #[cfg(test)]
             shuffled: None,
         }
@@ -165,13 +208,13 @@ impl SimStore {
 
     #[cfg(test)]
     pub(crate) fn requests(&self, key: &Key) -> u64 {
-        self.requests.get(key).copied().unwrap_or(0)
+        self.requests.count(key)
     }
 
     /// The requests received on all keys, including keys with no committed version.
     #[cfg(test)]
     pub(crate) fn asked(&self) -> u64 {
-        self.requests.values().sum()
+        self.requests.total()
     }
 
     /// Every key that holds a committed version.
@@ -205,18 +248,20 @@ impl SimStore {
     /// Applies every parked write in its order and returns each outcome.
     #[cfg(test)]
     pub(crate) fn release(&mut self) -> Vec<Outcome> {
-        let parked: Vec<_> = self.parked.drain(..).collect();
-        let serials: Vec<_> = self.parked_serials.drain(..).collect();
-        (parked.iter().zip(serials))
-            .map(|((key, write), serial)| self.apply(key, write, serial, false))
+        let parked = std::mem::take(&mut self.parked);
+        let serials = std::mem::take(&mut self.parked_serials);
+        (parked.iter().zip(serials.iter()))
+            .map(|((key, write), serial)| self.apply(key, write, *serial, false))
             .collect()
     }
 
     /// `delay_parked` appends parked writes to `held` in queue order.
     #[cfg(test)]
     pub(crate) fn delay_parked(&mut self) {
-        self.held.extend(self.parked.drain(..));
-        self.held_serials.extend(self.parked_serials.drain(..));
+        let parked = Arc::unwrap_or_clone(std::mem::take(&mut self.parked));
+        let serials = Arc::unwrap_or_clone(std::mem::take(&mut self.parked_serials));
+        self.held.extend(parked);
+        self.held_serials.extend(serials);
     }
 
     #[cfg(test)]
@@ -240,7 +285,7 @@ impl SimStore {
     /// applies, and then the parked ones.
     #[cfg(test)]
     pub(crate) fn deferred(&self, key: &Key) -> impl Iterator<Item = &Write> {
-        let waiting = self.held.iter().chain(&self.parked);
+        let waiting = self.held.iter().chain(self.parked.iter());
         waiting
             .filter(move |(of, _)| of == key)
             .map(|(_, write)| write)
@@ -278,10 +323,8 @@ impl SimStore {
 
     /// Applies `write` when its condition holds, or regardless when `force`; returns the committed version.
     fn apply(&mut self, key: &Key, write: &Write, serial: u64, force: bool) -> Outcome {
-        let current = self.current(key).cloned();
-        let next = current
-            .as_ref()
-            .map_or(Some(Version::FIRST), |item| item.version.next());
+        let current = self.current(key).map(|item| item.version);
+        let next = current.map_or(Some(Version::FIRST), Version::next);
         let Some(next) = next else {
             return Outcome::NotCommitted(Refusal::Rejected);
         };
@@ -289,9 +332,9 @@ impl SimStore {
         if bytes.len() > self.limit {
             return Outcome::NotCommitted(Refusal::Rejected);
         }
-        let value = match (write, &current) {
+        let value = match (write, current) {
             (Write::Create(value), None) => Some(value.clone()),
-            (Write::Exact { expect, value }, Some(item)) if item.version == *expect => {
+            (Write::Exact { expect, value }, Some(version)) if version == *expect => {
                 Some(value.clone())
             }
             (Write::Create(value) | Write::Exact { value, .. }, _) if force => Some(value.clone()),
@@ -314,18 +357,20 @@ impl SimStore {
         if let Some(source) = source.filter(|&source| written.is_some_and(|g| g != source)) {
             self.flips.push(source);
         }
-        self.history.entry(*key).or_default().push(Item {
+        let versions = Arc::make_mut(&mut self.history).entry(*key).or_default();
+        versions.push(Item {
             version: next,
             value,
         });
-        self.writers.entry(*key).or_default().push(serial);
+        let writers = Arc::make_mut(&mut self.writers).entry(*key).or_default();
+        writers.push(serial);
         Outcome::Committed(next)
     }
 }
 
 impl Store for SimStore {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        *self.requests.entry(*key).or_default() += 1;
+        self.requests.receive(key);
         let arm = self.arm();
         let versions = self.history.get(key).map_or(&[][..], Vec::as_slice);
         match arm {
@@ -344,17 +389,20 @@ impl Store for SimStore {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        *self.requests.entry(*key).or_default() += 1;
+        self.requests.receive(key);
         self.received += 1;
         let before = self.commit_count(key);
         let outcome = self.reply(key, write);
         if let Outcome::Committed(version) = outcome {
-            *self.replied.entry(*key).or_default() += 1;
+            *Arc::make_mut(&mut self.replied).entry(*key).or_default() += 1;
             // The reply names this write's commit when the key's last version is the one it returned.
             let at = self.commit_count(key);
             let own = (self.current(key)).is_some_and(|item| item.version == version);
             if at > before && own {
-                self.acknowledged.entry(*key).or_default().push(at);
+                let positions = Arc::make_mut(&mut self.acknowledged)
+                    .entry(*key)
+                    .or_default();
+                positions.push(at);
             }
         }
         outcome
@@ -442,8 +490,8 @@ impl SimStore {
                 Outcome::Unknown
             }
             Arm::Hold => {
-                self.parked.push_back((*key, write.clone()));
-                self.parked_serials.push_back(serial);
+                Arc::make_mut(&mut self.parked).push_back((*key, write.clone()));
+                Arc::make_mut(&mut self.parked_serials).push_back(serial);
                 Outcome::Unknown
             }
             Arm::Duplicate => {

@@ -3197,7 +3197,7 @@ fn snapshot(scene: &Scene<'_, '_>, store: &Shared, keys: &[StoreKey; 2]) -> Snap
     let control = &scene.control;
     (
         keys.each_ref().map(|key| sim.commit_count(key)),
-        sim.replied.clone(),
+        (*sim.replied).clone(),
         scene.owner.volume_report(),
         scene.owner.report(),
         scene.owner.put_report(),

@@ -385,3 +385,90 @@ fn the_store_double_lists_a_key_s_held_and_parked_writes_until_each_applies() {
     store.release();
     assert_eq!(deferred(&key), []);
 }
+
+/// A clone of the store double shares its source's tables until one of the two changes one. What the clone commits,
+/// parks and counts stays out of the source, and the source's later commit stays out of the clone: each store ends
+/// with the first version and its own second, the serials one and two as their writers and the positions one and
+/// two acknowledged, and the clone alone holds a parked write, its third request, and a third version behind its
+/// release. A store that wrote through a share fails the source's readings, and one that refused a change while a
+/// clone holds a share fails the clone's commit.
+#[test]
+fn what_a_clone_commits_parks_and_counts_stays_out_of_its_source() {
+    use super::sim::{Arm, SimStore};
+    use super::{Item, Version};
+    let key = Key::Shard(Shard::new(1).expect("a shard"));
+    let second = Version::FIRST.next().expect("a second version");
+    let third = second.next().expect("a third version");
+    let exact = |expect, value: u8| Write::Exact {
+        expect,
+        value: vec![value],
+    };
+    let item = |version, value: u8| Item {
+        version,
+        value: vec![value],
+    };
+    let mut source = SimStore::new();
+    assert_eq!(
+        source.write(&key, &Write::Create(vec![1])),
+        Outcome::Committed(Version::FIRST)
+    );
+    let mut clone = source.clone();
+    assert_eq!(
+        clone.write(&key, &exact(Version::FIRST, 2)),
+        Outcome::Committed(second)
+    );
+    clone.schedule(Arm::Hold);
+    assert_eq!(clone.write(&key, &exact(second, 4)), Outcome::Unknown);
+    assert_eq!(source.versions(&key), [item(Version::FIRST, 1)]);
+    assert_eq!(source.acknowledged(&key), [1]);
+    assert_eq!(source.writer(&key, 1), None);
+    assert_eq!(
+        source.write(&key, &exact(Version::FIRST, 3)),
+        Outcome::Committed(second)
+    );
+    assert_eq!(
+        clone.versions(&key),
+        [item(Version::FIRST, 1), item(second, 2)]
+    );
+    assert_eq!(
+        source.versions(&key),
+        [item(Version::FIRST, 1), item(second, 3)]
+    );
+    for store in [&source, &clone] {
+        assert_eq!(store.acknowledged(&key), [1, 2]);
+        assert_eq!(
+            (store.writer(&key, 0), store.writer(&key, 1)),
+            (Some(1), Some(2))
+        );
+        assert_eq!(store.replied.get(&key), Some(&2));
+    }
+    assert_eq!((source.requests(&key), clone.requests(&key)), (2, 3));
+    assert_eq!((source.parked().len(), clone.parked().len()), (0, 1));
+    assert_eq!(clone.release(), [Outcome::Committed(third)]);
+    assert_eq!(clone.writer(&key, 2), Some(3));
+    assert_eq!(
+        (source.commit_count(&key), clone.commit_count(&key)),
+        (2, 3)
+    );
+}
+
+/// The store double counts each key's requests through a run on one key, a change of key and a return: two reads of
+/// one key, one of another and a third of the first count three and one, four in all, and a key that received none
+/// counts none. A count that dropped a key's requests at the change, or that summed a key once for each of its
+/// runs, fails the case.
+#[test]
+fn the_store_double_counts_each_key_s_requests_across_a_change_of_key() {
+    use super::sim::SimStore;
+    let [one, other, none] = [1, 2, 3].map(|shard| Key::Shard(Shard::new(shard).expect("a shard")));
+    let mut store = SimStore::new();
+    for key in [one, one, other, one] {
+        let _ = store.read(&key);
+    }
+    let counts = |store: &SimStore| [one, other, none].map(|key| store.requests(&key));
+    assert_eq!(counts(&store), [3, 1, 0]);
+    assert_eq!(store.asked(), 4);
+    let mut clone = store.clone();
+    let _ = clone.read(&other);
+    assert_eq!((counts(&store), store.asked()), ([3, 1, 0], 4));
+    assert_eq!((counts(&clone), clone.asked()), ([3, 2, 0], 5));
+}
