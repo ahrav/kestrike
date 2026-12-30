@@ -1590,6 +1590,7 @@ impl<'s, 'm> Scene<'s, 'm> {
 
     /// The audit checks the owner's state after each turn.
     fn audited(&self) {
+        self.owner.assert_writes_counted();
         if let Some(audit) = &self.audit {
             audit(&self.owner);
         }

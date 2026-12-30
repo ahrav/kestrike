@@ -123,6 +123,7 @@ fn drawn(seed: u64, join: u32, met: &mut Met) {
                 "seed {seed}, join {join}, step {step}: client {client}"
             );
         }
+        volume.assert_writes_counted();
         met.most = met.most.max(held.iter().sum());
         sets.retain(|(reservation, _, (tag, ..), _)| {
             if reservation.is_none() {
