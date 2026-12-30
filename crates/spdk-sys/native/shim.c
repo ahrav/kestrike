@@ -87,7 +87,6 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(spdk_nvme_ctrlr_get_max_s
 _Static_assert(SPDK_NVME_CTRLR_SGL_SUPPORTED == 1,
 	       "src/lib.rs states SPDK_NVME_CTRLR_SGL_SUPPORTED as 1");
 
-/* An unresolved weak reference to eal_memalloc_set_page_hold evaluates to null. */
 void eal_memalloc_set_page_hold(int (*hold)(void *addr, size_t len),
 				void (*release)(void *addr, size_t len)) __attribute__((weak));
 
