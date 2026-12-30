@@ -309,8 +309,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
     }
 }
 
-#[test]
-fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind_its_prepare() {
+fn look_at_a_prepare_and_its_fragment(named: bool) {
     let acting = OwnerConfig {
         put: PutConfig {
             ahead: 1,
@@ -328,6 +327,8 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
                 payload(12_000, 4207),
                 payload(1_000, 4208),
             );
+            let at = request(0, 1);
+            let serial = if named { scene.begin(PEER, at, 7) } else { 0 };
             let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
             let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
             upload_held(&mut scene, one, &first, count);
@@ -335,21 +336,21 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
             assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
             scene.replies(PEER);
             scene.replies(OTHER);
-            let at = request(0, 1);
-            let begin = scene.frame(PEER, Kind::PutBegin, at, 7, |_| {});
+            if !named {
+                let begin = scene.frame(PEER, Kind::PutBegin, at, 7, |_| {});
+                scene.inject(PEER, &begin);
+            }
+            let flags = if named { 0 } else { PUT_AHEAD };
             let lengths = scene.frame(PEER, Kind::PutPrepare, at, 7, |header| {
-                prepare(0, third.len() as u32, 60_000)(header);
-                header.flags = PUT_AHEAD;
+                prepare(serial, third.len() as u32, 60_000)(header);
+                header.flags = flags;
                 header.grant = 1;
             });
-            let (data, body) = scene.fragment_from(PEER, at, 0, 7, &third, 0);
-            let data = Header {
-                flags: PUT_AHEAD,
-                ..data
-            };
-            scene.inject(PEER, &begin);
+            let (data, body) = scene.fragment_from(PEER, at, serial, 7, &third, 0);
+            let data = Header { flags, ..data };
             scene.inject(PEER, &lengths);
             scene.inject_edited(PEER, &data, &body, |_| {});
+            let dropped = scene.owner.report().dropped;
             record();
             scene.turns(1);
             let steps = recorded();
@@ -364,12 +365,23 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
                 (0, 0, 3),
                 "the fragment that came with its PREPARE is taken at that PREPARE's grant, with no second copy"
             );
+            assert_eq!(scene.owner.report().dropped, dropped);
             assert!(
                 scene.visible(7),
                 "the upload whose fragment the look left publishes"
             );
         },
     );
+}
+
+#[test]
+fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind_its_prepare() {
+    look_at_a_prepare_and_its_fragment(false);
+}
+
+#[test]
+fn a_look_leaves_a_fragment_that_names_its_serial_behind_the_prepare_it_came_with() {
+    look_at_a_prepare_and_its_fragment(true);
 }
 
 #[test]
@@ -393,9 +405,9 @@ fn a_look_leaves_an_offer_one_replay_window_above_a_frame_it_left_before() {
             let again = scene.frame(
                 PEER,
                 Kind::PutPrepare,
-                late.at,
-                7,
-                prepare(late.serial, third.len() as u32, 60_000),
+                one.at,
+                5,
+                prepare(one.serial, first.len() as u32, 60_000),
             );
             let (data, body) = piece(&mut scene, late, &third, 0);
             let data = Header {
