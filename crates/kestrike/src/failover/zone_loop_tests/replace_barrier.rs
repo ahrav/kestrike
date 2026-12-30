@@ -4408,6 +4408,9 @@ enum Span {
     /// The second loop decides five seconds into the tick of its first barrier and one second into each later
     /// tick, and its last survey lies the span behind the survey of the first barrier.
     Offset,
+    /// The second loop holds `Dated`'s settle time and decides one second into the tick of its first barrier and nine
+    /// seconds into each later tick.
+    Slowed,
 }
 
 /// The times, behind the first barrier, of each later barrier that the second loop wrote, and whether the peer's
@@ -4418,7 +4421,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     let quiet = Faults::default();
     let (hook, after) = (Hook::default(), After::default());
     let bounds = match span {
-        Span::Dated => {
+        Span::Dated | Span::Slowed => {
             let mut config = cell.bounds.config().clone();
             config.detach_settle_us += 5 * S;
             config.validate().unwrap()
@@ -4463,6 +4466,8 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
         Span::Dated => Some(Some(cell.now_us + 6 * S)),
         Span::Offset if first => Some(Some(cell.now_us + 5 * S)),
         Span::Offset => Some(Some(cell.now_us + S)),
+        Span::Slowed if first => Some(Some(cell.now_us + S)),
+        Span::Slowed => Some(Some(cell.now_us + 9 * S)),
         _ => None,
     };
     let first = dated(&cell, true);
@@ -4483,7 +4488,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     cell.fixture.world.attach(lost.active, owner);
     cell.now_us += TICK_US;
     let last = match span {
-        Span::Ticks | Span::Dated => listed + SETTLE_US,
+        Span::Ticks | Span::Dated | Span::Slowed => listed + SETTLE_US,
         Span::Gap | Span::Late(_) => listed + SETTLE_US - 3 * TICK_US,
         Span::Offset => listed + SETTLE_US - 2 * TICK_US,
     };
@@ -4492,7 +4497,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
         let commits = shard_commits(&cell);
         let at = cell.now_us - barred_at;
         let later = match span {
-            Span::Dated | Span::Offset => dated(&cell, false),
+            Span::Dated | Span::Offset | Span::Slowed => dated(&cell, false),
             Span::Late(later) if at == SETTLE_US - 4 * TICK_US => {
                 Some(later.map(|us| barred_at + us))
             }
@@ -4759,6 +4764,17 @@ fn a_barrier_is_dated_by_the_reading_ahead_of_its_write() {
 fn a_barrier_dated_behind_its_survey_counts_its_span_from_that_survey_as_well() {
     assert_eq!(
         standing_barrier(Span::Offset),
+        (vec![SETTLE_US - 3 * TICK_US], false)
+    );
+}
+
+/// The survey at 270 s lies inside the span of 275 s behind the first barrier's survey, and the loop decides there
+/// 278 s behind the first write's reading, so it writes the barrier again. The wrong rule this rejects counts from
+/// the survey alone and writes it at 280 s.
+#[test]
+fn a_barrier_s_span_counts_the_time_that_the_loop_decides_behind_its_survey() {
+    assert_eq!(
+        standing_barrier(Span::Slowed),
         (vec![SETTLE_US - 3 * TICK_US], false)
     );
 }
