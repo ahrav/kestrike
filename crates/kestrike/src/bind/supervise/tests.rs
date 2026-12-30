@@ -4689,6 +4689,8 @@ struct Sealed {
     reports: Vec<HostReport>,
     /// The record as a case states it.
     told: Vec<String>,
+    /// The span [`displaced`] reads, where the script read a report with no entry behind one that carried one.
+    aged_us: Option<u64>,
 }
 
 /// One supervision of a keyed stage under the shell's own policy ([`POLICY`]), a first backoff of 1 s that
@@ -4707,8 +4709,11 @@ fn sealed_run(
     let stage = Stage::keyed(tag);
     let acts: Vec<&str> = acts.iter().map(String::as_str).collect();
     let laid = |incarnation: Incarnation, ended: Option<Ended>| frames(&stage, incarnation, ended);
+    let (began, aged) = (OnceLock::new(), OnceLock::new());
     let staging = Staging {
-        ahead: &|_| (),
+        ahead: &|_| {
+            began.get_or_init(boot_us);
+        },
         cell: &StatusCell::default(),
         exited: &exited,
         laid: &laid,
@@ -4720,6 +4725,10 @@ fn sealed_run(
         let mut taken = Taken::default();
         until("the reports the case waits for", || {
             taken.read(stage);
+            let entries = taken.reports.iter().map(|report| report.entries.len());
+            if entries.skip_while(|&held| held == 0).any(|held| held == 0) {
+                aged.get_or_init(|| boot_us() - began.get().expect("a first start"));
+            }
             done(stage, &taken.reports).then_some(())
         });
         assert!(read.set(taken.reports).is_ok());
@@ -4731,6 +4740,7 @@ fn sealed_run(
         stage,
         reports: reports.expect("the reports the script read"),
         told,
+        aged_us: aged.into_inner(),
     }
 }
 
@@ -4889,12 +4899,20 @@ fn word_at_the_entry(
 
 /// Whether the reports that carry an ended child's entry, `carried`, are the boot's second report alone,
 /// with the third behind it: the report the script read ahead of its word ([`word_at_the_entry`]), and the
-/// first report without the entry. The agent took the child's final status behind the boot's first seal,
-/// so at the third seal that status is younger than two status periods and a seal's lateness, inside the
-/// three periods for which the agent reads a status fresh (`STALE_US` of `host::agent`): the successor's
-/// first status replaced the entry, or a sealed report released it, and it did not age out.
-fn displaced(reports: &[HostReport], carried: &[u64]) -> bool {
-    carried == [2] && reports.iter().any(|report| report.sequence == 3)
+/// first report without the entry. The ordinals do not date that seal, and an entry no status replaced
+/// leaves the reports too, by age, past the three periods for which the agent reads a status fresh
+/// (`STALE_US` of `host::agent`). So the supervision measured the boot clock, which dates the agent's takes
+/// and seals, from ahead of its first start to behind the script's read of that report: inside the bound
+/// the entry was replaced or released, and past it the helper panics, since the run decided nothing.
+fn displaced(sealed: &Sealed, carried: &[u64]) -> bool {
+    let Some(aged_us) = sealed.aged_us else {
+        return false;
+    };
+    assert!(
+        aged_us <= crate::host::agent::STALE_US,
+        "the run decided nothing: the entry left the reports {aged_us} us in, past the agent's bound"
+    );
+    carried == [2] && (sealed.reports.iter()).any(|report| report.sequence == 3)
 }
 
 /// The acts of an early end and of the start behind it: a child that writes its `Starting` status and the
@@ -4972,7 +4990,7 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
             assert_eq!(entry.ended, Some(Ended::Fault));
             let carried = carrying(reports, |own| *own == entry);
             assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
-            assert!(displaced(reports, &carried), "{}", shown(reports));
+            assert!(displaced(&sealed, &carried), "{}", shown(reports));
             assert_eq!(
                 fired_once("owner-ended-fault", reports),
                 Ok(2),
@@ -5178,7 +5196,7 @@ fn a_fresh_refusal_the_next_start_cured_stands_in_fewer_than_three_sealed_report
             assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
             let carried = carrying(reports, refusal);
             assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
-            assert!(displaced(reports, &carried), "{}", shown(reports));
+            assert!(displaced(&sealed, &carried), "{}", shown(reports));
             assert_eq!(fired("fresh-refused", reports), []);
             assert_eq!(sealed.told, told_of("end 1 exit=3 label=rerun"));
         },
@@ -5255,7 +5273,7 @@ fn a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each
                     "{name}: {}",
                     shown(reports)
                 );
-                assert!(displaced(reports, &carried), "{name}: {}", shown(reports));
+                assert!(displaced(&sealed, &carried), "{name}: {}", shown(reports));
                 assert_eq!(
                     fired_once("metadata-unsupported", reports),
                     Ok(2),
@@ -5337,7 +5355,7 @@ fn control_an_unsupported_root_under_a_closed_authority_seals_a_closing_entry_an
             assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
             let carried = carrying(reports, |own| *own == entry);
             assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
-            assert!(displaced(reports, &carried), "{}", shown(reports));
+            assert!(displaced(&sealed, &carried), "{}", shown(reports));
             let catalog = catalog();
             let rows = catalog["rows"].as_array().expect("the catalog's rows");
             let of_reports = rows.iter().filter(|row| row["source"] == "report");
