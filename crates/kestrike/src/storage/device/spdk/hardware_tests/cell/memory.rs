@@ -760,6 +760,15 @@ impl Port {
         wrote.map_or(0, |wrote| wrote.load(Ordering::Relaxed))
     }
 
+    pub(crate) fn timed_laid(&self) -> u64 {
+        self.timed
+    }
+
+    pub(crate) fn timed_left(&self, laid: u64) -> bool {
+        (self.watched.as_ref())
+            .is_none_or(|watched| watched.timed.handed.0.load(Ordering::Acquire) >= laid)
+    }
+
     /// Takes the marks of the last request at `place` away, ahead of the next one's first frame.
     pub(crate) fn unmark(&self, place: u16) {
         let Some(watched) = self.watched.as_ref() else {

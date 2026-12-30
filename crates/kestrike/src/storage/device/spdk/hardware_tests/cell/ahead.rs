@@ -111,6 +111,8 @@ pub(super) struct Put {
     early: bool,
     /// Of an early fill's BEGIN and PREPARE, the frames still to send: 2 for both, 1 for the PREPARE.
     lead: u8,
+    ahead: u32,
+    behind: u64,
 }
 
 impl Put {
@@ -130,7 +132,13 @@ impl Put {
             retry: u64::MAX,
             early: false,
             lead: 0,
+            ahead: 0,
+            behind: 0,
         }
+    }
+
+    fn windowed(&self) -> bool {
+        self.ahead > 0 && self.lead == 0
     }
 
     /// Takes a receipt of `base` and `mask` at `now`, by the rule of the product's upload: bit `i` of the mask names
@@ -223,6 +231,7 @@ impl Put {
         self.retry = now + RETRY_NS;
         if self.step == Step::Begin && self.early {
             self.lead = 2;
+            self.again = (0..self.sent).collect();
         }
         if self.step == Step::Ready {
             self.again = (self.base..self.sent).collect();
@@ -297,6 +306,7 @@ pub(super) struct Ahead<'e> {
     prepares: Prepares,
     /// The `put_ahead` word of the owner's session READY.
     takes: u16,
+    cut_ahead: u16,
     greeted: u64,
     /// The owner's datagrams counted at the last look, and for each look that found new ones its count and its clock.
     seen: u64,
@@ -370,6 +380,7 @@ impl<'e> Ahead<'e> {
             changes: false,
             prepares,
             takes: 0,
+            cut_ahead: 0,
             greeted: 0,
             seen: 0,
             stood: VecDeque::new(),
@@ -524,16 +535,22 @@ impl<'e> Ahead<'e> {
                 remaining_ms,
                 ..frame_header(Kind::PutBegin, request, planned.key)
             },
-            Work::Put(put) => Header {
-                flags: if put.step == Step::Begin {
-                    PUT_AHEAD
-                } else {
-                    0
-                },
-                allocation: put.serial,
-                remaining_ms: TTL_MS,
-                ..shaped(Kind::PutPrepare)
-            },
+            Work::Put(put) => {
+                let cut = if put.ahead > 0 { put.cut } else { FRAGMENT_LEN };
+                Header {
+                    flags: if put.step == Step::Begin {
+                        PUT_AHEAD
+                    } else {
+                        0
+                    },
+                    allocation: put.serial,
+                    remaining_ms: TTL_MS,
+                    count: FragmentGeometry::cut_fragments(cut, class.staged() as u64) as u32,
+                    grant: put.ahead,
+                    offset: u64::from(FRAGMENT_LEN - cut),
+                    ..shaped(Kind::PutPrepare)
+                }
+            }
             Work::Invalidate => frame_header(Kind::Invalidate, request, planned.key),
         })
     }
@@ -670,6 +687,10 @@ impl<'e> Ahead<'e> {
                         if put.step == Step::Begin && put.lead > 0 {
                             put.lead -= 1;
                             prepare_owed = put.lead == 1;
+                            if put.windowed() {
+                                put.behind = self.port.timed_laid();
+                                self.data.push_back(slot);
+                            }
                         }
                     }
                     if let Work::Get(get) = &mut flight.work {
@@ -731,11 +752,22 @@ impl<'e> Ahead<'e> {
                 }
                 let cut = self.cuts[usize::from(planned.class)];
                 let class = self.classes[usize::from(planned.class)];
-                let early = self.prepares == Prepares::Begin
-                    && self.takes == 0x0101
-                    && FragmentGeometry::fragments(class.staged() as u64) >= 2;
+                let total = class.staged() as u64;
+                let stated = u32::from(self.takes >> 8).min(self.window);
+                let first = FragmentGeometry::ahead_first(self.cut_ahead, total);
+                let (cut, ahead) = match (self.prepares, first) {
+                    (Prepares::Window | Prepares::Whole, Some(first)) if stated > 1 => {
+                        let count = FragmentGeometry::cut_fragments(first, total) as u32;
+                        (first, stated.min(count))
+                    }
+                    _ => (cut, 0),
+                };
+                let early = FragmentGeometry::fragments(total) >= 2
+                    && (ahead > 0 || self.prepares == Prepares::Begin && self.takes == 0x0101);
                 let mut put = Put::new((Step::Begin, 0), cut, laid);
                 (put.early, put.lead) = (early, if early { 2 } else { 0 });
+                put.ahead = if early { ahead } else { 0 };
+                put.grant = put.ahead;
                 Work::Put(put)
             }
             Op::Invalidate => Work::Invalidate,
@@ -1001,7 +1033,7 @@ impl<'e> Ahead<'e> {
             }
             Kind::Ready => {
                 if self.sessions.on_ready(&verified).is_ok() {
-                    self.takes = header.put_ahead;
+                    (self.takes, self.cut_ahead) = (header.put_ahead, header.cut_ahead);
                 }
                 return;
             }
@@ -1044,6 +1076,9 @@ impl<'e> Ahead<'e> {
                     put.retry = took + RETRY_NS;
                     put.step = Step::Ready;
                     put.cut = FRAGMENT_LEN - header.offset as u32;
+                    if put.ahead > 0 && header.flags & PUT_AHEAD == 0 {
+                        put.again = (0..put.sent).collect();
+                    }
                     flight.ready = took;
                     self.cuts[class] = put.cut;
                 }
@@ -1116,6 +1151,7 @@ impl<'e> Ahead<'e> {
         let range = FragmentGeometry::cut_fragment(cut, index, total);
         let bytes = &body[range.start as usize..range.end as usize];
         let header = Header {
+            flags: if serial == 0 { PUT_AHEAD } else { 0 },
             allocation: serial,
             total,
             metadata_len: class.metadata as u32,
@@ -1184,10 +1220,14 @@ impl<'e> Ahead<'e> {
         let planned = flight.planned;
         let request = Self::wire_id(slot, flight.generation);
         let put = match &mut flight.work {
-            Work::Put(put) if put.step != Step::Begin => put,
+            Work::Put(put) if put.step != Step::Begin || put.windowed() => put,
             _ => return Ok(false),
         };
         let (cut, first, serial) = (put.cut, put.sent, put.serial);
+        let within = match put.step {
+            Step::Begin => within.min(put.grant.saturating_sub(first)),
+            _ => within,
+        };
         let laid = put.laid.take();
         let mut copied = false;
         let mut unsent = false;
@@ -1315,15 +1355,27 @@ impl<'e> Ahead<'e> {
         let Some(&slot) = self.data.front() else {
             return Ok(false);
         };
+        let waits = |flight: &Flight| match &flight.work {
+            Work::Put(put) if put.step == Step::Begin => {
+                put.lead > 0 || !self.port.timed_left(put.behind)
+            }
+            _ => false,
+        };
+        if self.flights[usize::from(slot)].as_ref().is_some_and(waits) {
+            self.data.rotate_left(1);
+            return Ok(false);
+        }
         let owes = |flight: &Flight| match &flight.work {
-            Work::Put(put) => put.step == Step::Ready && !put.again.is_empty(),
+            Work::Put(put) => (put.step == Step::Ready || put.windowed()) && !put.again.is_empty(),
             _ => false,
         };
         if self.flights[usize::from(slot)].as_ref().is_some_and(owes) {
             return self.hand_again(slot);
         }
         let open = |flight: &Flight| match &flight.work {
-            Work::Put(put) if put.step == Step::Ready => put.grant.checked_sub(put.sent),
+            Work::Put(put) if put.step == Step::Ready || put.windowed() => {
+                put.grant.checked_sub(put.sent)
+            }
             _ => None,
         };
         let granted = (self.flights[usize::from(slot)].as_ref()).and_then(open);
@@ -1386,7 +1438,7 @@ impl<'e> Ahead<'e> {
             flight.first_data = at;
         }
         if put.sent >= put.grant {
-            if flight.own == 0 {
+            if flight.own == 0 && flight.ready != 0 {
                 flight.own = at - flight.ready;
             }
             data.pop_front();

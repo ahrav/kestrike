@@ -333,10 +333,19 @@ impl Plan {
             clock: ClockSource::Fixture,
             attachment: instance,
         };
-        if seats.prepares == Prepares::Begin && AttachShape::facts(drive.kind).put_ahead == 0 {
+        let facts = AttachShape::facts(drive.kind);
+        let refused = match seats.prepares {
+            Prepares::Authority => None,
+            Prepares::Begin => (facts.put_ahead == 0).then_some("PREPARE"),
+            Prepares::Window | Prepares::Whole => {
+                (facts.put_ahead_large < 2).then_some("PREPARE and first fragments")
+            }
+        };
+        if let Some(sent) = refused {
             return Err(format!(
-                "the peers send a larger fill's PREPARE with its BEGIN, and the plan of {} takes no fragment ahead of its READY",
-                drive.kind.name()
+                "the peers send a larger fill's {sent} with its BEGIN, and the plan of {} takes no {} ahead of its READY",
+                drive.kind.name(),
+                if sent == "PREPARE" { "fragment" } else { "window" }
             ));
         }
         let product = Product::of_owner(&config, seats.recovery, Some(drive), index)
@@ -465,9 +474,11 @@ impl Plan {
         storage: &Storage<P>,
     ) -> Result<crate::net::OwnerConfig, String> {
         let mut caps = self.product.owner(storage)?;
-        if self.seats.prepares == Prepares::Begin {
-            caps.put.ahead_large = caps.put.ahead;
-        }
+        caps.put.ahead_large = match self.seats.prepares {
+            Prepares::Authority | Prepares::Window => caps.put.ahead_large,
+            Prepares::Begin => caps.put.ahead,
+            Prepares::Whole => caps.put.window,
+        };
         Ok(caps)
     }
 }

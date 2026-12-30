@@ -194,6 +194,7 @@ struct Asked {
     prepares: Prepares,
     /// Whether the owner states 1 in both bytes of `put_ahead`.
     takes_ahead: bool,
+    window: u32,
 }
 
 const PLAIN: Asked = Asked {
@@ -207,6 +208,7 @@ const PLAIN: Asked = Asked {
     changes: false,
     prepares: Prepares::Authority,
     takes_ahead: false,
+    window: 1,
 };
 
 /// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
@@ -259,7 +261,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     let mut budget = EngineBudget::new(1 << 26);
     let mut config = OWNER;
     if asked.takes_ahead {
-        (config.put.ahead, config.put.ahead_large) = (1, 1);
+        (config.put.ahead, config.put.ahead_large) = (1, asked.window);
     }
     let mut owner = Owner::start(config, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
@@ -1193,6 +1195,81 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
                 assert_eq!((&changed[..], refusals), (&[][..], 0), "{class}");
                 assert_eq!((said, offered), (Value::Null, 4), "{class}");
             }
+        });
+    }
+}
+
+#[test]
+fn a_fill_of_three_fragments_hands_its_window_over_behind_its_prepare_at_the_instant() {
+    const AT: u64 = 5_000_000;
+    for (prepares, window, watched, ahead) in [
+        (Prepares::Window, 2, false, 2),
+        (Prepares::Window, 2, true, 2),
+        (Prepares::Whole, 4, false, 3),
+        (Prepares::Whole, 4, true, 3),
+        (Prepares::Window, 1, false, 0),
+        (Prepares::Authority, 4, false, 0),
+    ] {
+        let asked = Asked {
+            rings: (160, 64),
+            form: Form::Laid,
+            watched,
+            prepares,
+            takes_ahead: true,
+            window,
+            ..PLAIN
+        };
+        let row = format!("{prepares:?} {window} {watched}");
+        scene(asked, |mut scene| {
+            ready(&mut scene);
+            let mut kept_up = false;
+            for key in (1..=4).cycle().take(60) {
+                scene.seen.borrow_mut().clear();
+                let at = Planned {
+                    at: AT,
+                    ..send(Op::Fill, key, 0)
+                };
+                let fill = scene.answered(&[at])[0];
+                assert_eq!(fill.end_kind, End::Stored, "{row}: {fill:?}");
+                assert_eq!(fill.with_prepare, ahead > 0, "{row}");
+                assert_eq!((fill.written_ahead, fill.ahead), (0, [0; 3]), "{row}");
+                let hit = scene.answered(&[send(Op::Get, key, 0)])[0];
+                assert_eq!(hit.end_kind, End::Hit, "{row}");
+                let frames: Vec<_> = (scene.seen.borrow().iter())
+                    .map(|(frame, _)| (frame.kind, frame.flags, frame.grant, frame.index))
+                    .filter(|frame| {
+                        matches!(frame.0, Kind::PutBegin | Kind::PutPrepare | Kind::PutData)
+                    })
+                    .collect();
+                let flag = u8::from(ahead > 0);
+                let from = frames.iter().position(|frame| frame.0 == Kind::PutData);
+                let (lead, data) = frames.split_at(from.expect("the fill's fragments"));
+                let mut lengths = lead.iter().filter(|frame| frame.0 != Kind::PutBegin);
+                assert_eq!(lead[0].0, Kind::PutBegin, "{row}: {frames:?}");
+                assert_eq!(
+                    lengths.next(),
+                    Some(&(Kind::PutPrepare, flag, ahead, 0)),
+                    "{row}: a PREPARE of {ahead} ahead of each fragment: {frames:?}"
+                );
+                assert!(
+                    lengths.all(|frame| frame.1 <= flag && frame.2 == ahead),
+                    "{row}: {frames:?}"
+                );
+                let flagged = data.iter().filter(|frame| frame.1 == 1);
+                assert!(
+                    flagged.clone().all(|frame| frame.3 < ahead),
+                    "{row}: {frames:?}"
+                );
+                let sent = |index: u32| (Kind::PutData, u8::from(index < ahead), 0, index);
+                kept_up = data == [0, 1, 2].map(sent);
+                if kept_up {
+                    break;
+                }
+            }
+            assert!(
+                kept_up,
+                "{row}: in 60 fills no window left whole ahead of the answers"
+            );
         });
     }
 }

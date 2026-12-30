@@ -290,15 +290,19 @@ pub(crate) enum Prepares {
     Authority,
     /// With the BEGIN at the instant, flagged, toward an owner whose READY states 1 in both bytes of `put_ahead`.
     Begin,
+    Window,
+    Whole,
 }
 
 impl Prepares {
-    pub(crate) const RULE: &str = "authority or begin";
+    pub(crate) const RULE: &str = "authority, begin, window or whole";
 
     pub(crate) fn worded(word: &str) -> Option<Self> {
         match word {
             "authority" => Some(Self::Authority),
             "begin" => Some(Self::Begin),
+            "window" => Some(Self::Window),
+            "whole" => Some(Self::Whole),
             _ => None,
         }
     }
@@ -307,6 +311,8 @@ impl Prepares {
         match self {
             Self::Authority => "authority",
             Self::Begin => "begin",
+            Self::Window => "window",
+            Self::Whole => "whole",
         }
     }
 }
