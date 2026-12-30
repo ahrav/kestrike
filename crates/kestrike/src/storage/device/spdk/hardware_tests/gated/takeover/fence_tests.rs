@@ -550,8 +550,12 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
     let failed = |all: &mut Vec<Command>| all[1].status = Some(Raw::Nvme(262));
     let how = ": its command 2, Register, ended with Nvme(262)";
     assert_eq!(judged(&failed), refused(&format!("{unregistered}{how}")));
-    let changes: [(Change<'_>, &str); 17] = [
+    let changes: [(Change<'_>, &str); 18] = [
         (&|all| drop(all.remove(1)), unregistered),
+        (
+            &|all| all[1].current = Some(own().key.encode()),
+            unregistered,
+        ),
         (
             &|all| all[1].next = Some(foreign().key.encode()),
             unregistered,
