@@ -4,6 +4,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::acceptance::behind;
 use super::marked::{POOL, held_files, library_held, under_mark, unmarked};
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
@@ -11,7 +12,7 @@ use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     CROSSING, ESCALATE, HeldStart, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError,
-    NOT_THE_WRITER, NvmeBinding, OwnerLock, Trusted, VfioPosture, escaped_path,
+    NOT_THE_WRITER, NodePages, NvmeBinding, OwnerLock, Trusted, VfioPosture, escaped_path,
     held_authority_directory, mappings_path, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -31,10 +32,11 @@ use crate::storage::device::{ARENA, MAX_COMMAND};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
-    CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, LinuxPlatform, Native,
-    NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, Released,
-    SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig, StoreLabel,
-    TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks,
+    CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, InitError, InitPhase,
+    LinuxPlatform, Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec,
+    RecordConfig, Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage,
+    StorageConfig, StoreLabel, TickConfig, ValidatedBufferConfig, ValidatedConfig, Volume,
+    VolumeConfig, VolumeWatermarks,
 };
 
 pub const SMOKE_BOUND: BoundConfig = BoundConfig {
@@ -612,7 +614,31 @@ fn pooled<P: Platform>(
             BufferArena::initialize_held(&validated, files, platform, budget)
         }
     };
-    made.map_err(|failure| format!("arena: {}", failure.refusal(&validated)))
+    made.map_err(|failure| {
+        let refused = format!("arena: {}", failure.refusal(&validated));
+        match files.filter(|_| short(&failure.error)) {
+            Some(files) => format!("{refused}; {}", stands(files, &validated)),
+            None => refused,
+        }
+    })
+}
+
+fn short(error: &InitError) -> bool {
+    use InitPhase::{Map, Populate};
+    let InitError::Os { phase, code, .. } = error else {
+        return false;
+    };
+    matches!(
+        (phase, code.0),
+        (Map, libc::ENOMEM) | (Populate, libc::EFAULT)
+    )
+}
+
+fn stands(files: &HeldStart, arena: &ValidatedBufferConfig) -> String {
+    let page = arena.hugepage().bytes();
+    let wanted = arena.backing_len() / page;
+    let free = NodePages::read(&Host::system());
+    files.short_pool(wanted as u64, page as u64, free.total(), &free.each())
 }
 
 /// `recovery` is the result of [`recovery`], whose CPU set is the calling thread's affinity mask at that call
@@ -653,7 +679,7 @@ pub(super) fn storage_config(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
-        write_cut: 0,
+        pages_out: 0,
         payload_parts: 1,
         best_fit: false,
         hold_full: false,
@@ -662,6 +688,7 @@ pub(super) fn storage_config(
         feed: FEED,
         block_roots: 0,
         kept_tails: 0,
+        shared_tails: false,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },
         nodes,
@@ -804,7 +831,7 @@ pub(super) fn storage_indexed<P: Platform>(
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
 /// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
-/// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
+/// `arena_with` maps 2 MiB hugepages on NUMA node 0.
 /// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
 ///
 /// ```compile_fail,E0308
@@ -873,7 +900,7 @@ pub(super) fn bound_run<W: Write>(
     receipt: W,
     guard: &mut Option<Serving>,
 ) -> Outcome {
-    parks_behind(&Ok(None));
+    parks_behind(&Ok(None), PARK_ACT);
     // A host clock reading before UNIX_EPOCH yields None for wall_clock.
     let wall_clock = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -960,8 +987,15 @@ pub(super) fn bound_run<W: Write>(
             receipt,
         )?;
         let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
-        conclude(outcome, finished)
+        closed(outcome, finished)
     })
+}
+
+pub(super) fn closed(outcome: Outcome, finished: Result<(), String>) -> Outcome {
+    match outcome {
+        Err(error) => Err(behind(error, finished)),
+        ran => conclude(ran, finished),
+    }
 }
 
 /// FRAME-HELD ahead of the storage and the arena a start builds and of the environment's start, which is given
@@ -1187,6 +1221,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     receipt: W,
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let mut registration = steps.register(env, &arena)?;
+    parks_behind(&Ok(None), park_act(&arena));
     unasked()?;
     let disk = steps.attach(&mut registration, spdk_for(&first_shape))?;
     let selected = match AttachShape::granted(&disk, CHUNK) {
@@ -1931,7 +1966,7 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         }
         Err(error) => (Err(error), disk),
     };
-    parks_behind(&outcome);
+    parks_behind(&outcome, park_act(arena));
     let shared = disk.reservation_limits().is_some();
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
@@ -2114,13 +2149,21 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     soak.begin(first, records.as_deref_mut());
     let ended = soaked(soak, run, records);
     let Closed::Drained(volume) = ended.closed else {
-        parked(ended.failure, "the volume's stop stayed unproven")
+        parked(
+            ended.failure,
+            "the volume's stop stayed unproven",
+            park_act(arena),
+        )
     };
     let (proof, disk) = match volume.release_driver() {
         Ok(released) => released,
         Err(kept) => {
             let _kept = kept;
-            parked(ended.failure, "the quiesced volume kept its driver")
+            parked(
+                ended.failure,
+                "the quiesced volume kept its driver",
+                park_act(arena),
+            )
         }
     };
     let depth = shape.table_depth;
@@ -2131,25 +2174,38 @@ const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of t
 
 const PARK_ACT: &str = "this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
-pub(super) fn park_lines(failure: Option<SoakFailure>) -> String {
+const HELD_ACT: &str = "this process is parked and still holds the device's commands, and files under the mark of the boot keep its device memory once it has ended: start no run, release, bind or zeroing on this host, keep a soak's receipt as it stands, end this process with SIGKILL, then start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here or that start is refused, and escalate with these lines";
+
+pub(super) fn park_act<P: Platform>(arena: &BufferArena<P>) -> &'static str {
+    if arena.held() { HELD_ACT } else { PARK_ACT }
+}
+
+pub(super) fn step_parks_over<P: Platform>(arena: &BufferArena<P>) {
+    let act = arena
+        .held()
+        .then(|| format!("kestrike-soak: remedy: {HELD_ACT}"));
+    connect::ahead_of_a_park(act);
+}
+
+pub(super) fn park_lines(failure: Option<SoakFailure>, act: &str) -> String {
     match failure {
-        Some(failure) => failure_lines(&failure, PARK_ACT),
-        None => format!("{NO_FAILURE}\nkestrike-soak: remedy: {PARK_ACT}"),
+        Some(failure) => failure_lines(&failure, act),
+        None => format!("{NO_FAILURE}\nkestrike-soak: remedy: {act}"),
     }
 }
 
-pub(super) fn parks_behind(outcome: &Outcome) {
+pub(super) fn parks_behind(outcome: &Outcome, act: &str) {
     let lines = match outcome {
-        Ok(failure) => park_lines(*failure),
-        Err(error) => format!("kestrike-soak: {error}\nkestrike-soak: remedy: {PARK_ACT}"),
+        Ok(failure) => park_lines(*failure, act),
+        Err(error) => format!("kestrike-soak: {error}\nkestrike-soak: remedy: {act}"),
     };
     connect::ahead_of_a_park(Some(lines));
 }
 
-fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+fn parked(failure: Option<SoakFailure>, why: &str, act: &str) -> ! {
     crate::net::serving::ignore_terminal_signals();
     connect::ahead_of_a_park(None);
-    complain(park_lines(failure));
+    complain(park_lines(failure, act));
     hold(why)
 }
 

@@ -683,6 +683,9 @@ pub(crate) struct Views {
     pub(crate) deposed: DeposedViews,
 }
 
+/// What the serving duties of a shard's deposed tenures did on its records over the interval of its [`Views`].
+/// `tenures` counts the deposed tenures whose duties ran when the interval began. The other fields count as those of
+/// [`Views`] do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct DeposedViews {
     pub(crate) tenures: u64,
@@ -694,6 +697,8 @@ pub(crate) struct DeposedViews {
 }
 
 impl DeposedViews {
+    /// Whether each deposed tenure made at most one record view: one read of the volume record, one of the shard
+    /// record, and one more of the shard record where the volume record's version was new to the tenure.
     pub(crate) fn exact(&self) -> bool {
         self.writes == 0
             && self.other == 0
@@ -765,9 +770,9 @@ pub(crate) fn untouched(
         if !deposed.exact() {
             let (shard, tenures) = (watch.shard.get(), deposed.tenures);
             let (volume, record) = (deposed.volume, deposed.shard);
-            let (other, writes) = (deposed.other, deposed.writes);
+            let (other, writes, moved) = (deposed.other, deposed.writes, deposed.moved);
             let at = format!(
-                "shard {shard} deposed tenures {tenures} reads volume {volume} shard {record} other {other} writes {writes}"
+                "shard {shard} deposed tenures {tenures} reads volume {volume} shard {record} moved {moved} other {other} writes {writes}"
             );
             return fail(DEPOSED_VIEWS, at);
         }

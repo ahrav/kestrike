@@ -78,7 +78,8 @@ impl fmt::Display for OpenRoad {
         let unread = "lift that cause and start where the kernel's own";
         let why = |error| match error {
             io::ErrorKind::Other => {
-                "a mount covers its file, or that file or the mount table does not read whole"
+                "a mount covers its file, or that file or the mount table cannot be read, or the \
+                 table fails its check"
                     .to_owned()
             }
             io::ErrorKind::InvalidData => "its text is malformed or past its bound".to_owned(),
@@ -207,6 +208,20 @@ impl DmaObserved {
             vfio_no_iommu,
             movable: frames_held(port, guest_iommu, vfio_no_iommu).err(),
         }
+    }
+
+    pub fn of_host() -> Self {
+        Self::read(&NativeDma)
+    }
+
+    /// `contained` returns `true` for a guest IOMMU unit with VFIO in its IOMMU mode, and `false` where either
+    /// observation is unreadable.
+    pub(crate) fn contained(self) -> bool {
+        (self.guest_iommu, self.vfio_no_iommu) == (Some(true), Some(false))
+    }
+
+    pub fn listed(self, policy: DmaPolicy) -> bool {
+        policy.allow_no_iommu && !self.contained()
     }
 
     /// Whether a registration on this posture can give a device a page's

@@ -115,6 +115,7 @@ fn valid(registers: &(impl DeviceRegisters + ?Sized), register: Register) -> Res
 pub(crate) enum At {
     Command,
     Registers,
+    Standing(Duration),
     Reset,
     ReadBack,
 }
@@ -151,23 +152,10 @@ pub(crate) fn reset_shown(
     }
     if status & RESET_IN_PROGRESS != 0 {
         let why = format!("DEV_STS {status:#010x} reads a reset in progress ahead of the write");
-        return Err((At::Registers, why));
+        return Err((At::Standing(timeout), why));
     }
-    let mut awaited = |set: bool| {
-        let (mut waited, mut next) = (Duration::ZERO, FIRST);
-        while waited < timeout {
-            pause(next);
-            waited += next;
-            next = INTERVAL.min(next * 2);
-            let status = read(At::Reset, Register::DevSts)?;
-            if (status & RESET_IN_PROGRESS != 0) == set {
-                return Ok(());
-            }
-        }
-        let stayed = if set { "clear" } else { "set" };
-        let why = format!("reset in progress stayed {stayed} in DEV_STS for {timeout:?}");
-        Err((At::Reset, why))
-    };
+    let mut awaited =
+        |set| reset_awaited(registers, timeout, set, &mut pause).map_err(|why| (At::Reset, why));
     (registers.control(DEV_RESET))
         .map_err(|error| (At::Reset, format!("the reset's write: {error}")))?;
     awaited(true)?;
@@ -175,6 +163,28 @@ pub(crate) fn reset_shown(
         .map_err(|error| (At::Reset, format!("the write of DEV_CTL 0: {error}")))?;
     awaited(false)?;
     read_back(command, pending, registers).map_err(|why| (At::ReadBack, why))
+}
+
+pub(crate) fn reset_awaited(
+    registers: &(impl DeviceRegisters + ?Sized),
+    timeout: Duration,
+    set: bool,
+    mut pause: impl FnMut(Duration),
+) -> Result<(), String> {
+    let (mut waited, mut next) = (Duration::ZERO, FIRST);
+    while waited < timeout {
+        pause(next);
+        waited += next;
+        next = INTERVAL.min(next * 2);
+        let status = valid(registers, Register::DevSts)?;
+        if (status & RESET_IN_PROGRESS != 0) == set {
+            return Ok(());
+        }
+    }
+    let stayed = if set { "clear" } else { "set" };
+    Err(format!(
+        "reset in progress stayed {stayed} in DEV_STS for {timeout:?}"
+    ))
 }
 
 fn read_back(
