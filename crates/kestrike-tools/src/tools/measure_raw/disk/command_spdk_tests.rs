@@ -11,10 +11,6 @@ use super::*;
 use crate::process::Interrupt;
 use crate::restart::{Start, case_id, started_again};
 
-#[path = "../../../../../kestrike/src/failover/identity.rs"]
-#[allow(dead_code, unexpected_cfgs)]
-mod binder_names;
-
 const BINDER: &str = r##"#!/bin/bash
 dir=${0%/*}
 echo "$*" >> "$dir/binds"
@@ -245,18 +241,37 @@ fn volume(serial: &str) -> String {
 
 #[test]
 fn a_drive_is_named_as_no_range_of_a_split_drive_whatever_its_serial_s_digest() {
-    let most = crate::storage::AttachShape::NVME_OWNERS;
-    let stated = format!("pub(crate) const NVME_OWNERS: u8 = {most};");
+    let identity = source("kestrike/src/failover/identity.rs");
     let shape = source("kestrike/src/storage/device/shape.rs");
-    assert!(shape.contains(&stated), "{stated}");
-    let range = 4 + binder_names::DRIVE_DIGITS + 2;
+    for line in [
+        "pub const MOST: u8 = AttachShape::NVME_OWNERS;",
+        "((2..=Self::MOST).contains(&count) && index < count).then_some(Self { count, index })",
+        "if name.len() != 4 + DRIVE_DIGITS + 2 || !is_volume(name) {",
+        "let split = Self::new(count.wrapping_sub(b'0'), index.wrapping_sub(b'0'))?;",
+    ] {
+        assert!(identity.contains(line), "{line}");
+    }
+    let stated = |text: &str, opens: &str| {
+        let behind = text.split_once(opens).expect(opens).1;
+        let number = behind.split_once(';').expect(opens).0;
+        number.parse::<usize>().expect(opens)
+    };
+    let digits = stated(&identity, "pub const DRIVE_DIGITS: usize = ");
+    let most = stated(&shape, "pub(crate) const NVME_OWNERS: u8 = ");
+    let ranged = |name: &str| match name.as_bytes() {
+        [.., count, index] if name.len() == 4 + digits + 2 => {
+            let (count, index) = (count.wrapping_sub(b'0'), index.wrapping_sub(b'0'));
+            (2..=most).contains(&usize::from(count)) && index < count
+        }
+        _ => false,
+    };
     let mut ranges = 0;
     for (serial, digest) in [
         ("SERIAL2", "6f251da0476a8e642"),
         ("SERIAL23", "8717f4c9b17736131"),
     ] {
         let whole = format!("vol-{digest}");
-        ranges += usize::from(binder_names::Split::of(&whole[..range]).is_some());
+        ranges += usize::from(ranged(&whole[..4 + digits + 2]));
         let cell = seated("measure-raw-named");
         cell.fact(0, "device/serial", &format!("{serial}\n"));
         cell.write("sys/class/nvme/nvme0/serial", &format!("{serial}\n"));
@@ -266,11 +281,14 @@ fn a_drive_is_named_as_no_range_of_a_split_drive_whatever_its_serial_s_digest() 
         let binds = lines(&cell, "binds");
         let mut named = binds[0].split(' ').skip_while(|word| *word != "--volume");
         let named = named.nth(1).expect("a volume");
-        assert!(binder_names::is_volume(named), "{named}");
-        assert_eq!(binder_names::Split::of(named), None, "{named}");
+        assert!(!ranged(named), "{named}");
         assert_eq!(named, &whole[..4 + 14], "{serial}");
     }
-    assert!(ranges > 0, "no serial gives a range at {range} characters");
+    assert!(
+        ranges > 0,
+        "no serial gives a range at {} digits",
+        digits + 2
+    );
 }
 
 #[test]
@@ -935,6 +953,9 @@ fn a_drive_that_was_let_go_gives_no_name_until_it_is_held_again() {
 
 #[test]
 fn a_returned_drive_of_another_size_or_write_cache_is_not_held_again() {
+    if !alone("a_returned_drive_of_another_size_or_write_cache_is_not_held_again") {
+        return;
+    }
     let cached = "returning='echo \"write back\" > \"$dir/bound$minor/queue/write_cache\"'\n";
     let halved = "returning='truncate -s 1073741824 \"$dir/drive$minor\"'\n";
     for (behavior, now) in [

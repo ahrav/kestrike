@@ -100,19 +100,6 @@ pub mod sizing_worksheet;
 #[cfg(test)]
 #[path = "../tests/stand_in/mod.rs"]
 mod stand_in;
-#[cfg(all(
-    test,
-    target_os = "linux",
-    target_pointer_width = "64",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-mod storage {
-    pub(crate) enum AttachShape {}
-
-    impl AttachShape {
-        pub(crate) const NVME_OWNERS: u8 = 8;
-    }
-}
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub mod temp_dir;
