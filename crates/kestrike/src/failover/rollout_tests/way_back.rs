@@ -211,6 +211,32 @@ fn a_tick_with_no_view_of_the_zone_pauses_the_owner_s_time() {
 }
 
 #[test]
+fn a_record_that_a_failed_store_read_leaves_out_pauses_the_owner_s_time_and_an_absent_one_ends_it()
+{
+    for (before, store, hold, admitted) in [
+        (5, false, false, 3 + BOUND_TICKS),
+        (2 + BOUND_TICKS, false, false, 1 + BOUND_TICKS),
+        (5, true, true, 7 + BOUND_TICKS),
+    ] {
+        let mut run = beside(8, 1, 1, Shape::Starting);
+        run.until(before);
+        run.world.unread.push(shard(5));
+        run.world.inputs.store = store;
+        run.world.inputs.operator = hold;
+        run.tick(Vec::new());
+        run.world.unread.clear();
+        run.world.inputs.store = true;
+        run.world.inputs.operator = false;
+        run.until(4 * BOUND_TICKS);
+        assert_eq!(
+            (run.admitted[0], run.last, run.on_the_build()),
+            ((admitted, 1), (State::Done, None), 0),
+            "no record behind tick {before}, store {store}, operator hold {hold}"
+        );
+    }
+}
+
+#[test]
 fn an_owner_that_goes_out_behind_the_admission_keeps_the_restart_unreleased_and_holds_the_wave() {
     for behind in [1, 2] {
         let mut run = Return::new(8, 1, 2);

@@ -1,7 +1,8 @@
 //! Each [`Spell`] measures how long one side of a listed pair reads short.
 //!
 //! - HEARD-TIME: a spell counts the time between consecutive ticks that hear the side's host. A tick with a stale
-//!   report of that host pauses the count and keeps the spell.
+//!   report of that host pauses the count and keeps the spell. A tick whose store reads are incomplete
+//!   ([`super::Inputs::store`]) and whose view holds no record of the spell's shard does the same.
 //! - ONE-HOST: a spell belongs to one host and one generation of the shard's record. A tick that reads the side
 //!   whole ends it.
 
@@ -104,5 +105,20 @@ fn heard(
         };
         Some((record.shard, spell))
     };
-    observation.records().filter_map(next).collect()
+    let unread = |shard: &Shard| {
+        !observation.inputs.store
+            && (observation.shard(*shard)).is_none_or(|fact| fact.record.is_none())
+    };
+    let paused = (before.iter())
+        .filter(|(shard, _)| unread(shard))
+        .map(|(shard, held)| {
+            let spell = Spell {
+                heard_us: None,
+                ..*held
+            };
+            (*shard, spell)
+        });
+    (observation.records().filter_map(next))
+        .chain(paused)
+        .collect()
 }
