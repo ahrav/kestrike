@@ -50,8 +50,8 @@ struct Ran {
 }
 
 fn ran(scene: Scene) -> Ran {
-    // An owner of a million objects holds 480 MiB, and one of 630,000 or fewer 375.
-    let _memory = holding_mib(if scene.members > 630_000 { 490 } else { 380 });
+    // An owner of a million objects holds 330 MiB, and one of 630,000 or fewer 220.
+    let _memory = holding_mib(if scene.members > 630_000 { 340 } else { 230 });
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: scene.members,
@@ -100,6 +100,7 @@ fn ran(scene: Scene) -> Ran {
             return;
         };
         let elapsed = now - *from.get_or_insert(now);
+        volume.blank_behind(&plan.layout(), now);
         least_left = least_left.min(left);
         let running = WHOLE_SLOT.get().is_some_and(|(_, run)| run.running);
         let above = head - volume.shard().cut;

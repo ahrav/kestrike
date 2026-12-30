@@ -1685,7 +1685,7 @@ fn a_start_that_ends_held_ahead_of_the_seal_leaves_the_refused_tenure_s_last_sta
 #[test]
 fn a_loop_of_refused_starts_in_step_with_the_reports_pages_once_a_tenure_at_each_phase_of_the_seal()
 {
-    let _memory = crate::host::plan::tests::holding_mib(910);
+    let _memory = crate::host::plan::tests::holding_mib(940);
     const S: u64 = 1_000_000;
     let end = {
         let _capturing = Capturing::set();

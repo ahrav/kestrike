@@ -69,6 +69,7 @@ impl Full {
                 return;
             }
             open += 1;
+            volume.blank_behind(&plan.layout(), round.now);
             let Some(since) = open.checked_sub(REST) else {
                 return;
             };
@@ -242,7 +243,7 @@ const ONE_UNIT: Full = Full {
 fn the_first_second_of_large_puts_at_a_store_of_20_milliseconds_publishes_two_thirds_of_that_at_one_that_answers_at_once()
  {
     let [at_once, slow] = on_threads([0, 20_000], |store_us| {
-        let _memory = holding_mib(400);
+        let _memory = holding_mib(230);
         turned::<1>(
             &Full {
                 store_us,
@@ -395,21 +396,21 @@ fn refuses_at_most_one_in_a_hundred(full: &Full, sizes: &[usize]) {
 #[test]
 fn a_volume_of_262_144_slots_full_of_small_objects_and_turned_to_four_sizes_refuses_at_most_one_put_in_a_hundred()
  {
-    let _memory = holding_mib(1_950);
+    let _memory = holding_mib(470);
     refuses_at_most_one_in_a_hundred(&SMALL, &FOUR_SIZES);
 }
 
 #[test]
 fn a_volume_of_262_144_slots_full_of_small_objects_and_turned_to_bodies_of_15_743_bytes_refuses_at_most_one_put_in_a_hundred()
  {
-    let _memory = holding_mib(1_400);
+    let _memory = holding_mib(350);
     refuses_at_most_one_in_a_hundred(&SMALL, &[15_743]);
 }
 
 #[test]
 fn a_volume_of_262_144_slots_full_of_objects_of_20_000_bytes_and_turned_to_four_sizes_refuses_at_most_one_put_in_a_hundred()
  {
-    let _memory = holding_mib(2_400);
+    let _memory = holding_mib(440);
     let full = Full {
         units: 1_370_000,
         resident: 20_000,
