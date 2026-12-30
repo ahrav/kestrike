@@ -1,4 +1,4 @@
-//! The driver submits writes above the transfer limit as consecutive parts under the command's one token.
+//! The driver submits writes and reads above the transfer limit as consecutive parts under the command's one token.
 //!
 //! - PARTS-ONE-TERMINAL: a long write has one completion, delivered once the last part the device took has posted
 //!   its end. Until then the device may move bytes of the command's memory, so the caller's buffer and every place
@@ -61,52 +61,6 @@ pub(crate) fn share(len: u32, most: u32) -> u32 {
 pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
     let rest = commands.checked_sub(1)?;
     rest.checked_mul(each)?.checked_add(long.max(each))
-}
-
-/// The length of the parts of a write, by the rate at which the driver sends bytes of such writes.
-///
-/// WIDE-NEAR-FULL-RATE: an `st1` volume lends a store of operations above its steady rate, and the parts of a write
-/// draw on it. A window of [`Pace::WINDOW_NS`] in which the driver sent `limit` bytes a second or more makes the
-/// parts of the writes behind it hold up to twice the kind's length, and a window below it ends that. With no
-/// `limit` the parts keep the kind's length.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Pace {
-    limit: Option<u64>,
-    since: u64,
-    bytes: u64,
-    wide: bool,
-}
-
-impl Pace {
-    pub(crate) const WINDOW_NS: u64 = 250_000_000;
-
-    pub(crate) const fn at(limit: Option<u64>) -> Self {
-        Self {
-            limit,
-            since: 0,
-            bytes: 0,
-            wide: false,
-        }
-    }
-
-    /// The most bytes of one part of a write that leaves at `now_ns`, where the kind's parts hold `part` bytes.
-    pub(crate) fn most(&mut self, now_ns: u64, part: u32) -> u32 {
-        let Some(limit) = self.limit else {
-            return part;
-        };
-        let elapsed = now_ns.saturating_sub(self.since);
-        if elapsed >= Self::WINDOW_NS {
-            let sent = u128::from(self.bytes) * 1_000_000_000;
-            self.wide = sent >= u128::from(limit) * u128::from(elapsed);
-            (self.since, self.bytes) = (now_ns, 0);
-        }
-        part << u32::from(self.wide)
-    }
-
-    /// Counts a write of `len` bytes that the device took.
-    pub(crate) fn sent(&mut self, len: u32) {
-        self.bytes += u64::from(len);
-    }
 }
 
 impl Parts {

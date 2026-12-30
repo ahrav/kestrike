@@ -122,6 +122,7 @@ fn twenty_seconds(begun: Instant, _: Duration) -> Duration {
 impl Cell {
     pub(in crate::tools) fn new(label: &str) -> Cell {
         let scratch = Scratch::new(label);
+        let manifest_owner = fs::metadata(&scratch.0).expect("the scratch").uid();
         let host = Host {
             root: scratch.0.clone(),
             number,
@@ -141,6 +142,7 @@ impl Cell {
             now_us,
             pause: std::thread::sleep,
             file_size: || Ok(u64::MAX),
+            manifest_owner,
         };
         let cell = Cell { scratch, host };
         cell.write("sys/devices/virtual/dmi/id/product_name", PRODUCT);
@@ -2557,6 +2559,25 @@ fn a_side_counts_five_seconds_of_a_drive_and_not_of_its_queues_together() {
 }
 
 #[test]
+fn a_side_of_bytes_that_states_a_longer_run_than_the_command_saw_is_refused() {
+    let shape = "--load sequential-write --depth 2 --queues 2 --bytes 400000000";
+    for runtime in ["20313", "18446744073709551615"] {
+        let mut cell = Cell::new("measure-raw-overlong");
+        cell.host.clock = |_, _| Duration::from_secs(20);
+        let stated = STAND_IN.replace("$((span + ${late[number]:-0}))", runtime);
+        assert_ne!(stated, STAND_IN);
+        crate::stand_in::executable(&cell.at("fio"), &stated);
+        let (drive, workload) = (cell.drive(0), sized(&cell, EVEN, 64));
+        let line = format!("{drive} {COMMON} --workload {workload} {shape}");
+        let refusal = cell
+            .run(Word::Point, &line)
+            .expect_err("20,000 ms and a 64th are 20,312");
+        let cause = format!("fio states a run of {runtime} ms, and the command saw 20000, which");
+        assert!(refusal.contains(&cause), "{refusal}");
+    }
+}
+
+#[test]
 fn drives_that_counted_for_unlike_times_give_no_joint_rate() {
     let shape = "--load sequential-write --depth 2 --queues 1 --bytes 400000000";
     for (slow, joint) in [(10, true), (9, true), (8, false)] {
@@ -2578,6 +2599,20 @@ fn drives_that_counted_for_unlike_times_give_no_joint_rate() {
             );
         }
     }
+}
+
+#[test]
+fn a_drive_whose_sizes_ran_10_and_12_s_gives_no_joint_rate_with_one_of_10_s() {
+    let cell = Cell::new("measure-raw-apart-sizes");
+    cell.write("behavior", "late=([1]=2000)\n");
+    let drives = format!("{} {}", cell.drive(0), cell.drive(1));
+    let shape = "--load mixed-95-5 --depth 2 --queues 1 --rate 20010";
+    let line = format!("{drives} {COMMON} --workload {} {shape}", workload());
+    let refusal = cell
+        .run(Word::Point, &line)
+        .expect_err("rates over 12 s and over 10 s");
+    let cause = "one drive counted 10000 ms and another 12000, so no rate is of them together";
+    assert!(refusal.contains(cause), "{refusal}");
 }
 
 #[test]

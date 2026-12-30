@@ -348,6 +348,7 @@ impl Zone {
             let inputs = Inputs {
                 statuses,
                 other_version_statuses: 0,
+                unstarted_owners: None,
                 heartbeats: &slices(&beats),
                 probes: &slices(&probes),
                 sync: handed.as_ref().map(|records| Synced {

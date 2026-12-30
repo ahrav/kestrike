@@ -7128,7 +7128,6 @@ fn windowed_load(windows: usize) -> Windowed {
         let mut moved = false;
         while let Some(range) = reader.next_read() {
             moved = true;
-            held = held.max(reader.issued - reader.decode.released());
             if !seen.insert(range.start()) {
                 match range.start() < delta {
                     true => slot_again += 1,
@@ -7136,7 +7135,9 @@ fn windowed_load(windows: usize) -> Windowed {
                 }
             }
             let read = &bytes[range.start() as usize..range.end() as usize];
-            if let Some(job) = reader.completed_copy(range, read).job() {
+            let job = reader.completed_copy(range, read).job();
+            held = held.max(reader.held());
+            if let Some(job) = job {
                 reader.decode().landed(run(job));
             }
         }

@@ -313,6 +313,10 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.disk.long_write()
     }
 
+    fn long_read(&self) -> u32 {
+        self.disk.long_read()
+    }
+
     unsafe fn submit_read(
         &mut self,
         token: CommandToken,

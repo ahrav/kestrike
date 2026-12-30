@@ -157,7 +157,8 @@ where
     let device = RefCell::new(device);
     let lived = (|| {
         let view = plan.view(arena)?;
-        let transport = owner.card.open(plan.wire(storage)?)?;
+        let wire = plan.wire(storage)?.asked_from(plan.seats());
+        let transport = owner.card.open(wire)?;
         let moved = || owner.card.moved();
         let lived = life(Parts {
             plan,
@@ -369,6 +370,8 @@ impl<R: Ranges> owner_body::Owner for Process<'_, R> {
             client: None,
             returned: None,
             proof,
+            stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -442,6 +445,10 @@ impl<H: Holding> Holding for Closing<'_, H> {
             Turn::Stopped | Turn::Lending | Turn::Closing => {}
         }
         turned
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.holder.turn_beside(now_us)
     }
 
     fn close(&mut self, now_us: u64) {
@@ -981,7 +988,10 @@ pub(super) fn phase(name: &str, paced: bool, owners: &[Offered<'_>]) -> Result<V
 pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
     let limit = spdk_sys::RTE_MAX_LCORE;
     let mut named = BTreeMap::<usize, String>::new();
+    let watches = |thread: &str| thread.starts_with("the watcher of");
     let mut name = |processor: usize, thread: String| match named.get(&processor) {
+        // Two owners may share the thread that hands their datagrams over.
+        Some(first) if watches(first) && watches(&thread) => Ok(()),
         Some(first) => Err(format!(
             "processor {processor} is named for {first} and for {thread}"
         )),
@@ -1033,6 +1043,7 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
             "laid_lines": seats.lines.word(),
             "changed_byte": seats.changes,
             "large_prepares": seats.prepares.word(),
+            "ttl_s": seats.ttl_ms / 1000,
             "node": seats.node,
         }));
     }

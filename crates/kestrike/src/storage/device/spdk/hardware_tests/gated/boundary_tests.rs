@@ -854,6 +854,10 @@ fn probe_records_a_reply_that_its_operation_does_not_produce_under_the_reply_s_o
             [Outcome::Hit, Outcome::Miss],
         ),
         (
+            [Replied::Refused, served(Vec::new(), false)],
+            [Outcome::Refused, Outcome::Hit],
+        ),
+        (
             [served(vec![7], true), Replied::Miss],
             [Outcome::Mismatched, Outcome::Miss],
         ),

@@ -15,6 +15,9 @@ use crate::net::Status;
 
 /// A paced phase fails when more than one in `LATE_IN` counted sends is late.
 pub(super) const LATE_IN: u64 = 1_000;
+/// A phase fails when more than one in `ASKED_AGAIN_IN` counted gets was refused under pressure and asked again. A phase of fewer gets than `ASKED_AGAIN_OF` shows no such share, since the gets that still drain at one instant can refuse several at once.
+pub(super) const ASKED_AGAIN_IN: u64 = 1_000;
+const ASKED_AGAIN_OF: u64 = 10_000;
 /// Where the kind's bound lies below it, one send that begins later than this fails its phase: its sender stood still.
 const STANDSTILL_NS: u64 = 1_000_000;
 const MS: u64 = 1_000_000;
@@ -36,7 +39,139 @@ const TENTH_NS: u128 = 10_000_000_000;
 
 /// `clock` returns `CLOCK_MONOTONIC` in nanoseconds. The load and its peers read this clock.
 pub(super) fn clock() -> Option<u64> {
+    #[cfg(test)]
+    if let Some(now) = turns::read() {
+        return Some(now);
+    }
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
+}
+
+#[cfg(test)]
+pub(super) mod turns {
+    use std::cell::RefCell;
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    const READS: u32 = 8;
+    const LOOK: Duration = Duration::from_millis(1);
+    const IDLE_NS: u64 = 500_000;
+
+    struct Clock {
+        now: u64,
+        step_ns: u64,
+        idle_until: u64,
+        reads: Vec<Option<u32>>,
+    }
+
+    #[derive(Clone)]
+    struct Turns(Arc<(Mutex<Clock>, Condvar)>);
+
+    impl Turns {
+        fn clock(&self) -> MutexGuard<'_, Clock> {
+            self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        fn seat(&self) -> Seat {
+            let mut clock = self.clock();
+            clock.reads.push(Some(0));
+            Seat {
+                turns: self.clone(),
+                at: clock.reads.len() - 1,
+            }
+        }
+    }
+
+    pub(in super::super) struct Seat {
+        turns: Turns,
+        at: usize,
+    }
+
+    thread_local! {
+        static SEAT: RefCell<Option<Seat>> = const { RefCell::new(None) };
+    }
+
+    impl Seat {
+        fn read(&self) -> u64 {
+            let mut clock = self.turns.clock();
+            let mut now = clock.now;
+            if clock.reads[self.at] >= Some(READS) {
+                let moved = &self.turns.0.1;
+                let waited = moved.wait_timeout_while(clock, LOOK, |clock| clock.now == now);
+                clock = waited.unwrap_or_else(PoisonError::into_inner).0;
+                now = clock.now;
+            }
+            clock.reads[self.at] = clock.reads[self.at].map(|reads| reads + 1);
+            if clock.reads.iter().flatten().all(|reads| *reads > 0) {
+                clock.now += match now.saturating_add(IDLE_NS) <= clock.idle_until {
+                    true => IDLE_NS,
+                    false => clock.step_ns,
+                };
+                clock
+                    .reads
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|reads| *reads = 0);
+                self.turns.0.1.notify_all();
+            }
+            clock.now
+        }
+    }
+
+    impl Drop for Seat {
+        fn drop(&mut self) {
+            self.turns.clock().reads[self.at] = None;
+        }
+    }
+
+    pub(in super::super) struct Begun;
+
+    impl Drop for Begun {
+        fn drop(&mut self) {
+            hold(None);
+        }
+    }
+
+    pub(in super::super) fn begin(step_ns: u64) -> Begun {
+        let clock = Clock {
+            now: 1_000_000_000,
+            step_ns,
+            idle_until: 0,
+            reads: Vec::new(),
+        };
+        hold(Some(
+            Turns(Arc::new((Mutex::new(clock), Condvar::new()))).seat(),
+        ));
+        Begun
+    }
+
+    pub(in super::super) fn another() -> Option<Seat> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.seat()))
+    }
+
+    pub(in super::super) fn hold(seat: Option<Seat>) {
+        SEAT.set(seat);
+    }
+
+    /// Takes the calling thread's turn off it.
+    pub(in super::super) fn leave() -> Option<Seat> {
+        SEAT.take()
+    }
+
+    pub(in super::super) fn read() -> Option<u64> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(Seat::read))
+    }
+
+    pub(in super::super) fn now() -> Option<u64> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.clock().now))
+    }
+
+    pub(in super::super) fn idle_until(instant: u64) {
+        SEAT.with_borrow(|seat| {
+            if let Some(seat) = seat {
+                seat.turns.clock().idle_until = instant;
+            }
+        });
+    }
 }
 
 /// The load plans `Op::Get` and `Op::Fill` sends.
@@ -95,6 +230,8 @@ pub(super) struct Answer {
     pub(super) waited: bool,
     /// The frames of a get, or the DATA fragments of a fill, that the peer handed over once more.
     pub(super) again: u32,
+    /// The requests by which the peer asked a get again that the owner had refused for want of a place, a buffer or a read's record. The get's other instants are those of its first request and of its last answer.
+    pub(super) asked_again: u32,
     /// The frames of the send that the peer's end wrote into a posted buffer of the owner behind a clock reading ahead of the send's planned instant. A fill's body laid ahead is no frame.
     pub(super) written_ahead: u16,
     /// For each fill, the phase diagnostic reports `ahead` as counts of headers, count raises, and commands ahead of the fill's planned instant, in that order.
@@ -831,6 +968,8 @@ pub(super) struct Stated {
     pub(super) copied: u64,
     /// The frames of gets, then the fragments of fills, that the peer handed over once more.
     pub(super) again: [u64; 2],
+    /// The gets that the owner refused for want of a place, a buffer or a read's record and the peer asked again, once or oftener.
+    pub(super) gets_asked_again: u64,
     /// Fills whose whole body lay in the owner's posted buffers when the peer began them.
     pub(super) laid: u64,
     /// The sum of the sends' [`Answer::written_ahead`].
@@ -957,6 +1096,7 @@ impl Stated {
             wrote: Wrote::default(),
             copied: 0,
             again: [0; 2],
+            gets_asked_again: 0,
             laid: 0,
             written_ahead: 0,
             ahead: [0; 3],
@@ -1083,10 +1223,15 @@ impl Stated {
                 Some(get) => get.end_kind.missed().then_some(get.end),
                 None => due,
             };
+            // A frame leaves between `wrote` and `sent`: a thread that stands still between the two marks `sent` behind an owner that has the frame already and asks for the body.
+            let left = match answer.wrote {
+                0 => answer.sent,
+                wrote => wrote.min(answer.sent),
+            };
             let said = match answer.end_kind {
                 End::Unanswered | End::Refused(_) => true,
                 End::Hit | End::Miss | End::Unlike => !fill,
-                End::Stored => fill && (answer.sent..=answer.end).contains(&answer.first_data),
+                End::Stored => fill && (left..=answer.end).contains(&answer.first_data),
                 End::Unsent => false,
             };
             let timely = answer.end_kind == End::Unanswered || began && answer.end >= answer.sent;
@@ -1117,6 +1262,7 @@ impl Stated {
                 End::Refused(_) => true,
                 ended => ended.missed(),
             });
+            self.turned_away += u64::from(answer.asked_again);
             if began {
                 let first = self.first_sent.get_or_insert(answer.sent);
                 *first = answer.sent.min(*first);
@@ -1137,6 +1283,7 @@ impl Stated {
                 *self.with_data.entry(send.body.1).or_default() += u64::from(answer.with_data);
             }
             self.again[usize::from(fill)] += u64::from(answer.again);
+            self.gets_asked_again += u64::from(answer.asked_again > 0);
             let ready = if paced { release.unwrap_or(from) } else { from };
             let behind_ns = match began {
                 true => answer.sent.saturating_sub(ready),
@@ -1260,6 +1407,12 @@ impl Stated {
                 format!("the owner stored send {send}, a fill, from a laid body whose byte {byte} was changed")
             });
         }
+        let (again, gets) = (self.gets_asked_again, self.offered - self.fills_offered);
+        if gets >= ASKED_AGAIN_OF && again.saturating_mul(ASKED_AGAIN_IN) > gets {
+            self.fail(|| {
+                format!("{again} of {gets} gets were refused under pressure and asked again, more than 1 in {ASKED_AGAIN_IN}")
+            });
+        }
         let (late, offered, late_ns) = (self.late, self.offered, self.late_ns);
         if self.pace == (Pace::Given { flood: true }) {
             if self.flood_sign().is_none() {
@@ -1351,6 +1504,7 @@ impl Stated {
             "in_flight_most": {"gets": self.most.0, "puts": self.most.1, "small_puts": self.most.2},
             "failed": self.failed,
         });
+        stated["gets_asked_again"] = json!(self.gets_asked_again);
         if let Some(allowed) = self.allowed {
             stated["evicted_ahead_of_the_stop"] = json!(allowed);
         }
@@ -1459,12 +1613,13 @@ const OWNER_SAYS: [(&str, &str); 3] = [
 
 /// The owner's counts of requests that it ended with an error's status, each in one count alone. A GET of a key that the
 /// owner does not hold ends in `serve_errors`; a PUT refused behind its BEGIN ends in one of the last three.
-pub(super) const TURNED_AWAY: [&str; 15] = [
+/// `serve_refused_draining` is no part of the sum: it counts refusals of the first four again, those of a GET that came
+/// while an ended one still drained.
+pub(super) const TURNED_AWAY: [&str; 14] = [
     "serve_refused_busy",
     "serve_refused_peer",
     "serve_refused_table",
     "serve_refused_reads",
-    "serve_refused_draining",
     "serve_refused_deadline",
     "serve_errors",
     "put_refused_live",
@@ -1539,15 +1694,15 @@ impl Said {
     }
 }
 
-/// `listed` accepts a list whose entries each hold three values, a number or null, and a byte count.
 fn listed(seconds: &Value) -> bool {
     let read = |second: &Value| {
         let members = second.as_array().map(Vec::as_slice);
-        let Some([least, at_drive, gaps, bytes]) = members else {
+        let Some([least, at_drive, gaps, bytes, counts @ ..]) = members else {
             return false;
         };
         let stated = |value: &Value| value.is_null() || value.is_u64();
-        [least, at_drive, gaps].into_iter().all(stated) && bytes.is_u64()
+        let held = [least, at_drive, gaps].into_iter().all(stated) && bytes.is_u64();
+        held && counts.len() == 5 && counts.iter().all(stated)
     };
     seconds
         .as_array()

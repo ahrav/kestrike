@@ -72,6 +72,7 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
         copied: false,
         waited: false,
         again: 0,
+        asked_again: 0,
         written_ahead: 0,
         ahead: [0; 3],
         end_kind: if fill { End::Stored } else { End::Hit },
@@ -473,6 +474,48 @@ fn a_refused_fill_or_get_counts_under_its_reason_is_no_end_and_fails_a_counted_p
     );
 }
 
+/// The wait of a get that was asked again stands in its time, each refusal stands in the client's sum, which the owner's has
+/// to equal, and one get in 1,000 is the most that a phase of 10,000 gets or more takes.
+#[test]
+fn a_get_asked_again_is_counted_with_its_wait_and_more_than_one_in_a_thousand_fail_the_phase() {
+    let mut laid = load(4, Compare::Whole);
+    laid.phase(Ask::Standing).unwrap();
+    let pace = Pace::Half(2_000);
+    let asked = Ask::Hits {
+        pace,
+        sends: 10_000,
+    };
+    let sends = laid.phase(asked).unwrap().sends;
+    let phase = |gets: usize, again: usize| {
+        let answer = |(at, send): (usize, &Planned)| match at < again {
+            true => Answer {
+                asked_again: 3,
+                ..answered(send, 0, 700_000)
+            },
+            false => answered(send, 0, 40_000),
+        };
+        let answers: Vec<Answer> = sends[..gets].iter().enumerate().map(answer).collect();
+        counted(pace, &sends[..gets], &answers)
+    };
+    let mut ten = phase(10_000, 10);
+    let counts = (ten.offered, ten.ended, ten.turned_away);
+    assert_eq!(
+        (counts, ten.failed.as_deref()),
+        ((10_000, 10_000, 30), None)
+    );
+    let said = ten.json(told());
+    assert_eq!(said["gets_asked_again"], 10);
+    let longest = said["gets"].as_array().unwrap().iter();
+    let longest = longest.filter_map(|class| class["max_ns"].as_u64()).max();
+    assert_eq!(longest, Some(700_000));
+    assert_eq!(
+        phase(10_000, 11).failed.as_deref(),
+        Some("11 of 10000 gets were refused under pressure and asked again, more than 1 in 1000")
+    );
+    let few = phase(1_500, 47);
+    assert_eq!((few.gets_asked_again, few.failed), (47, None));
+}
+
 #[test]
 fn a_get_of_an_evicted_key_is_a_miss_and_no_failure() {
     let mut load = load(4, Compare::Whole);
@@ -713,7 +756,10 @@ fn report() -> Value {
         "start": "cold",
         "plan": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
         "ran": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
-        "drive_seconds": [[[null, null, null, 0]], [[4, 900, 70, 1_024], [5, 800, 60, 2_048]]],
+        "drive_seconds": [
+            [[null, null, null, 0, 0, 0, 0, 0, 0]],
+            [[4, 900, 70, 1_024, 1, 2, 3, 4, 5], [5, 800, 60, 2_048, null, null, null, null, null]],
+        ],
         "owner_refused": [refusals(0), refusals(0)],
         "passes": [{"begun": 1}, {"begun": 0}],
         "stood": [{"writes": 3}, {"writes": 0}],
@@ -753,8 +799,8 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         (&json!(0), &json!(0))
     );
     let seconds = json!({
-        "1-lay": [[null, null, null, 0]],
-        "2-hits": [[4, 900, 70, 1_024], [5, 800, 60, 2_048]],
+        "1-lay": [[null, null, null, 0, 0, 0, 0, 0, 0]],
+        "2-hits": [[4, 900, 70, 1_024, 1, 2, 3, 4, 5], [5, 800, 60, 2_048, null, null, null, null, null]],
     });
     assert_eq!(made["drive_seconds"], seconds);
     assert_eq!(made["phases"][1]["index"], 2);
@@ -796,7 +842,7 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         unread,
         Err("the owner's report could not read ran.gets".to_owned())
     );
-    let refused: [&dyn Fn(&mut Value); 14] = [
+    let refused: [&dyn Fn(&mut Value); 17] = [
         &|report| report["dropped_by"] = json!([{}]),
         &|report| report["dropped_by"] = json!([{}, 1]),
         &|report| report["record_waits"] = json!([0]),
@@ -805,7 +851,10 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         &|report| report["owner_refused"] = json!([{}, 3]),
         &|report| report["owner_refused"] = json!([{"serve_errors": null}, refusals(0)]),
         &|report| report["drive_seconds"] = json!([[]]),
-        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, null]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, null, 1, 2, 3, 4, 5]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, 1_024]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, 1_024, 1, 2, 3, 4, "5"]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, 1_024, 1, 2, 3, 4, 5, 6]]]),
         &|report| report["store_ms"] = Value::Null,
         &|report| report["owner_code"] = json!("of the cell"),
         &|report| report["card"] = Value::Null,
@@ -909,6 +958,41 @@ fn an_owner_whose_life_ends_ahead_of_the_stop_cuts_the_run() {
         Some("the owner reached no serving turn within the wait")
     );
     assert_eq!(ended.report, Ok(()));
+}
+
+/// The thread that hands a frame over can stand still between the hand-over and its second mark. The owner then has the
+/// frame, and the peer sends the body, ahead of that mark. DATA ahead of the frame's write is still refused, and the send
+/// counts as late by the mark.
+#[test]
+fn a_fill_s_body_may_leave_ahead_of_the_mark_behind_its_first_frame_and_not_ahead_of_the_write() {
+    let mut load = load(4, Compare::Whole);
+    let pace = Pace::Half(2_000);
+    let fills = Ask::Fills {
+        pace,
+        sends: 2,
+        passes: 1,
+    };
+    let phase = load.phase(fills).unwrap();
+    let last = phase.sends.len() - 1;
+    let with = |wrote: u64, first_data: u64| {
+        let begun = |at: usize| BEGIN + phase.sends[at].at;
+        let mut answers: Vec<Answer> = (phase.sends.iter())
+            .map(|send| answered(send, 0, 40_000))
+            .collect();
+        answers[last].sent = begun(last) + 7_186;
+        answers[last].wrote = if wrote == 0 { 0 } else { begun(last) + wrote };
+        answers[last].first_data = begun(last) + first_data;
+        let mut stated = Stated::new("fills", pace, CLASSES.len(), 10_000);
+        stated.count(&phase.sends, phase.lead, BEGIN, &answers, false);
+        stated.judge();
+        (stated.failed, stated.late)
+    };
+    assert_eq!(with(34, 3_163), (None, 0));
+    let contradicts = Some(format!(
+        "the peer's answer to send {last} contradicts the send"
+    ));
+    assert_eq!(with(34, 33).0, contradicts);
+    assert_eq!(with(0, 3_163).0, contradicts);
 }
 
 #[test]
@@ -1508,6 +1592,21 @@ fn a_phase_of_fills_on_a_full_volume_evicts_or_gives_no_figure() {
     assert_eq!(run(Life::Full, [9, 0]), json!(nothing));
     assert_eq!(run(Life::Full, [9, 1]), Value::Null);
     assert_eq!(run(Life::Asked, [9, 0]), Value::Null);
+}
+
+#[test]
+fn a_refusal_behind_a_get_that_still_drains_counts_once_in_the_owner_s_sum() {
+    // One get of the phase finds its key absent, and one is refused for want of a place.
+    let edit = |report: &mut Value| {
+        let mut counts = refusals(1);
+        counts["serve_refused_peer"] = json!(1);
+        counts["serve_refused_draining"] = json!(1);
+        report["owner_refused"][1] = counts;
+    };
+    let refused = Some((2, End::Refused(STORAGE_PRESSURE)));
+    let ended = judged(Life::Asked, json!([0, 0]), refused, &edit).unwrap();
+    let sums = json!({"client": 2, "owner": 2, "given_up": 0});
+    assert_eq!(ended["phases"][1]["turned_away"], sums);
 }
 
 #[test]

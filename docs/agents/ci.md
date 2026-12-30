@@ -173,7 +173,7 @@ Pull requests and pushes to `main` run, in dependency order:
    file,
    `a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it`
    among them, and one of `campaign/seeds/fuzz_tests.rs`.
-   The same holds for three cases outside the list. The namespace legs of
+   The same holds for five cases outside the list. The namespace legs of
    `a_pidfd_is_owned_only_through_records_beneath_the_held_proc` in
    `crates/kestrike-tools/tests/process_support/mod.rs` need
    `unshare --user --map-root-user --mount`, print `not run` under the
@@ -186,11 +186,17 @@ Pull requests and pushes to `main` run, in dependency order:
    `not run` path held. The case
    `a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id`
    of `crates/kestrike-tools/src/tools/pre_push_checks/worktree_tests.rs`
-   prints `skipped:` and passes the same way. These are the cases this
+   prints `skipped:` and passes the same way. So do
+   `a_start_takes_one_inode_on_two_mounts_for_two_directories` of
+   `crates/kestrike/src/native/hosted_tests/two_mounts.rs`, which prints
+   `not run`, and
+   `an_input_under_a_bind_mount_of_the_evidence_directory_is_refused` of
+   `crates/kestrike-tools/src/tools/lane_read/artifact_tests.rs`, which
+   prints `skipped:`. These are the cases this
    guide names; a further case that mounts passes held without its body
    as well. Where the suite runs held, the lane therefore shows no mount
-   of these three: the namespace legs of the first, the mount of the
-   tree-removal case that the second starts, and the body of the third.
+   of these five: the namespace legs of the first, the mount of the
+   tree-removal case that the second starts, and the bodies of the others.
    The second still asserts held: its child passes one case and reports
    no attempted mount.
    The test harness keeps the output of a passing case, so `run.txt`
@@ -897,7 +903,10 @@ Pull requests and pushes to `main` run, in dependency order:
    setter in the variable, and an empty value fails as an unset one
    does. The step is the tree's one setter of the cfg and of the marker,
    and the marker stands in no flags variable, so a command that only
-   inherits the step's flags carries none. Behind the step's three
+   inherits the step's flags carries none. The step names no instance in
+   `KESTRIKE_LAB_INSTANCE`, the variable in which a lab build names the
+   host that builds it: its programs open no device on any host, and its
+   cases state that they open none. Behind the step's three
    commands the lane case of the guard runs in the step's directory.
    `lab-owner` builds the owner binary under the step's environment, as
    `build --locked -p kestrike-aws --bin kestrike-owner`, through `step`
@@ -1259,7 +1268,7 @@ Run the full suite and the remaining commands there once.
 | `workspace` | the atomic-site census check | At each landing run `bash scripts/tool.sh classify-atomics check`. The suite runs `classify_atomics::` in the `kestrike-tools` library. A split suite must include `cargo test --locked -p kestrike-tools --lib` or shards that together cover that target. Do not repeat the census cases in a second command. |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
-| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
+| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lints and cases of the performance contracts' two packages, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
 | `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool builds the suite's test programs in one build step, runs the suite as three streams side by side, takes its two listings and then judges once, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the streams' output and the suite's status |
 | `rc11` | the pinned herd7, each litmus outcome of [the lane's two sets](#the-litmus-sets-of-the-rc11-lane), each set's receipt, and the credit of the RC11 set's receipt | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
@@ -9375,7 +9384,13 @@ one act is to make that empty directory and give it to the user
 (`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`, which fails on a name that
 stands); and each process of that user is inside the trust
 boundary. The lanes link whatever stands at that path, and the committed records hold no archive
-digest. Where an account that runs jobs must not write an install, the operator makes it
+digest. A release build of `kestrike` stops over an install that lacks one of the patches `0008`
+to `0011` of `crates/spdk-sys/native/patches`, as
+[The tool native-install](tools.md#the-tool-native-install) states: the `loom` lane on a module of
+`kestrike`, the two `tag-compare` lanes, the `fuzz` and `fuzz-smoke` lanes, and the `workspace`
+lane's test targets of `kestrike-c`, which build the shipped library. The other lanes build the
+debug profile and go on with one warning. So a registration that runs one of these lanes needs an
+install made from a tree that holds each patch of the tree the lane builds. Where an account that runs jobs must not write an install, the operator makes it
 read-only for that account by the operator's own means before a registration takes jobs,
 whether `build` made the install or the commands of `crates/spdk-sys/src/lib.rs` by hand; that
 act is the operator's and stands outside `install.sh`. The install under

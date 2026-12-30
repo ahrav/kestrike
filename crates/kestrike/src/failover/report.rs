@@ -164,7 +164,7 @@ pub use headroom::{
 pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 14;
+pub const SCHEMA: u16 = 15;
 pub const READS: (u16, u16) = (9, 15);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
@@ -221,8 +221,8 @@ const HEADER_LEN: usize = 48;
 /// two flagged values, the producer gauge, the host recovery I/O gauge and the writer's instance field.
 const HOST_10: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD + 1 + 9;
 const HOST_11: usize = HOST_10 + 9;
-const HOST_LEN: usize = HOST_11 + 9;
-const HOST_15: usize = HOST_LEN + 9;
+const HOST_12: usize = HOST_11 + 9;
+const HOST_LEN: usize = HOST_12 + 9;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
@@ -259,8 +259,8 @@ const fn host_len(schema: u16) -> Option<usize> {
     match schema {
         9 | 10 => Some(HOST_10),
         11 => Some(HOST_11),
-        12..=14 => Some(HOST_LEN),
-        15 => Some(HOST_15),
+        12..=14 => Some(HOST_12),
+        15 => Some(HOST_LEN),
         _ => None,
     }
 }
@@ -316,8 +316,8 @@ const _: () = assert!(
         && ENTRY_15 == 697
         && HOST_10 == 256
         && HOST_11 == 265
-        && HOST_LEN == 274
-        && HOST_15 == 283
+        && HOST_12 == 274
+        && HOST_LEN == 283
         && MAX_LEN == 89_579
 );
 const _: () = assert!(
@@ -3347,7 +3347,7 @@ impl Writer {
         let counts = match host_len(schema) {
             Some(HOST_10) => 0,
             Some(HOST_11) => 1,
-            Some(HOST_LEN) => 2,
+            Some(HOST_12) => 2,
             _ => 3,
         };
         let mut rest = rest;
