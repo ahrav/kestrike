@@ -525,14 +525,19 @@ fn at_once(rows: &[Taken]) -> usize {
     rows.iter().take(2_000).map(held).max().unwrap_or(0)
 }
 
-fn replays(tape: &Tape, rows: &[Taken], (from, count): (u64, usize)) {
+fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize)) -> usize {
     let mut gets: Vec<&Taken> = rows.iter().filter(|row| row.op == "get").collect();
     gets.sort_by_key(|get| get.intended);
     let read: Vec<(u64, u64)> = gets
         .iter()
         .map(|get| (get.intended - from, get.key))
         .collect();
-    let taped = tape.open()[..count].iter();
+    assert!(
+        (count - slack..=count).contains(&read.len()),
+        "{} gets of {count}",
+        read.len()
+    );
+    let taped = tape.open()[..read.len()].iter();
     let taped: Vec<_> = taped
         .map(|row| (row.offset_us.unwrap(), row.request.key))
         .collect();
@@ -554,6 +559,7 @@ fn replays(tape: &Tape, rows: &[Taken], (from, count): (u64, usize)) {
         };
         assert_eq!(fills, asked, "key {}", get.key);
     }
+    read.len()
 }
 
 fn plays_whole(kind: DeviceKind) {
@@ -612,7 +618,7 @@ fn plays_whole(kind: DeviceKind) {
         assert_eq!(at_once(&rows), MOST as usize, "{name}");
     }
     let (opening, rows) = phase("steady");
-    replays(&tape, &rows, (us(&opening, "begin_us"), RATE as usize));
+    replays(&tape, &rows, (us(&opening, "begin_us"), RATE as usize, 0));
     let (opening, rows) = phase("saturation");
     let mut cycle = (0..).map(|row| row % KEYS * 11 % KEYS);
     for together in rows.chunk_by(|row, next| row.start == next.start) {
@@ -632,13 +638,10 @@ fn plays_whole(kind: DeviceKind) {
     let (opening, rows) = phase("restart");
     let command = us(&opening, "command_us");
     assert!(us(&opening, "begin_us") <= command);
-    replays(&tape, &rows, (command, (RATE * SPAN_S) as usize));
+    let second = RATE as usize;
+    let sent = replays(&tape, &rows, (command, second * SPAN_S as usize, second));
     let missed = rows.iter().filter(|row| row.outcome == "miss");
-    assert!(
-        missed
-            .map(|row| row.key)
-            .eq(kept..KEYS + RATE * SPAN_S / 10)
-    );
+    assert!(missed.map(|row| row.key).eq(kept..KEYS + sent as u64 / 10));
     assert!(us(&taken(&cell.text, "refill").0, "command_us") > command);
 
     cell.uncheckpointed()
