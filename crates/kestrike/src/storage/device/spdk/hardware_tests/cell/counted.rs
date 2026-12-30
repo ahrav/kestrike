@@ -438,6 +438,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     };
     Reader::held(OWNER, &word, "the one word is product", word == PRODUCT)?;
     Reader::held(OWNER, &word, NO_OWNER, super::shipped::STARTS)?;
+    super::shipped::built_here()?;
     if let Some(name) = set(&STANDING) {
         return Err(format!("{name}: no word beside {product}"));
     }

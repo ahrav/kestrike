@@ -4,7 +4,8 @@
 //! Invariants this file keeps:
 //!
 //! - REFUSE-BEFORE-ACCESS: the command line, the status descriptor it names where a supervisor started the
-//!   run (`frames::sink`), the configuration, the key file and every value with a
+//!   run (`frames::sink`), the configuration, the key file, the host that built the program (`BuiltHere::ask`) and
+//!   every value with a
 //!   constructor of its own (`Plan::of`) are judged, in that order, ahead of the owner lock and of the first
 //!   device, store or port, and a refusal of any of them ends the run with the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
@@ -105,7 +106,7 @@ use kestrike::host::plan::{self, Plan};
 use kestrike::host::several::{self, Road, Unplanned};
 use kestrike::host::several_start::{Site, Unreadied, readied};
 use kestrike::host::time_namespace::{self, Source};
-use kestrike::host::{HostGate, LabQualification};
+use kestrike::host::{BuiltElsewhere, BuiltHere, HostGate, LabQualification};
 use kestrike::native::{DmaObserved, Ended, LEFT, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
 use kestrike::soak::recorded_layout;
@@ -203,6 +204,9 @@ impl Words {
     }
 }
 
+/// The question whether this binary was built on the host that runs it.
+pub(crate) type Built = dyn Fn(&Host) -> Result<BuiltHere, BuiltElsewhere>;
+
 pub(crate) type Entered<'a> =
     dyn Fn(&Config, &Path, (u64, u64, usize), (CpuSet, u32)) -> Result<Seated, String> + 'a;
 
@@ -217,6 +221,8 @@ pub(crate) type Entered<'a> =
 /// the inventory.
 pub(crate) struct Start<'a> {
     pub(crate) host: &'a Host,
+    /// The host's answer to whether this binary was built on it (`BuiltHere::ask`).
+    pub(crate) built: &'a Built,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) metadata: &'a dyn Metadata,
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
@@ -255,7 +261,8 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let run = || {
         let locks = Path::new(DEVICE_LOCKS);
-        on(&host, locks, words, &mut io::stderr(), &Lines::standard)
+        let asked = (&host, &BuiltHere::ask as &Built);
+        on(asked, locks, words, &mut io::stderr(), &Lines::standard)
     };
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(status) => Some(status),
@@ -292,7 +299,7 @@ pub(crate) fn permits_format(content: Content) -> Result<(), String> {
 /// reader that reads past a mount could show the running boot's mark as another boot's, and the admission
 /// would then remove a mark it is to refuse over.
 pub(crate) fn on(
-    host: &Host,
+    (host, built): (&Host, &Built),
     locks: &Path,
     words: &[OsString],
     err: &mut dyn Write,
@@ -302,6 +309,7 @@ pub(crate) fn on(
     let start = Start {
         host,
         locks,
+        built,
         identity: &|| host.shown_instance_and_boot(),
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
@@ -516,6 +524,7 @@ pub(crate) fn finished(end: End, line: impl Display, lines: Lines) -> u8 {
 /// What a start built ahead of its first lock, store, device or port.
 #[derive(Clone, Copy)]
 struct Planned<'p> {
+    here: BuiltHere,
     words: &'p Words,
     config: &'p Config,
     keys: &'p PrincipalKeys,
@@ -688,6 +697,11 @@ impl Start<'_> {
                 return self.ended(End::Refused, line);
             }
         };
+        // BUILT-HERE stands ahead of every lock and device. The status keeps a supervisor from a next child.
+        let here = match (self.built)(self.host) {
+            Ok(here) => here,
+            Err(refused) => return self.ended(End::Refused, refused.to_string()),
+        };
         let cpus = match (self.cpus)() {
             Ok(sampled) => sampled,
             Err(failed) => return self.ended(End::Failed, failed),
@@ -785,6 +799,7 @@ impl Start<'_> {
             }
         };
         let planned = Planned {
+            here,
             words: &words,
             config: &config,
             keys: &keys,
@@ -805,6 +820,7 @@ impl Start<'_> {
 
     fn started(&self, planned: &Planned<'_>, lines: &Lines) -> (End, String) {
         let Planned {
+            here,
             words,
             config,
             keys,
@@ -896,7 +912,7 @@ impl Start<'_> {
             if let Err(refused) = permits_format(assignment.fields().content) {
                 return short(format!("the assignment: {refused}"));
             }
-            let qualification = LabQualification::new(&assignment);
+            let qualification = LabQualification::new(&assignment, here);
             let (gate, standby) = (
                 HostGate::lab(&qualification),
                 StandbyGate::lab(&qualification),

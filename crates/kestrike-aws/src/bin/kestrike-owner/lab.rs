@@ -56,6 +56,7 @@ use kestrike::bind::{Host, Imds, KEPT_ACT, KeptStaging, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_provision;
+use kestrike::host::{BuiltElsewhere, BuiltHere};
 
 pub(crate) mod acts;
 
@@ -95,6 +96,8 @@ impl Metadata for Service {
 /// `proc` on a `proc` mount, so the module's cases, which mount nothing, give the pair they name.
 pub(crate) struct Lab<'a> {
     pub(crate) host: &'a Host,
+    /// The host's answer to whether this binary was built on it (`BuiltHere::ask`).
+    pub(crate) built: &'a dyn Fn(&Host) -> Result<BuiltHere, BuiltElsewhere>,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) metadata: &'a dyn Metadata,
     pub(crate) out: &'a mut dyn Write,
@@ -108,6 +111,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
         host: &host,
+        built: &BuiltHere::ask,
         identity: &|| host.shown_instance_and_boot(),
         metadata: &Service,
         out: &mut out,

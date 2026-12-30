@@ -1245,6 +1245,18 @@ fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     Ok((HostGate::serving(), StandbyGate::qualified()))
 }
 
+/// The host's answer to whether this lab build was built on it, ahead of the run's first device.
+#[cfg(all(kestrike_lab, not(test)))]
+pub(super) fn built_here() -> Result<(), String> {
+    let asked = crate::host::BuiltHere::ask(&crate::bind::Host::system());
+    asked.map(drop).map_err(|refused| refused.to_string())
+}
+
+#[cfg(not(all(kestrike_lab, not(test))))]
+pub(super) fn built_here() -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(all(kestrike_lab, not(test)))]
 fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     let admitted = local.lock.admitted_binding(local.host, local.metadata);
@@ -1252,7 +1264,8 @@ fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     if assignment.fields().content != crate::failover::assignment::Content::Format {
         return Err("the assignment gives no permission to format".to_owned());
     }
-    let qualification = crate::host::LabQualification::new(&assignment);
+    let here = crate::host::BuiltHere::ask(local.host).map_err(|refused| refused.to_string())?;
+    let qualification = crate::host::LabQualification::new(&assignment, here);
     Ok((
         HostGate::lab(&qualification),
         StandbyGate::lab(&qualification),

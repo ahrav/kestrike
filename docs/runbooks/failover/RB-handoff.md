@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 128 |
+| Revision | 129 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -197,17 +197,17 @@ takes syncs, which no program of this tree starts yet.
   A target whose process runs a standby's wait writes them in its first view period (What the code does): wait out
   that period behind its start and read the line again.
   A target that runs the owner program writes none at any restart: compare the `volume_bytes`, `keys_max`,
-  `object_bytes` and `owners` of its owner file with the owner's: the three keys that size a plan's storage
-  (`SIZING` of the owner's plan) and the count of the owners that share the volume. Send nothing while one
+  `object_bytes`, `owners` and `clock` of its owner file with the owner's: the three keys that size a plan's storage
+  (`SIZING` of the owner's plan), the count of the owners that share the volume and the clock that dates a fill's life. Send nothing while one
   differs, and record that no comparison of the code held this handoff.
-  Read the four keys once on each of the two hosts, at the path that `{owner_inventory}` gives for that host's
+  Read the five keys once on each of the two hosts, at the path that `{owner_inventory}` gives for that host's
   owner file, as the owner's user or as root, since the owner refuses a configuration that its group or others
   can read:
-  `grep -E '^(volume_bytes|keys_max|object_bytes|owners)=' {owner_config}`.
+  `grep -E '^(volume_bytes|keys_max|object_bytes|owners|clock)=' {owner_config}`.
   Each host prints one line for each key that its file holds, and the comparison holds where each key's line is
   equal on the two hosts; record the lines. None of the three sizing keys has a default: the owner's loader
   refuses a file that lacks one of them or holds one twice, so a configuration that it admits prints each of them
-  once. `owners` has the default 1: read a file that prints no such line as `owners=1`, and record that. A file that
+  once. `owners` has the default 1 and `clock` the default `fixture`: read a file that prints no such line as `owners=1` or `clock=fixture`, and record that. A file that
   prints anything else is no such configuration: send nothing, record what it prints and escalate to
   `{escalation_owner}`.
   Behind the end of a loss attempt on the same volume the loop names no host

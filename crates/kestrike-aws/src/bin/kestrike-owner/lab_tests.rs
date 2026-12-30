@@ -45,7 +45,7 @@ use kestrike::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabListing, LabStop, lab_client, lab_clock};
-use kestrike::host::{HostGate, LabQualification};
+use kestrike::host::{BuiltElsewhere, BuiltHere, HostGate, LabQualification};
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::store::{Key, StoreError, Version};
@@ -76,11 +76,16 @@ pub(crate) fn verified() -> AuthenticatedAssignment {
     assignment::verify(&signed(), &KEY).expect("the stored assignment verifies under its key")
 }
 
+/// What a simulated case states in the place of the host's answer: it opens no device.
+pub(crate) fn simulated(_: &Host) -> Result<BuiltHere, BuiltElsewhere> {
+    Ok(BuiltHere::no_device())
+}
+
 /// The stored assignment names another instance as its owner, so a qualification that took the owner's name
 /// fails here.
 #[test]
 fn a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment() {
-    let qualification = LabQualification::new(&verified());
+    let qualification = LabQualification::new(&verified(), BuiltHere::no_device());
     assert_eq!(
         (qualification.instance(), qualification.volume()),
         ("i-0123456789abcdef0", "vol-0123456789abcdef0")
@@ -89,13 +94,14 @@ fn a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment(
 
 #[test]
 fn the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification() {
-    let gate: HostGate = HostGate::lab(&LabQualification::new(&verified()));
+    let gate: HostGate = HostGate::lab(&LabQualification::new(&verified(), BuiltHere::no_device()));
     assert_eq!(size_of_val(&gate), 0);
 }
 
 #[test]
 fn the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification() {
-    let gate: StandbyGate = StandbyGate::lab(&LabQualification::new(&verified()));
+    let gate: StandbyGate =
+        StandbyGate::lab(&LabQualification::new(&verified(), BuiltHere::no_device()));
     assert_eq!(size_of_val(&gate), 0);
 }
 
@@ -1101,6 +1107,7 @@ fn invoked_with(
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
         host,
+        built: &simulated,
         identity: &|| identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned())),
         metadata,
         out: &mut out,
@@ -1167,7 +1174,7 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
     let lock = OwnerLock::acquire(&state).expect("the owner lock");
     let verified = lock.verified_assignment().expect("the assignment verifies");
     drop(lock);
-    let qualification = LabQualification::new(&verified);
+    let qualification = LabQualification::new(&verified, BuiltHere::no_device());
     assert_eq!(
         (qualification.instance(), qualification.volume()),
         (INSTANCE, "vol-0123456789abcdef0")
@@ -2046,6 +2053,7 @@ fn an_act_s_report_gives_an_open_outcome_and_a_refused_line_statuses_of_their_ow
         let mut err = Vec::new();
         let mut lab = Lab {
             host: &host,
+            built: &simulated,
             identity: &|| None,
             metadata: &Reader(None),
             out,
