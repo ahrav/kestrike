@@ -899,7 +899,7 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
         assert!(unheld.ends_with(why), "{word}: {unheld}");
     }
     let worded = refusal(&whole, &[("PREPARES", "soon")]);
-    let rule = "KESTRIKE_CELL_PREPARES: soon: authority, begin, window or whole";
+    let rule = "KESTRIKE_CELL_PREPARES: soon: stated, authority, begin, window or whole";
     assert_eq!(worded.as_deref(), Some(rule));
     std::fs::write(path, sized.replace("nvme", "hdd")).unwrap();
     assert_eq!(refusal(&whole, &[]), None, "premise: the words pass on hdd");
