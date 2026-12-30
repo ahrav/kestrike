@@ -454,6 +454,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.rewrite_gave_up(&entry, true);
     }
 
+    pub(super) fn rewrite_unwound(&mut self, slot: u32) -> Option<Buffer<'a>> {
+        let index = self.rewrites.gathering(slot)?;
+        let entry = self.rewrites.held[index]?;
+        let [first, _] = self.rewrite_unsent(index);
+        if !entry.released {
+            self.rewrite_gave_up(&entry, true);
+        }
+        first
+    }
+
     fn rewrite_dropped(&mut self, index: usize, entry: Rewrite) {
         drop(self.rewrite_unsent(index));
         if !entry.released

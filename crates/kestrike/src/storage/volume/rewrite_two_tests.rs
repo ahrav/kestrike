@@ -2,8 +2,9 @@ use std::cell::Cell;
 
 use super::super::device::sim::{Fault, SimControl};
 use super::super::device::{CommandToken, DeviceRange, Operation, RefusalReason, SubmitRefusal};
-use super::super::failed_read_leaves_tests::{UNRECOVERED, held};
+use super::super::failed_read_leaves_tests::{UNRECOVERED, apart, held};
 use super::super::lease::ExtentLease;
+use super::super::maintain::Maintained;
 use super::super::maintain_tests::{generous, watermarks};
 use super::super::owner::Storage;
 use super::super::owner_fixture::{held_units, units_free, write_holds};
@@ -19,7 +20,7 @@ use super::{ReadOp, ReadStatus};
 use crate::bind::DeviceKind;
 use crate::failover::planned::Writes;
 
-const LEN: usize = 3 * 8_192 + 100;
+const LEN: usize = 3 * 8_192 + 2_000;
 const UNITS: u32 = 7;
 
 fn storage() -> Storage<TestPlatform> {
@@ -508,4 +509,63 @@ fn a_device_lost_at_the_second_command_leaves_the_rewrite_failed() {
     );
     assert!(dev.volume.is_lost());
     drop(lease);
+}
+
+fn evicted(storage: &Storage<TestPlatform>) -> usize {
+    (0..8)
+        .map(|_| match storage.maintain(&mut generous()) {
+            Ok(Maintained::Open(report)) => report.evicted,
+            other => panic!("expected an open report, got {other:?}"),
+        })
+        .sum()
+}
+
+#[test]
+fn a_byte_that_stays_bad_in_the_second_part_gives_every_chunk_ahead_of_it_and_its_object_leaves_once()
+ {
+    for thread in [false, true] {
+        let storage = storage();
+        let buffers = arena_with(8, 4);
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        assert!(turn_on(&mut dev));
+        let lease = publish(&storage, &mut dev, 1, LEN);
+        primed(&mut dev, &lease);
+        let mut taker = thread.then(|| apart(&mut dev));
+        let layout = storage.record.layout(0, LEN as u32);
+        let ahead = layout.chunk(3).unwrap().start;
+        let chunk = layout.header_bytes() as u64 + ahead;
+        let bad = first_byte(&storage, &lease) + chunk.next_multiple_of(512);
+        dev.control.damage(bad, 512);
+        let sent = writes(&dev);
+        let hit = ask(&mut dev, &lease, u64::MAX);
+        let mut ends = Ends::default();
+        for _ in 0..16 {
+            steps(&mut dev, 1, &mut ends);
+            while taker.as_mut().is_some_and(|taker| taker.take_one()) {}
+        }
+        let read = of(&dev, Operation::Read);
+        assert!(
+            (read[1].start()..read[1].end()).contains(&(bad - 8_192)),
+            "premise: a good chunk stands ahead of the bad one in the second part"
+        );
+        assert_eq!(
+            ends.status(hit),
+            Some(ReadStatus::ChunkMismatch { index: 3 })
+        );
+        assert_eq!(
+            ends.bytes.get(&hit).map(Vec::as_slice),
+            Some(&bytes(LEN, 1)[..ahead as usize]),
+            "thread {thread}: chunks 0 to 2 in their order"
+        );
+        assert_eq!(read[2..], [read[1]], "thread {thread}: one second look");
+        assert_eq!(writes(&dev), sent, "no bad byte goes back");
+        let after = report(&dev);
+        assert_eq!((after.begun, after.given_up, after.off), (2, 1, false));
+        assert_eq!(dev.volume.write_held, 0, "both write slots came back");
+        drop(lease);
+        assert_eq!(evicted(&storage), 1, "thread {thread}");
+        assert!(missing(&storage, 1), "thread {thread}");
+        settle(&mut dev.volume, &dev.control);
+    }
 }

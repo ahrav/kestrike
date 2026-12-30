@@ -78,7 +78,7 @@ fn run_at(
     run_from(dev, from, fault, None, now).0
 }
 
-fn apart(dev: &mut Device<'_, '_>) -> super::HitTaker {
+pub(crate) fn apart(dev: &mut Device<'_, '_>) -> super::HitTaker {
     let mut budget = super::EngineBudget::new(1 << 20);
     let takers = dev.volume.check_hits_apart(1, &mut budget);
     (takers.expect("the volume gives its takers").pop()).expect("one thread's taker")

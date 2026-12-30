@@ -545,6 +545,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     );
                     match checked {
                         Checked::Passed => {}
+                        Checked::Unheld => {
+                            self.rewrite_unheld(op, out);
+                            self.place(slot, Place::Ready);
+                            continue;
+                        }
                         Checked::Failed(failed) => self.seconds.note(slot, failed, true),
                         Checked::First(buffer) => {
                             let held = record
@@ -568,26 +573,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                                 if let Some(touches) = self.touches.as_mut() {
                                     touches.begun();
                                 }
-                            } else if let Some(layout) = record.layout {
+                            } else {
                                 let command = record.command;
-                                let chunk = exposed(
-                                    buffer,
-                                    &command,
-                                    &layout,
-                                    &record.expected,
-                                    command.end,
-                                    &mut tables,
-                                );
-                                if let Some((range, chunk)) = chunk {
-                                    let info =
-                                        VerifiedReadInfo::new(record.expected.identity, &layout);
-                                    out.push(ReadEvent::Chunk {
-                                        op,
-                                        info,
-                                        range,
-                                        chunk,
-                                    });
-                                }
+                                show(record, (buffer, command, command.end), &mut tables, op, out);
                             }
                         }
                         Checked::Again => {
@@ -806,6 +794,21 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let validated = self.tick.validate_bytes - budget;
         self.report.validated_bytes += validated as u64;
         (submitted, validated)
+    }
+
+    fn rewrite_unheld(&mut self, op: ReadOp, out: &mut Vec<ReadEvent<'a>>) {
+        let per_read = self.max_chunks as usize;
+        let Some((buffer, record)) = (self.rewrite_unwound(op.slot)).zip(self.reads.slot(op.slot))
+        else {
+            return;
+        };
+        let mut tables = ChunkTables {
+            crcs: &mut self.crcs[op.slot as usize * per_read..][..per_read],
+            window_crcs: &mut self.window_crcs,
+            windows: self.read_windows as usize,
+        };
+        let first = ahead_of(record.command);
+        show(record, (buffer, first, first.end), &mut tables, op, out);
     }
 
     /// Submits waiting reads in slot order from `waiting_cursor`, wrapping once, while `quota` and the read share allow, counting each in `submitted`, and stops at the first submit that finds no room.
@@ -1293,6 +1296,7 @@ enum Verdict {
 /// What [`verify`] leaves its caller to do.
 enum Checked<'a> {
     Passed,
+    Unheld,
     First(Buffer<'a>),
     /// The command's check failed, and the volume notes the command for one second read.
     Failed(Failed),
@@ -1483,6 +1487,7 @@ fn verify<'a>(
         {
             return Checked::Again;
         }
+        Verdict::Mismatch { .. } if hold && command.offset > 0 => return Checked::Unheld,
         Verdict::Mismatch { index } => (index, Some(ReadStatus::ChunkMismatch { index })),
         Verdict::Verified => (command.end, None),
     };
@@ -1586,6 +1591,16 @@ fn counted(
     touches.read(object, session, range.start(), range.byte_len())
 }
 
+fn ahead_of(last: Command) -> Command {
+    Command {
+        offset: 0,
+        len: last.offset as u32,
+        first: 0,
+        end: last.first,
+        ..last
+    }
+}
+
 fn released<'a>(
     record: &mut ReadRecord<'a>,
     tables: &mut ChunkTables<'_>,
@@ -1597,19 +1612,28 @@ fn released<'a>(
         return;
     };
     let last = record.command;
-    let first = Command {
-        offset: 0,
-        len: last.offset as u32,
-        first: 0,
-        end: last.first,
-        ..last
-    };
-    let (buffer, command, upto) = match record.verified_first() {
-        Some(buffer) => (buffer, first, first.end),
+    let shown = match record.verified_first() {
+        Some(buffer) => {
+            let first = ahead_of(last);
+            (buffer, first, first.end)
+        }
         None => match record.verified_buffer() {
             Some(buffer) => (buffer, last, layout.chunk_count()),
             None => return,
         },
+    };
+    show(record, shown, tables, op, out);
+}
+
+fn show<'a>(
+    record: &ReadRecord<'a>,
+    (buffer, command, upto): (Buffer<'a>, Command, u32),
+    tables: &mut ChunkTables<'_>,
+    op: ReadOp,
+    out: &mut Vec<ReadEvent<'a>>,
+) {
+    let Some(layout) = record.layout else {
+        return;
     };
     if let Some((range, chunk)) = exposed(buffer, &command, &layout, &record.expected, upto, tables)
     {
