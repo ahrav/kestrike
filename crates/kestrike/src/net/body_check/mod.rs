@@ -18,6 +18,9 @@ mod job;
 mod mail;
 mod ring;
 mod runtime;
+mod threads;
+#[cfg(test)]
+mod threads_tests;
 pub(crate) mod worker;
 
 pub(crate) use checker::OWNER_THREAD;
@@ -26,3 +29,4 @@ pub use checkers::{BodyCheckers, Checkers};
 pub use job::{Held, Job, Refused, Verdict};
 pub(crate) use mail::Mailbox;
 pub use runtime::{Mail, Runtime, Slot, Std, Word};
+pub use threads::Threads;

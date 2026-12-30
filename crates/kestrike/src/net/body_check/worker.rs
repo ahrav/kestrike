@@ -5,6 +5,7 @@
 //! - `run` reads `stop` before it pops, and returns when a pop behind a set `stop` finds the ring empty: every job pushed ahead of the stop has its verdict.
 //! - On an empty pop, `run` exits if `stopping` is set. Otherwise, it calls `Source::take_one` and idles if the call returns `false`.
 //! - `run` publishes pending verdicts when `jobs.seen() == 0` or the batch reaches [`BURST`]. By publication time, `run` has released the corresponding job slots.
+//! - `run` is a loop of [`Worker::turn`], which takes one batch at the most and never idles on an empty pop, so a thread that holds several workers runs them in turn and the invariants above hold for each.
 //! - Dropping a [`Worker`] releases and publishes the same way and then stores `ended`, whether `run` returned, unwound or never started.
 
 use std::sync::Arc;
@@ -78,6 +79,17 @@ impl Source for Empty {
 /// The batch limit bounds the delay from verdict write to publication to at most one further pass.
 const BURST: u32 = 2;
 
+/// What one [`Worker::turn`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// A batch of jobs or one piece of the source's work.
+    Worked,
+    /// No job and nothing from the source.
+    Idle,
+    /// No job behind a set `stop`: the worker has no further turn.
+    Ended,
+}
+
 impl<P, R: Runtime> Worker<P, R> {
     pub(super) fn run(
         mut self,
@@ -85,34 +97,47 @@ impl<P, R: Runtime> Worker<P, R> {
         mut source: impl Source,
     ) {
         loop {
-            let stopping = self.shared.stop.load(Ordering::Acquire) != 0;
-            let mut job = self.jobs.take();
-            if let Some(newer) = self.shared.keys.collect() {
-                self.keys = newer;
+            match self.turn(&mut pass, &mut source) {
+                Turn::Worked => {}
+                Turn::Idle => R::idle(),
+                Turn::Ended => break,
             }
-            if job.is_none() {
-                if stopping {
-                    break;
-                }
-                if !source.take_one(&self.keys.keys) {
-                    R::idle();
-                }
-                continue;
-            }
-            let mut written = 0;
-            while let Some(taken) = job {
-                source.take_one(&self.keys.keys);
-                let mut verdict = pass(&self.keys.keys, &taken);
-                while let Err(full) = self.verdicts.write(verdict) {
-                    verdict = full;
-                    R::idle();
-                }
-                written += 1;
-                let ends = self.jobs.seen() == 0 || written == BURST;
-                job = if ends { None } else { self.jobs.take() };
-            }
-            self.hand_back();
         }
+    }
+
+    pub(super) fn turn(
+        &mut self,
+        pass: &mut impl FnMut(&BodyKeys, &Job<P>) -> Verdict<P>,
+        source: &mut impl Source,
+    ) -> Turn {
+        let stopping = self.shared.stop.load(Ordering::Acquire) != 0;
+        let mut job = self.jobs.take();
+        if let Some(newer) = self.shared.keys.collect() {
+            self.keys = newer;
+        }
+        if job.is_none() {
+            if stopping {
+                return Turn::Ended;
+            }
+            return match source.take_one(&self.keys.keys) {
+                true => Turn::Worked,
+                false => Turn::Idle,
+            };
+        }
+        let mut written = 0;
+        while let Some(taken) = job {
+            source.take_one(&self.keys.keys);
+            let mut verdict = pass(&self.keys.keys, &taken);
+            while let Err(full) = self.verdicts.write(verdict) {
+                verdict = full;
+                R::idle();
+            }
+            written += 1;
+            let ends = self.jobs.seen() == 0 || written == BURST;
+            job = if ends { None } else { self.jobs.take() };
+        }
+        self.hand_back();
+        Turn::Worked
     }
 }
 

@@ -16,6 +16,7 @@ use crate::storage::{CpuSet, NicHold};
 use super::job::{Held, Job, Refused, Verdict, pass};
 use super::ring::{Consumer, Producer, ring};
 use super::runtime::{Runtime, Std, Word};
+use super::threads::Threads;
 use super::worker::{Copied, Empty, Shared, Source, Worker};
 
 pub(crate) const OWNER_THREAD: &str = "owner-";
@@ -64,6 +65,22 @@ impl<H: Held, P: Copy + Send + 'static> Checker<H, P, Std> {
         Self::started(capacity, cpu, ring, checked, source)
     }
 
+    /// A checker whose worker runs on thread `at` of `threads`, beside the workers handed to that thread before it. The checker's `end` and its drop wait for the thread to drop the worker, so `threads` outlives the checker's last job out.
+    pub(super) fn start_on(
+        capacity: u32,
+        threads: &Threads,
+        at: usize,
+        ring: &KeyRing,
+        source: impl Source + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (checker, worker) =
+            Self::threaded(capacity, ring).ok_or_else(|| invalid("the job capacity"))?;
+        // SAFETY: `push` retains each job's hold in `out` until `take` pops that job's verdict. Dropping the checker waits for the worker's drop before `out` drops, and the thread drops a worker behind its last pass. Forgetting the checker preserves all outstanding holds. The owner keeps each packet's header and body unchanged while a hold on that packet lives.
+        let checked = |keys: &BodyKeys, job: &Job<P>| unsafe { pass(keys, job) };
+        threads.seat(at, worker, checked, source)?;
+        Ok(checker)
+    }
+
     pub(super) fn started(
         capacity: u32,
         cpu: usize,
@@ -74,47 +91,58 @@ impl<H: Held, P: Copy + Send + 'static> Checker<H, P, Std> {
         let cpus = CpuSet::from_cpus(&[cpu]).ok_or_else(|| invalid("the body-check CPU"))?;
         let (mut checker, worker) =
             Self::threaded(capacity, ring).ok_or_else(|| invalid("the job capacity"))?;
-        let (placed, placement) = mpsc::sync_channel(1);
-        let calling = std::thread::current();
-        let owner = calling
-            .name()
-            .and_then(|name| name.strip_prefix(OWNER_THREAD));
-        let name = owner.map_or_else(
-            || "body-check".to_owned(),
-            |owner| format!("body-check-{owner}"),
-        );
-        let builder = std::thread::Builder::new().name(name);
-        let adopted = crate::host::panic_note::owner();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a start with no CPU, the simulation's, runs each pass on the calling thread"
-        )]
-        let handle = builder.spawn(move || {
-            crate::host::panic_note::adopt(adopted);
-            let applied = cpus.apply_current();
-            let bound = applied.is_ok();
-            let _ = placed.send(applied);
-            if bound {
-                worker.run(pass, source);
-            }
-        })?;
-        let ended = || std::io::Error::other("the body-check thread ended before its binding");
-        match placement.recv().unwrap_or_else(|_| Err(ended())) {
-            Ok(()) => {
-                if let Mode::Thread { handle: kept, .. } = &mut checker.mode {
-                    *kept = Some(handle);
-                }
-                Ok(checker)
-            }
-            Err(error) => {
-                let _ = handle.join();
-                Err(error)
-            }
+        let handle = bound(cpus, move || worker.run(pass, source))?;
+        if let Mode::Thread { handle: kept, .. } = &mut checker.mode {
+            *kept = Some(handle);
+        }
+        Ok(checker)
+    }
+}
+
+/// `bound` starts a thread that binds itself to `cpus` and then runs `work`, and returns once the thread has reported its binding. The thread carries the name `body-check`, or `body-check-<k>` where the calling thread is owner k's.
+///
+/// # Errors
+///
+/// A thread that does not start, and a binding that fails: the thread is then joined and ran no `work`.
+pub(super) fn bound(
+    cpus: CpuSet,
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<JoinHandle<()>> {
+    let (placed, placement) = mpsc::sync_channel(1);
+    let calling = std::thread::current();
+    let owner = calling
+        .name()
+        .and_then(|name| name.strip_prefix(OWNER_THREAD));
+    let name = owner.map_or_else(
+        || "body-check".to_owned(),
+        |owner| format!("body-check-{owner}"),
+    );
+    let builder = std::thread::Builder::new().name(name);
+    let adopted = crate::host::panic_note::owner();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a start with no CPU, the simulation's, runs each pass on the calling thread"
+    )]
+    let handle = builder.spawn(move || {
+        crate::host::panic_note::adopt(adopted);
+        let applied = cpus.apply_current();
+        let bound = applied.is_ok();
+        let _ = placed.send(applied);
+        if bound {
+            work();
+        }
+    })?;
+    let ended = || std::io::Error::other("the body-check thread ended before its binding");
+    match placement.recv().unwrap_or_else(|_| Err(ended())) {
+        Ok(()) => Ok(handle),
+        Err(error) => {
+            let _ = handle.join();
+            Err(error)
         }
     }
 }
 
-fn invalid(what: &str) -> std::io::Error {
+pub(super) fn invalid(what: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, what)
 }
 

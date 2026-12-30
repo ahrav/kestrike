@@ -1,8 +1,10 @@
 //! Invariants:
 //!
 //! - Exactly one [`Checker`] accepts the job when `push` succeeds.
-//! - `push` starts with the checker that owes the fewest body bytes, breaking ties by lowest index. It passes over each checker with no room in cyclic index order, and gives the job to the first that has room.
+//! - `push` starts with the checker that owes the fewest body bytes, breaking ties by the first in cyclic index order from `first`. It passes over each checker with no room in cyclic index order, and gives the job to the first that has room.
+//! - `first` is 0 for a set on threads of its own, so its ties go to the lowest index. A set that `start_on` made takes the count of the sets that took its threads before it, modulo the count of the threads, so the sets of one [`Threads`] start their ties on its threads in turn.
 //! - After a checker returns a verdict, `take` starts its next scan at the following checker, wrapping to the first.
+//! - A set that `start_on` made holds the checkers of its own owner alone: the other sets on the same threads are not read, so `push` orders its checkers by what this set owes them.
 
 use crate::net::auth::KeyRing;
 use crate::storage::NicHold;
@@ -10,12 +12,14 @@ use crate::storage::NicHold;
 use super::checker::Checker;
 use super::job::{Held, Job, Refused, Verdict};
 use super::runtime::{Runtime, Std};
+use super::threads::Threads;
 use super::worker::{Empty, Source};
 
 pub struct Checkers<H, P, R: Runtime = Std> {
     set: Vec<Checker<H, P, R>>,
     hits: Box<[u64]>,
     next: usize,
+    first: usize,
 }
 
 pub type BodyCheckers<'a, P> = Checkers<NicHold<'a>, P, Std>;
@@ -41,12 +45,42 @@ impl<H: Held, P: Copy + Send + 'static> Checkers<H, P, Std> {
     }
 }
 
+impl<H: Held, P: Copy + Send + 'static> Checkers<H, P, Std> {
+    /// One checker for each thread of `threads`, its worker on that thread beside those of the sets that took the threads before, or one inline checker where `threads` holds no thread. `threads` outlives the set's last job out.
+    pub fn start_on(capacity: u32, threads: &Threads, ring: &KeyRing) -> std::io::Result<Self> {
+        Self::start_on_with(capacity, threads, ring, vec![Empty; threads.len()])
+    }
+
+    /// [`start_on`](Self::start_on) with a source for the worker on each thread, as `start_with` gives each thread of a set's own.
+    pub(crate) fn start_on_with<S: Source + Send + 'static>(
+        capacity: u32,
+        threads: &Threads,
+        ring: &KeyRing,
+        sources: Vec<S>,
+    ) -> std::io::Result<Self> {
+        assert_eq!(
+            sources.len(),
+            threads.len(),
+            "each thread's worker has a source"
+        );
+        if threads.is_empty() {
+            return Ok(Self::over(vec![Checker::start(capacity, None, ring)?]));
+        }
+        let start = |(at, source)| Checker::start_on(capacity, threads, at, ring, source);
+        let set: std::io::Result<Vec<_>> = sources.into_iter().enumerate().map(start).collect();
+        let mut set = Self::over(set?);
+        set.first = threads.place() % threads.len();
+        Ok(set)
+    }
+}
+
 impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
     pub(super) fn over(set: Vec<Checker<H, P, R>>) -> Self {
         Self {
             hits: vec![0; set.len()].into_boxed_slice(),
             set,
             next: 0,
+            first: 0,
         }
     }
 
@@ -100,7 +134,8 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
     #[inline]
     pub fn push(&mut self, hold: H, job: Job<P>) -> Result<(), Refused<H, P>> {
         let count = self.set.len();
-        let least = (0..count).min_by_key(|&at| self.set[at].owed() + self.hits[at]);
+        let ties = (self.first..count).chain(0..self.first);
+        let least = ties.min_by_key(|&at| self.set[at].owed() + self.hits[at]);
         let from = least.unwrap_or(0);
         let mut order = (from..count).chain(0..from);
         match order.find(|&at| self.set[at].room()) {
