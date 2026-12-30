@@ -36,7 +36,7 @@ impl fmt::Display for Unguarded {
     }
 }
 
-/// `listed` is `true` where the host's DMA policy admits a host without an IOMMU. The returned
+/// The returned
 /// [`BootMarkRefusal`] is the error of `lift_boot_mark`.
 ///
 /// # Errors

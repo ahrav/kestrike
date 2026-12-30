@@ -1207,6 +1207,11 @@ fn fragment_dropped(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     captured(world, Kind::PutData, true) > 0
 }
 
+/// The custody judgment on the lost fragment has a source to read: at the loss, and once the receipt covers it.
+fn lost_judgeable(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    fragment_dropped(world, now) && (!world.history.lost_held || receipt_base(world) >= 2)
+}
+
 pub(crate) const LOST_SOURCE_RELEASED: &str =
     "a lost fragment's source was released before its receipt";
 
@@ -1626,7 +1631,7 @@ const I3_PUT_HOLE: [Step; 16] = [
     step("put-prepare", always, long_prepare),
     step("put-supply", always, long_supply),
     step("unrelated-get", active_get, unrelated_get),
-    step("lost-held", fragment_dropped, lost_source_held),
+    step("lost-held", lost_judgeable, lost_source_held),
     step("receipt", long_acked, mark_receipt),
     step("hole", always, mark_hole),
     step("unrelated-read", old_decided, unrelated_read),
@@ -3681,6 +3686,13 @@ fn i4_supply_each(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     mark(world, "upload DATA supplied")
 }
 
+/// The upload has yet to wait on its source slots, or one of them is free.
+fn i4_supplies(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let waited = "the upload waited on its source slots";
+    let slots = world.scene.clients[0].sources();
+    !world.history.marks.contains(&waited) || slots.iter().any(|slot| slot.piece().is_none())
+}
+
 /// A PUT DATA at or above its grant is on the link, or the client decided
 /// the upload.
 fn i4_credit_due(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
@@ -3762,7 +3774,7 @@ const I4_PUT_SOURCE_LOST: [Step; 9] = [
     step("arm", always, i4_drop_first_send),
     step("put-begin", active_put, i4_begin_keyed),
     step("put-prepare", always, many_prepare),
-    step("put-supply", always, i4_supply_each),
+    step("put-supply", i4_supplies, i4_supply_each),
     step("credit", i4_credit_due, i4_within_grant_past_a_drop),
     step("put-result", put_decided, put_published),
     step("qualified-get", uploader_idle, i4_get_keyed),
@@ -9031,11 +9043,7 @@ pub(crate) const INCIDENTS: [History; 115] = [
     ),
     // `lost-held` credits the custody witness from a turn that sees the lost
     // fragment's source held, and the pass declared here is the ending of a
-    // run with such a turn. Under a root that gives the step its first turn
-    // after the receipt covered the fragment and the client freed the
-    // source, as 193, 274, 344 and 464 do, the run ends unsuccessful under
-    // the premise `LOST_SOURCE_SEEN`, which `lost-seen` records behind the
-    // history's other judgments.
+    // run with such a turn.
     uploading(
         history(
             "i3-put-hole",
@@ -11778,53 +11786,31 @@ mod tests {
         assert_eq!(hole_at(8_865_281_517_519_135_030), (Outcome::Pass, None));
     }
 
-    /// The listed `i3-put-hole`, declared with the ending of a run in which no
-    /// turn saw the lost fragment's source held: unsuccessful under the
-    /// premise of the custody judgment.
-    fn unseen_hole() -> super::History {
-        let listed = INCIDENTS
-            .iter()
-            .find(|history| history.name == "i3-put-hole")
-            .expect("a listed history");
-        super::History {
-            expect: Expect::Unsuccessful(super::LOST_SOURCE_SEEN),
-            ..*listed
-        }
-    }
+    /// `i3-put-hole` with its first custody turn behind the upload's receipt.
+    const I3_HOLE_SEEN_LATE: [super::Step; 16] = super::replaced(
+        super::I3_PUT_HOLE,
+        "lost-held",
+        super::step("lost-held", super::long_acked, super::lost_source_held),
+    );
 
-    /// Under this root the first `lost-held` turn follows the release of the
-    /// lost fragment's source. The run ends unsuccessful under the premise
-    /// that a turn saw the source held, with an empty violation record, and
-    /// replays to an equal digest.
-    #[test]
-    fn a_lost_fragment_never_seen_held_leaves_its_custody_unwitnessed() {
-        use super::super::tests::ends_as_declared_at;
-        ends_as_declared_at(&unseen_hole(), 2_079_899_249_879_653_367);
-    }
-
-    /// Under roots 193, 274, 344 and 464, the four of roots 1 to 500 with
-    /// this ending, the upload's receipt covers the lost fragment and the
-    /// client then frees its source before `lost-held` has its first turn, so
-    /// that turn finds the source free. Three of the four are pinned. Each run
-    /// ends unsuccessful under the premise that a turn saw the source held,
-    /// with an empty violation record, and replays to an equal digest. A step
-    /// that credited the witness unseen would pass these runs, one that judged
-    /// the unseen source as released early would end them in a violation, and
-    /// one that left them to end under the custody witness or another text
-    /// would record that text.
+    /// The first custody turn follows the release of the lost fragment's source. The run ends unsuccessful under
+    /// the premise that a turn saw the source held. A step that credited the witness unseen would pass these runs,
+    /// and one that judged the unseen source as released early would end them in a violation.
     #[test]
     fn a_lost_fragment_freed_before_its_first_custody_turn_ends_unsuccessful_under_the_premise() {
-        use super::super::tests::ends_as_declared_at;
-        let unseen = unseen_hole();
-        for root in [193, 274, 464] {
-            ends_as_declared_at(&unseen, root);
+        for root in [43, 104, 162] {
+            assert_eq!(
+                ended_under_at("i3-put-hole", &I3_HOLE_SEEN_LATE, root).1,
+                Some(Failure::Unsuccessful(super::LOST_SOURCE_SEEN)),
+                "{root}"
+            );
         }
     }
 
     /// `i3-put-hole` with its qualified read judged against a version the
     /// upload's outcome does not allow.
     const I3_HOLE_READ_OTHER: [super::Step; 16] = super::replaced(
-        super::I3_PUT_HOLE,
+        I3_HOLE_SEEN_LATE,
         "qualified-read",
         super::step(
             "qualified-read-other",
@@ -11841,7 +11827,7 @@ mod tests {
     /// read ran.
     #[test]
     fn a_later_judgment_s_violation_is_recorded_ahead_of_the_unseen_hold() {
-        for root in [193, 2_079_899_249_879_653_367] {
+        for root in [43, 104] {
             assert_eq!(
                 ended_under_at("i3-put-hole", &I3_HOLE_READ_OTHER, root).1,
                 Some(Failure::Violation(

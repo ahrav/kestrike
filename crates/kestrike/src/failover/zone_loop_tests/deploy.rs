@@ -7973,6 +7973,7 @@ fn view_with_a_held_row(rows: u8, held: Option<u32>) -> (Vec<(u32, Option<Blocke
     view.shards = (1..=12)
         .map(|number| ShardView {
             shard: shard(number),
+            owner: Some(records.record.owner),
             records: Ok(Some(records.clone())),
         })
         .collect();
