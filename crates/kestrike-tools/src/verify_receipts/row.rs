@@ -862,7 +862,7 @@ fn live(
         if let Some(record) = record.filter(|_| judged.outcome != Outcome::Failure) {
             binds(&lane.receipt, &record)?;
         }
-        Ok((judged, lane.saved))
+        Ok((judged, lane.imported_sha256))
     };
     if let Some(evidence) = stored {
         open_evidence(evidence, false)?;
@@ -887,9 +887,9 @@ fn live(
                 let tree = copy.tree();
                 let ended = first_ended(tree.parent().unwrap_or(&tree));
                 match judged {
-                    Ok((mut judged, saved)) => {
+                    Ok((mut judged, imported_sha256)) => {
                         judged.said = format!("{}; {ended}", judged.said);
-                        Ok((judged, saved))
+                        Ok((judged, imported_sha256))
                     }
                     Err(fault) => Err(Fault::new(
                         fault.class(),

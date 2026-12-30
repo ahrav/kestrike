@@ -120,7 +120,7 @@ fn a_row_of_the_loom_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         records: records.iter().map(|id| held(id)).collect(),
         refusals,
         receipt: Value::Null,
-        saved: None,
+        imported_sha256: None,
         passed: Vec::new(),
     };
     let own = judge(Selection::Record("route-binds"));
@@ -510,15 +510,9 @@ fn a_rerun_under_the_loom_arm_s_build_starts_neither_of_the_workspace_lane_s_two
     );
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = Temporary(make_temp_dir("row-loom-rerun-tmp-", beside).expect("a directory"));
-    if !foreign_toolchain_paths(&scratch.0)
-        .expect("the directory's owners read")
-        .is_empty()
-    {
+    let Some(scratch) = Temporary::private("row-loom-rerun-tmp-") else {
         return;
-    }
+    };
     let tools = Scratch::new("row-loom-rerun-tools");
     let cargo = tools.0.join("cargo");
     let stand_in = "#!/bin/sh\nmkdir -p \"$CARGO_TARGET_DIR\" || exit 9\n\
