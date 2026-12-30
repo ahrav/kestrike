@@ -2034,11 +2034,10 @@ ended behind 2.9 s at 1 ms a command and 28.2 s at 10 ms. Those are times of
 the reads alone, one run each, and no device ran. It held 1,215,786,238 bytes
 at the most of its allowance of 4,725,653,552.
 
-A first open of an `ebs` volume reads the whole region as well, one command at
-a time: 1,025 commands of 65,539 blocks and 4,097 of 262,147, as on `hdd`. At
-125,000,000 bytes a second the volume carries the 65,539 blocks in 2.1 s, and
-at 1,048,576,000, the rate of 4,000 operations, in 0.3 s and the 262,147 in
-1.0 s.
+A first open of an `ebs` volume reads the 65,539 blocks twice as well, in 2,050
+commands: up to 16 at once where both rates are stated, and 9 where one is left
+out. At 125,000,000 bytes a second the volume carries both readings in 4.3 s, and
+at 1,048,576,000, the rate of 4,000 operations, in 0.5 s.
 
 A standing volume keeps its region. To move an owner to a longer one, give it
 a new volume, which starts cold and fills anew.
@@ -2081,19 +2080,19 @@ record, so a return to that build takes a new volume, which starts cold.
   With the 1,025 commands behind the checkpoint's, at 10 ms a command the
   two reads pass the 60 seconds that the agent gives a restart from
   28,797,991 objects on.
-- **What a first open reads.** A first open reads the whole region ahead of
-  its two roots, one command at a time: 1,025 commands on `hdd` and 2,049 on
-  `nvme`, where 16,387 blocks took 257 and 513. A start that finds a block
-  of its shard at or above its session in the region zeroes each run of such
-  units in one command of up to its buffer, reads the region a second time
-  and ends with the volume closed, and the start behind it reads the region
-  once more and opens. Over a region whose every unit holds such a block the
-  first start sends 3,075 commands on `hdd` and 6,147 on `nvme`, 805,343,232
-  bytes, and the second 1,025 and 2,049. Where the device answers a command
-  in 1 ms, the open over a region with no such block takes 1.0 s on `hdd`
-  and 2.0 s on `nvme`, and the start that zeroes 3.1 s and 6.1 s; at 10 ms a
-  command they take 10.3 s and 20.5 s, and 30.8 s and 61.5 s. No run of a
-  first open on a device stands behind these figures.
+- **What a first open reads.** A first open reads the whole region twice ahead
+  of its two roots: 2,050 commands on `hdd`, up to 9 at the device at once, and
+  4,098 on `nvme`, up to 16. A start that finds a block of its shard at or above
+  its session in the region zeroes each run of such units in one command of up
+  to its buffer, as many at once, and reads the region again. It ends with the
+  volume closed, and the start behind it opens as a first open does. Over a
+  region whose every unit holds such a block the first start sends 3,075
+  commands on `hdd` and 6,147 on `nvme`, 805,343,232 bytes, and the second 2,050
+  and 4,098. Where the device answers a command in 1 ms, the open over a region
+  with no such block takes 0.23 s on `hdd` and 0.26 s on `nvme`, and the start
+  that zeroes 0.34 s and 0.39 s; at 10 ms a command they take 2.3 s and 2.6 s,
+  and 3.4 s and 3.9 s. These are counts of the commands, and a device that
+  carries fewer bytes a second takes longer.
 - **What waits for it.** No wait of a start ends such an open. The
   supervisor gives a start 10 s to its first status, which the incarnation
   publishes ahead of its attach. A bootstrap command has 30 s. While the

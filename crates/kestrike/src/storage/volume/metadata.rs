@@ -3,10 +3,10 @@
 //! Invariants owned by this module:
 //!
 //! - ONE-WRITER: the owner thread submits every metadata command in the tick's metadata step, once the tick applied every terminal it took; applying a terminal records its outcome and submits nothing.
-//! - The owner holds the root and journal cells and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command. Attach reserves `metadata_commands` table slots for metadata. A fill write can take an unclaimed reserved slot and holds it until its terminal. Warm slot reads bypass the capacity checks. All other commands stay staged while `write_held + outstanding >= write_commands + share`, and all but a checkpoint-unit command while `outstanding - units >= share`, where `units` counts outstanding checkpoint-unit commands. For cold bootstrap survey reads with `write_held == 0`, `share` equals `metadata_commands + read_free`; all other limited commands use `metadata_commands`.
+//! - The owner holds the root and journal cells and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command. Attach reserves `metadata_commands` table slots for metadata. A fill write can take an unclaimed reserved slot and holds it until its terminal. Warm slot reads bypass the capacity checks. All other commands stay staged while `write_held + outstanding >= write_commands + share`, and all but a checkpoint-unit command while `outstanding - units >= share`, where `units` counts outstanding checkpoint-unit commands. For cold bootstrap `Target::Survey` and `Target::Clear` commands with `write_held == 0`, `share` equals `metadata_commands + read_free`; all other limited commands use `metadata_commands`.
 //! - UNIT-BESIDE-JOURNAL: On an open volume, [`JOURNAL`] and [`UNITS`] allow a suffix block write and up to two checkpoint-unit commands to be outstanding together, the second under `Metadata::paired` alone. While the other cells claim every reserved slot, WRITE-ROOM takes each checkpoint-unit command's slot from the write share, from staging through its terminal. At most one of the two is a read-back, since `Copies::unit_bytes` holds one read-back's bytes until the pass takes them.
-//! - On `ebs` (`ReadShare::Lent`), `write_held` includes writes in lent read slots (WRITE-ROOM, the `write` module). Each metadata step submits at most `submit_burst` commands, root and journal cells first, subject to authority, the outstanding-command limit, the recovery I/O share, the table and the device queue. The bootstrap probes, clears and RESETs through the root cell. A cold bootstrap's survey reads take any free cell, subject to SURVEY-DEPTH. After its probes, a warm bootstrap's reads take any free cell, subject to WARM-DEPTH.
-//! - SURVEY-DEPTH: a cold bootstrap holds at most [`survey_reads`] survey reads staged or outstanding, one for each free place of the read share (`read_free`) and each of the `metadata_commands`, within the maintenance pool's configured buffers and the cells. Each survey read holds a cell and a maintenance buffer until its terminal. `surveyed` leaves `Phase::Survey` only once `next == end` and no cell holds a survey read, so the second survey, the clear and the first root write follow the terminal of the last survey read (CLEAR-BEFORE-RESET).
+//! - On `ebs` (`ReadShare::Lent`), `write_held` includes writes in lent read slots (WRITE-ROOM, the `write` module). Each metadata step submits at most `submit_burst` commands, root and journal cells first, subject to authority, the outstanding-command limit, the recovery I/O share, the table and the device queue. The bootstrap probes and RESETs through the root cell. A cold bootstrap's survey reads and clear writes take any free cell, subject to SURVEY-DEPTH. After its probes, a warm bootstrap's reads take any free cell, subject to WARM-DEPTH.
+//! - SURVEY-DEPTH: a cold bootstrap holds at most [`survey_reads`] survey reads staged or outstanding, one for each free place of the read share (`read_free`) and each of the `metadata_commands`, within the maintenance pool's configured buffers and the cells. Each survey read holds a cell and a maintenance buffer until its terminal. `surveyed` leaves `Phase::Survey` only once `next == end` and no cell holds a survey read, so the second survey, the clear and the first root write follow the terminal of the last survey read (CLEAR-BEFORE-RESET). `Target::Clear` commands have the same bound, and `cleared` leaves `Phase::Clear` only once `next == end` and no cell holds one, so the verification survey follows the terminal of the last clear write.
 //! - WARM-DEPTH: while `metadata.reading` holds the warm read, `metadata_step` stages only the reader's `Target::Slot` reads (slot and suffix reads). `submit` admits these reads independently of the `metadata_commands` test and the write-room sum. For every other metadata command, both tests count outstanding warm reads. `Loading` blocks data-read leases, fill reservations and payload writes (READ-READY and ALLOCATION-READY in the `warm` module). The table reserves `report_commands` slots for reservation commands, so table capacity and the reader's [`READ_DEPTH`] cap outstanding warm reads at `min(READ_DEPTH, depth - report_commands)`. A busy refusal leaves the read staged and refunds its recovery I/O charge. Each outstanding read holds a cell, a maintenance buffer and its window's helper charge until its terminal. Each submit charges the read's bytes to the recovery I/O share when `IoShare::charges_load` returns `true`. The share drains with time, so it spaces the submits it charges and bounds the bytes submitted in a window; the other bounds set the count of outstanding reads. On `ebs` (`ReadShare::Lent`), `write_room` lends read slots only once every warm read's cell is free.
 //! - EVIDENCE-ORDER: a RESET's second write is staged only after the first write's [`Persisted`], and the outcome becomes `Open` only after the second's.
 //! - A `Failed` write terminal stages the same buffer, with its bytes unchanged, for the next metadata step, at most `metadata_retries` times; a table or device queue refusing the submit as full leaves the command staged and spends no retry. A write whose `Failed` terminals exceed `metadata_retries`, for every `metadata_retries` up to `u32::MAX`, or that the table refuses for good while the device stays live, records `MetadataFailed`. A checkpoint-unit command runs once: its failed terminal, a refusal for good, or the volume's end, stop, close, loss or withdrawal yields `UnitDone::Failed`; a failed terminal and a refusal for good leave the metadata open, and the capture retires its checkpoint. A suffix block write's refusal for good, or its `Failed` terminal with `Failure::Device` or `Failure::Short`, parks a failed result and leaves the metadata open: the log keeps the block's bytes, the next delta stage stages them again in a new buffer, and more than `metadata_retries` failures of one block record `MetadataFailed`. A `Failed` terminal with `Failure::Deposed` and a `Quiesced` terminal park a failed result and set `delta_shut`, under which `stage_delta` stages no block. An `Abandoned`, `Read` or `Reservation` terminal parks a failed result, sets `delta_shut`, records the volume lost and halts the metadata.
@@ -642,7 +642,6 @@ pub(super) enum Phase {
         format: FormatId,
         session: u64,
     },
-    /// `Clear` zeros the marked units at or above device byte `next`, one command at a time.
     Clear {
         start: u64,
         next: u64,
@@ -1049,14 +1048,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 | Phase::ProbeB(_)
                 | Phase::Scan { .. }
                 | Phase::Widen { .. }
-                | Phase::Clear { .. }
                 | Phase::Again { .. }
                 | Phase::Look { .. }
                 | Phase::Reset { .. } => metadata.commands[ROOT].is_none() || self.deadline_due(),
                 &Phase::Survey { next, end, .. } => {
-                    let surveys = |command: &&Command<'_>| command.target == Target::Survey;
-                    let reading = metadata.commands.iter().flatten().filter(surveys).count();
-                    (next < end && reading < self.survey_depth()) || self.deadline_due()
+                    (next < end && self.cells_of(Target::Survey) < self.survey_depth())
+                        || self.deadline_due()
+                }
+                &Phase::Clear { next, end, .. } => {
+                    (next < end && self.cells_of(Target::Clear) < self.survey_depth())
+                        || self.deadline_due()
                 }
                 Phase::Gate { pending, .. } => pending.is_none() && self.gate_admitted(),
                 Phase::Rooted => true,
@@ -1149,6 +1150,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.warm_step();
             } else if let Phase::Survey { .. } = self.metadata.phase {
                 self.stage_survey(quota);
+            } else if let Phase::Clear { .. } = self.metadata.phase {
+                self.stage_clear(quota);
             } else if self.metadata.commands[ROOT].is_none()
                 && !matches!(self.metadata.phase, Phase::Rooted)
                 && !matches!(
@@ -1239,7 +1242,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// `submit` requires `metadata.fenced.is_some()` and `metadata_authorized(kind)`. Warm `Target::Slot` reads bypass the capacity checks. All other commands stay staged while `write_held + outstanding >= write_commands + share`, and all but a checkpoint-unit command while `outstanding - units >= share`. For `Target::Survey` reads with `write_held == 0`, `share` equals `metadata_commands + read_free`; otherwise, `share` equals `metadata_commands`. `outstanding` includes slot reads and checkpoint-unit commands; `units` counts outstanding checkpoint-unit commands. A full table or a full device queue also leaves the command staged. On any other refusal, `submit` reports `UnitDone::Failed` for a checkpoint-unit command, saves a suffix block write's failed result for the next delta stage, or ends metadata processing with `unprobed` for a probe or `MetadataFailed` for a write. After accepting a slot read, `submit` includes that read in the count it passes to `record_warm_reads`.
+    /// `submit` requires `metadata.fenced.is_some()` and `metadata_authorized(kind)`. Warm `Target::Slot` reads bypass the capacity checks. All other commands stay staged while `write_held + outstanding >= write_commands + share`, and all but a checkpoint-unit command while `outstanding - units >= share`. For `Target::Survey` and `Target::Clear` commands with `write_held == 0`, `share` equals `metadata_commands + read_free`; otherwise, `share` equals `metadata_commands`. `outstanding` includes slot reads and checkpoint-unit commands; `units` counts outstanding checkpoint-unit commands. A full table or a full device queue also leaves the command staged. On any other refusal, `submit` reports `UnitDone::Failed` for a checkpoint-unit command, saves a suffix block write's failed result for the next delta stage, or ends metadata processing with `unprobed` for a probe or `MetadataFailed` for a write. After accepting a slot read, `submit` includes that read in the count it passes to `record_warm_reads`.
     fn submit(&mut self, cell: usize) -> u32 {
         use crate::failover::serving::MetadataKind;
         let Some(target) = self.metadata.commands[cell].as_ref().map(|c| c.target) else {
@@ -1280,7 +1283,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if !warm_read {
             // SURVEY-DEPTH: a survey read holds a free read place or a metadata place.
             let places = match target {
-                Target::Survey if self.write_held == 0 => self.read_free,
+                Target::Survey | Target::Clear if self.write_held == 0 => self.read_free,
                 _ => 0,
             };
             let share = self.storage.metadata_commands.saturating_add(places);
@@ -1422,7 +1425,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Phase::ProbeA | Phase::Widen { .. } => (Slot::A, Slot::A.block(), None),
             Phase::ProbeB(_) => (Slot::B, Slot::B.block(), None),
             &Phase::Scan { block, .. } | &Phase::Look { block } => (Slot::B, block, None),
-            &Phase::Clear { next, .. } => return self.stage_clear(next),
             &Phase::Again { at, .. } => {
                 let read = self.metadata.copies.readings[at];
                 (read.slot, read.block, None)
@@ -1433,7 +1435,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 session,
                 ..
             } => (slot, slot.block(), Some((format, session))),
-            _ => unreachable!("only a probe, a clear or a RESET stages a bootstrap command"),
+            _ => unreachable!("only a probe or a RESET stages a command of the root cell"),
         };
         // The device's usable capacity bounds each piece because a wider root read can extend beyond the metadata prefix.
         let usable = self.table.geometry().capacity();
@@ -1503,26 +1505,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The step may stage a survey read when fewer than `quota.max(1)` reads await submission and fewer than [`survey_depth`](Self::survey_depth) reads hold cells. A zero submit budget allows the step to stage one read for later submission.
     fn stage_survey(&mut self, quota: u32) {
         let transfer = u64::from(self.table.geometry().max_transfer());
-        let depth = self.survey_depth();
-        loop {
+        while let Some(cell) = self.free_cell(Target::Survey, quota) {
             let metadata = &mut self.metadata;
             let Phase::Survey { next, end, .. } = &mut metadata.phase else {
                 return;
             };
-            let surveys = |command: &&Command<'_>| command.target == Target::Survey;
-            let staged = |command: &&Command<'_>| command.buffer.is_some();
-            let reading = metadata.commands.iter().flatten().filter(surveys).count();
-            let waiting = metadata
-                .commands
-                .iter()
-                .flatten()
-                .filter(surveys)
-                .filter(staged);
-            let room = reading < depth && waiting.count() < (quota as usize).max(1);
-            let free = metadata.commands.iter().position(Option::is_none);
-            let (Some(cell), true) = (free, *next < *end && room) else {
+            if *next >= *end {
                 return;
-            };
+            }
             let Ok(buffer) = self.arena.acquire(PoolKind::Maintenance) else {
                 return;
             };
@@ -1537,6 +1527,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let command = Command::unit(Target::Survey, unit, range, buffer);
             metadata.stage(cell, command.witnessed());
         }
+    }
+
+    fn cells_of(&self, target: Target) -> usize {
+        let commands = self.metadata.commands.iter().flatten();
+        commands.filter(|command| command.target == target).count()
+    }
+
+    fn free_cell(&self, target: Target, quota: u32) -> Option<usize> {
+        let commands = &self.metadata.commands;
+        let staged = |command: &&Command<'_>| command.target == target && command.buffer.is_some();
+        let waiting = commands.iter().flatten().filter(staged).count();
+        let room = self.cells_of(target) < self.survey_depth() && waiting < (quota as usize).max(1);
+        commands.iter().position(Option::is_none).filter(|_| room)
     }
 
     fn survey_depth(&self) -> usize {
@@ -1559,8 +1562,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         else {
             return;
         };
-        let surveys = |command: &Command<'_>| command.target == Target::Survey;
-        if next < end || self.metadata.commands.iter().flatten().any(surveys) {
+        if next < end || self.cells_of(Target::Survey) > 0 {
             return;
         }
         let marked = self.metadata.copies.marked.iter().any(|word| *word != 0);
@@ -1604,33 +1606,37 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Each clear command zeros the first run of consecutive marked units at or above device byte `next`, capped by the maintenance buffer and the device's transfer limit. An empty or out-of-area run ends bootstrap with `MetadataFailed` before staging.
-    fn stage_clear(&mut self, next: u64) {
+    fn stage_clear(&mut self, quota: u32) {
         let buffer = self.arena.report(PoolKind::Maintenance).buffer_len;
         let most = u64::from(buffer.min(self.table.geometry().max_transfer())) / UNIT_BYTES;
-        let run = self.metadata.copies.marked_run(next / UNIT_BYTES, most);
-        let range = run.and_then(|(unit, count)| {
-            let len = u32::try_from(count.checked_mul(UNIT_BYTES)?).ok()?;
-            Some((
-                unit,
-                self.metadata
-                    .area
-                    .span(unit.checked_mul(UNIT_BYTES)?, len)?,
-            ))
-        });
-        let Some((unit, range)) = range else {
-            return self.end(MetadataOutcome::MetadataFailed);
-        };
-        let Ok(mut buffer) = self.arena.acquire(PoolKind::Maintenance) else {
-            return;
-        };
-        buffer.bytes_mut()[..range.byte_len() as usize].fill(0);
-        let command = Command::unit(Target::Clear, unit, range, buffer);
-        self.metadata.stage(ROOT, command);
+        while let Some(cell) = self.free_cell(Target::Clear, quota) {
+            let metadata = &mut self.metadata;
+            let Phase::Clear { next, end, .. } = &mut metadata.phase else {
+                return;
+            };
+            if *next >= *end {
+                return;
+            }
+            let run = metadata.copies.marked_run(*next / UNIT_BYTES, most);
+            let range = run.and_then(|(unit, count)| {
+                let len = u32::try_from(count.checked_mul(UNIT_BYTES)?).ok()?;
+                let range = metadata.area.span(unit.checked_mul(UNIT_BYTES)?, len)?;
+                Some((unit, range))
+            });
+            let Some((unit, range)) = range else {
+                return self.end(MetadataOutcome::MetadataFailed);
+            };
+            let Ok(mut buffer) = self.arena.acquire(PoolKind::Maintenance) else {
+                return;
+            };
+            let left = metadata.copies.marked_run(range.end() / UNIT_BYTES, 1);
+            *next = left.map_or(*end, |(unit, _)| unit * UNIT_BYTES);
+            buffer.bytes_mut()[..range.byte_len() as usize].fill(0);
+            metadata.stage(cell, Command::unit(Target::Clear, unit, range, buffer));
+        }
     }
 
-    /// `to` is the exclusive end of the clear command that returned `Written`.
-    fn cleared(&mut self, to: u64) {
+    fn cleared(&mut self) {
         let Phase::Clear {
             start,
             next,
@@ -1638,33 +1644,26 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             first,
             format,
             session,
-        } = &mut self.metadata.phase
+        } = self.metadata.phase
         else {
             return;
         };
-        *next = to;
-        if self
-            .metadata
-            .copies
-            .marked_run(to / UNIT_BYTES, 1)
-            .is_none()
-        {
-            let (start, end) = (*start, *end);
-            let (first, format, session) = (*first, *format, *session);
-            self.metadata.copies.marked.fill(0);
-            self.metadata.phase = Phase::Survey {
-                start,
-                next: start,
-                end,
-                checks: true,
-                first,
-                format,
-                session,
-            };
+        if next < end || self.cells_of(Target::Clear) > 0 {
+            return;
         }
+        self.metadata.copies.marked.fill(0);
+        self.metadata.phase = Phase::Survey {
+            start,
+            next: start,
+            end,
+            checks: true,
+            first,
+            format,
+            session,
+        };
     }
 
-    /// Applies the terminal of `cell`'s command: a read's bytes become its slot's probe, a `Written` clear command moves the clear to its range's end, a persisted root write advances the RESET, a failed clear or root write is staged again within its retries, a checkpoint-unit command ends once, as `Written` or `Read` for a device success while the volume still admits checkpoint-unit commands and as `Failed` for every other terminal, a suffix block write parks whether its terminal was `Written` for the next delta stage, a failed or stopped read ends as unreadable, a stopped write during the bootstrap ends it with no evidence, a stopped write once open clears its cell, and a terminal that arrives after its command was dropped only counts.
+    /// Applies the terminal of `cell`'s command: a read's bytes become its slot's probe, a `Written` clear command starts the verification survey once `next == end` and no cell holds a clear command, a persisted root write advances the RESET, a failed clear or root write is staged again within its retries, a checkpoint-unit command ends once, as `Written` or `Read` for a device success while the volume still admits checkpoint-unit commands and as `Failed` for every other terminal, a suffix block write parks whether its terminal was `Written` for the next delta stage, a failed or stopped read ends as unreadable, a stopped write during the bootstrap ends it with no evidence, a stopped write once open clears its cell, and a terminal that arrives after its command was dropped only counts.
     pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>) {
         if matches!(terminal, Terminal::Read { .. } | Terminal::Written { .. }) {
             self.report.metadata_done += 1;
@@ -1905,7 +1904,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (written @ Terminal::Written { .. }, Target::Clear) => {
                 metadata.commands.clear(cell);
                 drop(written);
-                self.cleared(recorded.range.end());
+                self.cleared();
             }
             (Terminal::Read { done, .. }, Target::Survey) => {
                 let read = &done.bytes()[..recorded.range.byte_len() as usize];

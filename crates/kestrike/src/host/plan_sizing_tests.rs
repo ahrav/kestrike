@@ -4406,7 +4406,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let region = longer * unit;
     let reads = |blocks: u64| [long, short].map(|command| (blocks * unit).div_ceil(command));
-    let ([rotating, drive], [was_rotating, was_drive]) = (reads(longer), reads(delta));
+    let [rotating, drive] = reads(longer);
     page.states(&format!(
         "A restart behind a tenure that filled the longer region reads {} bytes of delta blocks, in {} commands of \
          {} bytes on `hdd` and {} of {} on `nvme`, two outstanding.",
@@ -4423,12 +4423,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(rotating),
         grouped(largest(slow, most, 1 << 32) + 1)
     ));
+    let (on_disk, on_drive) = (9, 16);
     page.states(&format!(
-        "A first open reads the whole region ahead of its two roots, one command at a time: {} commands on `hdd` \
-         and {} on `nvme`, where {} blocks took {was_rotating} and {was_drive}.",
-        grouped(rotating),
-        grouped(drive),
-        grouped(delta)
+        "A first open reads the whole region twice ahead of its two roots: {} commands on `hdd`, up to {on_disk} at the \
+         device at once, and {} on `nvme`, up to {on_drive}.",
+        grouped(2 * rotating),
+        grouped(2 * drive)
     ));
     page.states(&format!(
         "Over a region whose every unit holds such a block the first start sends {} commands on `hdd` and {} on \
@@ -4436,18 +4436,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(3 * rotating),
         grouped(3 * drive),
         grouped(3 * region),
-        grouped(rotating),
-        grouped(drive)
+        grouped(2 * rotating),
+        grouped(2 * drive)
     ));
-    // One command at a time: the count times the answer time, in milliseconds.
+    // Each reading and the zeroing wait for their own last command: the waits times the answer time, in milliseconds.
+    let waits = [rotating.div_ceil(on_disk), drive.div_ceil(on_drive)];
     assert_eq!(
-        [rotating, drive, 3 * rotating, 3 * drive],
-        [1_025, 2_049, 3_075, 6_147]
+        waits.map(|waits| [2 * waits, 3 * waits]),
+        [[228, 342], [258, 387]]
     );
     page.states(
-        "Where the device answers a command in 1 ms, the open over a region with no such block takes 1.0 s on \
-         `hdd` and 2.0 s on `nvme`, and the start that zeroes 3.1 s and 6.1 s; at 10 ms a command they take 10.3 \
-         s and 20.5 s, and 30.8 s and 61.5 s.",
+        "Where the device answers a command in 1 ms, the open over a region with no such block takes 0.23 s on \
+         `hdd` and 0.26 s on `nvme`, and the start that zeroes 0.34 s and 0.39 s; at 10 ms a command they take 2.3 \
+         s and 2.6 s, and 3.4 s and 3.9 s.",
     );
     page.states(&format!(
         "While the device answers the bootstrap's commands the owner renews its status each second, for {} s \
@@ -4623,23 +4624,20 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     assert_eq!(
         [
-            65_539 * unit * 10 / 125_000_000,
-            65_539 * unit * 10 / (4_000 * 262_144),
-            longest * unit * 10 / (4_000 * 262_144)
+            2 * 65_539 * unit * 10 / 125_000_000,
+            2 * 65_539 * unit * 10 / (4_000 * 262_144)
         ],
-        [21, 2, 10],
+        [42, 5],
         "tenths of a second, rounded down"
     );
     page.states(&format!(
-        "{} commands of 65,539 blocks and {} of {}, as on `hdd`. At {} bytes a second the volume carries the \
-         65,539 blocks in 2.1 s, and at {}, the rate of {} operations, in 0.3 s and the {} in 1.0 s.",
-        grouped(sent(65_539)),
-        grouped(sent(longest)),
-        grouped(longest),
+        "A first open of an `ebs` volume reads the 65,539 blocks twice as well, in {} commands: up to 16 at once where \
+         both rates are stated, and 9 where one is left out. At {} bytes a second the volume carries both readings \
+         in 4.3 s, and at {}, the rate of {} operations, in 0.5 s.",
+        grouped(2 * sent(65_539)),
         grouped(125_000_000),
         grouped(4_000 * 262_144),
-        grouped(4_000),
-        grouped(longest)
+        grouped(4_000)
     ));
     let parted = |objects: u64| read(objects).0 + journal <= 60 * share.bytes;
     assert_eq!(
