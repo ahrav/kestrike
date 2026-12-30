@@ -362,7 +362,7 @@ const TTL_MS: u32 = 3_600_000;
 const OPENINGS: u32 = 64;
 const BOXES: u32 = 4096;
 const SOURCES: u32 = 1024;
-const BATCH: u32 = 16;
+pub(super) const BATCH: u32 = 16;
 
 #[derive(Default)]
 struct Mail {

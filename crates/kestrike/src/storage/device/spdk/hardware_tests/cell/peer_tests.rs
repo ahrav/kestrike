@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::ahead::{Put, Step};
+use super::ahead::{Ahead, Put, Step};
 use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
@@ -222,6 +222,17 @@ fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
     scene(watched, &body);
 }
 
+/// `Ground` holds the owner and the rings before `scene` starts the peer.
+struct Ground<'s, 'a, 'm> {
+    owner: Owner<'s, 'a, 'm, TestPlatform, SimDisk, Tapped<'a>>,
+    control: SimControl,
+    coverage: Option<StoreClient<Shared, MemLog>>,
+    wire: Wire,
+    rings: Arc<Rings>,
+    seen: Rc<RefCell<Vec<(Header, u32)>>>,
+    loses: Rc<Cell<(u8, u32, u32)>>,
+}
+
 fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     let permitted = CpuSet::current().expect("the permitted processors");
     let cpus = permitted.cpus().take(if asked.split { 2 } else { 0 });
@@ -229,8 +240,44 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     let bodies = bodies();
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let processor = permitted.cpus().last().expect("a permitted processor");
+    ground(asked, |ground| {
+        std::thread::scope(|scope| {
+            let setup = Setup {
+                far: Far::over(Arc::clone(&ground.rings)),
+                wire: ground.wire,
+                bodies: &bodies,
+                classes: &CLASSES,
+                cpus,
+                form: asked.form,
+                watch: match asked.watched {
+                    true => Watch::At(processor),
+                    false => Watch::None,
+                },
+                lines: asked.lines,
+                changes: asked.changes,
+                prepares: asked.prepares,
+            };
+            body(Scene {
+                owner: ground.owner,
+                control: ground.control,
+                coverage: ground.coverage,
+                peer: Peer::start(scope, setup).expect("the peer's thread starts"),
+                rings: ground.rings,
+                seen: ground.seen,
+                loses: ground.loses,
+            })
+        })
+    })
+}
+
+fn ground<R>(asked: Asked, body: impl FnOnce(Ground<'_, '_, '_>) -> R) -> R {
     let (storage, buffers) = (storage(8), arena(8));
-    let packets = packet_arena(asked.rings.0 + 48, 16384);
+    let mut config = OWNER;
+    (config.put.ahead, config.put.ahead_large) = asked.ahead;
+    config.put.window = config.put.window.max(asked.ahead.1);
+    config.caps.window = config.caps.window.max(asked.ahead.1);
+    let data = (config.put.puts * config.put.window).max(24);
+    let packets = packet_arena(asked.rings.0 + 24 + data, 16384);
     let receive = PacketPool::new(&packets, PoolKind::PacketReceive, asked.rings.0 + 24)
         .expect("a receive pool");
     let Device { volume, control } = Device::new(&storage, &buffers);
@@ -257,8 +304,6 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
         loses: Rc::clone(&loses),
     };
     let mut budget = EngineBudget::new(1 << 26);
-    let mut config = OWNER;
-    (config.put.ahead, config.put.ahead_large) = asked.ahead;
     let mut owner = Owner::start(config, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
         .expect("the owner starts over the rings");
@@ -277,36 +322,19 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     if asked.stranger {
         peers[1].1[0] ^= 1;
     }
-    std::thread::scope(|scope| {
-        let setup = Setup {
-            far: Far::over(Arc::clone(&rings)),
-            wire: Wire {
-                endpoint: OWNER.endpoint,
-                peers,
-                epoch: 1,
-                config,
-            },
-            bodies: &bodies,
-            classes: &CLASSES,
-            cpus,
-            form: asked.form,
-            watch: match asked.watched {
-                true => Watch::At(processor),
-                false => Watch::None,
-            },
-            lines: asked.lines,
-            changes: asked.changes,
-            prepares: asked.prepares,
-        };
-        body(Scene {
-            owner,
-            control,
-            coverage,
-            peer: Peer::start(scope, setup).expect("the peer's thread starts"),
-            rings,
-            seen,
-            loses,
-        })
+    body(Ground {
+        owner,
+        control,
+        coverage,
+        wire: Wire {
+            endpoint: OWNER.endpoint,
+            peers,
+            epoch: 1,
+            config,
+        },
+        rings,
+        seen,
+        loses,
     })
 }
 
@@ -1448,4 +1476,53 @@ fn a_fill_of_three_fragments_hands_its_window_over_behind_its_prepare_at_the_ins
             );
         });
     }
+}
+
+#[test]
+fn a_body_of_thirty_fragments_leaves_sixteen_in_a_piece() {
+    const FRAGMENTS: u32 = 30;
+    let classes = [Class {
+        metadata: 48,
+        body: 241_011,
+    }];
+    let body = vec![7; classes[0].staged()];
+    let asked = Asked {
+        rings: (64, 64),
+        prepares: Prepares::Whole,
+        ahead: (1, 32),
+        ..PLAIN
+    };
+    ground(asked, |mut ground| {
+        let [port, _other] = Far::over(Arc::clone(&ground.rings)).ports;
+        let load = (&body[..], &classes[..]);
+        let mut session = Ahead::new((0, port), &ground.wire, load, asked.lines, asked.prepares)
+            .expect("a session");
+        let clock = || loads::clock().expect("the monotonic clock reads");
+        let begun = Instant::now();
+        while !session.active() {
+            session.greet(clock());
+            ground.owner.poll(clock() / 1_000);
+            session.receive().expect("the session stands");
+            assert!(begun.elapsed() < PATIENCE, "the session opens");
+        }
+        let fill = Planned {
+            body: (0, body.len() as u32),
+            ..send(Op::Fill, 1, 0)
+        };
+        let now = clock();
+        assert!(session.start((0, fill), LARGE_PUTS, (now, now)));
+        session.flush(now).expect("the BEGIN and the PREPARE leave");
+        let pieces = [(); 2].map(|()| {
+            ground.seen.borrow_mut().clear();
+            assert!(session.data().expect("the session stands"));
+            for _ in 0..8 {
+                ground.owner.poll(clock() / 1_000);
+            }
+            let seen = ground.seen.borrow();
+            let data = seen.iter().filter(|(frame, _)| frame.kind == Kind::PutData);
+            data.map(|(frame, _)| frame.index).collect::<Vec<_>>()
+        });
+        let whole: [Vec<u32>; 2] = [(0..16).collect(), (16..FRAGMENTS).collect()];
+        assert_eq!(pieces, whole);
+    });
 }
