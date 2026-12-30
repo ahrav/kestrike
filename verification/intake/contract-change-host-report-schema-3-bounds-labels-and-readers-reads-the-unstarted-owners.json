@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-reads-the-unstarted-owners",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers gains the count that the last nine bytes of the schema-15 host part carry, unstarted_owners: the volumes a host supervises whose last three starts or more, one behind another, each ended ahead of the child's first status. A report of an earlier schema reads it as unknown. This build reads the count and no producer of it stands here.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "The listed case a_schema_15_report_states_the_unstarted_owners_in_the_last_9_bytes_of_its_host_part holds the nine bytes to values written by hand for an unknown count, 0, 515 and the largest count, reads each back, reads unknown from a schema-13 and a schema-14 report of the same state, and refuses a flag byte of 2 and a value byte under a clear flag. It fails under a reader that drops the bytes and under a writer that leaves them zero."
+  }
+}

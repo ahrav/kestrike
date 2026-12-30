@@ -54,6 +54,7 @@ impl Drop for Projected {
 }
 
 fn laid_then_evicting(load: &Load) -> Laid {
+    let _memory = super::holding_mib(960);
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_bytes: 1 << 30,
@@ -166,7 +167,6 @@ fn laid_then_evicting(load: &Load) -> Laid {
 #[test]
 fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_as_its_passes_grow_beside_evictions()
  {
-    let _memory = super::holding_mib(1_260);
     // A pass stages its commands beside a suffix step, so the drive answers a command in 1.8 and 2.3 ms for the
     // passes that 1.1 and 1.3 ms gave while a pass stood still for each step.
     let rows = [
@@ -198,40 +198,42 @@ fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_
             7_280,
         ),
     ];
-    for (name, fills_a_second, slow_from, slow_us, grown, (most_ms, blocks_a_second), floor) in rows
-    {
-        let load = Load {
-            fills_a_second,
-            slow_from,
-            slow_us,
-        };
-        let laid = laid_then_evicting(&load);
-        assert_eq!(laid.exit, Exit::Stopped, "{name}: {laid:?}");
-        let passes = &laid.passes;
-        assert!(
-            passes.len() >= 5
-                && passes[1].cut < LAID_AT
-                && LAID_AT < passes[0].cut + REGION - passes[1].free
-                && passes[grown].took_us > passes[grown - 1].took_us + 900_000,
-            "premise, {name}: the second pass begins where the table has doubled, ahead of the first eviction, and \
+    super::on_threads(
+        rows,
+        |(name, fills_a_second, slow_from, slow_us, grown, (most_ms, blocks_a_second), floor)| {
+            let load = Load {
+                fills_a_second,
+                slow_from,
+                slow_us,
+            };
+            let laid = laid_then_evicting(&load);
+            assert_eq!(laid.exit, Exit::Stopped, "{name}: {laid:?}");
+            let passes = &laid.passes;
+            assert!(
+                passes.len() >= 5
+                    && passes[1].cut < LAID_AT
+                    && LAID_AT < passes[0].cut + REGION - passes[1].free
+                    && passes[grown].took_us > passes[grown - 1].took_us + 900_000,
+                "premise, {name}: the second pass begins where the table has doubled, ahead of the first eviction, and \
              ends behind it, and pass {grown} takes a second longer than the one before it: {laid:?}"
-        );
-        assert_eq!(
-            (laid.first_refused_at, laid.refused, laid.other),
-            (None, 0, 0),
-            "{name}: no fill meets a full region: {laid:?}"
-        );
-        assert!(
-            32_769 - most_ms * blocks_a_second / 1_000 >= floor
-                && (passes[grown..].iter())
-                    .all(|pass| pass.took_us <= most_ms * 1_000 && pass.free >= floor),
-            "{name}: half of the region holds 32,769 blocks, and a pass of {most_ms} ms at the most takes \
+            );
+            assert_eq!(
+                (laid.first_refused_at, laid.refused, laid.other),
+                (None, 0, 0),
+                "{name}: no fill meets a full region: {laid:?}"
+            );
+            assert!(
+                32_769 - most_ms * blocks_a_second / 1_000 >= floor
+                    && (passes[grown..].iter())
+                        .all(|pass| pass.took_us <= most_ms * 1_000 && pass.free >= floor),
+                "{name}: half of the region holds 32,769 blocks, and a pass of {most_ms} ms at the most takes \
              {blocks_a_second} a second of them: {laid:?}"
-        );
-        assert!(
-            passes[grown + 1..].iter().all(|pass| pass.left <= 32_769),
-            "{name}: a pass that lets in less than half of the region begins no earlier than with that half left: \
+            );
+            assert!(
+                passes[grown + 1..].iter().all(|pass| pass.left <= 32_769),
+                "{name}: a pass that lets in less than half of the region begins no earlier than with that half left: \
              {laid:?}"
-        );
-    }
+            );
+        },
+    );
 }

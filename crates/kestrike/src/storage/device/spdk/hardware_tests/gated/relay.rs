@@ -13,7 +13,8 @@ use crate::storage::{
     ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
 
-/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` and `drained` call.
+/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, behind a pick that unwinds
+/// under an armed ring, and at each `geometry` and `drained` call.
 pub(crate) struct Sampled<D> {
     disk: D,
     lost: Rc<Cell<bool>>,
@@ -165,7 +166,7 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if let (ReservationCommand::PreemptLineage(_), Some(hold)) = (&command, &self.hold) {
+        if let (ReservationCommand::Register { .. }, Some(hold)) = (&command, &self.hold) {
             hold.park();
         }
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
@@ -181,22 +182,33 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
             self.sample();
             return;
         }
-        // An inner pick or an observer that unwinds leaves no ring, none of the outstanding reads and no count: the
-        // ring looks at no later poll of the driver, and a completion whose bytes went unseen can be of a block that
-        // the count holds from an earlier read.
+        // A pick whose inner pick and observers return puts `ring` and `reads` back. An inner pick that unwinds alone
+        // puts `ring` back, drops `reads` and ends `replayed`: the ring looked at what the pick pushed and looks at
+        // the next poll, and a completion whose bytes went unseen can be of a block that the count holds from an
+        // earlier read. An observer that unwinds puts neither back and ends `replayed`: the ring looks at no later
+        // poll of the driver.
         let (ring, mut reads) = (self.ring.take(), std::mem::take(&mut self.reads));
         let mut picked = std::mem::take(&mut self.picked);
         picked.clear();
         picked.reserve(256);
-        let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            (self.disk).pick_completions(&mut CompletionSink::new(&mut picked, sink.remaining()));
+        // An unwind of the inner pick waits until the ring has looked at what that pick pushed and the caller's sink
+        // holds it: the inner driver counts each completion it pushed as reported.
+        let unwound = {
+            let mut inner = CompletionSink::new(&mut picked, sink.remaining());
+            let disk = &mut self.disk;
+            let pick = std::panic::AssertUnwindSafe(|| disk.pick_completions(&mut inner));
+            std::panic::catch_unwind(pick).err()
+        };
+        let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let timed = ring.as_ref().map(|ring| (ring, now_ns()));
             self.sample();
             if let Some((ring, at_ns)) = timed {
                 ring.looked(at_ns, &picked, self.lost.get());
             }
-            for completion in &picked {
-                self.landed(&mut reads, completion);
+            if unwound.is_none() {
+                for completion in &picked {
+                    self.landed(&mut reads, completion);
+                }
             }
         }));
         // Each push of the inner driver is its token's sole report (I12), so the caller gets it although the pick
@@ -205,11 +217,18 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
             let _ = sink.push(completion);
         }
         self.picked = picked;
-        if let Err(payload) = looked {
-            self.replayed.ended();
-            std::panic::resume_unwind(payload);
+        match (unwound, observed) {
+            (None, Ok(())) => (self.ring, self.reads) = (ring, reads),
+            (Some(pick), Ok(())) => {
+                self.ring = ring;
+                self.replayed.ended();
+                std::panic::resume_unwind(pick);
+            }
+            (unwound, Err(observer)) => {
+                self.replayed.ended();
+                std::panic::resume_unwind(unwound.unwrap_or(observer));
+            }
         }
-        (self.ring, self.reads) = (ring, reads);
     }
 
     fn drained(&self) -> bool {

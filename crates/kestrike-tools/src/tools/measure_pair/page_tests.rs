@@ -2,8 +2,9 @@
 //! `volume_page` states the pair of readings of the volume's statistics page, or each side's
 //! state and reason with the note that the span has no attribution, by the first cause that
 //! holds; no cause refuses the file or moves a line or a note; a group stands at its two
-//! places of a file that states counters alone; and the reader takes the two groups of a file
-//! that the measuring driver itself wrote. The groups are written here in the raw volume
+//! places of a file that states counters alone; and the reader takes the groups of a file
+//! that the measuring driver itself wrote, two pages and a page beside a reading that gave
+//! none. The groups are written here in the raw volume
 //! case's forms, and each expected member by hand from them.
 
 use std::collections::BTreeMap;
@@ -12,10 +13,9 @@ use super::super::super::driven::read;
 use super::super::super::fixtures::{Desk, driver, earlier, held, recorded, rows, text};
 use super::super::super::run::Group;
 use super::Ended;
-use crate::measure::tape;
-use crate::measure::workload::Workload;
+use super::driver_file::taped;
 use crate::tools::measure_drive::{
-    Admission, Bound, Client, Counters, Decided, Phase, Plan, StandIn, Tape, drive,
+    Admission, Bound, Client, Counters, Decided, Phase, StandIn, drive,
 };
 use crate::tools::measure_raw_pair::raw;
 
@@ -309,7 +309,9 @@ fn no_state_of_the_two_groups_moves_a_measure_line_or_a_note() {
 /// second one at its place, one in a file of the earlier form, a line with another word of
 /// `page` or of `state` and a line of another order are each refused at that line as a line
 /// outside the form is; a page's first line with no line of its bins behind it is refused at
-/// the line that stands there.
+/// the line that stands there; and a file that ends inside a group, behind a page's first
+/// line or behind its first line of bins, is refused as a file with no closing line, with no
+/// line number.
 #[test]
 fn a_group_stands_at_its_two_places_of_a_file_that_states_counters_alone() {
     let driver = driver();
@@ -368,21 +370,12 @@ fn a_group_stands_at_its_two_places_of_a_file_that_states_counters_alone() {
         opening + 3,
         &format!("is no line {write_bins} {bins}"),
     );
+    for held in 1..3 {
+        let ends = text(&[&driver[..opening], &open[..held]].concat());
+        let refused = read(ends.as_bytes()).expect_err("the file is refused");
+        assert_eq!(refused, "the file holds no closing line", "{held}");
+    }
 }
-
-/// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
-/// classes, with 4 requests in flight in a closed loop and one second of saturation.
-const SMALL: &str = r#"{
- "kind": "io2-served",
- "inputs": [],
- "sizes": {"object_bytes": [64, 123, 1883, 63], "metadata_bytes": [48, 48, 48, 0],
-  "weights": [1, 1, 1, 1], "large_object_bytes": 1883, "volume_gib": 1,
-  "population_objects": 64, "keys": "uniform"},
- "rates": {"concurrency": 4, "requests_per_second": 30, "miss_share": 0.1, "raw_flush": false},
- "durations": {"steady_s": 2, "saturation_s": 1, "restart_span_s": 2, "refill_cap_s": 1},
- "seeds": [1, 2]
-}
-"#;
 
 /// The stand-in with a volume: it answers the driver's ask of the page at each bound of the
 /// saturation with the lines of one group.
@@ -425,38 +418,23 @@ impl Client for Answering {
     }
 }
 
-/// The reader takes the groups of a file that the measuring driver itself wrote. The driver
-/// runs the tape of [`SMALL`] on a stand-in that answers the fixture's open reading and its
-/// close reading, and `read` returns the two as the groups of the file's two places, each
-/// under its word with the numbers of its three lines. A writer that put a group at another
-/// place, or wrote a line the reader does not take, leaves this file refused or its groups
-/// other than these.
-#[test]
-fn the_reader_takes_the_two_groups_of_a_file_the_driver_wrote() {
-    let workload = Workload::read(SMALL.as_bytes()).expect("the workload reads");
-    let mut taped = Vec::new();
-    tape::write(&workload, 1, &mut taped).expect("the tape is written");
-    let taped = String::from_utf8(taped).expect("the tape is UTF-8");
-    let plan = Plan::new(
-        "page",
-        workload.object_bytes(),
-        workload.metadata_bytes(),
-        workload.concurrency(),
-        workload.steady_s(),
-        workload.saturation_s(),
-        workload.sha256(),
-    );
-    let plan = plan.expect("the plan holds the workload's values");
-    let tape = Tape::read(&taped, plan).expect("the driver's reader takes the tape");
+/// The groups that `read` returns of the file the measuring driver writes for the tape of the
+/// driver's file cases on a stand-in that answers `groups`, the open's and the close's.
+fn driven_by(groups: [Vec<String>; 2]) -> [Option<Group>; 2] {
     let mut client = Answering {
         inner: StandIn::default(),
-        groups: [page("open", OPEN), page("close", CLOSE)],
+        groups,
     };
     let mut samples = Vec::new();
-    let ended = drive(&mut client, &tape, false, None, &mut samples);
+    let ended = drive(&mut client, &taped().1, false, None, &mut samples);
     assert!(ended.is_ok(), "{ended:?}");
     let driven = read(&samples).expect("the reader takes the driver's file");
-    let open = raw::Counters {
+    driven.pages
+}
+
+/// The fixture's open reading as the reader returns it.
+fn opened() -> raw::Counters {
+    raw::Counters {
         asked_us: 7_000_100,
         returned_us: 7_000_180,
         sequence: 3,
@@ -465,7 +443,19 @@ fn the_reader_takes_the_two_groups_of_a_file_the_driver_wrote() {
         exceeded: [1, 2, 3, 4],
         read_latency: vec![[0, 100, 7], [100, 200, 93]],
         write_latency: vec![[0, 100, 10]],
-    };
+    }
+}
+
+/// The reader takes the groups of a file that the measuring driver itself wrote. The driver
+/// runs the tape of the driver's file cases on a stand-in that answers the fixture's open
+/// reading and its
+/// close reading, and `read` returns the two as the groups of the file's two places, each
+/// under its word with the numbers of its three lines. A writer that put a group at another
+/// place, or wrote a line the reader does not take, leaves this file refused or its groups
+/// other than these.
+#[test]
+fn the_reader_takes_the_two_groups_of_a_file_the_driver_wrote() {
+    let driven = driven_by([page("open", OPEN), page("close", CLOSE)]);
     let close = raw::Counters {
         asked_us: 8_100_000,
         returned_us: 8_100_090,
@@ -476,9 +466,33 @@ fn the_reader_takes_the_two_groups_of_a_file_the_driver_wrote() {
         read_latency: vec![[0, 100, 57], [100, 200, 2_443], [200, 400, 100]],
         write_latency: vec![[0, 100, 31], [100, 200, 4]],
     };
-    let groups = [(false, open), (true, close)].map(|(close, page)| {
+    let groups = [(false, opened()), (true, close)].map(|(close, page)| {
         let page = Ok(page);
         Some(Group { close, page })
     });
-    assert_eq!(driven.pages, groups);
+    assert_eq!(driven, groups);
+}
+
+/// A reading that gave none reaches the record's side through the driver and the reader. At a
+/// close that its command does not answer, the client of `kestrike-end-to-end` answers one
+/// line of the state `unanswered` with one of four reasons, which its own cases hold to
+/// these literals. The driver writes that line behind the saturation's closing line, and
+/// `read` returns that side under the word `close` with its state and its reason, beside the
+/// open's page. A driver that dropped a one-line group, or a reader that took the line's
+/// reason for its state or read a side with no page as missing, gives other groups.
+#[test]
+fn the_reader_takes_a_reading_that_gave_none_of_a_file_the_driver_wrote() {
+    for reason in [
+        "page_command took no ask",
+        "page_command passed its wait",
+        "page_command ended with another status than 0",
+        "page_command answered outside the form",
+    ] {
+        let line = format!(r#"{{"page":"close","state":"unanswered","failed":"{reason}"}}"#);
+        let driven = driven_by([page("open", OPEN), vec![line]]);
+        let side = Err(("unanswered".to_owned(), reason.to_owned()));
+        let groups = [(false, Ok(opened())), (true, side)];
+        let groups = groups.map(|(close, page)| Some(Group { close, page }));
+        assert_eq!(driven, groups, "{reason}");
+    }
 }

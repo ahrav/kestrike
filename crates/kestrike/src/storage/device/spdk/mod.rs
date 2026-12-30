@@ -24,8 +24,12 @@
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
 //!   larger than that room, and delivers only terminals a healthy poll
-//!   observed. Every
-//!   `PICKS_PER_REMOVAL_READ`th pick calls `read_removal_flag`. A service call on a running
+//!   observed. A pick reads the phase tag of the next completion entry of
+//!   each pair with a command out, and polls the pair when that entry is
+//!   posted or a command is unsent. A pick that passes over a pair reads the
+//!   controller's failure flag and polls that pair if the flag is set. Every
+//!   `PICKS_PER_REMOVAL_READ`th pick calls `read_removal_flag` and polls each
+//!   pair with a command out. A service call on a running
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per
 //!   call while that command is outstanding; quiesce polls it during the
@@ -75,35 +79,38 @@
 //!   `measure`, whose binary reaches both, and in no other build.
 
 #[cfg(test)]
-mod accepted_submit_tests;
+test_module! { mod accepted_submit_tests; }
 mod admin;
 #[cfg(test)]
 mod attach_tests;
 #[cfg(test)]
-mod authority_tests;
+test_module! { mod authority_tests; }
 mod certify;
 mod checks;
 #[cfg(test)]
-mod checks_tests;
+test_module! { mod checks_tests; }
+mod completion_ring;
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
 #[cfg(test)]
-mod ctratt_attach_tests;
+test_module! { mod ctratt_attach_tests; }
 #[cfg(test)]
-mod deposition_tests;
+test_module! { mod deposition_tests; }
 #[cfg(test)]
 mod device_request_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
+#[cfg(test)]
+mod empty_ring_tests;
 #[cfg(any(test, feature = "measure"))]
 mod hardware_tests;
 mod holder;
 #[cfg(test)]
-mod host_id_tests;
+test_module! { mod host_id_tests; }
 #[cfg(test)]
-mod inline_refusal_tests;
+test_module! { mod inline_refusal_tests; }
 mod limits;
 #[cfg(test)]
 mod limits_tests;
@@ -113,7 +120,7 @@ mod long_write_tests;
 mod marked_start;
 mod native;
 #[cfg(test)]
-mod notice_tests;
+test_module! { mod notice_tests; }
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
@@ -130,7 +137,7 @@ mod reach_tests;
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]
-mod report_share_tests;
+test_module! { mod report_share_tests; }
 #[cfg(test)]
 mod reservation_tests;
 #[cfg(test)]
@@ -142,11 +149,11 @@ mod staging;
 mod staging_tests;
 mod statistics;
 #[cfg(test)]
-mod statistics_picks_tests;
+test_module! { mod statistics_picks_tests; }
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]
-mod stop_register_tests;
+test_module! { mod stop_register_tests; }
 #[cfg(test)]
 mod stop_tests;
 #[cfg(any(test, kestrike_lab))]
@@ -170,7 +177,8 @@ pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
 pub use disk::drive::{
-    DRAIN_BOUND_US, Drive, HeadRead, LendRefusal, Lent, PROOF_BOUND_US, Seat, Turn,
+    DRAIN_BOUND_US, Drive, HeadRead, HeadWord, Leased, LendRefusal, Lent, PROOF_BOUND_US, Seat,
+    Turn,
 };
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use disk::held;

@@ -4,7 +4,10 @@ use std::cell::{Cell, RefCell};
 
 use super::super::attach_tests::{recorded_owner_attach, stamp_pci};
 use super::super::connect::{admit_fresh, connect_single_fresh, connect_single_restart};
+use super::super::disk::BoundClaim;
 use super::super::disk_tests::cut_power;
+use super::super::withheld::Pending;
+use super::super::withheld_tests::{MARK, record_mark, stamp_mark};
 use super::*;
 use crate::bind::authority_tests::{Placement, hold_files, owner_records};
 use crate::bind::identity_reach;
@@ -15,7 +18,7 @@ use crate::failover::restart::LocalSource;
 use crate::failover::restart::tests::shard_now;
 use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::host::fencer::{Admitted, Kept};
-use crate::host::incarnation::tests::single_reach::{Drive, Ran, Rig, Step, started};
+use crate::host::incarnation::tests::single_reach::{Drive, Ran, Rig, Step, started_as};
 use crate::host::incarnation::{Opening, Single};
 use crate::host::serve::tests::content;
 use crate::host::{Exit, Rerun};
@@ -79,7 +82,15 @@ struct Connects {
     restarted: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attaches {
+    AtTheConnect,
+    AheadOfTheRecords,
+}
+
 struct Device {
+    attaches: Attaches,
+    starts: Cell<u32>,
     setup: Setup,
     kind: DeviceKind,
     reach: Reach,
@@ -90,8 +101,10 @@ struct Device {
 }
 
 impl Device {
-    fn blank((row, kind): (usize, DeviceKind), bdf: &str) -> Self {
+    fn blank((row, kind): (usize, DeviceKind), bdf: &str, attaches: Attaches) -> Self {
         let setup = recorded_owner_attach(row, bdf);
+        record_mark(&setup.state, MARK);
+        stamp_mark(setup.host(), bdf, MARK);
         SCRIPT.with_borrow_mut(|script| script.medium = true);
         let entry = setup.lock.mappings().unwrap().nvme.unwrap();
         assert_eq!(entry.kind, kind, "premise: row {row}");
@@ -105,6 +118,8 @@ impl Device {
             fresh_tests::store(shared, volume)
         });
         Self {
+            attaches,
+            starts: Cell::new(0),
             setup,
             kind,
             reach,
@@ -121,7 +136,12 @@ impl Device {
         let env = Environment::detached();
         let heap = crate::storage::test_platform::TestPlatform::heap(4096);
         let arena = pools_maintained(heap, (16, BUFFER), (9, BUFFER), (1, 16384), 2);
-        let registration = registration_tests::registered(&env, &arena);
+        let mut registration = registration_tests::registered(&env, &arena);
+        let withheld = (self.attaches == Attaches::AheadOfTheRecords).then(|| {
+            self.withheld(&mut registration)
+                .expect("the recorded device")
+        });
+        let withheld = RefCell::new(withheld);
         let native = Native {
             registration: RefCell::new(Some(registration)),
             lands: self.lands.get(),
@@ -137,6 +157,21 @@ impl Device {
             ready_reads(64);
             let mut registration = native.registration.borrow_mut();
             let registration = registration.as_mut().expect("ahead of the stop");
+            if self.attaches == Attaches::AheadOfTheRecords {
+                let pending = withheld.borrow_mut().take().expect("one connect");
+                return match kept {
+                    Kept::Admission(admitted) => {
+                        counted(|connects| connects.fresh += 1);
+                        let admitted = (admitted, reach);
+                        pending.install_single_fresh(&Placement, registration, admitted)
+                    }
+                    Kept::Built(built) => {
+                        counted(|connects| connects.restarted += 1);
+                        let local = setup.lock.local().expect("the fresh start's local record");
+                        pending.install_single_restart(registration, (local, reach, &built))
+                    }
+                };
+            }
             match kept {
                 Kept::Admission(admitted) => {
                     counted(|connects| connects.fresh += 1);
@@ -168,14 +203,43 @@ impl Device {
             mapped: setup.lock.mappings().unwrap().nvme.unwrap(),
             admit: Box::new(|reach| {
                 counted(|connects| connects.admitted += 1);
-                admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)
+                match withheld.borrow().as_ref() {
+                    Some(pending) => pending.admit(&Placement, reach),
+                    None => admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach),
+                }
             }),
         };
         let mut local = owner_records(setup);
         let device = (connect, Some(single), &arena);
         let drive = Drive::Serves(steps);
-        let ran = started(&self.store, &mut local, device, drive, &native);
+        self.starts.set(self.starts.get() + 1);
+        let run = crate::host::link::tests::run(self.starts.get());
+        let ran = started_as(run, &self.store, &mut local, device, drive, &native);
         (ran, count.get())
+    }
+
+    fn withheld<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+    ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
+        let (host, lock) = (self.setup.host(), &self.setup.lock);
+        let inventory = lock.mappings().unwrap();
+        let entry = inventory.nvme.as_ref().unwrap();
+        let claim = BoundClaim::acquire(host, entry, inventory.marks.nvme)?;
+        ready_reads(64);
+        let claimed = (limits(), claim);
+        let mut pending = Pending::attach(host, lock, registration, CONFIG, &inventory, claimed)?;
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        pending.check(registration).unwrap();
+        Ok(pending)
+    }
+
+    fn restored(&self) {
+        let entry = self.setup.lock.mappings().unwrap().nvme.unwrap();
+        stamp_pci(self.setup.host(), &self.bdf, entry.pci);
+        SCRIPT.with_borrow_mut(|script| script.pci = Some(entry.pci));
+        relabel(&entry.serial);
     }
 }
 
@@ -209,9 +273,13 @@ fn no_reservation(arm: &str) {
     assert!(!reserved, "{arm}: a reservation command was issued");
 }
 
-fn opens_cold_then_warm_twice(kind: (usize, DeviceKind), bdf: &str, keeps: bool) {
-    let device = Device::blank(kind, bdf);
-    let (arm, store) = (format!("{kind:?}"), &device.store);
+fn opens_cold_then_warm_twice(
+    kind: (usize, DeviceKind),
+    bdf: &str,
+    (attaches, keeps): (Attaches, bool),
+) {
+    let device = Device::blank(kind, bdf, attaches);
+    let (arm, store) = (format!("{kind:?}, {attaches:?}"), &device.store);
     let root = || {
         SCRIPT.with_borrow(|script| {
             let sector = u64::from(script.facts.as_ref().unwrap().sector_size);
@@ -309,14 +377,48 @@ fn warm(ran: &Ran, epoch: u32, arm: &str) {
 
 #[test]
 fn an_incarnation_opens_a_blank_nvme_or_hdd_cold_and_warm_behind_a_stop_and_a_dropped_owner() {
-    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.0", true);
-    opens_cold_then_warm_twice((3, DeviceKind::Hdd), "0000:6b:00.1", true);
+    let kept = (Attaches::AtTheConnect, true);
+    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.0", kept);
+    opens_cold_then_warm_twice((3, DeviceKind::Hdd), "0000:6b:00.1", kept);
+}
+
+#[test]
+fn an_owner_that_attached_its_nvme_or_hdd_ahead_of_its_records_serves_fresh_and_behind_each_restart()
+ {
+    let kept = (Attaches::AheadOfTheRecords, true);
+    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:03.0", kept);
+    opens_cold_then_warm_twice((3, DeviceKind::Hdd), "0000:6b:03.1", kept);
+}
+
+#[test]
+fn each_start_s_bump_records_the_execution_of_its_own_run() {
+    let attaches = Attaches::AheadOfTheRecords;
+    let device = Device::blank((1, DeviceKind::Nvme), "0000:6b:03.2", attaches);
+    let bound = || {
+        let binding = shard_now(&device.store).binding.expect("a bound tenure");
+        binding.execution.bytes()
+    };
+    let (fresh, _) = device.start(&[Step::Fills(9), Step::Names]);
+    assert_eq!(fresh.exit, Exit::Stopped, "{:?}", fresh.open);
+    assert_eq!(
+        bound(),
+        [0, 0, 0, 0, 0, 0, 0, 2],
+        "the first run's incarnation is 2"
+    );
+    let (restart, _) = device.start(&[]);
+    assert_eq!(restart.exit, Exit::Stopped, "{:?}", restart.open);
+    assert_eq!(
+        bound(),
+        [0, 0, 0, 0, 0, 0, 0, 3],
+        "the second run's incarnation is 3"
+    );
 }
 
 #[test]
 #[should_panic(expected = "the filled key hits behind the stop")]
 fn negative_control_a_disk_that_loses_its_bytes_behind_the_stop_gives_no_warm_hit() {
-    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.6", false);
+    let lost = (Attaches::AtTheConnect, false);
+    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.6", lost);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,9 +463,8 @@ fn relabel(serial: &str) {
 fn refused_twice_then_cold(wrong: Wrong, kind: (usize, DeviceKind), bdf: &str) {
     use crate::failover::retire::Target;
     use crate::host::cause::Cause;
-    let device = Device::blank(kind, bdf);
+    let device = Device::blank(kind, bdf, Attaches::AtTheConnect);
     let (arm, store) = (format!("{wrong:?}, {kind:?}"), &device.store);
-    let entry = device.setup.lock.mappings().unwrap().nvme.unwrap();
     let cause = Cause::Open(OpenReason::SingleReach(wrong.at(&device)));
 
     let (fresh, connects) = device.start(&[]);
@@ -414,9 +515,7 @@ fn refused_twice_then_cold(wrong: Wrong, kind: (usize, DeviceKind), bdf: &str) {
         "{arm}: no command reached the disk"
     );
 
-    stamp_pci(device.setup.host(), &device.bdf, entry.pci);
-    SCRIPT.with_borrow_mut(|script| script.pci = Some(entry.pci));
-    relabel(&entry.serial);
+    device.restored();
     let (right, connects) = device.start(&[Step::Fills(9), Step::Gets(9), Step::Names]);
     assert_eq!(right.exit, Exit::Stopped, "{arm}: {:?}", right.open);
     assert_eq!(right.custody, Some("driver"), "{arm}");
@@ -442,4 +541,81 @@ fn a_disk_of_another_pci_pair_or_serial_is_refused_at_each_connect_and_the_right
     refused_twice_then_cold(Wrong::Serial, nvme, "0000:6b:00.3");
     refused_twice_then_cold(Wrong::Pair, hdd, "0000:6b:00.4");
     refused_twice_then_cold(Wrong::Serial, hdd, "0000:6b:00.5");
+}
+
+fn refused_ahead_of_the_records(device: &Device, wrong: Wrong, arm: &str) {
+    use crate::failover::single_reach::SingleReachCheck;
+    let SingleReachCheck::Attach(expected) = wrong.at(device) else {
+        panic!("{arm}: premise: an attach's refusal");
+    };
+    let (before, sent, logged) = (shard_now(&device.store), device_commands(&calls()), calls());
+    let env = Environment::detached();
+    let arena = registration_tests::new_arena();
+    let mut registration = registration_tests::registered(&env, &arena);
+    let refused = device.withheld(&mut registration).map(|_| ());
+    assert_eq!(refused, Err(expected), "{arm}");
+    let connects = |log: &[Call]| log.iter().filter(|call| **call == Call::Connect).count();
+    let connected = connects(&calls()) - connects(&logged);
+    assert_eq!(
+        connected,
+        usize::from(wrong == Wrong::Serial),
+        "{arm}: connects"
+    );
+    assert_eq!(
+        device_commands(&calls()),
+        sent,
+        "{arm}: no command reached the disk"
+    );
+    assert_eq!(registration.devices(), 0, "{arm}: no lease is left");
+    assert!(
+        !attached().contains(&device.bdf),
+        "{arm}: the address is free"
+    );
+    assert_eq!(shard_now(&device.store), before, "{arm}: the record stands");
+    device.restored();
+}
+
+fn wrong_then_right_twice(wrong: Wrong, kind: (usize, DeviceKind), bdf: &str) {
+    let device = Device::blank(kind, bdf, Attaches::AheadOfTheRecords);
+    let arm = format!("{wrong:?}, {kind:?}");
+    {
+        let _assumed = assume_supplies(device.kind);
+        refused_ahead_of_the_records(&device, wrong, &format!("{arm}, ahead of a fresh start"));
+    }
+    assert_eq!(
+        shard_now(&device.store).attempts,
+        0,
+        "{arm}: no bump is spent"
+    );
+    let (fresh, connects) = device.start(&[Step::Fills(9), Step::Gets(9), Step::Names]);
+    assert_eq!(fresh.exit, Exit::Stopped, "{arm}: {:?}", fresh.open);
+    assert!(
+        matches!(&fresh.open, Opening::Fresh(_, a) if a.get() == 2),
+        "{arm}: {:?}",
+        fresh.open
+    );
+    assert_eq!((connects, fresh.fetched), (ADMITTED, vec![hit(9)]), "{arm}");
+    {
+        let _assumed = assume_supplies(device.kind);
+        refused_ahead_of_the_records(&device, wrong, &format!("{arm}, ahead of a restart"));
+    }
+    let (restart, connects) = device.start(&[Step::Gets(9)]);
+    assert_eq!(restart.exit, Exit::Stopped, "{arm}: {:?}", restart.open);
+    warm(&restart, 4, &arm);
+    assert_eq!(
+        (connects, restart.fetched),
+        (RESTARTED, vec![hit(9)]),
+        "{arm}"
+    );
+    no_reservation(&arm);
+}
+
+#[test]
+fn a_disk_of_another_pci_pair_or_serial_is_refused_ahead_of_an_owner_s_records_and_the_right_one_serves()
+ {
+    let (nvme, hdd) = ((1, DeviceKind::Nvme), (3, DeviceKind::Hdd));
+    wrong_then_right_twice(Wrong::Pair, nvme, "0000:6b:03.3");
+    wrong_then_right_twice(Wrong::Serial, nvme, "0000:6b:03.4");
+    wrong_then_right_twice(Wrong::Pair, hdd, "0000:6b:03.5");
+    wrong_then_right_twice(Wrong::Serial, hdd, "0000:6b:03.6");
 }

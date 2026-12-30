@@ -105,7 +105,6 @@ pub struct PoolReport {
     pub capture_lost: usize,
     /// The pool counts refused holds on failed-write extents.
     pub holds_refused: u64,
-    /// Each refused hold of a failed write's extent adds its units, one at least. A nonzero count stops pool fills.
     pub kept_units: u64,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
@@ -329,6 +328,8 @@ pub struct Storage<P: Platform> {
     pub(super) maintain: super::maintain::MaintainCursor,
     /// The units and the slots of the storage's rest, stored and loaded under the pool gate, outside every mapping.
     pub(super) rest: [AtomicU64; 2],
+    /// The fills with a write set that ended without their volume, counted behind each one's departure, outside every mapping. [`Volume::return_ended_lent`](super::volume::Volume::return_ended_lent) looks over the lent pairs when the count moved.
+    pub(super) unlent: AtomicU64,
     /// The words of the return rule, read without the gate, outside every mapping.
     pub(super) returns: super::recovery::ReturnWords,
     pub(super) left: std::sync::Mutex<LeftOut>,
@@ -1014,7 +1015,8 @@ impl Pool {
     #[inline(always)]
     pub(super) fn kept(&self) -> super::kept::Kept<'_> {
         // SAFETY: as for `try_lock`; the table holds only atomics.
-        unsafe { self.image.tables.kept(&self.control) }
+        let table = unsafe { self.image.tables.kept(&self.control) };
+        super::kept::Kept(table, self.image.kept_bytes)
     }
 
     #[inline(always)]
@@ -1324,6 +1326,7 @@ impl Pool {
     pub(super) fn prefetch_columns_read(&self, slot: usize) {
         hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
         hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
+        hint_read(self.steps().as_ptr().wrapping_add(slot).cast());
     }
 
     /// Write hints for the record lines of the placement window

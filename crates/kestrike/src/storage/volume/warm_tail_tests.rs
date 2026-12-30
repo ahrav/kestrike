@@ -90,7 +90,7 @@ fn reopen_behind<R>(
         for &(allocation, unit) in rows {
             places.row(allocation, place(unit));
         }
-        places.took(suffix.to_vec());
+        places.took(suffix.to_vec(), Vec::new());
         let shares = storage.pool().image.tables.shares_tails();
         volume.metadata.places = shares.then(|| Arc::new(places));
         body(storage, volume, control)
