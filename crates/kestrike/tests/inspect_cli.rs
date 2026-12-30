@@ -662,6 +662,114 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
     assert!(held.ends_with('\n'), "{held}");
 }
 
+/// Each pass of a scan that runs ten seconds notes on standard error how far it has read, and no note stands
+/// on standard output. Two scans read a record and a hole of a tebibyte at once, one with no stated value and
+/// one with a stated digest, whose pass reads the hole first; the case stops each once its standard error
+/// holds a whole line, and at sixty seconds where it does not. The first line of the scan with no stated
+/// value is a note of the units' pass: the offset of a unit's read inside the image, the image's length and
+/// ten seconds or more. That of the scan with a digest is a note of the digest's pass, whose reads stand a
+/// mebibyte apart. The first scan's standard output holds the image's line and the record's line, and the
+/// second's is empty, since its image's line stands behind its digest. A scan that handed its passes a
+/// sink that writes nowhere leaves both files of notes empty at the deadline, one that wrote its notes into
+/// the report fails the two outputs, one whose digest told no read fails the second scan's file, and one
+/// that named both passes `scan` fails its first word.
+#[test]
+fn each_pass_of_a_scan_ten_seconds_long_notes_on_standard_error_how_far_it_has_read() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("notes");
+    let image = dir.join("sparse.img");
+    fs::write(&image, golden()).unwrap();
+    let len: u64 = 1 << 40;
+    // The case lengthens its image in its own process, as the case of the stopped scan does.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid place for the limit the call reads.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    assert!(
+        read == 0 && limit.rlim_cur >= len,
+        "premise: the file size limit of the test's process admits a file of a tebibyte: {}",
+        limit.rlim_cur
+    );
+    let hole = fs::OpenOptions::new().write(true).open(&image).unwrap();
+    hole.set_len(len)
+        .expect("premise: the scratch file system holds a sparse file of a tebibyte");
+    let zeros = "0".repeat(64);
+    let passes: [(&str, &[&OsStr]); 2] = [
+        ("scan", &[]),
+        ("digest", &["--sha256".as_ref(), zeros.as_ref()]),
+    ];
+    let mut runs: Vec<_> = passes
+        .iter()
+        .map(|(pass, words)| {
+            let (report, notes) = (
+                dir.join(format!("{pass}.report")),
+                dir.join(format!("{pass}.notes")),
+            );
+            let child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                .env_clear()
+                .args(["--image".as_ref(), image.as_os_str()])
+                .args(*words)
+                .stdout(fs::File::create(&report).unwrap())
+                .stderr(fs::File::create(&notes).unwrap())
+                .spawn()
+                .unwrap();
+            (*pass, child, report, notes)
+        })
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let noted = |notes: &Path| fs::read_to_string(notes).is_ok_and(|held| held.contains('\n'));
+    while !runs.iter().all(|(.., notes)| noted(notes)) && Instant::now() < deadline {
+        // Both scans fill the page cache with zeroed pages; each look asks the kernel to drop them.
+        // SAFETY: `hole` is an open descriptor for the call's duration, and the advice takes no pointer.
+        unsafe { libc::posix_fadvise(hole.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ended: Vec<_> = runs
+        .iter_mut()
+        .map(|(pass, child, report, notes)| {
+            let _ = child.kill();
+            let signal = child.wait().unwrap().signal();
+            let (report, notes) = (fs::read_to_string(report), fs::read_to_string(notes));
+            (*pass, signal, report.unwrap(), notes.unwrap())
+        })
+        .collect();
+    let first = opened::named(&image, "nothing compared");
+    let _ = fs::remove_dir_all(&dir);
+    for (pass, signal, report, notes) in &ended {
+        assert_eq!(
+            *signal,
+            Some(libc::SIGKILL),
+            "premise: the {pass} pass was reading the hole when the signal stopped it: {notes}"
+        );
+        let note = notes.lines().next().unwrap_or_default();
+        let numbers = note
+            .strip_prefix(&format!("kestrike-inspect: {pass}: read to "))
+            .and_then(|rest| rest.strip_suffix(" s"))
+            .and_then(|rest| rest.split_once(" of 1099511627776 bytes in "))
+            .and_then(|(offset, seconds)| {
+                Some((offset.parse::<u64>().ok()?, seconds.parse::<u64>().ok()?))
+            });
+        let Some((offset, seconds)) = numbers else {
+            panic!("the first line of the {pass} pass's standard error: {notes:?}");
+        };
+        let apart = if *pass == "digest" { 1 << 20 } else { 4096 };
+        assert!(
+            offset > 0 && offset < len && offset % apart == 0,
+            "a read of the {pass} pass inside the image: {note}"
+        );
+        assert!((10..60).contains(&seconds), "{note}");
+        assert!(!report.contains("read to"), "{pass}: {report}");
+    }
+    let lines: Vec<&str> = ended[0].2.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", ended[0].2);
+    assert_eq!(lines[0], first);
+    assert!(lines[1].starts_with("record at 0 "), "{}", ended[0].2);
+    assert_eq!(ended[1].2, "", "the image's line stands behind the digest");
+}
+
 /// The bytes of a record header's fixed fields, which the scan reads at a unit's start.
 const FIXED: usize = 108;
 
