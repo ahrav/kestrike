@@ -28,6 +28,9 @@ pub struct Pair {
     pub key: Key,
 }
 
+// The digest is compiled where its hash is a dependency, on 64-bit Linux, as the host module that reads it
+// is.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 impl Pair {
     /// The SHA-256 of the pair's 24 bytes: the sixteen of its extended host identifier, then its key's eight,
     /// least significant first, the order a Report's row carries them in. A record that names a registrant by
@@ -49,6 +52,7 @@ impl Pair {
 /// reservation or no holding row, and both where the sequence took no Report, as a single-reach one takes
 /// none, or its last Report does not read under the sequence's limits, as one with a row above their bound
 /// does not.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistrantDigests {
     pub local: [u8; 32],
@@ -56,6 +60,7 @@ pub struct RegistrantDigests {
     pub holder: Option<[u8; 32]>,
 }
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 impl RegistrantDigests {
     /// The registrants of a host whose local record holds `local`, over `report`, the last Report its open's
     /// sequence took, where one read.
