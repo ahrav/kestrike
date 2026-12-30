@@ -3898,10 +3898,11 @@ case "${1:-}" in
     # checks that the checkout still stands at the recorded one.
     commit_record
     QUINT_PREFIX=$(quint_prefix)
+    # A search path splits at each colon, so under such a prefix the bare name could reach another `quint`.
+    [[ $QUINT_PREFIX != *:* ]] \
+      || fail "HOME holds a colon, so the pinned Quint cannot be one entry of the lane's search path: $QUINT_PREFIX"
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"
-    # A `HOME` with a colon splits this entry. No such run gets credit: Cargo refuses the lane's target directory,
-    # which stands under the same `HOME`.
     export PATH="$QUINT_PREFIX/npm/node_modules/.bin:$QUINT_PREFIX/node/bin:$PATH"
     # `command` starts the pinned program; the bare word names this script's function `quint`.
     step quintversion command quint --version

@@ -273,6 +273,20 @@ fn a_qualified_lane_blocks_an_incomplete_search_that_prints_its_witness() {
 }
 
 #[test]
+fn the_long_run_lane_refuses_a_home_with_a_colon_ahead_of_its_first_quint_step() {
+    let mut fixture = Fixture::new("long-run");
+    fixture.home = fixture.lane.path("ho:me");
+    let (step, _) = fixture.run(Output::Passing, 0);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let failure = fixture.lane.read("evidence/failure.txt");
+    assert!(failure.starts_with("HOME holds a colon"), "{failure}");
+    assert!(
+        !fixture.lane.path("evidence/quinttools.txt").exists(),
+        "{step:?}"
+    );
+}
+
+#[test]
 fn a_cancelled_qualified_step_leaves_no_process_and_keeps_its_first_artifacts() {
     let commands = checkout_lane_commands();
     for job in LANES {
