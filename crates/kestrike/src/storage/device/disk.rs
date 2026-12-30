@@ -234,6 +234,9 @@ impl LossWord {
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
 ///     }
+///     fn ring(&mut self) -> u32 {
+///         0
+///     }
 /// }
 /// ```
 ///
@@ -261,6 +264,9 @@ impl LossWord {
 ///     fn pick_completions(&mut self, _: &mut CompletionSink<'_>) {}
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
+///     }
+///     fn ring(&mut self) -> u32 {
+///         0
 ///     }
 /// }
 /// ```
@@ -303,6 +309,33 @@ pub unsafe trait Disk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal>;
+
+    /// The driver submits `pieces` in order as one nonblocking write to `device`. The default implementation refuses the command with `RefusalReason::Unsupported`.
+    ///
+    /// # Safety
+    ///
+    /// Each piece meets the requirements [`submit_read`](Self::submit_read) states for its memory, and other paths may read a piece's bytes while the command is outstanding: a write only reads its memory (I3). The bytes stay unchanged until this token's completion is picked or a quiesce returns `Stopped`.
+    /// The pieces' lengths sum to `device`'s length. Every piece but the first starts at a multiple of [`IO_UNIT`](super::IO_UNIT) of the backing and every piece but the last ends at one, so one command's page list holds them.
+    ///
+    /// # Errors
+    ///
+    /// A [`SubmitRefusal`] means the driver rejected the command before device submission (I1).
+    unsafe fn submit_write_list(
+        &mut self,
+        _token: CommandToken,
+        _device: DeviceRange,
+        _pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        Err(SubmitRefusal {
+            reason: RefusalReason::Unsupported,
+            code: None,
+        })
+    }
+
+    /// `long_write` returns the maximum write size in bytes that the driver accepts as one command.
+    fn long_write(&self) -> u32 {
+        self.geometry().max_transfer
+    }
 
     /// The driver returns the same reservation limits from driver-owned data throughout its lifetime, including after a stop.
     /// Returning `Some` requires an implementation of `submit_reservation` supporting those limits and of `check_reservation_report`.
@@ -374,6 +407,17 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
+    fn service_waits(&self) -> bool {
+        false
+    }
+
+    /// Any thread can use the handle to request the device's statistics page and read the latest reading.
+    fn statistics_handle(&self) -> Option<super::spdk::StatisticsHandle> {
+        None
+    }
+
+    fn ring(&mut self) -> u32;
+
     /// `lost()` returns `true` while the driver runs with a latched device loss.
     /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
     fn lost(&self) -> bool {
@@ -394,6 +438,9 @@ pub unsafe trait Disk {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         None
     }
+
+    /// The staging-backed implementation stores `lane` and passes it to `accept_write` during write submission.
+    fn write_lane(&mut self, _lane: Option<(u32, u64)>) {}
 }
 
 #[cfg(test)]

@@ -31,6 +31,13 @@ const FILLED: &[&str] = &[
     "publish",
 ];
 const FREED_UNDER_COMMAND: &[&str] = &["begin(1, 1)", "abort", "giveBack(1)"];
+const FREED_AT_FIRST_TERMINAL: &[&str] = &[
+    "begin(1, 1)",
+    "sendHeader",
+    BYTES_END,
+    "abort",
+    "giveBack(1)",
+];
 const FREED: &[&str] = &["begin(1, 1)", "abort", BYTES_END, "giveBack(1)"];
 const READ: &[&str] = &["take(1)", "answer"];
 #[rustfmt::skip]
@@ -47,18 +54,29 @@ const WITNESSES: &[&str] = &[
     RECOVERED_REFUSED,
 ];
 
-const RIGHT_UNASKED: (&str, &str) = ("val counted = right.contains(u)", "val counted = false");
+const VISIT_UNASKED: (&str, &str) = ("val counted = right.contains(w.id)", "val counted = false");
+/// The visit and the return each ask for the right, so a unit is freed under its command only where neither does.
+const RIGHT_UNASKED: Pairs = &[
+    VISIT_UNASKED,
+    (
+        "val countedAtReturn = right.contains(w.id)",
+        "val countedAtReturn = false",
+    ),
+];
+const RIGHT_ENDS_EARLY: Pairs = &[(
+    "val last = commands.forall(o => o == c or o.id != c.id)",
+    "val last = true",
+)];
 #[rustfmt::skip]
 const MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
-    ("return-asks-no-right", "FreeHoldsNoCommand", &[FREED_UNDER_COMMAND], &[RIGHT_UNASKED]),
-    ("right-ends-at-the-first-terminal", "FreeHoldsNoCommand",
-     &[&["begin(1, 1)", "sendHeader", BYTES_END, "abort", "giveBack(1)"]],
-     &[("val last = commands.forall(o => o == c or o.unit != c.unit)", "val last = true")]),
-    ("return-asks-no-right-and-loses-the-entry", "KeptContractKeepsEntry",
-     &[FREED_UNDER_COMMAND, &["begin(1, 1)", "sendHeader",
-                              r#"nondet c = commands.filter(c => c.part == "bytes" and c.id == 2).oneOf() terminal(c)"#,
-                              HEADER_END, "publish", BYTES_END]],
-     &[RIGHT_UNASKED]),
+    ("visit-asks-no-right", "ReturnMeetsNoRight", &[FREED_UNDER_COMMAND], &[VISIT_UNASKED]),
+    ("visit-and-return-ask-no-right", "FreeHoldsNoCommand", &[FREED_UNDER_COMMAND], RIGHT_UNASKED),
+    ("right-ends-at-the-first-terminal", "FreeHoldsNoCommand", &[FREED_AT_FIRST_TERMINAL], RIGHT_ENDS_EARLY),
+    ("right-ends-at-the-first-terminal-and-loses-the-entry", "KeptContractKeepsEntry",
+     &[FREED_AT_FIRST_TERMINAL, &["begin(1, 1)", "sendHeader", BYTES_END,
+                                  r#"nondet c = commands.filter(c => c.part == "header" and c.id == 2).oneOf() terminal(c)"#,
+                                  "publish", HEADER_END]],
+     RIGHT_ENDS_EARLY),
     ("read-asks-no-checksum", PROPERTY, &[FREED, FILLED, &[OLD_BYTES_LAND], READ],
      &[("val summed = read.header.sum == checksum(read.bytes)", "val summed = true")]),
     ("read-asks-the-key-alone", PROPERTY, &[FREED_WHOLE, FILLED, &[OLD_HEADER_LANDS, OLD_BYTES_LAND], READ],
@@ -131,7 +149,7 @@ pub(super) fn cases() -> Result<Vec<Case>, Refusal> {
     cases.push(CaseFields {
         invariant: Some(PROPERTY.into()),
         depth: depth(EARLY_TURNS),
-        mutations: vec![owned(RIGHT_UNASKED)],
+        mutations: RIGHT_UNASKED.iter().copied().map(owned).collect(),
         ..searched("early-return-serves-no-hit", EARLY_TURNS)
     });
     cases.into_iter().map(Case::try_from).collect()

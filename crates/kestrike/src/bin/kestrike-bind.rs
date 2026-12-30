@@ -32,16 +32,19 @@ use kestrike::bind::{
     DeviceRequest, ESCALATE, EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError,
     EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
     MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER, OtherRecord,
-    PathFault, Rebound, Released, SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel,
-    Unmoved, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, escaped_path,
-    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path,
-    move_kept, one_station, serial_of, shell_word,
+    PathFault, Rebound, Released, RootRule, SESSION_SPAN, StateDirFault, StateDirRefusal,
+    SysfsKernel, Unmoved, Unruled, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir,
+    drive_above, escaped_path, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id,
+    make_state_dir, mappings_path, move_kept, one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
+use kestrike::host::{config::Config, owners_fit::fits, plan::recovery_cpus};
 use kestrike::net::MAX_PEERS;
 use kestrike::version::{self, Access, Format};
 
-/// `TOKEN_TTL` specifies the metadata token lifetime in seconds.
+/// `TOKEN_TTL` specifies the metadata token lifetime in seconds. A session of that lifetime lasts at least
+/// `SESSION_SPAN` of the binder, the span past the kernel's clock that a bind with an ENI has its session
+/// cover ahead of its first driver write: the assertion below holds the lifetime to that span.
 const TOKEN_TTL: u32 = 3600;
 
 const _: () = assert!(TOKEN_TTL as u64 >= SESSION_SPAN.as_secs());
@@ -120,6 +123,7 @@ struct Arguments {
     peers: Vec<Ipv4Addr>,
     allow_no_iommu: bool,
     earlier_boot: bool,
+    owner_file: Option<PathBuf>,
     state_dir: PathBuf,
     others: Vec<PathBuf>,
 }
@@ -133,7 +137,7 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
     );
     ExitCode::from(USAGE)
 }
@@ -213,6 +217,7 @@ struct Given {
     kind: bool,
     serial: bool,
     detached: bool,
+    owner_file: bool,
 }
 
 fn choose_one(given: &Given) -> Option<Slip> {
@@ -230,6 +235,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             (given.serial, "--serial"),
             (given.others, "--other-state-dir"),
             (given.detached, "--detached"),
+            (given.owner_file, "--owner-file"),
         ];
         let named: Vec<&str> = (other.iter())
             .filter(|(on, _)| *on)
@@ -258,6 +264,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             (given.earlier_boot, "--earlier-boot"),
             (given.kind, "--kind"),
             (given.serial, "--serial"),
+            (given.owner_file, "--owner-file"),
         ];
         let named: Vec<&str> = (bind.iter())
             .filter(|(on, _)| *on)
@@ -304,6 +311,12 @@ fn choose_one(given: &Given) -> Option<Slip> {
             parts.push((
                 "--peer came with no --eni".to_owned(),
                 "give the --eni that reaches the peers, or drop --peer".to_owned(),
+            ));
+        }
+        if given.owner_file && !given.eni {
+            parts.push((
+                "--owner-file came with no --eni".to_owned(),
+                "give the --eni of one owner of a shared drive, or drop --owner-file".to_owned(),
             ));
         }
     }
@@ -420,18 +433,86 @@ fn refused_type(at: &str, kind: i64) -> String {
 
 fn other_state_dir_slip(refusal: &StateDirRefusal) -> Option<Slip> {
     let at = format!("the --other-state-dir {}", escaped_path(refusal.path()));
-    let cause = match refusal.fault() {
-        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => refused_type(&at, *kind),
-        StateDirFault::Unexamined(PathFault::Unread, error) => {
-            format!("the file system type of {at} was not read: {error}")
-        }
-        _ => return None,
+    let given =
+        "give each --other-state-dir another owner's state directory; where this directory is one,";
+    let unread = format!(
+        "{given} escalate with this output to the owner of the host's bindings, and change no \
+         entry at it: its record was not read"
+    );
+    let unowned = format!(
+        "{given} change neither its owner nor its mode and no entry at it, since a changed mode \
+         shows nothing of who wrote there, make no bind and no release beside it, and escalate \
+         with this output and that of ls -lan of the directory to the owner of the host's \
+         bindings: its record was not read"
+    );
+    let user = "the tool takes another owner's record as that owner's word on its devices, and \
+                its user is the directory's owner";
+    let held = |fault: String| match refusal.held() {
+        Some((owner, mode)) => format!("{at} is user {owner}'s, with mode {mode:04o}"),
+        None => format!("{at} {fault}"),
     };
+    match refusal.fault() {
+        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => {
+            Slip::of(refused_type(&at, *kind), unread)
+        }
+        StateDirFault::Unexamined(PathFault::Unread, error) => Slip::of(
+            format!("the file system type of {at} was not read: {error}"),
+            unread,
+        ),
+        StateDirFault::Untrusted(PathFault::Writable(mode)) => Slip::of(
+            format!(
+                "{}, so its group or other users can write it: {user}, so a record in a \
+                 directory that another user can write is no such word",
+                held(format!("reads mode {mode:04o}"))
+            ),
+            unowned,
+        ),
+        StateDirFault::Untrusted(PathFault::Overflow(owner)) => Slip::of(
+            format!(
+                "{}, and that user is the kernel's overflow user ID, which each user outside \
+                 this user namespace's mapping shows: {user}",
+                held(format!("is user {owner}'s"))
+            ),
+            unowned,
+        ),
+        _ => None,
+    }
+}
+
+fn unruled_slip(unruled: &Unruled, arguments: &Arguments) -> Option<Slip> {
+    let Unruled { path, owner, mode } = unruled;
+    let file = escaped_path(path);
+    let held = format!("is user {owner}'s, with mode {mode:04o}");
+    let reads = "change neither its owner nor its mode and edit no line of it, since a changed \
+                 mode shows nothing of who wrote it; read its owner, its mode and its times with \
+                 stat, and";
+    if *path == mappings_path(&arguments.state_dir) {
+        return Slip::of(
+            format!(
+                "the record {file} {held}: a release restores each driver, address and route \
+                 from its record, and a bind with --earlier-boot binds over it, only where root \
+                 or the state directory's owner owns the file and neither its group nor other \
+                 users can write it; the tool wrote no driver file, changed no address and no \
+                 route, and left the record as it stands"
+            ),
+            format!(
+                "leave the record in place, {reads} {ESCALATE} with that read; make no release \
+                 from this record with this build or with another"
+            ),
+        );
+    }
     Slip::of(
-        cause,
-        "give each --other-state-dir another owner's state directory; where this directory is \
-         one, escalate with this output to the owner of the host's bindings, and change no entry \
-         at it: its record was not read",
+        format!(
+            "the mappings record {file} of an --other-state-dir {held}: the tool takes another \
+             owner's record as that owner's word on its devices only where root or that \
+             directory's owner owns the file and neither its group nor other users can write \
+             it; the tool read no device as free or as held from it, wrote no driver file, \
+             changed no address and no route, and changed no record"
+        ),
+        format!(
+            "leave that record in place, {reads} {ESCALATE} with that read; make no bind and \
+             no release beside that record, and keep every --other-state-dir of this command"
+        ),
     )
 }
 
@@ -990,6 +1071,10 @@ fn classes_slip(condition: &str, classes: &EniClasses) -> Option<Slip> {
     )
 }
 
+/// `UNSHOWN` describes a `leader_network` refusal ahead of an address, route or neighbor read.
+const UNSHOWN: &str = "the tool could not show, from the mount table and the namespace files of /proc, that \
+                       its thread runs in its process's network namespace";
+
 fn unverifiable(what: &str) -> Option<String> {
     let state = match what {
         "master" => {
@@ -1027,10 +1112,7 @@ fn unverifiable(what: &str) -> Option<String> {
              its IPv6 routes holds a route or could not be read, no route outside the main \
              table, as where the host's table names file names a table all"
         }
-        "network" => {
-            "the tool could not show, from the mount table and the namespace files of /proc, \
-             that its thread runs in its process's network namespace"
-        }
+        "network" => UNSHOWN,
         "name" => {
             "the host's uevent counter could not be read as a number, or moved while the tool \
              read the interface's network state, as an event of any device of the host moves it"
@@ -1048,9 +1130,15 @@ fn unverifiable(what: &str) -> Option<String> {
                      what it read unconfirmed"
                 }
             };
+            let unshown = match what {
+                "addresses" | "route" | "neighbors" => {
+                    format!("; or, ahead of that read, {UNSHOWN}")
+                }
+                _ => String::new(),
+            };
             return Some(format!(
                 "the tool could not read the part of the interface's network state that the \
-                 word {what} names, or read it in a form it does not take{changed}"
+                 word {what} names, or read it in a form it does not take{changed}{unshown}"
             ));
         }
         _ => return None,
@@ -1217,6 +1305,9 @@ fn bind_slip(
         BindError::Mappings(MappingsError::Io(read)) if StateDirRefusal::of(read).is_some() => {
             other_state_dir_slip(StateDirRefusal::of(read)?)
         }
+        BindError::Mappings(MappingsError::Io(read)) if Unruled::of(read).is_some() => {
+            unruled_slip(Unruled::of(read)?, arguments)
+        }
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
             let unlicensed = match arguments.earlier_boot {
                 true => {
@@ -1295,6 +1386,7 @@ fn bind_slip(
         }
         BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
         BindError::Marked(refusal) => marked_slip(refusal, arguments),
+        BindError::Root { state_dir, rule } => root_slip(state_dir, *rule),
         BindError::EarlierKept { error: full, .. } | BindError::Lock(full)
             if arguments.earlier_boot && unwritable(full) =>
         {
@@ -1342,10 +1434,10 @@ fn bind_slip(
             format!(
                 "/sys/bus/pci/devices/{bdf} showed another inode number than the mark the bind \
                  recorded for that address, or none, behind the bind's second check of that device, \
-                 with no driver file of it written, or behind the bind's move: the PCI function that \
-                 the bind resolved left the address while the bind ran; the bind restored each \
-                 device it moved, and no record of this boot stands at {record}; for a bind with \
-                 --earlier-boot a record of the earlier boot stands there"
+                 with no driver file of it written, or behind the bind's move: the bind could not \
+                 confirm that the function it checked still stands at this address; the bind \
+                 restored each device it moved, and no record of this boot stands at {record}; for \
+                 a bind with --earlier-boot a record of the earlier boot stands there"
             ),
             format!(
                 "run the bind again once the volume's or the ENI's attachment stands; where the bind \
@@ -1437,6 +1529,47 @@ fn marked_slip(refusal: &BootMarkRefusal, arguments: &Arguments) -> Option<Slip>
     }
 }
 
+fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
+    let dir = escaped_path(state_dir);
+    let kept = "this command took no device lock and wrote no driver file and no record";
+    match rule {
+        RootRule::DriveAlone => Slip::of(
+            format!(
+                "{dir} is the directory of a drive that several owners share, and a network interface \
+                 stands beside the drive's controller in its record or in this command: that record \
+                 names the controller alone, and each owner's interface stands in the record of its \
+                 own directory owner.<k> below it; {kept}"
+            ),
+            format!(
+                "bind the drive with --volume and no --eni in {dir}, and each owner's interface with \
+                 --eni and no --volume in {dir}/owner.<k>; where the record of {dir} names an \
+                 interface, stop its owner and release that record first"
+            ),
+        ),
+        RootRule::FunctionAlone => Slip::of(
+            format!(
+                "{dir} is an owner's directory below the directory of a shared drive, and its record \
+                 or this command names a volume: an owner's record names one network interface \
+                 alone; {kept}"
+            ),
+            format!(
+                "give {dir} one --eni with its --peer addresses and no --volume; where its record names \
+                 a volume, the directory above it serves no shared drive: give the drive another \
+                 --state-dir"
+            ),
+        ),
+        RootRule::Inside => Slip::of(
+            format!(
+                "the state directory lies inside {dir}, which holds a mappings record of its own; {kept}"
+            ),
+            format!(
+                "give a --state-dir outside {dir}; an owner of a drive bound there takes {dir}/owner.0 \
+                 to {dir}/owner.3"
+            ),
+        ),
+    }
+}
+
 fn left_in_place(record: &str) -> String {
     kestrike::bind::left_in_place(record, GIVE)
 }
@@ -1447,11 +1580,11 @@ fn other_owner_slip(
     record: &OtherRecord,
     arguments: &Arguments,
 ) -> Option<Slip> {
-    let other = format!(
-        "the record {}/mappings, of the state directory of another owner that this command \
-         names as --other-state-dir,",
-        escaped_path(state_dir)
-    );
+    let of = match arguments.others.iter().any(|given| given == state_dir) {
+        true => "the state directory of another owner that this command names as --other-state-dir",
+        false => "another owner of the same drive",
+    };
+    let other = format!("the record {}/mappings, of {of},", escaped_path(state_dir));
     let rules = "that owner's operator rules on that record, by a bind with --earlier-boot or a \
                  release in that directory";
     let kept = "keep every --other-state-dir of this command, and where that owner cannot be \
@@ -1862,8 +1995,8 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
         KernelFault::ReleaseUnread { approved } => Slip::of(
             format!(
                 "the running kernel's release in /proc/sys/kernel/osrelease could not be read, a \
-                 mount covers it, or the mount table could not be read, so it is not compared \
-                 with kernel={approved} of {whose}"
+                 mount covers it, or the mount table cannot be read or fails its check, so it is \
+                 not compared with kernel={approved} of {whose}"
             ),
             format!(
                 "run kestrike-bind in the host's own mount namespace, where \
@@ -1992,14 +2125,15 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                     format!(
                         "the manifest {path} approves {name} at srcversion {}, and \
                          /sys/module/{name}/srcversion reads none (the module is not loaded, is \
-                         loaded with none, stands under a mount, or is read beside an unreadable \
-                         mount table) or another",
+                         loaded with none, stands under a mount, or is read beside a mount table \
+                         that cannot be read or fails its check) or another",
                         line.srcversion
                     ),
                     format!(
                         "where a mount covers /sys/module/{name} or the mount table cannot be \
-                         read, run kestrike-bind in the host's own mount namespace; otherwise \
-                         load the approved {name} module from the approving deployment's file, \
+                         read or fails its check, run kestrike-bind in the host's own mount \
+                         namespace; otherwise load the approved {name} module from the approving \
+                         deployment's file, \
                          whose SHA-256 and srcversion match the line for {}; where another \
                          {name} is loaded, replace it with that file {RELEASED}",
                         line.file.display()
@@ -2024,8 +2158,8 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                     format!(
                         "{approving} for the loaded modules, which holds a module={name}: line, \
                          or, {RELEASED}, unload {name}; where {name} is not loaded and a mount \
-                         covers /sys/module/{name} or the mount table cannot be read, run \
-                         kestrike-bind in the host's own mount namespace"
+                         covers /sys/module/{name} or the mount table cannot be read or fails \
+                         its check, run kestrike-bind in the host's own mount namespace"
                     ),
                 );
             }
@@ -2040,8 +2174,9 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              or unload a VFIO module the manifest approves on no line"
         ),
         None => format!(
-            "where a mount covers /sys/module or the mount table cannot be read, run the release \
-             in the host's own mount namespace; where the record's wc.modules line names no \
+            "where a mount covers /sys/module or the mount table cannot be read or fails its \
+             check, run the release in the host's own mount namespace; where the record's \
+             wc.modules line names no \
              vfio_pci, change no module and escalate with this output to the owner of the host's \
              bindings; otherwise first have every other binding of this host released by its \
              owner, once its dataplane has stopped, and keep every bind and client start off \
@@ -2071,7 +2206,9 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
     Slip::of(
         format!(
             "{unlisted}; or {whose} approves it and it is not loaded, or \
-             /sys/module/{name}/srcversion reads another srcversion than its line's, or none"
+             /sys/module/{name}/srcversion reads another srcversion than its line's, or none \
+             (the module is loaded with none, stands under a mount, or is read beside a mount \
+             table that cannot be read or fails its check)"
         ),
         remedy,
     )
@@ -2375,6 +2512,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
     let mut earlier_boot = false;
     let mut detached = false;
     let mut state_dir = None::<PathBuf>;
+    let mut owner_file = None::<PathBuf>;
     let mut others = Vec::new();
     while let Some(arg) = args.next() {
         let Some(name) = arg.to_str() else {
@@ -2437,6 +2575,10 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
                 .and_then(|()| value())
                 .and_then(|v| stated_path(name, v))
                 .map(|v| state_dir = Some(v)),
+            "--owner-file" => once(owner_file.is_some())
+                .and_then(|()| value())
+                .and_then(|v| stated_path(name, v))
+                .map(|v| owner_file = Some(v)),
             "--other-state-dir" => value().map(|v| others.push(PathBuf::from(v))),
             "--release" => {
                 release = true;
@@ -2478,6 +2620,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
         kind: kind.is_some(),
         serial: serial.is_some(),
         detached,
+        owner_file: owner_file.is_some(),
     };
     if let Some(slip) = choose_one(&given) {
         let code = usage("choose one action");
@@ -2512,9 +2655,53 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
         peers,
         allow_no_iommu,
         earlier_boot,
+        owner_file,
         state_dir,
         others,
     }))
+}
+
+fn paired<P>(place: Option<P>, file: Option<&Path>) -> Result<Option<(P, &Path)>, String> {
+    match (place, file) {
+        (None, None) => Ok(None),
+        (Some(place), Some(file)) => Ok(Some((place, file))),
+        (Some(_), None) => Err(
+            "the bind of one owner of a shared drive takes --owner-file <file>, the configuration of the \
+             drive's owners, and judges the host for all of them by it"
+                .to_owned(),
+        ),
+        (None, Some(_)) => Err(
+            "--owner-file goes with a --state-dir owner.<k>, <k> from 0 to 3, directly below the state \
+             directory of a bound drive"
+                .to_owned(),
+        ),
+    }
+}
+
+fn owners_fit(host: &Host, arguments: &Arguments) -> Result<(), String> {
+    let state_dir = std::fs::canonicalize(&arguments.state_dir);
+    let state_dir = state_dir.map_err(|error| {
+        let state_dir = escaped_path(&arguments.state_dir);
+        format!("the state directory {state_dir}: {error}")
+    })?;
+    let place = drive_above(&state_dir).map_err(|error| {
+        let state_dir = escaped_path(&state_dir);
+        format!("the record above {state_dir} did not read: {error:?}")
+    })?;
+    let Some((place, file)) = paired(place, arguments.owner_file.as_deref())? else {
+        return Ok(());
+    };
+    let config = Config::load(file).map_err(|refused| {
+        let file = escaped_path(file);
+        format!("the configuration {file} is refused: {refused:?}")
+    })?;
+    fits(
+        host,
+        Path::new(DEVICE_LOCKS),
+        &config,
+        &place,
+        recovery_cpus()?,
+    )
 }
 
 fn stated_path(name: &str, value: OsString) -> Result<PathBuf, ExitCode> {
@@ -2619,6 +2806,10 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
             if let Some((first, slip)) = refused {
                 eprintln!("{first}");
                 explain(Some(slip));
+                return ExitCode::FAILURE;
+            }
+            if let Err(refused) = owners_fit(&binder.host, &arguments) {
+                eprintln!("kestrike-bind: owners: {}", printable(&refused));
                 return ExitCode::FAILURE;
             }
             let metadata = match session(arguments.eni.as_deref(), || Imds::connect(TOKEN_TTL)) {
@@ -3654,7 +3845,7 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -3700,7 +3891,7 @@ mod tests {
 
     #[test]
     fn choose_one_action_refuses_exactly_the_requests_that_choose_no_one_action() {
-        for bits in 0u16..1 << 13 {
+        for bits in 0u16..1 << 14 {
             let on = |bit: u16| bits & (1 << bit) != 0;
             let given = Given {
                 release: on(0),
@@ -3716,10 +3907,14 @@ mod tests {
                 others: on(10),
                 earlier_boot: on(11),
                 detached: on(12),
+                owner_file: on(13),
             };
             let binding = given.volume || given.eni;
-            let bind_option =
-                given.allow_no_iommu || given.manifest || given.peers || given.earlier_boot;
+            let bind_option = given.allow_no_iommu
+                || given.manifest
+                || given.peers
+                || given.earlier_boot
+                || given.owner_file;
             let stated = given.kind || given.serial;
             let released = given.release || given.detached;
             let alone = !(released || binding || bind_option || stated || given.others);
@@ -3729,13 +3924,17 @@ mod tests {
                 || given.allow_no_iommu
                 || given.earlier_boot
                 || given.kind
-                || given.serial;
+                || given.serial
+                || given.owner_file;
             let refused = match given.move_kept {
                 true => !(alone && given.state_dir),
                 false => match given.release {
                     true => bind_only || (given.detached && !given.volume),
                     false => {
-                        !(given.volume || given.eni) || given.eni != given.peers || given.detached
+                        !(given.volume || given.eni)
+                            || given.eni != given.peers
+                            || given.detached
+                            || (given.owner_file && !given.eni)
                     }
                 },
             };
@@ -4625,6 +4824,7 @@ mod tests {
                 &[
                     "/proc/sys/kernel/osrelease",
                     "kernel=6.1.0-wc of the manifest /etc/kestrike/wc.manifest",
+                    "could not be read, a mount covers it, or the mount table cannot be read or fails its check, so it is not compared with kernel=6.1.0-wc",
                 ],
                 &[
                     "host's own mount namespace",
@@ -4853,13 +5053,13 @@ mod tests {
                          {srcversion}"
                     ),
                     &format!("/sys/module/{name}/srcversion reads none"),
-                    "is read beside an unreadable mount table) or another",
+                    "is read beside a mount table that cannot be read or fails its check) or another",
                 ],
                 &[
                     &format!(
-                        "where a mount covers /sys/module/{name} or the mount table cannot be read, run kestrike-bind in the host's own \
-                         mount namespace; otherwise load the approved {name} module from the approving deployment's file, whose SHA-256 \
-                         and srcversion match the line for {file}"
+                        "where a mount covers /sys/module/{name} or the mount table cannot be read or fails its check, run kestrike-bind in \
+                         the host's own mount namespace; otherwise load the approved {name} module from the approving deployment's file, \
+                         whose SHA-256 and srcversion match the line for {file}"
                     ),
                     &format!(
                         "where another {name} is loaded, replace it with that file once every binding of this host is released"
@@ -4881,8 +5081,8 @@ mod tests {
                     "the manifest the approving deployment wrote",
                     &format!(
                         "module={name}: line, or, once every binding of this host is released, unload {name}; where {name} is not \
-                         loaded and a mount covers /sys/module/{name} or the mount table cannot be read, run kestrike-bind in the \
-                         host's own mount namespace"
+                         loaded and a mount covers /sys/module/{name} or the mount table cannot be read or fails its check, run \
+                         kestrike-bind in the host's own mount namespace"
                     ),
                 ],
             );
@@ -4920,7 +5120,7 @@ mod tests {
                 "is not loaded",
             ],
             &[
-                "where a mount covers /sys/module or the mount table cannot be read, run the release in the host's own mount namespace",
+                "where a mount covers /sys/module or the mount table cannot be read or fails its check, run the release in the host's own mount namespace",
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
                 "otherwise first have every other binding of this host released by its owner, once its dataplane has stopped, and keep every bind and client start off this host until the modules that manifest approves stand, then load those modules from the approving deployment's files",
                 "each in place of a loaded one of another srcversion",
@@ -4941,6 +5141,161 @@ mod tests {
             at("first have every other binding") < at("then load those modules"),
             "the other bindings stand ahead of a module change: {recorded:#?}"
         );
+    }
+
+    /// A mount table fails the write-combining check in two ways: it cannot be read, or it reads
+    /// whole and fails the binder's check, as where two of its records carry one mount ID. Each row
+    /// gives a scratch host a table that fails the second way and hands the refusal that
+    /// `check_wc_loaded` gives there to the tool's lines. The control table differs from that one in
+    /// a single mount ID and passes, so each record of both parses. The lines name both ways. The
+    /// remedy of a listed module and of a release gives the run in the host's own mount namespace
+    /// as its first act, ahead of a module's load: a remedy that names an unreadable table alone
+    /// sends an operator who can read the table to its next branch, the load. The remedy of an
+    /// unlisted module names the manifest and the unload first and the namespace behind them,
+    /// under "where vfio is not loaded".
+    #[test]
+    fn a_loaded_refusal_over_a_table_that_reads_and_fails_names_both_ways_and_the_namespace_first()
+    {
+        use std::os::fd::AsRawFd as _;
+        struct Row<'a> {
+            name: &'a str,
+            /// How many lines of `lined` the row's manifest holds, from the first.
+            approved: usize,
+            arguments: &'a Arguments,
+            /// Whether the tool's lines read that manifest, as a bind's do and a release's do not.
+            given: bool,
+            /// The module the refusal names.
+            refused: &'a str,
+            cause: Option<&'a str>,
+            /// Whether the remedy starts with `remedy` or holds it at a later place.
+            starts: bool,
+            remedy: &'a str,
+        }
+        let lined = [
+            ("vfio_pci", "/lib/vfio-pci.ko", "DEF"),
+            ("vfio", "/lib/vfio.ko", "GHI"),
+            ("vfio_pci_core", "/lib/vfio-pci-core.ko", "JKL"),
+        ];
+        let (bind, release) = (bind_request(&[]), release_request(&[]));
+        let rows = [
+            Row {
+                name: "listed",
+                approved: 3,
+                arguments: &bind,
+                given: true,
+                refused: "vfio_pci",
+                cause: Some(
+                    "or is read beside a mount table that cannot be read or fails its check",
+                ),
+                starts: true,
+                remedy: "where a mount covers /sys/module/vfio_pci or the mount table cannot be read or fails its check, run kestrike-bind in the host's own mount namespace; otherwise load",
+            },
+            Row {
+                name: "unlisted",
+                approved: 1,
+                arguments: &bind,
+                given: true,
+                refused: "vfio",
+                cause: None,
+                starts: false,
+                remedy: "where vfio is not loaded and a mount covers /sys/module/vfio or the mount table cannot be read or fails its check, run kestrike-bind in the host's own mount namespace",
+            },
+            Row {
+                name: "release",
+                approved: 3,
+                arguments: &release,
+                given: false,
+                refused: "vfio_pci",
+                cause: Some(
+                    "or none (the module is loaded with none, stands under a mount, or is read beside a mount table that cannot be read or fails its check)",
+                ),
+                starts: true,
+                remedy: "where a mount covers /sys/module or the mount table cannot be read or fails its check, run the release in the host's own mount namespace; ",
+            },
+        ];
+        for row in rows {
+            let (name, refused) = (row.name, row.refused);
+            let approved = &lined[..row.approved];
+            let modules: String = (approved.iter())
+                .map(|(module, file, srcversion)| {
+                    format!("module={module}:{file}:abc:{srcversion}\n")
+                })
+                .collect();
+            let manifest = approving(&modules);
+            let root = state_scratch(&format!("table-fails-{name}"));
+            let file = |relative: &str, text: &str| {
+                let path = root.join(relative);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            // The modules the manifest approves are loaded and report their approved `srcversion`;
+            // no other module of the three stands under `sys/module`.
+            for (module, _, srcversion) in approved {
+                file(&format!("sys/module/{module}/initstate"), "live\n");
+                let reported = format!("{srcversion}\n");
+                file(&format!("sys/module/{module}/srcversion"), &reported);
+            }
+            // The cover rule shows an entry below `sys` only where the base stands on the mount the
+            // table selects there, so the `sysfs` record carries the ID of the mount that holds the
+            // scratch `sys` directory. The root's record, the parent the table omits and the
+            // control's `tmpfs` record take the next three numbers.
+            let held = std::fs::File::open(root.join("sys")).unwrap();
+            let info = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
+            let info = std::fs::read_to_string(info).unwrap();
+            let on: u64 = (info.lines())
+                .find_map(|line| line.strip_prefix("mnt_id:\t"))
+                .expect("premise: procfs reports the descriptor's mount ID")
+                .parse()
+                .unwrap();
+            let (on_root, omitted, own) = (on + 1, on + 2, on + 3);
+            // A `tmpfs` at `/mnt` covers no path the check reads. Under its own ID the table passes
+            // the binder's check; under the root record's ID the same records fail it.
+            let table = |mnt: u64| {
+                format!(
+                    "{on_root} {omitted} 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n\
+                     {on} {omitted} 0:21 / /sys rw - sysfs sysfs rw\n\
+                     {mnt} {omitted} 0:22 / /mnt rw - tmpfs tmpfs rw\n"
+                )
+            };
+            let host = Host {
+                sys: root.join("sys"),
+                proc: root.join("proc"),
+                dev: root.join("dev"),
+                root: root.clone(),
+            };
+            file("proc/thread-self/mountinfo", &table(own));
+            let control = host.check_wc_loaded(&manifest);
+            file("proc/thread-self/mountinfo", &table(on_root));
+            let checked = host.check_wc_loaded(&manifest);
+            std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(
+                control,
+                Ok(()),
+                "premise of {name}: under a table whose records each parse and carry an ID of their \
+                 own, the loaded modules pass"
+            );
+            assert_eq!(
+                checked,
+                Err(WcError::Loaded(refused.to_owned())),
+                "premise of {name}: the same records with the root record's ID on the tmpfs record \
+                 fail the table's check, and the loaded check refuses"
+            );
+            let error = BindError::Wc(checked.expect_err("the refusal the premise holds"));
+            let lines = bind_lines(&error, row.arguments, row.given.then_some(&manifest));
+            let first = format!("kestrike-bind: Wc(Loaded(\"{refused}\"))");
+            assert_slip(&lines, &first, row.cause.as_slice(), &[]);
+            let said = lines[2].strip_prefix("kestrike-bind: remedy: ");
+            let said = said.unwrap_or_else(|| panic!("{name}: {lines:#?}"));
+            let (place, stands) = match row.starts {
+                true => ("does not start with", said.starts_with(row.remedy)),
+                false => ("lacks", said.contains(row.remedy)),
+            };
+            assert!(
+                stands,
+                "{name}: the remedy {place} {:?}: {said}",
+                row.remedy
+            );
+        }
     }
 
     #[test]
@@ -4966,6 +5321,7 @@ mod tests {
             ],
         );
         let set = [
+            "one of these holds: the mount table cannot be read or fails its check; the IOMMU class /sys/class/iommu or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host has no guest IOMMU, and that parameter is not Y",
             "/sys/class/iommu",
             "enable_unsafe_noiommu_mode",
             "no guest IOMMU",
@@ -4982,7 +5338,7 @@ mod tests {
                 "kestrike-bind: Posture",
                 &set,
                 &[
-                    "where a mount covers one of those entries or the mount table cannot be read, run kestrike-bind in the host's own mount namespace; otherwise load vfio-pci where it is not loaded",
+                    "where a mount covers one of those entries or the mount table cannot be read or fails its check, run kestrike-bind in the host's own mount namespace; otherwise load vfio-pci where it is not loaded",
                     "a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits until every binding of this host is released: on a host with a guest IOMMU whose parameter reads Y, set it to N",
                     "only where the host stands on the no-IOMMU allowlist",
                 ],
@@ -5382,6 +5738,78 @@ mod tests {
                 &first,
                 &[&cause],
                 &remedy,
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_or_another_owner_s_directory_that_fails_the_rule_of_owner_names_its_file_and_act() {
+        let other = ["--other-state-dir", "/run/b"];
+        let unruled = |path: &str, mode| {
+            let (path, owner) = (PathBuf::from(path), 1000);
+            BindError::Mappings(MappingsError::Io(Unruled { path, owner, mode }.into()))
+        };
+        let reads = [
+            "change neither its owner nor its mode and edit no line of it",
+            "read its owner, its mode and its times with stat",
+            "escalate with this output to the owner of the host's bindings with that read",
+        ];
+        let own = format!("{STATE}/mappings");
+        let first = format!(
+            "kestrike-bind: Mappings(Io(Custom {{ kind: InvalidData, error: Unruled {{ path: \"{own}\", owner: 1000, mode: 0666 }} }})): the mappings record \"{own}\" is user 1000's, with mode 0666: the tool acts on a record that root or its state directory's owner owns and no other user can write"
+        );
+        assert_slip(
+            &bind_lines(&unruled(&own, 0o666), &release_request(&other), None),
+            &first,
+            &[
+                &format!("the record {own} is user 1000's, with mode 0666"),
+                "the tool wrote no driver file, changed no address and no route, and left the record as it stands",
+            ],
+            &[&reads[..], &["make no release from this record"]].concat(),
+        );
+        for arguments in [bind_request(&other), release_request(&other)] {
+            let lines = bind_lines(&unruled("/run/b/mappings", 0o620), &arguments, None);
+            assert_slip(
+                &lines,
+                &lines[0],
+                &[
+                    "the mappings record /run/b/mappings of an --other-state-dir is user 1000's, with mode 0620",
+                    "the tool read no device as free or as held from it",
+                ],
+                &[
+                    &reads[..],
+                    &["make no bind and no release beside that record"],
+                ]
+                .concat(),
+            );
+            assert!(lines[0].contains("mode: 0620"), "{lines:#?}");
+        }
+        let rows = [
+            (
+                PathFault::Writable(0o775),
+                (1000, 0o775),
+                "the --other-state-dir /run/b is user 1000's, with mode 0775, so its group or other users can write it",
+            ),
+            (
+                PathFault::Overflow(65534),
+                (65534, 0o700),
+                "the --other-state-dir /run/b is user 65534's, with mode 0700, and that user is the kernel's overflow user ID",
+            ),
+        ];
+        for (fault, (owner, mode), cause) in rows {
+            let refused = StateDirRefusal::new("/run/b".into(), StateDirFault::Untrusted(fault));
+            let refused = io::Error::from(refused.held_by(owner, mode));
+            let refused = BindError::Mappings(MappingsError::Io(refused));
+            assert_slip(
+                &bind_lines(&refused, &release_request(&other), None),
+                "kestrike-bind: /run/b must be root's or the owner's, writable by them alone, on a local file system type",
+                &[cause, "its user is the directory's owner"],
+                &[
+                    "change neither its owner nor its mode and no entry at it",
+                    "make no bind and no release beside it",
+                    "ls -lan of the directory",
+                    "its record was not read",
+                ],
             );
         }
     }
@@ -6519,20 +6947,25 @@ mod tests {
         let unread =
             "the tool could not read the part of the interface's network state that the word";
         let changed = "changed during the read";
+        let unshown = "; or, ahead of that read, the tool could not show, from the mount table and the \
+                       namespace files of /proc, that its thread runs in its process's network namespace";
         let read = [
-            ("flags", false),
-            ("mtu", false),
-            ("ip", true),
-            ("addresses", true),
-            ("route", true),
-            ("ipv6_route", true),
-            ("class/net", true),
-            ("neighbors", true),
+            ("flags", false, false),
+            ("mtu", false, false),
+            ("ip", true, false),
+            ("addresses", true, true),
+            ("route", true, true),
+            ("ipv6_route", true, false),
+            ("class/net", true, false),
+            ("neighbors", true, true),
         ];
         let conditions = (stated
             .iter()
             .map(|(word, text)| (*word, (*text).to_owned(), None)))
-        .chain(read.map(|(word, change)| (word, format!("{unread} {word} names"), Some(change))));
+        .chain(read.map(|(word, change, checked)| {
+            let condition = format!("{unread} {word} names");
+            (word, condition, Some((change, checked)))
+        }));
         let mut held = std::collections::BTreeSet::from(["routes".to_owned(), "rules".to_owned()]);
         for (word, condition, change) in conditions {
             let error = BindError::Eni(EniError::Unverifiable(word));
@@ -6557,12 +6990,15 @@ mod tests {
             );
             assert_eq!(
                 lines[1].contains(changed),
-                change == Some(true),
+                change.is_some_and(|(change, _)| change),
                 "{word}: {}",
                 lines[1]
             );
             assert_eq!(lines[1].contains(unread), change.is_some(), "{word}");
-            let others = stated.iter().filter(|(other, _)| *other != word);
+            let checked = change.is_some_and(|(_, checked)| checked);
+            assert_eq!(lines[1].ends_with(unshown), checked, "{word}: {}", lines[1]);
+            let others = (stated.iter())
+                .filter(|(other, _)| *other != word && !(checked && *other == "network"));
             for (other, text) in others {
                 assert!(
                     !lines[1].contains(text),
@@ -6590,6 +7026,7 @@ mod tests {
             ["kestrike-bind: Eni(Unverifiable(\"other\"))"]
         );
         let mut words = std::collections::BTreeSet::new();
+        let mut checks = std::collections::BTreeSet::new();
         for file in ["eni.rs", "binder.rs", "listing.rs"] {
             let path = format!("{}/src/bind/{file}", env!("CARGO_MANIFEST_DIR"));
             let source = std::fs::read_to_string(path).expect("premise: the bind module's source");
@@ -6600,13 +7037,27 @@ mod tests {
             ] {
                 for (at, _) in source.match_indices(mark) {
                     let word = &source[at + mark.len()..];
-                    words.insert(word[..word.find('"').unwrap_or(0)].to_owned());
+                    let word = word[..word.find('"').unwrap_or(0)].to_owned();
+                    if mark.starts_with("leader_network") {
+                        checks.insert(word.clone());
+                    }
+                    words.insert(word);
                 }
             }
         }
         assert_eq!(
             words, held,
             "(the words the bind module's source refuses with, the words this case holds a text for)"
+        );
+        let checked: std::collections::BTreeSet<String> = (read.iter())
+            .filter(|(_, _, checked)| *checked)
+            .map(|(word, ..)| (*word).to_owned())
+            .chain(["network".to_owned()])
+            .collect();
+        assert_eq!(
+            checks, checked,
+            "(the words the bind module's source gives at its check of the network namespace, the words whose \
+             cause this case holds to that check)"
         );
     }
 
@@ -6999,16 +7450,91 @@ mod tests {
              recorded for that address, or none",
             "behind the bind's second check of that device, with no driver file of it written, or \
              behind the bind's move",
+            "the bind could not confirm that the function it checked still stands at this address",
             "the bind restored each device it moved",
         ];
         let remedy = ["run the bind again once the volume's or the ENI's attachment stands"];
         for request in [bind_request(&[]), bind_request(&["--earlier-boot"])] {
             let lines = bind_lines(&exchanged, &request, None);
             assert_slip(&lines, &first, &cause, &remedy);
+            assert!(!lines[1].contains("left the address"), "{lines:#?}");
         }
     }
 
-    const NAMED: [(&str, &str); 55] = [
+    #[test]
+    fn the_bind_of_one_owner_of_a_shared_drive_and_no_other_bind_takes_the_owners_file() {
+        let file = Path::new("/etc/kestrike/owner.conf");
+        assert_eq!(paired(None::<u8>, None), Ok(None));
+        assert_eq!(paired(Some(1), Some(file)), Ok(Some((1, file))));
+        let missing = paired(Some(1), None).unwrap_err();
+        assert!(missing.contains("takes --owner-file <file>"), "{missing}");
+        let elsewhere = paired(None::<u8>, Some(file)).unwrap_err();
+        assert!(
+            elsewhere.starts_with("--owner-file goes with"),
+            "{elsewhere}"
+        );
+        let eni = [
+            "--wc-manifest",
+            MANIFEST,
+            "--eni",
+            UNIT_ENI,
+            "--peer",
+            "10.0.1.9",
+        ];
+        assert_eq!(request(&eni).owner_file, None);
+        let given = request(&[&eni[..], &["--owner-file", "/etc/kestrike/owner.conf"]].concat());
+        assert_eq!(given.owner_file.as_deref(), Some(file));
+    }
+
+    #[test]
+    fn a_broken_rule_of_a_shared_drive_s_root_names_the_directory_and_the_bind_that_keeps_the_rule()
+    {
+        let root = |state_dir: &str, rule| BindError::Root {
+            state_dir: state_dir.into(),
+            rule,
+        };
+        let kept = "this command took no device lock and wrote no driver file and no record";
+        let bind = bind_request(&[]);
+        assert_slip(
+            &bind_lines(&root("/run/kb", RootRule::DriveAlone), &bind, None),
+            "kestrike-bind: Root(DriveAlone) { state_dir: \"/run/kb\" }",
+            &["that record names the controller alone", kept],
+            &[
+                "bind the drive with --volume and no --eni in /run/kb, and each owner's interface \
+                 with --eni and no --volume in /run/kb/owner.<k>",
+            ],
+        );
+        assert_slip(
+            &bind_lines(
+                &root("/run/kb/owner.1", RootRule::FunctionAlone),
+                &bind,
+                None,
+            ),
+            "kestrike-bind: Root(FunctionAlone) { state_dir: \"/run/kb/owner.1\" }",
+            &["an owner's record names one network interface alone", kept],
+            &["give /run/kb/owner.1 one --eni with its --peer addresses and no --volume"],
+        );
+        assert_slip(
+            &bind_lines(&root("/run/kb", RootRule::Inside), &bind, None),
+            "kestrike-bind: Root(Inside) { state_dir: \"/run/kb\" }",
+            &["the state directory lies inside /run/kb", kept],
+            &[
+                "give a --state-dir outside /run/kb",
+                "/run/kb/owner.0 to /run/kb/owner.3",
+            ],
+        );
+        let sibling = BindError::OtherOwner {
+            bdf: "0000:00:06.0".into(),
+            state_dir: "/run/kb/owner.0".into(),
+            record: OtherRecord::Running,
+        };
+        let lines = bind_lines(&sibling, &bind, None);
+        let named =
+            "the record /run/kb/owner.0/mappings, of another owner of the same drive, is of";
+        assert!(lines[1].contains(named), "{lines:#?}");
+    }
+
+    const NAMED: [(&str, &str); 56] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -7085,6 +7611,7 @@ mod tests {
         ("`Unmarked {", "Unmarked { bdf: "),
         ("`Exchanged {", "Exchanged { bdf: "),
         ("`Marked: <refusal>`", "Marked: "),
+        ("`Root(<rule>) {", "Root("),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -7157,6 +7684,7 @@ mod tests {
             BindError::Unmarked { .. } => Ok(52),
             BindError::Exchanged { .. } => Ok(53),
             BindError::Marked(_) => Ok(54),
+            BindError::Root { .. } => Ok(55),
         }
     }
 
@@ -7312,6 +7840,10 @@ mod tests {
                 bdf: "0000:00:1f.0".into(),
             },
             BindError::Marked(BootMarkRefusal::Current),
+            BindError::Root {
+                state_dir: "/run/kb".into(),
+                rule: RootRule::DriveAlone,
+            },
         ]);
         let mut covered = std::collections::BTreeSet::new();
         let mut elsewhere = 0;
@@ -7340,7 +7872,11 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 37] = [
+    const OWN: [(&str, &str); 38] = [
+        (
+            "`owners: <refusal>`",
+            "eprintln!(\"kestrike-bind: owners: {}\", printable(&refused));",
+        ),
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -7499,7 +8035,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (10, 17, 1),
+            (11, 17, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );

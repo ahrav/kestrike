@@ -616,7 +616,7 @@ fn receive_failing_each_turn() -> (u64, u64, bool) {
         error: 100,
         ..Faults::default()
     };
-    let (_client_end, owner_end, net) = network(64, 8384, 91, [Faults::default(), failing]);
+    let (_client_end, owner_end, net) = network(64, 8400, 91, [Faults::default(), failing]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     let mut named = 0;
     for turn in 0..FAILING_TURNS {

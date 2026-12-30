@@ -117,17 +117,6 @@ impl State {
         self.chain.iter().cloned().chain(own).collect()
     }
 
-    /// The first LSN of the chain's last suffix whose block is not whole on the medium of this state.
-    fn first_hole(&self) -> (u64, u64) {
-        let last = self.chain.last().expect("premise: a chain");
-        let whole = |lsn: &u64| {
-            let mut blocks = self.region.values();
-            blocks.any(|b| b.lsn == *lsn as i64 && !b.damaged)
-        };
-        let hole = (last.start..last.end).find(|lsn| !whole(lsn));
-        (last.session, hole.unwrap_or(last.end))
-    }
-
     fn reserve(&self) -> u64 {
         RESERVE.min(self.capacity - self.start).max(1)
     }
@@ -216,6 +205,25 @@ impl World {
 
     fn block(&self, lsn: i64) -> std::cell::RefMut<'_, [u8]> {
         self.unit(u64::from(block_unit(lsn as u64)))
+    }
+
+    /// Reads the blocks of the stored chain's last suffix from the medium: its session and the first LSN whose block
+    /// does not open.
+    fn first_hole(&self) -> (u64, u64) {
+        let record = *self.held().0.value();
+        let last = *record.ancestry.as_slice().last().expect("premise: a chain");
+        let opens = |&lsn: &u64| {
+            let expected = delta::Block {
+                shard: shard(),
+                session: last.session,
+                lsn,
+            };
+            let mut unit = self.block(lsn as i64).to_vec();
+            let (crc, write) = (Crc32c::detect(), BlockWrite::Atomic);
+            delta::open(crc, write, expected, last.session, &mut unit, Vec::new()).is_ok()
+        };
+        let hole = (last.start..last.end).find(|lsn| !opens(lsn));
+        (last.session, hole.unwrap_or(last.end))
     }
 
     fn held(&self) -> (Read<ShardRecord>, Target, PossiblyNamed) {
@@ -439,8 +447,8 @@ impl World {
             let suffix = earlier.iter().find(|suffix| suffix.session == session);
             suffix.map_or(0, |suffix| suffix.certified)
         };
-        let last = st.chain.last().filter(|_| !st.damage);
         let end = |suffix: &Recorded| suffix.certified.max(st.owed);
+        let last = st.chain.last();
         last.filter(|suffix| end(suffix) > certified(suffix.session))
             .map(|suffix| (self.sessions[&suffix.session], end(suffix)))
             .into_iter()
@@ -490,13 +498,24 @@ impl World {
         PARK.with(|park| park.set(false));
         let outcome = volume.metadata_outcome();
         let warm = volume.recovery_report().warm;
-        if st.damage {
-            let refused = matches!(outcome, MetadataOutcome::Unloadable(_));
-            if !refused || warm.suffix_damage == 0 || volume.certified().is_some() {
-                return Err(named(format!("a damaged load ended {outcome:?}")));
-            }
+        let refused = matches!(outcome, MetadataOutcome::Unloadable(_));
+        let phase = match (refused, st.ev.as_str()) {
+            (true, _) => "refused",
+            (false, "load") => "loaded",
+            (false, _) => "serving",
+        };
+        if st.phase != phase {
+            let model = &st.phase;
+            return Err(named(format!(
+                "{model} behind a load that ended {outcome:?}"
+            )));
+        }
+        if (warm.suffix_damage != 0) != st.damage {
+            return Err(named(format!("damage of a load that ended {outcome:?}")));
+        }
+        if refused {
             self.resident(&storage, &st.live).map_err(named)?;
-            if st.owed != 0 {
+            if st.owed != 0 || volume.certified().is_some() {
                 return Err(named("ends of a refused load".into()));
             }
             let kept: State = before.cloned().ok_or("a first load is whole")?;
@@ -504,7 +523,7 @@ impl World {
             self.agree(&st).map_err(named)?;
             return Ok((at, st));
         }
-        if outcome != MetadataOutcome::Open || warm.suffix_damage != 0 {
+        if outcome != MetadataOutcome::Open {
             return Err(named(format!("load {outcome:?}")));
         }
         let live = match volume.begin_replay(storage.feed_contract(), 0) {
@@ -555,8 +574,7 @@ impl World {
                     self.records.schedule(Arm::Pass);
                     self.records.schedule(Arm::Unsent);
                     if self.driver == Driver::EndAtWrite {
-                        let (session, end) = before.first_hole();
-                        ends = LoadedEnds::assumed(pair, active, &[(self.sessions[&session], end)]);
+                        ends = LoadedEnds::assumed(pair, active, &[self.first_hole()]);
                     }
                     let opened = self.opens(&storage, &ends, after.reserve());
                     let unsent = WriteRefused::Store(StoreError::Refused(Refusal::Unsent));
@@ -685,7 +703,7 @@ fn var<'v>(trace: &'v mut Value, i: usize, name: &str) -> &'v mut Value {
 #[test]
 fn an_altered_chain_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 13] = [
+    let rows: [(&str, &str, Edit); 14] = [
         ("removedAgain", "state 7: ends of the load", |trace| {
             *var(trace, 7, "owed") = int(2);
         }),
@@ -694,7 +712,7 @@ fn an_altered_chain_trace_fails_at_the_state_it_changes() {
         }),
         (
             "removedAgain",
-            "state 7: a damaged load ended Open",
+            "state 7: damage of a load that ended Open",
             |trace| {
                 *var(trace, 7, "damage") = true.into();
             },
@@ -716,9 +734,16 @@ fn an_altered_chain_trace_fails_at_the_state_it_changes() {
         }),
         (
             "damageBelowClosedEnd",
-            "state 8: load Unloadable(StaleWrite)",
+            "state 8: damage of a load that ended Unloadable(StaleWrite)",
             |trace| {
                 *var(trace, 8, "damage") = false.into();
+            },
+        ),
+        (
+            "damageBelowClosedEnd",
+            "state 8: serving behind a load that ended Unloadable(StaleWrite)",
+            |trace| {
+                *var(trace, 8, "phase") = "serving".into();
             },
         ),
         ("damageBelowClosedEnd", "state 8: ancestry", |trace| {

@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Instant;
 
 use super::super::Runtime;
-use super::super::runtime_tests::{Custody, Gate, link_config, link_up_over};
+use super::super::runtime_tests::{Custody, Gate, link_config, link_up_over, stop_returned};
 use super::*;
 use crate::bind::fixture::Live;
 use crate::host::config::tests::Scratch;
@@ -501,7 +501,7 @@ fn loaded() -> Loaded {
         thread::yield_now();
     }
     gate.open();
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
     loaded
 }
@@ -591,7 +591,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
         thread::yield_now();
     }
     gate.open();
-    assert_eq!(stopper.join().unwrap().outcome, Outcome::Stopped);
+    assert_eq!(stop_returned(&gate, stopper).outcome, Outcome::Stopped);
     let reply = unturned.reply(&counts(8, 3, 8, 0), true);
     let expected = "failed code=check:put prepared=Published put=NotStarted:unadmitted gets=Stopped:unadmitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
     assert_eq!(reply, expected);
@@ -666,7 +666,8 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
         let Served::Loaded(loaded, stream) = ended else {
             panic!("the loaded stop ends the service");
         };
-        assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+        let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+        assert_eq!(report.outcome, Outcome::Stopped);
         told(&stream, &loaded.reply(&counts(8, 3, 8, 0), true)).unwrap();
         let reply = asker.join().unwrap().expect("the reply reaches its asker");
         let pairs = pairs(&reply);
@@ -1143,7 +1144,7 @@ fn a_load_whose_get_the_transport_never_took_fails_the_reply_beside_its_admissio
         thread::yield_now();
     }
     gate.open();
-    assert_eq!(stopper.join().unwrap().outcome, Outcome::Stopped);
+    assert_eq!(stop_returned(&gate, stopper).outcome, Outcome::Stopped);
     let reply = unsent.reply(&counts(8, 3, 8, 0), true);
     let expected = "failed code=check:sent prepared=Published put=Stopped:admitted gets=Stopped:admitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
     assert_eq!(reply, expected);

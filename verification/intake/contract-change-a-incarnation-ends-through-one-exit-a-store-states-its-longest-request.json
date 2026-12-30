@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-incarnation-ends-through-one-exit-a-store-states-its-longest-request",
+  "kind": "contract-change",
+  "changed": "The invariant of a-incarnation-ends-through-one-exit gains the clause of a store that states a longer request than the serving periods' store deadline: its incarnation starts nothing and its fault names both times. The periods counted a request by the configuration file's value, and no code compared that value with the store class, whose DynamoDB form ends a request at 1 s, above every value a file can hold.",
+  "property_action": {
+    "action": "none",
+    "reason": "No clause is dropped. host::incarnation::tests::a_store_whose_request_can_outlast_the_periods_store_deadline_starts_no_incarnation holds the comparison at its edge and the line of a store that states none, config::tests::a_service_within_a_store_deadline_ends_its_calls_there_and_keeps_time_for_a_second_ask of the AWS crate holds the class at a file's deadline, and dynamo::tests::a_store_that_answers_in_900_ms_passes_a_stated_500_ms_only_where_the_class_keeps_its_own_second holds the end of a call and of its second ask inside it."
+  }
+}

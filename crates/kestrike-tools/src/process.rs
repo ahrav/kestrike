@@ -2928,9 +2928,8 @@ pub(crate) fn captured_from(
 /// The instant beside the output is the time at which the capture saw the child's end: the latest of
 /// the two readers' samples and of a reading of the same clock taken behind the poll that reaped the
 /// child. A stream the child was started without has no sample. Each of the three follows what it
-/// reads, so the instant is no earlier than the child's exit or than the end of a stream, and the
-/// pauses of the capture's turns and the capture's return add nothing to it. A caller that judges a
-/// deadline of its own by this instant reads no clock behind the capture's return.
+/// reads, so the instant falls at or after the child's exit and the end of each captured stream. A
+/// caller can compare the instant with its deadline.
 ///
 /// # Errors
 ///

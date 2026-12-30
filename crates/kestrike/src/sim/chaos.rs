@@ -275,7 +275,8 @@ const UNDER_GATE: &str = "under the pool gate no other thread writes the word, s
 
 #[cfg(test)]
 const NO_START: &str = "no profile enters the function: by the callers in the source, only \
-                        `OwnerBudgets::enter_within` calls it, and `OwnerBudgets::running` calls \
+                        `OwnerBudgets::enter_within` calls it, and `OwnerBudgets::running`, \
+                        `OwnerBudgets::admits` and `OwnerBudgets::grow` call \
                         `table` and `standing` as well; only `OwnerBudgets::enter`, the word \
                         `owners` of `kestrike-inspect` and \
                         the crate's tests call those; `run` of a lab build of the owner binary \
@@ -294,7 +295,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 56] = [
+pub(crate) const DECLINED: [Candidate; 62] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -326,6 +327,13 @@ pub(crate) const DECLINED: [Candidate; 56] = [
     Candidate {
         function: "Storage::reserve_layout",
         file: "storage/reserve.rs",
+        kind: Attempt::TryLock,
+        outcome: "`ReserveError::Gate`",
+        disposition: Disposition::Declined(CALLS_CATALOGED),
+    },
+    Candidate {
+        function: "Storage::claims_tail",
+        file: "storage/tail_page.rs",
         kind: Attempt::TryLock,
         outcome: "`ReserveError::Gate`",
         disposition: Disposition::Declined(CALLS_CATALOGED),
@@ -667,12 +675,44 @@ pub(crate) const DECLINED: [Candidate; 56] = [
         function: "FailedWrites::record",
         file: "storage/failed_writes.rs",
         kind: Attempt::CompareExchange,
-        outcome: "tries the next entry; `false` once every entry is taken, and \
-                  `record_failed_write` returns both write marks for the dropped range",
+        outcome: "tries the next entry, first the empty ones and then those that hold a mark; \
+                  `false` once every entry is taken, and `record_failed_write` returns both \
+                  write marks for the dropped range",
         disposition: Disposition::Declined(
-            "the exchange expects zero, so it fails only at an entry that holds a range; \
-             the documentation permits `false` only when every entry is taken, and a fire \
-             at an empty entry passes over a free one",
+            "the exchange expects the zero or the mark it read, so it fails only at an entry \
+             that another call took since; the documentation permits `false` only when both \
+             passes over the entries fail, and a fire at a free entry passes over it",
+        ),
+    },
+    Candidate {
+        function: "FailedWrites::again",
+        file: "storage/failed_writes.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "`false`, as behind an exchange that lands; the entry takes no mark, and the \
+                  range's next path fault tries again",
+        disposition: Disposition::Declined(
+            "the call returns `false` whether its exchange lands or fails, and the exchange \
+             fails only where another call took the entry since the scan",
+        ),
+    },
+    Candidate {
+        function: "Kept::store",
+        file: "storage/kept.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "`false`; the place keeps its tag, and a hit reads its last unit from the device",
+        disposition: Disposition::Declined(
+            "the word reads zero ahead of the exchange, so it fails only where another store \
+             claimed the place in between, and that store keeps the same record's bytes",
+        ),
+    },
+    Candidate {
+        function: "Kept::refuse",
+        file: "storage/kept.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "returns; the place holds the tag that another call left",
+        disposition: Disposition::Declined(
+            "the tag it read is valid, and only another refusal or the extent's return changes a \
+             valid tag, so a failure leaves a place that hands out no byte of that record",
         ),
     },
     Candidate {
@@ -778,6 +818,17 @@ pub(crate) const DECLINED: [Candidate; 56] = [
         ),
     },
     Candidate {
+        function: "Serial::try_hold",
+        file: "host/several.rs",
+        kind: Attempt::TryLock,
+        outcome: "`None`, and the drive's holder passes its turn over for one drain bound at the most",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only the holder that \
+             `several::guarded` wraps calls it, in a process of several owners of one drive, and \
+             no profile's plan runs such a process",
+        ),
+    },
+    Candidate {
         function: "Lane::landed",
         file: "host/lane.rs",
         kind: Attempt::TryRecv,
@@ -787,6 +838,16 @@ pub(crate) const DECLINED: [Candidate; 56] = [
             "the simulation worker sets `INLINE_RECOVERY` on its thread, so a lane it \
              starts there runs inline and `landed` reads the inline queue; no run of \
              roots 1 to 300 of the four swept profiles entered the function",
+        ),
+    },
+    Candidate {
+        function: "Lister::poll",
+        file: "host/lane.rs",
+        kind: Attempt::TryRecv,
+        outcome: "`Done::Panicked` once the listing thread has ended and the channel is empty",
+        disposition: Disposition::Declined(
+            "the simulation worker sets `INLINE_RECOVERY` on its thread, so a lane it \
+             starts there runs inline and holds no `Lister`",
         ),
     },
     Candidate {

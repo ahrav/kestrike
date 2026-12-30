@@ -58,7 +58,7 @@ fn a_client_completes_a_get_on_each_build(
         .expect("the first build fits its budget");
     let releases = Releases::new(SHAPE.request_slots, &mut budget).expect("a release board");
     let routes = super::client_tests::routes();
-    let (end, owner_end, net) = network(64, 8384, 77, [Faults::default(); 2]);
+    let (end, owner_end, net) = network(64, 8400, 77, [Faults::default(); 2]);
     let published = [
         (key(1), 0, object.as_slice()),
         (key(2), 0, other.as_slice()),

@@ -23,12 +23,16 @@
 //! object in RAM; the full key lives in the record's header on the device,
 //! which a volume read checks against the key it was started for. The retired bitmap
 //! holds one bit per slot, set exactly while the slot's state is `Retired`,
-//! and its summary one bit per bitmap word, set exactly while that word is
-//! nonzero; both are read and written only under the gate, in the same hold
-//! as the state, so a search for the next retired slot skips a whole
-//! unmarked word per summary bit. The waiting bitmap holds one bit per
+//! and its summary one bit per bitmap word, set exactly while that word
+//! holds a retired slot outside the waiting set. The gate holder reads both
+//! under the gate and updates them in the same hold as the state or
+//! waiting-mark change, so a search for the next such slot skips a whole
+//! word per clear summary bit. The waiting bitmap holds one bit per
 //! slot beside the retired bitmap, set and cleared under the gate by
 //! service for the retired slots its retired pass leaves unvisited. The
+//! order links the retired slots whose position names a suffix block
+//! through their records' `prev` words, from the pool state's `order`
+//! pair, in the order of their retirements. The
 //! parked-slot bitmap holds one atomic
 //! bit per slot, set by a park after its exchange sets the slot's
 //! abandonment flag and cleared by the gate holder that absorbs or returns
@@ -54,26 +58,28 @@ use super::blocks::{ArenaLists, BIT_WORDS, BlockArena, ROOT_WORDS};
 use super::config::ValidatedConfig;
 use super::control::{ControlLayout, ControlLayoutOverflow, Field};
 use super::extent::{
-    ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, HoldFloor, RunNode, index_capacity,
+    ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, RunNode, index_capacity,
     index_table_nodes, space_words,
 };
 use super::free::{self, FreeSlots};
 use super::gate::{Gate, GateError, GateGuard};
 use super::held::Held;
+use super::kept::{Kept, PLACE_WORDS};
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
-use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, Queue};
+use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, PolicySlot, Queue};
 use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
 use super::recovery::{JournalHold, JournalWords, NO_RECORD};
 use super::slot::Record;
+use super::tail_page::{TailPlaces, TailUnits, unit_words};
 use super::volume::VolumeWatermarks;
 use super::word;
 
 mod lanes;
 pub use super::word::SlotState;
-pub(crate) use lanes::{Folded, Lane, lane_len};
+pub(crate) use lanes::{Folded, Lane, Ordered, Walk, lane_len};
 
 /// Panic message for a sequence block that refuses its slot's own
 /// incarnation, which only a corrupt record produces: the block's owner is
@@ -83,6 +89,12 @@ pub(crate) const SEQUENCE_REFUSED: &str =
 
 pub(crate) const EXTENT_REFUSED: &str =
     "a slot's extent or its ledger phase does not match its record";
+
+/// A record's length modulo [`IO_UNIT`] takes these bits of its slot's
+/// `tails` entry.
+pub(crate) const TAIL_BITS: u16 = IO_UNIT as u16 - 1;
+
+const _: () = assert!(IO_UNIT == 4096);
 
 /// Returns the extent `locator` names, whose `payload` bytes sit in `phase`,
 /// to the free set.
@@ -97,21 +109,6 @@ pub(crate) fn release_extent(
         panic!("{EXTENT_REFUSED}");
     }
     extents.visits()
-}
-
-#[inline(always)]
-pub(crate) fn hold_extent(
-    extents: &mut ExtentAllocator<'_>,
-    locator: ExtentLocator,
-    phase: HeldPhase,
-    payload: usize,
-    floor: HoldFloor,
-) -> Option<usize> {
-    match extents.hold(locator, phase, payload, floor) {
-        Ok(true) => Some(extents.visits()),
-        Ok(false) => None,
-        Err(_) => panic!("{EXTENT_REFUSED}"),
-    }
 }
 
 /// Units of `block`'s held prefix, kept out of line so the direct-extent
@@ -169,8 +166,8 @@ pub(crate) struct PoolState {
     pub pass_earliest: u32,
     /// The number of slots the waiting set marks.
     pub waiting: usize,
-    /// The durable prefix the waiting set's marks were made under.
-    pub waiting_under: u64,
+    /// The first and the last slot of the order, or [`POLICY_NONE`] for an empty order.
+    pub order: (u32, u32),
 }
 
 impl PoolState {
@@ -333,15 +330,15 @@ pub(crate) struct TableImage {
     /// written and read only under the gate, so service can locate retired
     /// slots a word at a time instead of sighting every flag.
     retired: Field<u64>,
-    /// One bit per word of `retired`, set exactly while that word is
-    /// nonzero, so a search skips 4096 unmarked slots per summary word.
+    /// One bit per word of `retired`, set exactly while that word holds a
+    /// retired slot outside the waiting set, so a search skips 4096 slots
+    /// per zero summary word.
     retired_summary: Field<u64>,
     /// The waiting set: one bit per slot, set under the gate by service's
     /// retired pass, while admission is open, for a retired slot that no
-    /// right or anchor holds and whose position lies outside the durable
-    /// prefix the pass loaded. The pass leaves a marked slot
-    /// unvisited, and a service call that loads another prefix or finds
-    /// admission closed clears every mark before its pass.
+    /// right or anchor holds and whose position lies at or above
+    /// `Walk::under`. The retired pass skips a marked slot, and the call that
+    /// takes the slot from the order's head clears its mark.
     waiting: Field<u64>,
     /// One bit per slot, set by a park once its exchange flagged the slot
     /// and cleared by the gate holder that absorbs or returns the park, or
@@ -436,10 +433,16 @@ pub struct TableInventory {
     pub lifetimes: (usize, usize),
     /// Offset and count of the `O` 8-byte record generations.
     pub generations: (usize, usize),
+    /// Offset and word count of the tail units' count table; the count is zero while `shared_tails` is false.
+    pub tail_units: (usize, usize),
     /// Offset and count of the `O` 8-byte cache versions.
     pub versions: (usize, usize),
+    /// Offset and count of the slots' tail places; the count is zero while `shared_tails` is false.
+    pub tail_places: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
     pub steps: (usize, usize),
+    /// Offset and word count of the kept-bytes table, with [`PLACE_WORDS`] words per place.
+    pub kept: (usize, usize),
     /// Offset and count of the headroom watermark record.
     pub watermarks: (usize, usize),
     /// Offset and count of the sequence arena's list record.
@@ -459,13 +462,13 @@ pub(crate) struct Tables<'a> {
     /// Every slot's record, shared: the policy reads and writes its `prev`
     /// link and bits under this hold.
     records: &'a [Record],
-    /// One record tail per slot: `record_len % IO_UNIT` of the extent it holds.
+    /// One entry per slot: `record_len % IO_UNIT` of the extent it holds, in the bits of [`TAIL_BITS`].
     pub tails: &'a mut [u16],
     /// The free-slot set's words.
     free_slots: &'a mut [u64],
     /// One bit per slot, set exactly while the slot's state is `Retired`.
     pub retired: &'a mut [u64],
-    /// One bit per word of `retired`, set exactly while that word is nonzero.
+    /// One bit per word of `retired`, set exactly while the word holds a retired slot outside the waiting set.
     pub retired_summary: &'a mut [u64],
     /// One bit per slot the waiting set marks.
     pub waiting: &'a mut [u64],
@@ -697,6 +700,17 @@ impl Tables<'_> {
         }
     }
 
+    #[inline(always)]
+    pub(crate) fn tail(&self, slot: usize) -> u16 {
+        let len = self.tails[slot] & TAIL_BITS;
+        // SAFETY: as for `Self::blocks`; the place table holds only atomics.
+        let places = unsafe { self.image.tail_places(self.control) };
+        match places.ends_apart(slot) {
+            true => IO_UNIT as u16 + len,
+            false => len,
+        }
+    }
+
     /// The identity of `slot`'s current incarnation, which owns its
     /// sequence block.
     #[inline(always)]
@@ -770,12 +784,23 @@ impl Tables<'_> {
     }
 
     #[inline(always)]
+    pub(crate) fn short_units(&mut self, below: u64) -> u64 {
+        self.extents().short_units(below)
+    }
+
+    #[inline(always)]
+    pub(crate) fn late_units(&mut self) -> u64 {
+        self.extents().late_units()
+    }
+
+    #[inline(always)]
     pub(crate) fn payload_and_charge(&mut self) -> (u64, u64) {
         let extents = self.extents();
         (extents.payload_units(), extents.charge())
     }
 
-    /// Marks `slot`, whose state the caller just moved to `Retired`.
+    /// Marks `slot`, whose state the caller just moved to `Retired`, and
+    /// sets its word's summary bit: the slot is outside the waiting set.
     #[inline(always)]
     pub(crate) fn mark_retired(&mut self, slot: usize) {
         let word = slot / 64;
@@ -785,8 +810,8 @@ impl Tables<'_> {
 
     /// Unmarks `slot`, whose state the caller just moved out of `Retired`.
     /// The slot carries no waiting mark: a marked slot leaves the retired
-    /// set only through a visit, and the retired pass visits it after
-    /// [`clear_waiting`](Self::clear_waiting).
+    /// set only through a visit, and service visits it after
+    /// [`unorder`](Self::unorder) cleared its mark.
     #[inline(always)]
     pub(crate) fn unmark_retired(&mut self, slot: usize) {
         let word = slot / 64;
@@ -796,14 +821,17 @@ impl Tables<'_> {
             "a waiting mark on a slot leaving the retired set"
         );
         self.retired[word] &= !(1 << (slot % 64));
-        if self.retired[word] == 0 {
+        if self.retired[word] & !self.waiting[word] == 0 {
             self.retired_summary[word / 64] &= !(1 << (word % 64));
         }
     }
 
+    /// Whether `slot`'s units count in the domain's `apart_units`. A slot charged there holds at least one unit, so
+    /// a count of zero answers for every slot, and the link's line, cold by the time most slots return, stays
+    /// unread.
     #[inline(always)]
     pub(crate) fn is_apart(&self, slot: usize) -> bool {
-        self.policy_next[slot] == POLICY_APART
+        self.domain.apart_units != 0 && self.policy_next[slot] == POLICY_APART
     }
 
     /// Whether `apart_units + units <= limit`. A sum past `u64::MAX` reads
@@ -843,33 +871,92 @@ impl Tables<'_> {
     }
 
     /// Marks retired `slot` in the waiting set: admission is open, no right
-    /// or anchor holds the slot and its position lies
-    /// outside the durable prefix the marks are made under, so service's
-    /// retired pass leaves it unvisited until
-    /// [`clear_waiting`](Self::clear_waiting).
+    /// or anchor holds the slot and its position lies at or above
+    /// `Walk::under`, so service's retired pass skips it until
+    /// [`unorder`](Self::unorder) takes it from the order's head. The slot
+    /// stands in the order: its position names a block. When the waiting
+    /// set marks every retired slot of the word, the mark clears the word's
+    /// summary bit.
     #[inline(always)]
     pub(crate) fn mark_waiting(&mut self, slot: usize) {
-        self.waiting[slot / 64] |= 1 << (slot % 64);
+        let word = slot / 64;
+        self.waiting[word] |= 1 << (slot % 64);
         self.state.waiting += 1;
+        if self.retired[word] & !self.waiting[word] == 0 {
+            self.retired_summary[word / 64] &= !(1 << (word % 64));
+        }
     }
 
-    /// Clears every mark of the waiting set and records `prefix` as the
-    /// durable prefix later marks are made under. A marked slot has no
-    /// owner, right or anchor, so only a visit of the retired pass returns
-    /// it and it stays retired until then; the bitmap words the retired
-    /// summary marks therefore hold every mark.
-    pub(crate) fn clear_waiting(&mut self, prefix: u64) {
-        if self.state.waiting != 0 {
-            for (group, &summary) in self.retired_summary.iter().enumerate() {
-                let mut words = summary;
-                while words != 0 {
-                    self.waiting[64 * group + words.trailing_zeros() as usize] = 0;
-                    words &= words - 1;
-                }
+    /// Whether the waiting set marks `slot`.
+    #[inline(always)]
+    pub(crate) fn waits(&self, slot: usize) -> bool {
+        self.waiting[slot / 64] >> (slot % 64) & 1 == 1
+    }
+
+    /// Appends `slot`, retired in the caller's hold with a position that names a suffix block, to the order. A
+    /// retirement reads its position from a word that only grows, under the pool gate, so the order's positions
+    /// never fall from its head to its tail. The slot left its policy list in the same hold, so its `prev` link
+    /// is free and holds the next slot of the order.
+    #[inline(always)]
+    pub(crate) fn order(&mut self, slot: usize) {
+        let (head, tail) = self.state.order;
+        debug_assert_eq!(self.records[slot].prev(), POLICY_NONE);
+        match tail {
+            POLICY_NONE => self.state.order = (slot as u32, slot as u32),
+            tail => {
+                self.records[tail as usize].set_prev(slot as u32);
+                self.state.order = (head, slot as u32);
             }
-            self.state.waiting = 0;
         }
-        self.state.waiting_under = prefix;
+    }
+
+    /// The order's first slot: the retired slot whose position is the lowest of those that name a block and that
+    /// no call took out.
+    #[inline(always)]
+    pub(crate) fn ordered(&self) -> Option<usize> {
+        let (head, _) = self.state.order;
+        (head != POLICY_NONE).then_some(head as usize)
+    }
+
+    /// Whether `slot`, a retired one, stands in the order: its link names the next slot, or it is the last.
+    #[inline(always)]
+    pub(crate) fn stands(&self, slot: usize) -> bool {
+        self.records[slot].prev() != POLICY_NONE || self.state.order.1 as usize == slot
+    }
+
+    /// `order_slots` returns the order's slots from head to tail.
+    #[cfg(test)]
+    pub(crate) fn order_slots(&self) -> Vec<usize> {
+        let mut slots = Vec::new();
+        let mut next = self.state.order.0;
+        while next != POLICY_NONE {
+            slots.push(next as usize);
+            next = self.records[next as usize].prev();
+        }
+        slots
+    }
+
+    /// Takes `slot`, the order's first, out of the order, clears its link and its waiting mark, and returns whether
+    /// the waiting set marked it. Clearing a mark sets the word's summary bit: the slot is retired and outside the
+    /// waiting set.
+    #[inline(always)]
+    pub(crate) fn unorder(&mut self, slot: usize) -> bool {
+        let (head, tail) = self.state.order;
+        debug_assert_eq!(head as usize, slot, "a slot taken from inside the order");
+        let next = self.records[slot].prev();
+        self.records[slot].set_prev(POLICY_NONE);
+        self.state.order = match next {
+            POLICY_NONE => (POLICY_NONE, POLICY_NONE),
+            next => (next, tail),
+        };
+        let (word, bit) = (slot / 64, 1u64 << (slot % 64));
+        let marked = self.waiting[word] & bit != 0;
+        if marked {
+            self.waiting[word] &= !bit;
+            self.state.waiting -= 1;
+            self.retired_summary[word / 64] |= 1 << (word % 64);
+        }
+        marked
     }
 
     /// The allocator root preserves the initializing configuration's [`TableImage::places`] value across restores.
@@ -976,10 +1063,36 @@ impl TableImage {
         let keys = layout.field::<[u8; 32]>(slot_count)?;
         let deadlines = layout.field::<u64>(slot_count)?;
         let lifetimes = layout.field::<u32>(slot_count)?;
+        let (tail_units, tail_places) = match volume.shared_tails {
+            true => (
+                unit_words(config.geometry().payload_units(), slot_count)
+                    .ok_or(ControlLayoutOverflow)?,
+                slot_count,
+            ),
+            false => (0, 0),
+        };
         let generations = layout.field::<AtomicU64>(slot_count)?;
+        layout.field::<AtomicU64>(tail_units)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
+        layout.field::<AtomicU64>(tail_places)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
+        debug_assert_eq!(
+            (
+                generations.gap::<AtomicU64>(versions.offset()).len(),
+                versions.gap::<AtomicU64>(steps.offset()).len(),
+            ),
+            (tail_units, tail_places),
+            "the tail tables fill the bytes behind the generations and behind the versions"
+        );
+        let kept = layout.field::<AtomicU64>(
+            (volume.kept_tails.checked_mul(PLACE_WORDS)).ok_or(ControlLayoutOverflow)?,
+        )?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
+        debug_assert_eq!(
+            steps.gap::<AtomicU64>(watermarks.offset()).len(),
+            kept.len(),
+            "the kept-bytes table fills the bytes between the steps and the watermarks"
+        );
         let block_lists = layout.field::<ArenaLists>(1)?;
         layout.align_to(LINE)?;
         let roots = volume.block_roots;
@@ -1054,8 +1167,11 @@ impl TableImage {
             deadlines: entry(self.deadlines),
             lifetimes: entry(self.lifetimes),
             generations: entry(self.generations),
+            tail_units: entry(self.tail_units_field()),
             versions: entry(self.versions),
+            tail_places: entry(self.tail_places_field()),
             steps: entry(self.steps),
+            kept: entry(self.kept_field()),
             watermarks: entry(self.watermarks),
             block_lists: entry(self.block_lists),
             block_words: entry(self.block_words),
@@ -1063,12 +1179,11 @@ impl TableImage {
         }
     }
 
-    /// `places` selects the allocation policy: 1 enables address-ordered placement, for a volume whose
-    /// `write_join` is nonzero. Such a volume joins adjacent payload writes into one
-    /// device command, so the allocator places extents in address order. Plain eviction selects members in queue order,
-    /// and a warm load links the members by extent start.
+    /// Address-ordered placement lets the volume combine adjacent payload writes into device commands of at most
+    /// `write_join` bytes each.
     pub(crate) fn places(config: &ValidatedConfig) -> u64 {
-        u64::from(config.volume().write_join > 0)
+        let volume = config.volume();
+        u64::from(volume.write_join > 0 && !volume.best_fit)
     }
 
     /// Writes every table of `control` to its initial state: every slot free
@@ -1103,7 +1218,7 @@ impl TableImage {
                 earliest_deadline: u32::MAX,
                 pass_earliest: u32::MAX,
                 waiting: 0,
-                waiting_under: 0,
+                order: (POLICY_NONE, POLICY_NONE),
             });
             self.extent_root.init(control, |_| ExtentRoot::default());
             self.extent_space.init(control, |_| 0);
@@ -1172,6 +1287,10 @@ impl TableImage {
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
+            self.kept_field().init(control, |_| AtomicU64::new(0));
+            self.tail_units_field().init(control, |_| AtomicU64::new(0));
+            self.tail_places_field()
+                .init(control, |_| AtomicU64::new(0));
             self.watermarks.init(control, |_| volume.maintenance);
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
@@ -1294,6 +1413,53 @@ impl TableImage {
     pub(crate) unsafe fn steps<'a>(&self, control: &'a Mapping) -> &'a [AtomicU64] {
         // SAFETY: initialization constructs atomics, and every borrow of the steps table is shared.
         unsafe { self.steps.as_slice(control) }
+    }
+
+    #[inline(always)]
+    fn kept_field(&self) -> Field<AtomicU64> {
+        self.steps.gap(self.watermarks.offset())
+    }
+
+    #[inline(always)]
+    fn tail_units_field(&self) -> Field<AtomicU64> {
+        self.generations.gap(self.versions.offset())
+    }
+
+    #[inline(always)]
+    pub(crate) fn shares_tails(&self) -> bool {
+        self.tail_units_field().len() != 0
+    }
+
+    #[inline(always)]
+    fn tail_places_field(&self) -> Field<AtomicU64> {
+        self.versions.gap(self.steps.offset())
+    }
+
+    /// # Safety
+    ///
+    /// As for [`try_lock`](Self::try_lock).
+    #[inline(always)]
+    pub(crate) unsafe fn tail_units<'a>(&self, control: &'a Mapping) -> TailUnits<'a> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        TailUnits(unsafe { self.tail_units_field().as_slice(control) })
+    }
+
+    /// # Safety
+    ///
+    /// As for [`try_lock`](Self::try_lock).
+    #[inline(always)]
+    pub(crate) unsafe fn tail_places<'a>(&self, control: &'a Mapping) -> TailPlaces<'a> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        TailPlaces(unsafe { self.tail_places_field().as_slice(control) })
+    }
+
+    /// # Safety
+    ///
+    /// As for [`try_lock`](Self::try_lock).
+    #[inline(always)]
+    pub(crate) unsafe fn kept<'a>(&self, control: &'a Mapping) -> Kept<'a> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        Kept(unsafe { self.kept_field().as_slice(control) })
     }
 
     /// The parked-slot bitmap, readable and writable without the gate.
@@ -1534,6 +1700,7 @@ mod tests {
     use super::super::owner::Storage;
     use super::super::pending::{Counted, Retired, Seek, seek};
     use super::super::placement::PlacementConfig;
+    use super::super::seeded::SplitMix64;
     use super::super::test_platform::TestPlatform;
     use super::Tables;
 
@@ -1570,6 +1737,89 @@ mod tests {
             .filter(|&slot| slot <= LARGE)
             .collect();
         check_retired_search(LARGE, &marked, |slot| edges.contains(&slot));
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Drawn {
+        Free,
+        /// A retired slot outside the order.
+        Retired,
+        /// A retired slot in the order; `marked` is its waiting mark.
+        Ordered {
+            marked: bool,
+        },
+    }
+
+    /// Marking one retired slot as waiting preserves the word's summary bit if another retired slot in the word
+    /// remains outside the waiting set.
+    #[test]
+    fn the_retired_summary_marks_each_word_that_holds_a_retired_slot_outside_the_waiting_set() {
+        const SLOTS: usize = 4096 + 192;
+        let places: Vec<usize> = [0, 64, 4032, 4096, 4224]
+            .iter()
+            .flat_map(|&base| [base, base + 1, base + 2, base + 63])
+            .collect();
+        for seed in 0..16 {
+            let storage = storage_of(SLOTS);
+            let live = storage.live_pool().unwrap();
+            let mut access = live.lock().unwrap();
+            let mut tables = access.tables();
+            let mut rng = SplitMix64::new(seed);
+            let mut known = vec![Drawn::Free; places.len()];
+            let mut order: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+            let (mut filled, mut shared) = (0, 0);
+            for step in 0..2_000 {
+                let at = rng.below(places.len() as u64) as usize;
+                let slot = places[at];
+                match (known[at], rng.below(4)) {
+                    (Drawn::Free, coin) => {
+                        tables.mark_retired(slot);
+                        known[at] = Drawn::Retired;
+                        if coin != 0 {
+                            tables.order(slot);
+                            order.push_back(at);
+                            known[at] = Drawn::Ordered { marked: false };
+                        }
+                    }
+                    (Drawn::Retired, _) => {
+                        tables.unmark_retired(slot);
+                        known[at] = Drawn::Free;
+                    }
+                    (Drawn::Ordered { marked: false }, 0 | 1) => {
+                        tables.mark_waiting(slot);
+                        known[at] = Drawn::Ordered { marked: true };
+                    }
+                    (Drawn::Ordered { .. }, _) => {
+                        let first = order.pop_front().unwrap();
+                        let marked = known[first] == Drawn::Ordered { marked: true };
+                        assert_eq!(tables.unorder(places[first]), marked, "{seed} {step}");
+                        known[first] = Drawn::Retired;
+                    }
+                }
+                for (word, (&retired, &waiting)) in
+                    tables.retired.iter().zip(tables.waiting.iter()).enumerate()
+                {
+                    let summarized = tables.retired_summary[word / 64] >> (word % 64) & 1 == 1;
+                    assert_eq!(
+                        summarized,
+                        retired & !waiting != 0,
+                        "seed {seed} step {step} word {word}: {retired:#x} retired, {waiting:#x} waiting"
+                    );
+                    filled += usize::from(retired != 0 && retired == waiting);
+                    shared += usize::from(waiting != 0 && retired != waiting);
+                }
+            }
+            let marks = known
+                .iter()
+                .filter(|&&slot| slot == Drawn::Ordered { marked: true })
+                .count();
+            assert_eq!(tables.state.waiting, marks, "seed {seed}");
+            assert!(
+                filled > 100 && shared > 100,
+                "seed {seed}: {filled} sightings of a word the waiting set fills, {shared} of one it shares"
+            );
+            access.release();
+        }
     }
 
     /// Marks `marked` one at a time, then clears them all, comparing the

@@ -2,7 +2,7 @@
 //!
 //! Each label names a leaf of [`FrameError`]: [`reason`] follows `FrameError::Field` into [`Field`] and `Field::Body` into [`OwnershipError`]. Each arm names one leaf, with `..` only over payload fields, so its exhaustive match requires an arm for each new leaf before this module compiles. The macro refuses an arm joined by a top-level `|`, and review checks that no variant position holds `_`, a binding or a nested `|`. [`check`] requires a row or an [`EXEMPT`] entry for each label. A label identifies the leaf alone, and the frame tests check the payloads, such as `found` and the kind a field refusal carries.
 //!
-//! Each row starts from a committed `v4-` vector.
+//! Each row starts from a committed `v5-` vector.
 //!
 //! The decoder returns the first failing check of the processing order, so the seed for a reason passes every earlier check and fails that one. Obligations `frame-parse-never-panics-and-reencodes`, `v3-ownership-frame-grammar` and `v3-whole-body-tag-and-version-refusal` require the decoder's typed refusals that these seeds reach.
 //!
@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::datagram::HEADER_LEN;
-use super::frame::tests::{CORPUS, corpus_names, rebody, vector, vectors};
+use super::frame::tests::{CORPUS, corpus_names, listed, rebody, vector, vectors};
 use super::frame::{
     BOOTSTRAP_BODY_LEN, Field, FrameError, Kind, MAGIC, MAX_SLOT_CAP, MAX_WINDOW, Status, VERSION,
     parse,
@@ -95,7 +95,7 @@ pub(super) fn table() -> Vec<Row> {
         let (_, bytes) = vectors
             .iter()
             .find(|(vector, _)| *vector == name)
-            .expect("a committed v4 vector");
+            .expect("a committed v5 vector");
         bytes.clone()
     };
     let header = |name: &str, edit: fn(&mut Vec<u8>)| {
@@ -119,51 +119,51 @@ pub(super) fn table() -> Vec<Row> {
     vec![
         Row {
             truncated: true,
-            ..seed("truncated", base("v4-get"))
+            ..seed("truncated", base("v5-get"))
         },
-        seed("short", unsealed("v4-get", |b| b.truncate(HEADER_LEN - 1))),
-        seed("magic", header("v4-get", |b| b[0] = b'X')),
-        seed("header-len", header("v4-get", |b| b[13] = 191)),
-        seed("version", header("v4-get", |b| b[9] = 1)),
-        seed("kind", header("v4-get", |b| b[10] = 30)),
-        seed("flags", header("v4-get", |b| b[11] = 1)),
-        seed("reserved", header("v4-get", |b| b[14] = 1)),
-        seed("datagram-len", unsealed("v4-get", |b| b.push(0))),
-        seed("header-crc", unsealed("v4-get", |b| b[60] ^= 1)),
+        seed("short", unsealed("v5-get", |b| b.truncate(HEADER_LEN - 1))),
+        seed("magic", header("v5-get", |b| b[0] = b'X')),
+        seed("header-len", header("v5-get", |b| b[13] = 191)),
+        seed("version", header("v5-get", |b| b[9] = 1)),
+        seed("kind", header("v5-get", |b| b[10] = 30)),
+        seed("flags", header("v5-get", |b| b[11] = 1)),
+        seed("reserved", header("v5-get", |b| b[14] = 1)),
+        seed("datagram-len", unsealed("v5-get", |b| b.push(0))),
+        seed("header-crc", unsealed("v5-get", |b| b[60] ^= 1)),
         seed(
             "field-client-nonce",
-            header("v4-get", |b| b[40..56].fill(0)),
+            header("v5-get", |b| b[40..56].fill(0)),
         ),
-        seed("body-crc", unsealed("v4-hello", |b| b[195] = 9)),
-        seed("field-request", header("v4-hello", |b| b[63] = 1)),
-        seed("field-datagram-len", body("v4-hello", |b| b.push(0))),
-        seed("field-slot-cap", body("v4-hello", |b| b[0..4].fill(0))),
-        seed("field-window-cap", body("v4-hello", |b| b[4..8].fill(0))),
+        seed("body-crc", unsealed("v5-hello", |b| b[195] = 9)),
+        seed("field-request", header("v5-hello", |b| b[63] = 1)),
+        seed("field-datagram-len", body("v5-hello", |b| b.push(0))),
+        seed("field-slot-cap", body("v5-hello", |b| b[0..4].fill(0))),
+        seed("field-window-cap", body("v5-hello", |b| b[4..8].fill(0))),
         seed(
             "field-owner-nonce",
-            header("v4-holder", |b| b[24..40].fill(0)),
+            header("v5-holder", |b| b[24..40].fill(0)),
         ),
-        seed("field-epoch", header("v4-holder", |b| b[168..176].fill(0))),
-        seed("field-allocation", header("v4-holder", |b| b[72] = 1)),
-        seed("field-total", header("v4-holder", |b| b[80] = 1)),
-        seed("field-metadata-len", header("v4-holder", |b| b[88] = 1)),
-        seed("field-body-len", header("v4-holder", |b| b[92] = 1)),
-        seed("field-index", header("v4-holder", |b| b[96] = 1)),
-        seed("field-count", header("v4-holder", |b| b[100] = 1)),
-        seed("field-offset", header("v4-holder", |b| b[104] = 1)),
-        seed("field-grant", header("v4-holder", |b| b[116] = 1)),
-        seed("field-status", header("v4-holder", |b| b[121] = 1)),
-        seed("field-remaining", header("v4-holder", |b| b[124] = 1)),
-        seed("field-key", header("v4-holder", |b| b[128] = 1)),
-        seed("body-length", body("v4-holder", |b| b.truncate(59))),
-        seed("body-shard", body("v4-holder", |b| b[4..8].fill(0))),
-        seed("body-tenure", body("v4-holder", |b| b[19] = 9)),
-        seed("body-volume", body("v4-holder", |b| b[2] = 3)),
-        seed("body-flags", body("v4-holder", |b| b[1] = 8)),
-        seed("body-responder", body("v4-holder", |b| b[44..60].fill(0))),
-        seed("body-reserved", body("v4-holder", |b| b[3] = 1)),
-        seed("body-report-age", body("v4-who-holds", |b| b[43] = 1)),
-        seed("body-caps", body("v4-ready", |b| b[4..8].fill(0))),
+        seed("field-epoch", header("v5-holder", |b| b[168..176].fill(0))),
+        seed("field-allocation", header("v5-holder", |b| b[72] = 1)),
+        seed("field-total", header("v5-holder", |b| b[80] = 1)),
+        seed("field-metadata-len", header("v5-holder", |b| b[88] = 1)),
+        seed("field-body-len", header("v5-holder", |b| b[92] = 1)),
+        seed("field-index", header("v5-holder", |b| b[96] = 1)),
+        seed("field-count", header("v5-holder", |b| b[100] = 1)),
+        seed("field-offset", header("v5-holder", |b| b[104] = 1)),
+        seed("field-grant", header("v5-holder", |b| b[116] = 1)),
+        seed("field-status", header("v5-holder", |b| b[121] = 1)),
+        seed("field-remaining", header("v5-holder", |b| b[124] = 1)),
+        seed("field-key", header("v5-holder", |b| b[128] = 1)),
+        seed("body-length", body("v5-holder", |b| b.truncate(59))),
+        seed("body-shard", body("v5-holder", |b| b[4..8].fill(0))),
+        seed("body-tenure", body("v5-holder", |b| b[19] = 9)),
+        seed("body-volume", body("v5-holder", |b| b[2] = 3)),
+        seed("body-flags", body("v5-holder", |b| b[1] = 8)),
+        seed("body-responder", body("v5-holder", |b| b[44..60].fill(0))),
+        seed("body-reserved", body("v5-holder", |b| b[3] = 1)),
+        seed("body-report-age", body("v5-who-holds", |b| b[43] = 1)),
+        seed("body-caps", body("v5-ready", |b| b[4..8].fill(0))),
     ]
 }
 
@@ -196,20 +196,21 @@ fn check(rows: &[Row]) -> Result<(), String> {
     Ok(())
 }
 
-/// The libFuzzer dictionary uses wire byte order. Versions 2 and 3 and values one above each cap target parser refusals.
+/// The libFuzzer dictionary uses wire byte order. Versions 2, 3 and 4 and values one above each cap target parser refusals.
 fn dictionary() -> String {
     let mut entries: Vec<(String, Vec<u8>)> = vec![
         ("magic".into(), MAGIC.to_vec()),
         ("version".into(), VERSION.to_be_bytes().to_vec()),
         ("version_2".into(), 2u16.to_be_bytes().to_vec()),
         ("version_3".into(), 3u16.to_be_bytes().to_vec()),
+        ("version_4".into(), 4u16.to_be_bytes().to_vec()),
         (
             "header_len".into(),
             u16::try_from(HEADER_LEN).unwrap().to_be_bytes().to_vec(),
         ),
     ];
     let [high, low] = VERSION.to_be_bytes();
-    for kind in Kind::ALL {
+    for kind in listed() {
         let byte = kind as u8;
         entries.push((format!("kind_{byte:02}"), vec![high, low, byte, 0]));
     }
@@ -284,7 +285,7 @@ fn a_seed_table_with_a_wrong_missing_or_accepted_row_fails_the_check() {
     assert_eq!(check(&missing), Err("body-reserved has no seed".into()));
 
     let mut accepted = rows.clone();
-    accepted[magic].bytes = vector("v4-get");
+    accepted[magic].bytes = vector("v5-get");
     assert_eq!(
         check(&accepted),
         Err("magic: accepted, declared magic".into())

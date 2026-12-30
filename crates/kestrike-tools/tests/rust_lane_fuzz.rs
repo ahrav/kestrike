@@ -18,7 +18,7 @@ use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
 use crate::rust_lane::{Lane, cancelled_workflow_pins};
 use crate::rust_lane_hosts::{lane_copy, uname};
-use crate::rust_lane_loom::{library_test_units, record_lines};
+use crate::rust_lane_loom::{library_test_lto, library_test_units, record_lines};
 use crate::rust_lane_text::function;
 
 const LIMIT: Duration = Duration::from_secs(120);
@@ -81,6 +81,8 @@ struct Answers {
     /// The lane runs a copy of its script whose step `doctests` starts no command. A lane takes one
     /// such campaign: the copy stands in a directory that the campaign makes.
     without_doctests: bool,
+    /// [`Lane::over_mount`] bind-mounts `outside` over `held`.
+    held: Option<&'static str>,
 }
 
 /// A missing build record returns an empty string. Each campaign uses the caller's evidence
@@ -114,7 +116,7 @@ case " $* " in
   *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;
   *" --test sim_worker "*)
     if [ -n "${{CARGO_ENCODED_RUSTFLAGS+set}}" ]; then echo "encoded=[$CARGO_ENCODED_RUSTFLAGS] RUSTFLAGS=[$RUSTFLAGS]"; else echo "encoded unset RUSTFLAGS=[$RUSTFLAGS]"; fi > "$STUB_BUILD_ENV"
-    echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}]" >> "$STUB_BUILD_ENV"
+    echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}] lto=[${{CARGO_PROFILE_RELEASE_LTO-unset}}]" >> "$STUB_BUILD_ENV"
     printf '%s\n' "$@" > "$STUB_BUILD_ENV.args"
     echo '{{"reason": "compiler-artifact", "target": {{"name": "sim_worker"}}, "executable": {path}}}'; exit {} ;;
   *" fuzz run "*" frame "*)
@@ -165,6 +167,9 @@ esac
         .envs(env.iter().copied())
         .env("STUB_RUN", run)
         .env("STUB_BUILD_ENV", &record);
+    if let Some(held) = answers.held {
+        command = lane.over_mount(&command, held);
+    }
     let step = lane.run_within(command, LIMIT);
     let recorded = match fs::read_to_string(&record) {
         Ok(text) => newlines(text),
@@ -463,6 +468,38 @@ fn a_fuzz_package_whose_tracked_lock_does_not_hold_ends_the_lane_ahead_of_its_ru
     assert!(!frame.exists() && recorded.is_empty(), "{step:?}");
 }
 
+/// `rm --one-file-system` enters a bind mount of the evidence's own file system.
+#[test]
+fn a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount() {
+    const ID: &str =
+        "rust_lane_fuzz::a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount";
+    for (held, tree) in [
+        ("evidence/seeds/held", "evidence/seeds"),
+        ("evidence/campaign-control", "evidence/campaign-control"),
+        ("evidence/wire-artifacts/held", "evidence/wire-artifacts"),
+    ] {
+        let lane = Lane::new();
+        let plan = lane.path("plan");
+        fs::DirBuilder::new().mode(0o700).create(&plan).unwrap();
+        for target in ["campaign", "record", "wire"] {
+            let line = format!(
+                "fuzz: {target} executed=500 pass=300 unsuccessful=0 invalid=200 incomplete=0 unsupported=0 failure=0 nonseed_pass=3\n"
+            );
+            fs::write(plan.join(format!("{target}.line")), line).unwrap();
+        }
+        let answers = Answers {
+            worker: Some(PLANNED),
+            held: Some(held),
+            ..Default::default()
+        };
+        let (step, _) = campaign(&lane, answers, &[("STUB_FUZZ_PLAN", plan.as_os_str())]);
+        if !lane.mount_kept(&step, "evidence", held, &lane.path(tree)) {
+            return;
+        }
+    }
+    println!("body ran {ID}");
+}
+
 #[test]
 fn a_second_fuzz_run_in_one_evidence_directory_starts_from_the_tracked_seeds_and_no_crash_input() {
     let lane = Lane::new();
@@ -577,8 +614,9 @@ fn the_frame_run_and_the_worker_build_are_of_the_host_s_machine_and_state_lse_on
 }
 
 #[test]
-fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it() {
+fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_lto_setting_and_the_pins_name_both() {
     let units = library_test_units();
+    let lto = library_test_lto();
     let lane = Lane::new();
     let (step, recorded) = campaign(
         &lane,
@@ -586,7 +624,10 @@ fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it()
             worker_exit: 1,
             ..Default::default()
         },
-        &[("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", OsStr::new("1"))],
+        &[
+            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", OsStr::new("1")),
+            ("CARGO_PROFILE_RELEASE_LTO", OsStr::new("fat")),
+        ],
     );
     assert_eq!(step.code, Some(1), "{step:?}");
     let reason = lane.read("evidence/failure.txt");
@@ -599,10 +640,16 @@ fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it()
             .into_iter()
             .skip(1)
             .collect::<Vec<_>>(),
-        [format!("units=[{units}]")]
+        [format!("units=[{units}] lto=[{lto}]")]
     );
     let pins = newlines(lane.read("evidence/pins.txt"));
     assert!(pins.contains(&format!("- release codegen units {units} (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build\n")), "{pins:?}");
+    assert!(
+        pins.contains(&format!(
+            "- release LTO {lto} (CARGO_PROFILE_RELEASE_LTO), the instrumented worker build\n"
+        )),
+        "{pins:?}"
+    );
 }
 
 /// The campaign timeout must replace the successful frame exit in the evidence.

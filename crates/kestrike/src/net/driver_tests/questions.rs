@@ -89,6 +89,7 @@ fn crossing(history: History) -> Crossed {
     scene_of(0x0A5C, slot_zero, &[], SHIPPED, 1, |mut scene| {
         scene.open(1);
         serve(&mut scene, 1, false);
+        rounds(&mut scene, crate::net::owner_tests::RECEIPT_TURNS);
         assert_eq!(scene.driver.questions(), 0, "answered requests ask nothing");
         let mut out = None;
         if let First::PutRoundsAheadOfTheEnd(ahead) = history.first {

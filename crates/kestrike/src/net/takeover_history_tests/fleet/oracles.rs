@@ -66,12 +66,14 @@ pub(crate) const READS: &str = "a host's recovery reads passed twice its share";
 pub(crate) const UNCHARGED: &str = "no recovery charged its share";
 pub(crate) const UNREFUSED: &str =
     "a recovery load met no share window whose limiter refused a charge";
+const UNREADABLE: &str = "Unloadable(Unreadable)";
 pub(crate) const NO_LOAD: &str = "no recovery load was judged against its limiter";
 
 pub(crate) const STORE_REQUEST: &str =
     "an untouched shard's records took a store request other than its own record views";
 pub(crate) const VIEW_WRITE: &str = "an untouched shard's serving duties wrote its records";
 pub(crate) const VIEW_READS: &str = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
+pub(crate) const DEPOSED_VIEWS: &str = "an untouched shard's deposed tenures made requests other than one record view each at most: one volume-record and one shard-record read, and one shard-record read more behind a version of the volume record new to the tenure";
 pub(crate) const TENURE_MOVED: &str = "an untouched shard changed its tenure";
 pub(crate) const STANDBY_READS: &str = "an untouched shard's standby made more than two record reads or a write in a view period of its wait";
 pub(crate) const NO_WAIT: &str =
@@ -157,6 +159,7 @@ pub(crate) struct Volumes {
     pub(crate) volume_writes: usize,
     pub(crate) receipts: usize,
     pub(crate) flip_requests: usize,
+    pub(crate) void_requests: usize,
 }
 
 /// The shards whose volume the injector marked lost, and the shards whose holder's host it lost.
@@ -284,11 +287,16 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
     let owed = |row: &super::ShardReport| {
         let shard = row.placement.shard;
         let entries = report.evidence.activations.iter();
-        let owed = entries.filter(|(of, tenure, _, ended)| {
-            *of == shard
-                && ended.owes_a_sweep()
-                && !recorded_drop(report, shard, *tenure)
+        let entries = entries.filter(|(of, ..)| *of == shard);
+        let kept = |(_, tenure, ..): &super::Activation| {
+            !recorded_drop(report, shard, *tenure)
                 && !super::lost::parked_over(report, (shard, *tenure))
+        };
+        let sweeps = |entry: &super::Activation| entry.3.owes_a_sweep() && kept(entry);
+        let later = entries.clone();
+        let owed = entries.enumerate().filter(|&(at, entry)| {
+            let unread = entry.3 == super::BringUp::Unread && kept(entry);
+            sweeps(entry) || unread && !later.clone().skip(at + 1).any(sweeps)
         });
         Retention {
             shard,
@@ -475,6 +483,7 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
         BringUp::Deposed => succeeded,
         BringUp::Fenced => fenced_at_each_look(evidence, versions, (shard, tenure)),
         BringUp::Refused => !row.blockers.is_empty(),
+        BringUp::Unread => row.blockers.iter().any(|of| of == UNREADABLE),
         BringUp::Unlabeled => {
             let of = |version: &&ShardRecord| {
                 super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
@@ -546,6 +555,7 @@ pub(crate) struct HostUse {
     /// of its storage's peak window bytes and the read bytes its device double accepted from the attach on, over
     /// every share window of the load.
     pub(crate) peak_bytes: u64,
+    pub(crate) pass_bytes: u64,
 }
 
 /// Judges each host's recovery share. `ROLES` fails a host whose load attached under fewer owners than the host's
@@ -554,13 +564,15 @@ pub(crate) struct HostUse {
 /// twice the bytes of one share interval, and judges no single window. A shard that loads twice on the host adds
 /// only its larger load. `READS` passes a limiter that admits every charge while that sum stays within twice the
 /// share, and it fails a correct run whose sum on one host is above twice `Shape::share_bytes`. The doc of `Shape`
-/// gives the sum under `Config::limited`.
+/// gives the sum under `Config::limited`. `READS` also fails a host whose [`HostUse::pass_bytes`] passed twice a
+/// share's `bytes`.
 pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
     for HostUse {
         host,
         roles,
         shares,
         peak_bytes,
+        pass_bytes,
     } in hosts
     {
         if let Some(share) = shares.iter().find(|share| share.owners < *roles) {
@@ -572,6 +584,17 @@ pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
             .find(|share| *peak_bytes > share.bytes.saturating_mul(2))
         {
             let at = format!("host {} read {peak_bytes} of {}", host.get(), share.bytes);
+            return fail(READS, at);
+        }
+        if let Some(share) = shares
+            .iter()
+            .find(|share| *pass_bytes > share.bytes.saturating_mul(2))
+        {
+            let at = format!(
+                "host {} pass read {pass_bytes} of {}",
+                host.get(),
+                share.bytes
+            );
             return fail(READS, at);
         }
     }
@@ -643,7 +666,9 @@ impl Waits {
 /// entry of it, and nothing else changed. A drop counts whether it commits or loses its version to a later write.
 /// `faulted` counts the rounds of the interval in which a store outage or latency reaching the duties' actor, or in
 /// a run with hosts a store outage of the duties' holder host, or that window's first recovery window, was in
-/// force, and `splits` the windows that reached them: such a window holds the views back.
+/// force, and `splits` the windows that reached them: such a window holds the views back. `moved` counts the
+/// volume-record reads that returned a version above every version the tenure's host read or committed through its
+/// duties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
@@ -655,6 +680,31 @@ pub(crate) struct Views {
     pub(crate) rounds: u64,
     pub(crate) faulted: u64,
     pub(crate) splits: u64,
+    pub(crate) deposed: DeposedViews,
+}
+
+/// What the serving duties of a shard's deposed tenures did on its records over the interval of its [`Views`].
+/// `tenures` counts the deposed tenures whose duties ran when the interval began. The other fields count as those of
+/// [`Views`] do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct DeposedViews {
+    pub(crate) tenures: u64,
+    pub(crate) volume: u64,
+    pub(crate) shard: u64,
+    pub(crate) other: u64,
+    pub(crate) writes: u64,
+    pub(crate) moved: u64,
+}
+
+impl DeposedViews {
+    /// Whether each deposed tenure made at most one record view: one read of the volume record, one of the shard
+    /// record, and one more of the shard record where the volume record's version was new to the tenure.
+    pub(crate) fn exact(&self) -> bool {
+        self.writes == 0
+            && self.other == 0
+            && self.volume <= self.tenures
+            && self.shard.checked_sub(self.volume) == Some(self.moved)
+    }
 }
 
 impl Views {
@@ -715,6 +765,16 @@ pub(crate) fn untouched(
                 "shard {shard} reads volume {volume} shard {record} other {other} over {rounds} rounds"
             );
             return fail(VIEW_READS, at);
+        }
+        let deposed = views.deposed;
+        if !deposed.exact() {
+            let (shard, tenures) = (watch.shard.get(), deposed.tenures);
+            let (volume, record) = (deposed.volume, deposed.shard);
+            let (other, writes, moved) = (deposed.other, deposed.writes, deposed.moved);
+            let at = format!(
+                "shard {shard} deposed tenures {tenures} reads volume {volume} shard {record} moved {moved} other {other} writes {writes}"
+            );
+            return fail(DEPOSED_VIEWS, at);
         }
         if watch.moved {
             return fail(TENURE_MOVED, format!("shard {}", watch.shard.get()));

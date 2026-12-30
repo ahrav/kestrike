@@ -310,32 +310,49 @@ pub(crate) enum Elsewhere {
 /// returns `Err(Undecodable::Invalid)`. After header verification succeeds, `Err(Undecodable::Invalid)` from `fields`
 /// also excludes the slot. `elsewhere` skips slots whose exclusive end exceeds `read.len()`.
 /// The result is [`Elsewhere::Found`] for the first verified slot, else
-/// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`]. With `committed` set to
-/// `Some(id)`, a later verified slot takes precedence over a slot whose root has a format ID other than `id`.
+/// [`Elsewhere::Unread`] when a plausible slot of at most [`MAX_ROOT_UNIT`] bytes has an unread piece, else
+/// [`Elsewhere::Clear`]. Under `Labeled::Committed(id)`, a later verified slot takes precedence over a slot whose
+/// root has a format ID other than `id`.
+///
+/// On an atomic area under `Labeled::Pending` or `Labeled::Committed`, `elsewhere` then checks slot A of each atomic
+/// layout whose unit is a multiple of [`UNIT_BYTES`](super::layout::UNIT_BYTES) above [`MAX_ROOT_UNIT`] and at most
+/// [`ROOT_AREA`]. It verifies such a slot when a read returned each of its pieces and skips it otherwise.
 pub(crate) fn elsewhere(
     crc: Crc32c,
     area: &Area,
     (read, pieces): (&[u8], u64),
     from: usize,
     own_slots: [bool; 2],
-    committed: Option<FormatId>,
+    label: Labeled,
 ) -> Elsewhere {
     let unit = super::layout::UNIT_BYTES as usize;
     let whole =
         |at: usize, len: usize| (at / unit..(at + len) / unit).all(|n| pieces >> n & 1 == 1);
     let own = (area.layout().unit as usize, area.block_write());
+    let committed = match label {
+        Labeled::Committed(id) => Some(id),
+        Labeled::Shared | Labeled::Unlabeled | Labeled::Pending(_) => None,
+    };
+    let longest = match (own.1, label) {
+        (BlockWrite::Atomic, Labeled::Pending(_) | Labeled::Committed(_)) => ROOT_AREA,
+        _ => MAX_ROOT_UNIT as usize,
+    };
+    let longer = (MAX_ROOT_UNIT as usize / unit + 1..=longest / unit)
+        .map(|n| (Slot::A, n * unit, BlockWrite::Atomic));
     let mut unread = false;
     let mut other = None;
     let found = positions()
+        .chain(longer)
         .filter(|&(slot, len, write)| (len, write) != own || own_slots[slot.block() as usize])
         .find_map(|(slot, len, write)| {
             let nominal = (len, write) == own;
+            let counts = len <= MAX_ROOT_UNIT as usize;
             let at = slot.block() as usize * len;
             if at + len <= from || at + unit > read.len() {
                 return None;
             }
             if !whole(at, unit) {
-                unread = true;
+                unread |= counts;
                 return None;
             }
             if !nominal && block::excluded(&read[at..at + unit], len, write) {
@@ -343,7 +360,7 @@ pub(crate) fn elsewhere(
             }
             let block = read.get(at..at + len)?;
             if !whole(at, len) {
-                unread = true;
+                unread |= counts;
                 return None;
             }
             let found = match nominal {
@@ -545,11 +562,11 @@ pub(crate) enum Labeled {
 pub enum HeadSlots {
     Zeros,
     Roots(FormatId, Option<FormatId>),
+    Own,
     Other,
 }
 
 impl HeadSlots {
-    #[cfg(test)]
     pub(crate) fn of(a: &Probed, b: &Probed) -> Self {
         let blank = |probed: &Probed| matches!(probed, Some(Err(Undecodable::Blank)));
         match (a, b, valid(a), valid(b)) {
@@ -607,6 +624,7 @@ fn displaced(a: &Probed, b: &Probed, under: Under) -> Option<MetadataOutcome> {
         (Labeled::Unlabeled | Labeled::Pending(_), HeadSlots::Roots(x, y)) => {
             (known(x, y) != Some(true)).then_some(other)
         }
+        (Labeled::Unlabeled | Labeled::Pending(_), HeadSlots::Own) => Some(other),
         _ => None,
     }
 }

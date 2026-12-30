@@ -15,6 +15,8 @@ pub enum DeviceKind {
 }
 
 impl DeviceKind {
+    pub(crate) const ALL: [Self; 3] = [Self::Ebs, Self::Nvme, Self::Hdd];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Ebs => "ebs",
@@ -24,9 +26,7 @@ impl DeviceKind {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Ebs, Self::Nvme, Self::Hdd]
-            .into_iter()
-            .find(|kind| kind.name() == text)
+        Self::ALL.into_iter().find(|kind| kind.name() == text)
     }
 }
 

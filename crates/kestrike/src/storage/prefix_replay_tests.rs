@@ -231,7 +231,7 @@ fn variables(state: &Value) -> Result<serde_json::Map<String, Value>, String> {
 }
 
 /// The list that ITF records as the one member `tag` of an object.
-fn tagged<'de, T, D>(itf: D, tag: &str) -> Result<Vec<T>, D::Error>
+pub(super) fn tagged<'de, T, D>(itf: D, tag: &str) -> Result<Vec<T>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
@@ -242,7 +242,7 @@ where
 }
 
 /// A set of the model, which ITF records as a `#set` with no repeat.
-fn set<'de, T, D>(itf: D) -> Result<BTreeSet<T>, D::Error>
+pub(super) fn set<'de, T, D>(itf: D) -> Result<BTreeSet<T>, D::Error>
 where
     T: Deserialize<'de> + Ord,
     D: Deserializer<'de>,
@@ -374,6 +374,10 @@ impl Store for Parking {
 
     fn namespace(&self) -> Namespace {
         self.double.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.double.request_us()
     }
 }
 
@@ -710,7 +714,7 @@ impl Driver {
         .map_err(|refusal| format!("recover: {refusal:?}"))?;
         drive(&mut reader, &image, |_| 0);
         let slot = Inline::load(reader);
-        let withheld = slot.slot_withheld > 0 || !slot.suffix.withheld.is_empty();
+        let withheld = slot.slot_withheld > 0 || slot.suffix.withheld > 0;
         match (&slot.damage, slot.load()) {
             (None, GuardedLoad::Warm(_)) if withheld || !slot.installable() => {
                 Err("recover: a load that does not install".into())

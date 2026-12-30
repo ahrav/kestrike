@@ -40,7 +40,12 @@
 use std::cell::Cell;
 
 use crate::storage::device::{Pool, PoolAnchor};
-use crate::storage::{Buffer, BufferArena, PacketLayout, Platform, PoolKind, RxPosted};
+use crate::storage::{
+    Buffer, BufferArena, HoldError, IO_UNIT, NicHold, PacketLayout, Platform, PoolKind, RxPosted,
+    SourceRange,
+};
+
+static ZEROS: [u8; IO_UNIT] = [0; IO_UNIT];
 
 /// Why a pool view was not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +155,8 @@ pub struct PacketLease<'p> {
     used: PacketUse,
     /// Bytes of the data room before the lease's first byte, a word like every other field so a receive's field-by-field build is read back whole.
     start: usize,
+    /// `padded` caches the last buffer end offset for which a hold verified or zeroed the padding up to the next `IO_UNIT` boundary. [`buffer_mut`](Self::buffer_mut) clears the cache to zero.
+    padded: usize,
 }
 
 impl<'a> PacketPool<'a> {
@@ -167,7 +174,8 @@ impl<'a> PacketPool<'a> {
         if !PoolKind::PACKET.contains(&kind) || spec.count == 0 {
             return Err(PacketPoolError::Kind);
         }
-        let layout = PacketLayout::of(spec.buffer_len as usize).ok_or(PacketPoolError::Layout)?;
+        let layout = PacketLayout::of(spec.buffer_len as usize, PacketLayout::private(kind))
+            .ok_or(PacketPoolError::Layout)?;
         if control_reserve >= spec.count {
             return Err(PacketPoolError::Reserve);
         }
@@ -208,6 +216,7 @@ impl<'a> PacketPool<'a> {
             len: 0,
             used,
             start: 0,
+            padded: 0,
         })
     }
 
@@ -252,6 +261,7 @@ impl<'a> PacketPool<'a> {
             len: 0,
             used: PacketUse::Control,
             start: 0,
+            padded: 0,
         };
         lease.set_len(len);
         lease
@@ -278,6 +288,91 @@ impl<'a> PacketPool<'a> {
     #[inline]
     pub fn layout(&self) -> PacketLayout {
         self.layout
+    }
+
+    /// `hold` zeroes any padding from the exclusive buffer end offset to the next `IO_UNIT` boundary, then takes a device reference to `lease`'s `range` for an in-place read.
+    ///
+    /// # Errors
+    ///
+    /// If acquiring the device reference fails, the padding remains zeroed.
+    ///
+    /// # Panics
+    ///
+    /// `hold` panics if `lease` belongs to another view, `range.start > range.end`, or `range.end > lease.len`.
+    pub fn hold(
+        &self,
+        lease: &mut PacketLease<'_>,
+        range: std::ops::Range<usize>,
+    ) -> Result<NicHold<'a>, HoldError> {
+        self.zero_back(lease, &range);
+        self.ranged(lease, range).hold()
+    }
+
+    /// `hold_edged` takes a device reference to `lease`'s `range` and preserves the padding when acquiring the hold. The hold grants write access to the `front` bytes before the range and the padding after it.
+    ///
+    /// # Safety
+    ///
+    /// While the returned hold lives, a reference into `lease`'s bytes obtained before a call that uses or passes on the hold stays unused from that call onward.
+    ///
+    /// # Errors
+    ///
+    /// Returns `HoldError::Front` if `front` exceeds the range's offset in its buffer, and `HoldError::Cap` if the reference count is full.
+    ///
+    /// # Panics
+    ///
+    /// `hold_edged` panics as [`hold`](Self::hold) does.
+    pub unsafe fn hold_edged(
+        &self,
+        lease: &mut PacketLease<'_>,
+        range: std::ops::Range<usize>,
+        front: u32,
+    ) -> Result<NicHold<'a>, HoldError> {
+        let source = self.ranged(lease, range);
+        // SAFETY: The caller keeps this function's contract, which is `SourceRange::hold_edged`'s for the lease's bytes.
+        unsafe { source.hold_edged(front) }
+    }
+
+    /// `hold_inner` has the same panic conditions as [`hold`](Self::hold) and preserves the bytes behind the range.
+    ///
+    /// # Errors
+    ///
+    /// As [`hold`](Self::hold).
+    pub fn hold_inner(
+        &self,
+        lease: &mut PacketLease<'_>,
+        range: std::ops::Range<usize>,
+    ) -> Result<NicHold<'a>, HoldError> {
+        self.ranged(lease, range).hold_inner()
+    }
+
+    fn span(&self, lease: &PacketLease<'_>, range: &std::ops::Range<usize>) -> (usize, usize) {
+        assert!(
+            lease.belongs_to(self) && range.start <= range.end && range.end <= lease.len,
+            "a held range lies inside the bytes this view's lease holds"
+        );
+        let first = self.layout.data_offset + lease.start;
+        (first + range.start, first + range.end)
+    }
+
+    fn zero_back(&self, lease: &mut PacketLease<'_>, range: &std::ops::Range<usize>) {
+        let (_, end) = self.span(lease, range);
+        let unit = end.next_multiple_of(IO_UNIT);
+        if end < unit && lease.padded != end {
+            if lease.buffer.bytes()[end..unit] != ZEROS[..unit - end] {
+                lease.buffer.bytes_mut()[end..unit].fill(0);
+            }
+            lease.padded = end;
+        }
+    }
+
+    fn ranged<'s>(
+        &self,
+        lease: &'s PacketLease<'_>,
+        range: std::ops::Range<usize>,
+    ) -> SourceRange<'s, 'a> {
+        let (start, end) = self.span(lease, &range);
+        let source = self.pool.source(&lease.buffer, start..end);
+        source.expect("the lease's buffer is this view's")
     }
 
     /// The data-lease count below which data admission and conversion succeed:
@@ -323,6 +418,7 @@ impl PacketLease<'_> {
     pub fn buffer_mut(&mut self) -> &mut [u8] {
         let layout = self.pool.layout;
         let start = layout.data_offset + self.start;
+        self.padded = 0;
         &mut self.buffer.bytes_mut()[start..layout.data_offset + layout.data_room]
     }
 

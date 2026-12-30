@@ -33,7 +33,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use crate::host::link::{self, LinkError, Message, STATUS_LEN, Status, StatusCell};
+use crate::host::link::{self, LinkError, Message, STATUS_LEN, STATUS_MOST, Status, StatusCell};
 
 /// How often the relay looks at the cell it reads.
 const RELAY: Duration = Duration::from_millis(10);
@@ -41,7 +41,7 @@ const RELAY: Duration = Duration::from_millis(10);
 const PACKETS: libc::c_int = libc::O_DIRECT | libc::O_NONBLOCK;
 
 // A pipe takes a write of at most `PIPE_BUF` bytes whole or not at all.
-const _: () = assert!(STATUS_LEN <= libc::PIPE_BUF);
+const _: () = assert!(STATUS_LEN <= STATUS_MOST && STATUS_MOST <= libc::PIPE_BUF);
 
 /// The two ends of a new status pipe: the supervisor's read end and the end its child writes to. Both are
 /// close-on-exec (ONE-FRAME-A-WRITE).
@@ -178,7 +178,7 @@ pub enum Next {
 /// status, so a frame that is too long reads as too long, and the pipe drops what the read did not take of
 /// it.
 pub fn next(pipe: &mut PipeReader) -> Next {
-    let mut frame = [0; STATUS_LEN + 1];
+    let mut frame = [0; STATUS_MOST + 1];
     loop {
         return match pipe.read(&mut frame) {
             Ok(0) => Next::Closed,

@@ -105,6 +105,27 @@ fn an_input_that_is_the_file_at_a_name_the_service_writes_is_refused() {
     assert_eq!(refused.to_string(), refusal("status_key", &state));
 }
 
+/// A conversion of the watermark moves its file to `watermark.displaced` and exchanges that name with
+/// `watermark`, so the entry at that name is one the service writes. An input that is a hard link to the
+/// entry there is refused with the line of an input in the state directory, and the same inputs pass once
+/// the name holds no entry.
+#[test]
+fn an_input_that_is_the_file_at_the_watermark_s_displaced_name_is_refused() {
+    let scratch = Scratch::new("aliased-displaced");
+    let path = configured(&scratch, |_, _| {});
+    let state = scratch.path().join("state");
+    let locked = LockedState::open(&state).unwrap();
+    let displaced = state.join("watermark.displaced");
+    fs::hard_link(scratch.path().join("directory.json"), &displaced).unwrap();
+    let guarded = || {
+        let service = load(&path).expect("each input passes its own checks");
+        service.outside(&locked).map_err(|error| error.to_string())
+    };
+    assert_eq!(guarded(), Err(refusal("directory", &state)));
+    fs::remove_file(&displaced).unwrap();
+    assert_eq!(guarded(), Ok(()), "control: no entry at the displaced name");
+}
+
 /// The path reaches the directory file by `..` from the state directory, so the only lookup the walk makes in
 /// that directory is of `..`. The load reads the file, and the guard refuses the path.
 #[test]
@@ -190,6 +211,43 @@ fn a_link_that_named_a_file_in_the_state_directory_at_the_load_is_refused_behind
         let service = load(path).expect("the link resolves to the input");
         fs::remove_file(&link).unwrap();
         symlink(&outside, &link).unwrap();
+        let locked = LockedState::open(&state).unwrap();
+        let refused = service.outside(&locked).unwrap_err();
+        let line = match field {
+            Some(field) => refusal(field, &state),
+            None => format!(
+                "configuration file: it stands in the state directory {} or is reached through it, which the \
+                 service writes",
+                state.display()
+            ),
+        };
+        assert_eq!(refused.to_string(), line, "{name}");
+    }
+}
+
+#[test]
+fn a_link_that_names_a_file_in_the_state_directory_behind_the_load_is_refused_by_the_guard_s_walk()
+{
+    for (field, name) in [
+        (None, "config.json"),
+        (Some("directory"), "directory.json"),
+        (Some("status_key"), "status.key"),
+    ] {
+        let scratch = Scratch::new("aliased-guard");
+        let link = scratch.path().join("moved.link");
+        let written = configured(&scratch, |config, _| {
+            if let Some(field) = field {
+                config[field] = json!(link);
+            }
+        });
+        let state = scratch.path().join("state");
+        let outside = scratch.path().join(name);
+        symlink(&outside, &link).unwrap();
+        let path = if field.is_some() { &written } else { &link };
+        let service = load(path).expect("the link resolves to the input");
+        fs::copy(&outside, state.join(SEALED)).unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink(state.join(SEALED), &link).unwrap();
         let locked = LockedState::open(&state).unwrap();
         let refused = service.outside(&locked).unwrap_err();
         let line = match field {

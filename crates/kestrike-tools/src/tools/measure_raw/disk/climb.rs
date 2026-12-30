@@ -21,12 +21,17 @@ pub(super) fn rises(from: u64, to: u64) -> bool {
     u128::from(to) * 100 >= u128::from(from) * RISE_PERCENT
 }
 
+pub(super) fn doubled(most: u64) -> u64 {
+    most.checked_ilog2().map_or(0, |power| 1 << power)
+}
+
 pub(super) fn climbed<E>(
-    queues_max: u64,
+    listed: u64,
     whole: impl Fn(u64, u64) -> bool,
     adds: impl Fn(u64, u64) -> bool,
     mut rung: impl FnMut(u64, u64) -> Result<u64, E>,
 ) -> Result<Bound, E> {
+    let reached = doubled(listed);
     let (mut depth, mut queues, mut repeats, mut halved) = (1, 1, 0, 0);
     let mut rate = rung(depth, queues)?;
     'climb: loop {
@@ -41,7 +46,7 @@ pub(super) fn climbed<E>(
         let (mut more, mut last, mut flat) = (queues, rate, 0);
         loop {
             more *= 2;
-            if more > queues_max {
+            if more > reached {
                 return Ok(Bound::Unsettled(match depth < DEPTH_MAX {
                     true => "processors",
                     false => "processors and depth",
@@ -60,8 +65,9 @@ pub(super) fn climbed<E>(
             }
             flat = if rises(last, wider) { 0 } else { flat + 1 };
             (most, last) = (most.max(wider), wider);
-            let tried = adds(queues, more) || !adds(queues, queues_max);
-            if whole(queues, more) || (flat >= 2 && tried && !whole(queues, queues_max)) {
+            let tried = adds(queues, more) || !adds(queues, reached);
+            let settled = whole(more / 2, more) && flat > 0;
+            if settled || (flat >= 2 && tried && !whole(more, listed)) {
                 break;
             }
         }

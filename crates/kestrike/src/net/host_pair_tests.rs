@@ -82,6 +82,7 @@
 //! for each of its state directories returns its devices to their kernel
 //! drivers.
 
+mod end_to_end;
 mod hit_gate;
 mod lent;
 mod raw_wire;
@@ -97,8 +98,8 @@ use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
 use super::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, mappings,
-    now_us, peer, recovery_watch, reservations, served, served_alone,
+    BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, count_apart,
+    mappings, now_us, peer, recovery_watch, reservations, served, served_alone,
 };
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::Status;
@@ -610,12 +611,13 @@ fn serve_the_volume<'e>(
     clients: usize,
 ) -> EnaPort<'e> {
     let Dataplane {
-        transport: burst,
+        transport: mut burst,
         view,
         arena,
         pools,
         ..
     } = dataplane;
+    count_apart(&mut burst);
     let disk = lent(&mut controller.disk).expect("the stage attached it");
     let allowances = burst.port().allowances();
     let mut volume = Volume::attach(
@@ -1839,7 +1841,7 @@ fn the_record_fill_submits_a_write_refused_at_its_last_byte() {
     let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
     let buffers = arena_on(TestPlatform::heap(4096), 16, BUFFERS);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     assert_eq!(
         owner.volume_write_room() as u64,
@@ -1888,7 +1890,7 @@ fn the_client_scenario_passes_over_the_simulated_owner() {
         .enumerate()
         .map(|(n, bytes)| (key(n as u8 + 1), RECORDS[n].1, bytes.as_slice()))
         .collect();
-    let (client_end, owner_end, net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
     let corpus = Corpus::written(fills_written(&owner, &control));
     let mut pump = Simulated {
@@ -1970,8 +1972,8 @@ fn put_scenario_over_the_simulated_owner(
         Releases::new(4, &mut budget).unwrap(),
     ];
     let faults = [Faults::default(); 2];
-    let (reader_end, reader_owner, reader_net) = network(64, 8384, SESSION, faults);
-    let (writer_end, writer_owner, writer_net) = network(64, 8384, SESSION + 1, faults);
+    let (reader_end, reader_owner, reader_net) = network(64, 8400, SESSION, faults);
+    let (writer_end, writer_owner, writer_net) = network(64, 8400, SESSION + 1, faults);
     // The second link's peer holds PUT permission.
     let (mut owner, control) = start(
         &storage,

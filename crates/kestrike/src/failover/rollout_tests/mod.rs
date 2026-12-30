@@ -24,13 +24,16 @@ use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod abandoned;
+mod bad_build;
 mod baseline;
+mod cap_rolls;
 mod changed;
 mod complete;
 mod debt;
 mod detail;
 mod ended;
 mod ends;
+mod ends_beside;
 mod gate;
 mod handed;
 mod handover;
@@ -43,7 +46,12 @@ mod moves;
 mod names;
 mod operator_hold;
 mod order;
+mod outrun;
 mod own_build;
+mod own_rolls;
+mod owner_ends;
+mod pairs;
+mod pairs_onset;
 mod parked;
 mod presumed;
 mod print;
@@ -54,12 +62,15 @@ mod reopen;
 mod rule_rows;
 mod rules;
 mod send;
+mod standstill;
 mod stood;
 mod succession;
 mod sweep;
 mod unhealthy;
 mod unknown_build;
+mod unsent;
 mod wait;
+mod way_back;
 mod ways_on;
 mod wide;
 
@@ -104,6 +115,8 @@ pub(crate) enum Plant {
     SavedUnread,
     EndsUncompared,
     NamesByCheck,
+    PairsUnread,
+    PairHoldUnread,
 }
 
 thread_local! {
@@ -199,6 +212,7 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
 }
 
 pub(crate) const ZONE: Zone = Zone(1);
+pub(crate) const LONGEST_ROLL_US: u64 = 20_000_000;
 pub(crate) const OLD: [u8; 32] = [0x0D; 32];
 pub(crate) const NEW: [u8; 32] = [0x1E; 32];
 pub(crate) const A: Color = Color(1);
@@ -504,6 +518,7 @@ impl World {
             .collect();
         Observation {
             now_us: self.now_us,
+            roll_us: LONGEST_ROLL_US,
             zone: ZONE,
             directory: self.directory,
             hosts,
@@ -672,6 +687,7 @@ pub(crate) fn damaged() -> Option<Retention> {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     })

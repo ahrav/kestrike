@@ -177,14 +177,26 @@ fn a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks() {
     let resident = || {
         use std::io::Read as _;
         let mut bytes = [0u8; 4096];
-        let mut status = std::fs::File::open("/proc/self/status").expect("the status opens");
-        let read = status.read(&mut bytes).expect("the status reads");
-        let text = std::str::from_utf8(&bytes[..read]).expect("the status is UTF-8");
-        let line = text.lines().find_map(|line| line.strip_prefix("VmRSS:"));
+        let mut maps = std::fs::File::open("/proc/self/smaps_rollup").expect("the rollup opens");
+        let mut held = 0;
+        loop {
+            let read = maps.read(&mut bytes[held..]).expect("the rollup reads");
+            if read == 0 {
+                break;
+            }
+            held += read;
+        }
+        assert!(
+            held < bytes.len(),
+            "the rollup fills the case's {} bytes, so its end is unread",
+            bytes.len()
+        );
+        let text = std::str::from_utf8(&bytes[..held]).expect("the rollup is UTF-8");
+        let line = text.lines().find_map(|line| line.strip_prefix("Rss:"));
         let kilobytes = line.and_then(|line| line.trim().strip_suffix(" kB"));
         kilobytes
             .and_then(|kilobytes| kilobytes.parse::<usize>().ok())
-            .expect("the status holds the resident memory in kB")
+            .expect("the rollup holds the resident memory in kB")
     };
     let base = resident();
     let run = std::hint::black_box((0..128).map(|_| vec![1u8; 64 << 10]).collect::<Vec<_>>());
@@ -223,8 +235,8 @@ fn a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks() {
     start();
     let left = resident();
     assert!(
-        held.saturating_sub(left) >= 32 << 10,
-        "64 MiB of chunks freed below a kept one: {held} kB resident before the process's \
+        still.saturating_sub(left) >= 32 << 10,
+        "64 MiB of chunks freed below a kept one: {still} kB resident before the process's \
          65th start behind a hook and {left} kB behind it"
     );
     drop(kept);

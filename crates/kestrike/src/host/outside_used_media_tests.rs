@@ -273,12 +273,13 @@ fn a_second_record_over_media_whose_roots_alone_were_zeroed_serves_no_object_of_
 
 #[test]
 fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_objects_alone() {
+    let _pace = BlockAChange::held();
     let second: Vec<u8> = (51..=200).rev().collect();
     let megabyte = |plan: &Plan, volume: &Volume| {
         let layout = plan.layout();
         let cleared = 256 - (layout.units - delta_blocks(&layout));
         assert_eq!(
-            cleared, 135,
+            cleared, 127,
             "the megabyte ends inside the first record's two hundred blocks"
         );
         zero(volume, 0..256);
@@ -303,6 +304,7 @@ fn a_second_record_over_untouched_media_of_a_one_tenure_record_is_held_once_and_
 #[test]
 fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_its_own_objects_alone()
  {
+    let _pace = BlockAChange::held();
     let second: Vec<u8> = (11..=170).rev().collect();
     let served = history_of((10, 10), &second, |_, _| {}, (true, true));
     assert_eq!(served, OWN_ALONE);
@@ -311,7 +313,10 @@ fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_
 #[test]
 fn a_restart_over_foreign_bytes_where_a_killed_owner_was_writing_is_warm_and_returns_none_of_them()
 {
-    let config = lab();
+    let config = Config {
+        volume_bytes: 1 << 26,
+        ..lab()
+    };
     let plan = planned(&config).expect("the lab configuration plans");
     let bytes = config.volume_bytes;
     let layout = plan.layout();

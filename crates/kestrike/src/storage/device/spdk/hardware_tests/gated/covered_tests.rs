@@ -268,10 +268,10 @@ fn hit() -> Replied {
     }
 }
 
-/// Each covered key takes a fill and then a read. A fill refused as `Contended` with a missed read passes the
+/// Each covered key takes a fill and then a read. A fill refused as `Covered` with a missed read passes the
 /// key. An acknowledged fill and a hit behind a refused fill each name the key and end the step with no further
 /// request. Each other answer, and an answer under another session than the open record's, is an error. So is
-/// a fill that the owner refuses with no status or as another one than `Contended`: an owner that lost the
+/// a fill that the owner refuses with no status or as another one than `Covered`: an owner that lost the
 /// invalidation and failed the fill for a device error, a pressure or a closed gate answers `Refused` as well.
 #[test]
 fn an_acknowledged_covered_fill_or_a_hit_behind_it_fails_the_step_and_other_answers_end_it() {
@@ -285,7 +285,7 @@ fn an_acknowledged_covered_fill_or_a_hit_behind_it_fails_the_step_and_other_answ
         asked: Vec::new(),
         refused_as,
     };
-    let under = |session: u64, replied: &[Replied]| stating(session, replied, Some("Contended"));
+    let under = |session: u64, replied: &[Replied]| stating(session, replied, Some("Covered"));
     let (refused, miss) = (Replied::Refused, Replied::Miss);
     let all = [refused.clone(), miss.clone(), refused.clone(), miss.clone()];
     let mut call = under(BEHIND, &all);
@@ -429,20 +429,22 @@ fn a_refused_reply_carries_the_owner_s_status_and_no_other_outcome_does() {
     }
 }
 
-/// An owner whose every fill ends as a put that failed `Contended` with the client's put at one stage, and whose
+/// An owner whose every fill ends as a put that failed with `status` and with the client's put at one stage, and whose
 /// every read misses. Each reply is what a gated owner's serving turn makes of such an end: the operations fold
 /// the failed put into the outcome and state its status, the channel's desk writes the reply's line, and the
 /// client's reader takes the reply and the stated status from that line.
-struct Contending {
+struct Refusing {
+    status: crate::net::Status,
     desk: super::super::cell::channel::Desk,
     phase: super::endings::Phase,
     stated: Option<String>,
     asked: usize,
 }
 
-impl Contending {
-    fn at(phase: super::endings::Phase) -> Self {
+impl Refusing {
+    fn at(status: crate::net::Status, phase: super::endings::Phase) -> Self {
         Self {
+            status,
             desk: super::super::cell::channel::Desk::new(RUN, CYCLE, BEHIND),
             phase,
             stated: None,
@@ -451,16 +453,16 @@ impl Contending {
     }
 }
 
-impl Call for Contending {
+impl Call for Refusing {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
         use super::super::cell::channel::stated_reply;
         use super::super::cell::ops::Outcome;
         use super::ops::{refused_as, uploaded};
-        use crate::net::{Status, UploadOutcome};
+        use crate::net::UploadOutcome;
         self.asked += 1;
         let outcome = match request.op {
             Op::Fill => {
-                let failed = UploadOutcome::Failed(Status::Contended);
+                let failed = UploadOutcome::Failed(self.status);
                 self.desk.stating(refused_as(failed, Some(self.phase)));
                 uploaded(failed)
             }
@@ -477,25 +479,29 @@ impl Call for Contending {
     }
 }
 
-/// The owner refuses a covered fill at the BEGIN, where it reads the version's coverage. A put that fails
-/// `Contended` behind its BEGIN was refused for another cause, as a reservation whose record the tenure's suffix
-/// log cannot take, and shows nothing of the coverage. So a fill that ends `Contended` at its reservation, or
-/// with a fragment taken, ends the check with an error at the first key, where the same end at the BEGIN passes
-/// each key.
+/// The owner refuses a covered fill `Covered` at the BEGIN, where it reads the version's coverage. A put that
+/// fails `Covered` behind its BEGIN met an interval that rose meanwhile, and one that fails `Contended` met a
+/// cause that passes: neither shows that the owner held the version covered when it was asked. So a fill that
+/// ends in either way ends the check with an error at the first key, where `Covered` at the BEGIN passes each key.
 #[test]
-fn a_fill_refused_as_contended_behind_its_begin_ends_the_check_with_an_error() {
+fn a_fill_refused_as_covered_behind_its_begin_or_as_contended_ends_the_check_with_an_error() {
     use super::endings::Phase;
+    use crate::net::Status;
     let acts = acts();
     let open = cold(BEHIND);
     let keys = [(3, 1), (5, 1)];
-    let mut at_begin = Contending::at(Phase::Begin);
+    let mut at_begin = Refusing::at(Status::Covered, Phase::Begin);
     assert_eq!(admitted(&acts, &keys, &open, &mut at_begin), Ok(None));
     assert_eq!(at_begin.asked, 4, "a fill and a read for each key");
-    for phase in [Phase::Reserve, Phase::Data] {
-        let mut behind = Contending::at(phase);
+    for (status, phase) in [
+        (Status::Covered, Phase::Reserve),
+        (Status::Covered, Phase::Data),
+        (Status::Contended, Phase::Begin),
+    ] {
+        let mut behind = Refusing::at(status, phase);
         let ended = admitted(&acts, &keys, &open, &mut behind);
-        let stage = behind.phase;
-        let ended = ended.expect_err(&format!("a fill refused as contended at {stage:?} passed"));
+        let stage = (behind.status, behind.phase);
+        let ended = ended.expect_err(&format!("a fill refused at {stage:?} passed"));
         assert!(
             ended.starts_with("the owner refused the covered fill of key 3 as"),
             "{stage:?}: {ended}"
@@ -520,7 +526,7 @@ fn stated(status: crate::net::Status, phase: super::endings::Phase) -> Option<St
 
 /// A failed put states its status at every stage, so the caller of a fill reads the cause of a refusal that
 /// arose at the reservation or later, as an object pressure does. The word of a put that failed behind its
-/// BEGIN carries a mark, so the check of a covered fill, which passes the bare `Contended` alone, takes no
+/// BEGIN carries a mark, so the check of a covered fill, which passes the bare `Covered` alone, takes no
 /// such refusal for the owner's answer on a version's coverage.
 #[test]
 fn a_failed_put_states_its_status_at_every_stage_and_marks_it_behind_the_begin() {

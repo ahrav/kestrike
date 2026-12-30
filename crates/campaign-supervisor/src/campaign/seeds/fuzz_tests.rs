@@ -2273,6 +2273,66 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
     Arc::into_inner(pen).unwrap().remove().unwrap();
 }
 
+/// A worker's output that does not open again behind its end holds the
+/// run, and the hold states the output's name, the open's error and how
+/// the process ended: the worker is reaped and its pen is empty by then,
+/// so nothing else keeps its exit. The first worker here runs whole and
+/// gives the count of the call's opens, of which the reopen is the last;
+/// the second meets `EIO` at that open. Each exits 7.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_worker_whose_output_does_not_open_again_is_held_with_its_exit_and_the_open_s_error() {
+    use crate::step::Script;
+    let _processes = processes();
+    let host = Delegation::new("fuzz-unopened");
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let worker = worker(&case, "worker.sh", "exit 7", COPYING);
+    let locked = claim(&plan.root).unwrap();
+    let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
+    let waited = |fault: Option<(Step, usize, Outcome)>| {
+        let session = started(&plan, &worker, PEN, &locked).unwrap();
+        let artifacts = session.directory.join("w0");
+        let made = crate::store::create_dir(&artifacts).unwrap();
+        let job = Job {
+            arguments: super::bounded(&artifacts, PEN.memory, []),
+            log: session.directory.join("w0.stderr"),
+            beside: &crate::store::HeldDir::open(&session.directory).unwrap(),
+            artifacts: &made,
+            limit: Instant::now() + Duration::from_secs(30),
+        };
+        let prior = crate::step::install(Some(Script {
+            nth: fault,
+            ..Default::default()
+        }));
+        let ended = session.waited(&pen, &job, &Mutex::new(None));
+        let reached = crate::step::install(prior).unwrap().reached;
+        (
+            ended.map(|ended| ended.map(|(ended, _)| ended)),
+            reached,
+            job.log,
+        )
+    };
+    let (whole, reached, _) = waited(None);
+    let whole = whole.unwrap().expect("no stop came");
+    assert_eq!(whole.status.and_then(|status| status.code()), Some(7));
+    let opens = reached.iter().filter(|step| **step == Step::Open).count();
+    let reopen = (Step::Open, opens - 1, Outcome::Errno(libc::EIO));
+    let (unopened, _, log) = waited(Some(reopen));
+    let Err(Error::Held(hold)) = unopened else {
+        panic!("the reopen failed and the call returned {unopened:?}")
+    };
+    for part in [
+        log.to_str().unwrap(),
+        "did not open again behind its process",
+        "(os error 5)",
+        "the process ended with exit status: 7",
+    ] {
+        assert!(hold.contains(part), "{part}: {hold}");
+    }
+    Arc::into_inner(pen).unwrap().remove().unwrap();
+}
+
 /// A SIGINT the command takes while its workers run stops the run: each
 /// worker gets SIGTERM, a worker still running a grace period later is
 /// killed, and no merge follows. The test blocks the signals as `fuzz`

@@ -4790,6 +4790,101 @@ fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_val
 }
 
 #[test]
+fn a_renewal_compares_the_slot_the_version_and_the_value_and_publishes_the_bytes_that_it_compared()
+{
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let item = |version: u64, value: &[u8]| Item {
+        version: Version::new(version).unwrap(),
+        value: value.to_vec(),
+    };
+    let exact = |expect: u64, value: &[u8]| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: value.to_vec(),
+    };
+    let value = SLOT_HEAD as u64;
+    let moved = vec![
+        (SECOND, slot(SECOND, &item(3, b"three"))),
+        (0, slot(0, &item(1, b"one"))),
+    ];
+    let torn = vec![(value, b"T".to_vec()), (SECOND + value, b"T".to_vec())];
+    let rows = [
+        ("value", false, vec![(0, slot(0, &item(3, b"other")))]),
+        ("version", false, vec![(0, slot(0, &item(4, b"three")))]),
+        ("slot", false, moved),
+        ("no-record", false, torn),
+        ("behind", true, vec![(0, slot(0, &item(1, b"one")))]),
+    ];
+    let mut seen = Vec::new();
+    for (part, behind, places) in rows {
+        let state = state(&format!("renewal-part-{part}"));
+        let record = state.join("shard-1");
+        let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let mut earlier = open();
+        let made = [
+            earlier.write(&key, &Write::Create(b"one".to_vec())),
+            earlier.write(&key, &exact(1, b"two")),
+            earlier.write(&key, &exact(2, b"three")),
+        ];
+        drop(earlier);
+        let committed = |version: u64| Outcome::Committed(Version::new(version).unwrap());
+        assert_eq!(
+            made,
+            [1, 2, 3].map(committed),
+            "premise: version 3 in the first slot beside version 2 in the second"
+        );
+        let before = fs::read(&record).unwrap();
+        let mut left = before.clone();
+        for (at, bytes) in &places {
+            let at = usize::try_from(*at).unwrap();
+            left.resize(left.len().max(at + bytes.len()), 0);
+            left[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        let stood = fs::metadata(&record).unwrap().ino();
+        let at = record.clone();
+        let change: Box<dyn FnOnce()> = Box::new(move || {
+            let file = OpenOptions::new().write(true).open(&at).unwrap();
+            for (place, bytes) in &places {
+                file.write_all_at(bytes, *place).unwrap();
+            }
+        });
+        let hook: Box<dyn FnOnce()> = match behind {
+            false => change,
+            true => Box::new(move || HEADED.set(Some((SECOND, change)))),
+        };
+        HEADED.set(Some((SECOND, hook)));
+        let mut store = open();
+        let read = format!("{:?}", store.read(&key));
+        let changed = HEADED.take().is_none();
+        let kept = fs::metadata(&record).unwrap().ino() == stood;
+        let bytes = fs::read(&record).unwrap();
+        drop(store);
+        remove(&state);
+        assert!(
+            changed,
+            "premise ({part}): the file changed inside the read"
+        );
+        seen.push((part, read, kept, bytes == left, bytes == before));
+    }
+    let unavailable = format!("{:?}", Err::<Option<Item>, _>(Unavailable));
+    let three = format!("{:?}", Ok::<_, Unavailable>(Some(item(3, b"three"))));
+    let refused = |part| (part, unavailable.clone(), true, true, false);
+    assert_eq!(
+        seen,
+        [
+            refused("value"),
+            refused("version"),
+            refused("slot"),
+            refused("no-record"),
+            ("behind", three, false, false, true),
+        ],
+        "(the part that changes; the read; whether the name keeps its file, holds the changed bytes, holds \
+         the bytes ahead of the change). A renewal that compares the slot alone publishes the first two \
+         rows' change, one that compares the version and the value alone the third row's, and one that \
+         validates one read of the file and publishes another the fifth row's"
+    );
+}
+
+#[test]
 fn a_renewal_refused_for_a_changed_record_file_leaves_a_staging_copy_of_the_validated_record() {
     let state = state("renewal-refused-staging");
     let key = Key::Shard(Shard::new(1).unwrap());
@@ -7315,6 +7410,21 @@ fn a_reset_cut_ahead_of_its_last_entry_leaves_the_shard_record_and_no_stray_of_i
     stray_cut(true, None, "shard-1", "watermark");
 }
 
+/// The store's one holder is the host of [`HOST`], the number a reader inside the crate takes with no store
+/// opened: over a store a first run made, the test build's gated client hands its holder that host. A gated
+/// client that handed its holder another host than the number fails here.
+#[test]
+fn the_gated_client_hands_its_holder_the_host_of_the_store_s_host_number() {
+    let state = state("holder-host");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let (client, (_, named, _)) = gated_client(&lock).unwrap();
+    drop(client);
+    assert_eq!(named, Host::new(HOST).expect("a nonzero host number"));
+    drop(lock);
+    remove(&state);
+}
+
 /// The same over a store with no shard record, whose watermark holds the shard's mark: the open refuses it
 /// before the reset, and a reset that stops ahead of its last entry leaves the watermark and not a stray of
 /// its name, so the open refuses it still.
@@ -8055,7 +8165,11 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     use crate::storage::store::OWNER_ERRNO;
 
     let displaced = "the displaced name \"watermark.displaced\" of its watermark";
-    let out = "move that entry out of the store directory, to a place this reset does not empty,";
+    let out = "with no owner started over the store, and only where the watermark is the file the store's \
+               owner last wrote and holds every mark that owner raised, rename that entry to an unused name \
+               on the store's file system, outside the store directory and in a place this reset does not \
+               empty, sync the store directory and the directory of the new name, and run the reset again; \
+               where that is not shown, keep both files";
     let converted = include_bytes!("../storage/store/fixtures/watermark-v3.marks").to_vec();
     let own = converted.clone();
     let interrupted = move |state: &Path, store: &Path| {
@@ -8068,6 +8182,13 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     };
     let aside = state("reset-plan-displaced-aside");
     let saved = aside.join("watermark.displaced");
+    // The line's step: a rename on the store's file system, and a sync of both directories.
+    let renamed = |planted: &Path| {
+        fs::rename(planted, &saved).unwrap();
+        for directory in [planted.parent().unwrap(), &aside] {
+            fs::File::open(directory).unwrap().sync_all().unwrap();
+        }
+    };
     plan_refused_then(
         "reset-plan-displaced",
         &interrupted,
@@ -8076,12 +8197,12 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
             "the displaced name \"watermark.displaced\" holds an entry",
             true,
         ),
-        |planted| fs::rename(planted, &saved).unwrap(),
+        renamed,
     );
     assert_eq!(
         fs::read(&saved).ok().as_ref(),
         Some(&converted),
-        "the entry moved out of the store directory, behind the reset"
+        "the entry renamed out of the store directory, behind the reset"
     );
     remove(&aside);
     let (state, mut lock) = shardless("reset-plan-displaced-step");
@@ -8089,12 +8210,15 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     let (ended, _) = reset_stopped_behind_its_first_removal(&mut lock);
     drop(lock);
     remove(&state);
-    assert!(
+    let ended = ended.unwrap_err();
+    assert!(ended.contains(displaced), "{ended}");
+    assert_eq!(
         ended
-            .as_ref()
-            .is_err_and(|line| line.contains(displaced) && line.contains(out)),
-        "beside a watermark the open converts, the line tells the entry's move out of the store directory: \
-         {ended:?}"
+            .split_once("so nothing is removed: ")
+            .map(|(_, step)| step),
+        Some(out),
+        "the step behind the refusal: the condition, the entry's rename on the store's file system and \
+         the sync of both directories"
     );
     let (state, mut lock) = shardless("reset-plan-displaced-unconverted");
     let store = state.join(STORE_DIR);
@@ -8180,7 +8304,9 @@ fn a_reset_over_a_store_with_no_watermark_keeps_a_marked_log_at_the_displaced_na
     assert!(
         line.contains("the displaced name \"watermark.displaced\" of its watermark")
             && line.contains(
-                "move that entry out of the store directory, to a place this reset does not empty,"
+                "rename that entry to an unused name on the store's file system, outside the store \
+                 directory and in a place this reset does not empty, sync the store directory and the \
+                 directory of the new name,"
             ),
         "{line}"
     );
@@ -9508,15 +9634,37 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
     );
 }
 
+/// The store's open beside a file at each of two displaced names. At the watermark's stands a log whose marks
+/// the watermark lacks, which the open's reload reads and refuses over. At a store record's stands a whole
+/// record of the store, another zone's census at its first version in one slot, under `standbys-2.displaced`:
+/// the store's sweep reads names by their key, a displaced name is no key, and the same bytes under
+/// `standbys-2.tmp` would be a staged create that the sweep removes. The sweep of the store's records keeps
+/// no entry, and a watch on the store directory, read ahead of the case's own reads, shows that the open,
+/// the watermark's own open and the sweep do not touch the store record's file: a sweep that read the entry
+/// and dropped its bytes would leave it standing. Each file holds its bytes, and its name links the file
+/// laid there, by a descriptor the case holds across the opens, with its one name.
 #[test]
 fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_watermark_lacks() {
     const THIRD: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
     let state = state("displaced-watermark");
     let mut lock = lock(&state);
     volume_session(&mut lock, "vol-0a").unwrap();
-    let displaced = state.join("soak-store/watermark.displaced");
-    staged(&displaced, THIRD);
-    let stood = fs::metadata(&displaced).unwrap().ino();
+    let store = state.join(STORE_DIR);
+    let displaced = store.join("watermark.displaced");
+    let census = crate::failover::standbys::Census::empty(crate::failover::standbys::Zone(2));
+    let census = Item {
+        version: Version::FIRST,
+        value: census.encode(),
+    };
+    let entries = [
+        ("watermark.displaced", THIRD.to_vec()),
+        ("standbys-2.displaced", slot(0, &census)),
+    ];
+    let laid = entries.each_ref().map(|(name, bytes)| {
+        staged(&store.join(name), bytes);
+        fs::File::open(store.join(name)).unwrap()
+    });
+    let mut watch = Watch::of(&store);
     let opened = volume_session(&mut lock, "vol-0a").map(drop);
     let (dir, owner) = store_dir(&lock).unwrap();
     let loaded = HeldLog::in_dir(&dir)
@@ -9524,12 +9672,14 @@ fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_wat
         .map_err(|error| error.to_string());
     let kept = LocalStore::over(dir, owner).unwrap().swept();
     let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
-    let left = (
-        fs::read(&displaced).ok().map(|held| held == THIRD),
-        fs::metadata(&displaced)
-            .ok()
-            .map(|meta| meta.ino() == stood),
-    );
+    let touched = watch.touched().contains("standbys-2.displaced");
+    let left = std::array::from_fn::<_, 2, _>(|at| {
+        let (name, bytes) = &entries[at];
+        let path = store.join(name);
+        let held = fs::read(&path).ok().map(|held| &held == bytes);
+        (held, crate::bind::fixture::laid(&path, &laid[at]))
+    });
+    let read = watch.touched().contains("standbys-2.displaced");
     let bytes = fs::read(state.join("soak-store/watermark")).unwrap();
     fs::write(&displaced, bytes).unwrap();
     let covered = volume_session(&mut lock, "vol-0a").map(drop);
@@ -9554,8 +9704,93 @@ fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_wat
     );
     assert_eq!(
         left,
-        (Some(true), Some(true)),
-        "the displaced name's file: its bytes and its inode"
+        [(Some(true), Some((true, 1))); 2],
+        "each displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
+    );
+    assert_eq!(
+        (touched, read),
+        (false, true),
+        "(whether the opens and the sweep touched the store record's displaced file, control: whether the \
+         watch reports the case's own read of it)"
+    );
+}
+
+/// The store's open over an entry at the watermark's displaced name that its reload keeps, a log of marks
+/// the watermark lacks: the reload refuses over the entry, and the open's line holds the record writer's
+/// refusal, which tells the move of the entry only once the record is shown to hold what its owner last
+/// wrote and names no place for it, with the store's step behind it: under that condition the entry goes to
+/// a place outside the store directory, since a reset removes the store directory's entries. The reload
+/// meets the entry on two roads, and the line ends in the step on both: beside a watermark of format 2 the
+/// move of the conversion's file finds the name taken, and beside a watermark of format 3 the link of the
+/// reload's copy does. The step follows that refusal alone. A link of a conversion's staging file that
+/// fails over an entry is an error of the same kind, and its line ends at the writer's text.
+#[test]
+fn the_store_s_open_over_a_taken_displaced_name_sends_the_moved_entry_out_of_the_store_directory() {
+    const AHEAD: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let renewed = unmarked_format_3();
+    let converted = format_2_of(&renewed);
+    let opened_over = |name: &str, watermark: &[u8], entry: Option<&[u8]>, link: Option<i32>| {
+        let (state, mut lock) = shardless(name);
+        let store = state.join(STORE_DIR);
+        fs::remove_file(store.join("watermark")).unwrap();
+        staged(&store.join("watermark"), watermark);
+        if let Some(entry) = entry {
+            staged(&store.join("watermark.displaced"), entry);
+        }
+        let linked: Vec<_> = link
+            .map(|errno| (RecordStep::Link, Scripted::Errno(errno)))
+            .into_iter()
+            .collect();
+        let (opened, _) = scripted_run(
+            &linked,
+            |_| {},
+            || volume_session(&mut lock, "vol-0a").map(drop),
+        );
+        drop(lock);
+        remove(&state);
+        opened
+    };
+    let named = "soak watermark: the displaced name \"watermark.displaced\" holds an entry, and this write \
+                 changed nothing";
+    let condition = "only once the record is shown to hold what its owner last wrote";
+    let told = [
+        ("displaced-open-line-converted", &converted),
+        ("displaced-open-line-renewed", &renewed),
+    ]
+    .map(|(name, watermark)| {
+        let refused = opened_over(name, watermark, Some(AHEAD), None).unwrap_err();
+        let (text, step) = refused.rsplit_once("; ").expect("a step behind the text");
+        (
+            text.starts_with(named),
+            text.contains(condition),
+            step.to_owned(),
+        )
+    });
+    let step = "move that entry, under the condition above and no other, to a place outside the store \
+                directory: a lab build's reset removes every entry of the store directory, one moved aside \
+                inside it among them";
+    assert_eq!(
+        told,
+        [(true, true, step.to_owned()), (true, true, step.to_owned())],
+        "(beside a watermark of format 2, which the reload converts; beside one of format 3, which it \
+         renews): whether the line opens with the writer's refusal, whether the refusal states the move's \
+         condition, and the step behind it"
+    );
+    let staging = opened_over(
+        "displaced-open-line-staging",
+        &converted,
+        None,
+        Some(libc::EEXIST),
+    );
+    assert_eq!(
+        staging,
+        Err(
+            "soak watermark: the staging name \"watermark.tmp\" holds an entry this write did not make; \
+             the write leaves that entry and the record as they stand"
+                .to_owned()
+        ),
+        "control: the line of a conversion's staging link that fails over an entry"
     );
 }
 
@@ -9948,4 +10183,123 @@ fn a_first_run_leaves_a_watermark_another_program_put_at_its_name_behind_the_run
          with the seed's staged file standing beside the watermark as a crash behind the refusal leaves \
          it, the next run's answer and the names behind it"
     );
+}
+
+fn layout_of(units: u64) -> crate::failover::records::Layout {
+    crate::failover::records::Layout {
+        units,
+        slots: 4,
+        slot_units: 403,
+        entries: 16_448,
+    }
+}
+
+fn volume_bytes(volume: &str, units: u64) -> Vec<u8> {
+    let record = crate::failover::records::VolumeRecord {
+        volume: VolumeId::new(volume).unwrap(),
+        layout: layout_of(units),
+        ..crate::failover::fresh::tests::volume_record()
+    };
+    record.encode()
+}
+
+fn bound_to(volume: &str) -> NvmeBinding {
+    NvmeBinding {
+        volume: volume.to_owned(),
+        ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
+    }
+}
+
+#[test]
+fn a_lookup_ahead_of_the_plan_reads_the_layout_of_its_volume_s_record_beside_a_held_store_and_none_where_no_record_stands()
+ {
+    let state = state("plan-lookup");
+    let (own, other) = (bound_to("vol-0a"), bound_to("vol-0b"));
+    assert_eq!(recorded_layout(&state.join("absent"), &own), Ok(None));
+    assert_eq!(recorded_layout(&state, &own), Ok(None));
+    let mut held = lock(&state);
+    volume_session(&mut held, "vol-0a").unwrap();
+    assert_eq!(recorded_layout(&state, &own), Ok(None));
+    let (dir, owner) = store_dir(&held).unwrap();
+    let mut store = LocalStore::over(dir, owner).unwrap();
+    let key = Key::Volume(VolumeId::new("vol-0a").unwrap());
+    assert_eq!(
+        store.write(&key, &Write::Create(volume_bytes("vol-0a", 18_008))),
+        Outcome::Committed(Version::FIRST)
+    );
+    // The owner lock and the store directory's lock are both held here.
+    assert_eq!(recorded_layout(&state, &own), Ok(Some(layout_of(18_008))));
+    assert_eq!(recorded_layout(&state, &other), Ok(None));
+    let later = Write::Exact {
+        expect: Version::FIRST,
+        value: volume_bytes("vol-0a", 67_160),
+    };
+    assert!(matches!(store.write(&key, &later), Outcome::Committed(_)));
+    assert_eq!(recorded_layout(&state, &own), Ok(Some(layout_of(67_160))));
+    assert_eq!(
+        recorded_layout(&state, &bound_to("0a")),
+        Err("soak store: the mappings' volume ID".to_owned())
+    );
+    drop(store);
+    drop(held);
+    remove(&state);
+}
+
+#[test]
+fn a_lookup_ahead_of_the_plan_refuses_a_record_it_cannot_read_whole_as_its_volume_s() {
+    const READ: &str = "soak store: the volume record ahead of the plan";
+    let state = state("plan-lookup-refused");
+    let own = bound_to("vol-0a");
+    let mut held = lock(&state);
+    volume_session(&mut held, "vol-0a").unwrap();
+    let (dir, owner) = store_dir(&held).unwrap();
+    let mut store = LocalStore::over(dir, owner).unwrap();
+    let key = Key::Volume(VolumeId::new("vol-0a").unwrap());
+    // A record of another volume under this volume's name.
+    assert_eq!(
+        store.write(&key, &Write::Create(volume_bytes("vol-0b", 18_008))),
+        Outcome::Committed(Version::FIRST)
+    );
+    assert_eq!(
+        recorded_layout(&state, &own),
+        Err(format!(
+            "{READ}: the record names another volume than vol-0a"
+        ))
+    );
+    // An item that is no volume record.
+    let path = store.path(&key);
+    let item = Item {
+        version: Version::FIRST,
+        value: b"no record".to_vec(),
+    };
+    Mappings::write_bytes(&path, &slot(0, &item)).unwrap();
+    let refused = recorded_layout(&state, &own).unwrap_err();
+    assert!(
+        refused.starts_with(&format!("{READ}: ")) && !refused.contains("names another"),
+        "{refused}"
+    );
+    // A file whose slots hold no item.
+    Mappings::write_bytes(&path, b"torn").unwrap();
+    let refused = recorded_layout(&state, &own).unwrap_err();
+    assert!(refused.starts_with(&format!("{READ}: ")), "{refused}");
+    // A whole record in a file of another mode.
+    Mappings::write_bytes(
+        &path,
+        &slot(
+            0,
+            &Item {
+                version: Version::FIRST,
+                value: volume_bytes("vol-0a", 18_008),
+            },
+        ),
+    )
+    .unwrap();
+    assert_eq!(recorded_layout(&state, &own), Ok(Some(layout_of(18_008))));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = recorded_layout(&state, &own).unwrap_err();
+    assert!(refused.starts_with(&format!("{READ}: ")), "{refused}");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    drop(store);
+    drop(held);
+    remove(&state);
 }

@@ -1283,6 +1283,13 @@ fn the_library_s_ena_marks_are_the_ones_the_build_handed_it() {
             crate::metadata::ENA_PROBE_MARK,
             env!("SPDK_SYS_ENA_PROBE_MARKED"),
         ),
+        (
+            crate::ENA_START_MARK,
+            env!("SPDK_SYS_ENA_START_MARK"),
+            crate::ENA_START_MARKED,
+            crate::metadata::ENA_START_MARK,
+            env!("SPDK_SYS_ENA_START_MARKED"),
+        ),
     ] {
         assert_eq!(mark, in_build);
         assert_eq!(mark, name);
@@ -1293,6 +1300,11 @@ fn the_library_s_ena_marks_are_the_ones_the_build_handed_it() {
         crate::ENA_PROBE_MARKED,
         cfg!(spdk_sys_ena_probe_marked),
         "the probe's mark and the configuration the build set for it"
+    );
+    assert_eq!(
+        crate::ENA_START_MARKED,
+        cfg!(spdk_sys_ena_start_marked),
+        "the start's mark and the configuration the build set for it"
     );
 }
 
@@ -1320,7 +1332,11 @@ fn the_library_s_ena_marks_are_the_ones_the_build_handed_it() {
 fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_each_mark() {
     const STATISTICS: &str = "ena_xstats_return_failed_command";
     const PROBE: &str = "ena_probe_reset_before_free";
-    const CONFIGURED: &str = "cargo::rustc-cfg=spdk_sys_ena_probe_marked";
+    const START: &str = "ena_start_keeps_held_queues";
+    const CONFIGURED: [&str; 2] = [
+        "cargo::rustc-cfg=spdk_sys_ena_probe_marked",
+        "cargo::rustc-cfg=spdk_sys_ena_start_marked",
+    ];
     const CONSTANT: &str = "select_tests::the_library_s_ena_marks_are_the_ones_the_build_handed_it";
     let warm = Warm::new("ena-marks");
     let driver = std::format!("lib{}.a", crate::metadata::ENA_ARCHIVE);
@@ -1332,7 +1348,12 @@ fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_each_mark()
         assert!(built.passed, "{measure} builds:\n{}", built.stderr);
         let lines = built.script.unwrap().out.with_file_name("output");
         let lines = std::fs::read_to_string(lines).unwrap();
-        let facts = [("STATISTICS", STATISTICS), ("PROBE", PROBE)].map(|(variable, mark)| {
+        let marks = [
+            ("STATISTICS", STATISTICS),
+            ("PROBE", PROBE),
+            ("START", START),
+        ];
+        let facts = marks.map(|(variable, mark)| {
             let name = std::format!("cargo::rustc-env=SPDK_SYS_ENA_{variable}_MARK={mark}");
             let named = lines.lines().filter(|line| **line == name).count();
             assert_eq!(named, 1, "{measure}: {lines}");
@@ -1342,35 +1363,44 @@ fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_each_mark()
             assert_eq!(facts.next(), None, "{measure}: {lines}");
             fact.unwrap_or_else(|| std::panic!("{measure} hands no fact of {mark}: {lines}"))
         });
-        let configured = lines.lines().filter(|line| *line == CONFIGURED).count();
-        assert_eq!(
-            configured,
-            usize::from(!facts[1].is_empty()),
-            "{measure}: {lines}"
-        );
+        for (configuration, fact) in CONFIGURED.iter().zip(&facts[1..]) {
+            let configured = lines.lines().filter(|line| line == configuration).count();
+            assert_eq!(
+                configured,
+                usize::from(!fact.is_empty()),
+                "{measure}: {lines}"
+            );
+        }
         facts
     };
-    let [statistics, probe] = handed("the install's own driver");
+    let [statistics, probe, start] = handed("the install's own driver");
     assert!(
         statistics.is_empty() || statistics == STATISTICS,
         "{statistics}"
     );
     assert!(probe.is_empty() || probe == PROBE, "{probe}");
+    assert!(start.is_empty() || start == START, "{start}");
     let definition = |mark: &str| std::format!("const char {mark}[] = \"1\";\n");
     ena_archive(&warm.tree.0, &driver, true, true, &definition(STATISTICS));
     assert_eq!(
         handed("a driver that defines the statistics mark alone"),
-        [STATISTICS, ""]
+        [STATISTICS, "", ""]
     );
     let both = std::format!("{}{}", definition(STATISTICS), definition(PROBE));
     ena_archive(&warm.tree.0, &driver, true, true, &both);
     assert_eq!(
-        handed("a driver that defines both marks"),
-        [STATISTICS, PROBE]
+        handed("a driver that defines the statistics mark and the probe's"),
+        [STATISTICS, PROBE, ""]
+    );
+    let all = std::format!("{both}{}", definition(START));
+    ena_archive(&warm.tree.0, &driver, true, true, &all);
+    assert_eq!(
+        handed("a driver that defines the three marks"),
+        [STATISTICS, PROBE, START]
     );
     ena_archive(&warm.tree.0, &driver, true, true, "");
     let earlier = "a driver of an earlier patch set";
-    assert_eq!(handed(earlier), ["", ""]);
+    assert_eq!(handed(earlier), ["", "", ""]);
     let constant = warm.cargo(&["test", CONSTANT, "--lib"], earlier, None);
     // The status alone would pass a run whose filter names no case.
     let passing = std::format!("test {CONSTANT} ... ok");
@@ -5252,6 +5282,7 @@ fn one_patch_of_the_checkout_defines_each_mark_in_the_ena_driver_s_file() {
     for mark in [
         crate::metadata::ENA_STATISTICS_MARK,
         crate::metadata::ENA_PROBE_MARK,
+        crate::metadata::ENA_START_MARK,
     ] {
         let definition = std::format!("+const char {mark}[] = ");
         assert_eq!(

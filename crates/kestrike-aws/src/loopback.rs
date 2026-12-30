@@ -500,10 +500,20 @@ pub(crate) fn client<W: Wire>(
     clock: Manual,
     deadline: Duration,
 ) -> Client<W, Manual> {
+    client_of(wire, host, Role::at(metadata), clock, deadline)
+}
+
+pub(crate) fn client_of<W: Wire>(
+    wire: W,
+    host: String,
+    role: Role,
+    clock: Manual,
+    deadline: Duration,
+) -> Client<W, Manual> {
     let config = Config::new(service(deadline), "us-east-1")
         .unwrap()
         .at(host);
-    Client::new(config, wire, Role::at(metadata), clock)
+    Client::new(config, wire, role, clock)
 }
 
 /// `warmed` returns a role that holds the credentials the metadata double

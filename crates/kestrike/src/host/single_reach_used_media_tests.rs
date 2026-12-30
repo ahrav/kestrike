@@ -69,6 +69,7 @@ fn single_tenure(plan: &Plan, bytes: u64, role: Role, volume: &Volume) -> (Exit,
     let mut renewal = Renewal::new(&mut records);
     let acquired = Acquired {
         tenure: recover_reach_tests::tenure(recovered),
+        arena: &arena,
         control,
         time,
         renewal: Some(&mut renewal),

@@ -11,7 +11,8 @@
 //!   I/O boundary that is no power of two, forms the
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
 //! - A submit is refused before SPDK sees it at the admission depth, for a
-//!   range past the capacity or the transfer limit, once the driver is
+//!   range past the capacity, a read past the transfer limit or a write
+//!   larger than both the driver's `long_write()` and the transfer limit, once the driver is
 //!   gone or stopping, and `NotVerified` while no verified arena range is
 //!   installed or a failed check left the registration unverified, while an attach authority withholds reads and writes until
 //!   a gate pass for the own pair, and for a reservation command naming a key or
@@ -32,7 +33,7 @@
 //!   Namespace List by a request of its own, which the same polls advance:
 //!   SPDK leaves that list unread, so a namespace notice would stay
 //!   uncleared and the controller would report no later one. A list that
-//!   names the driver's namespace or every namespace, or a read that fails,
+//!   names the driver's namespace or every namespace
 //!   turns the driver gone. A terminal staged during the service call's admin poll turns
 //!   the driver gone. A failed poll, a failed
 //!   controller, a terminal staged outside a healthy poll, or a Command Abort
@@ -50,7 +51,8 @@
 //!   terminal. The driver keeps the raw CC and CSTS words of the latest
 //!   disable read, so the proving read is the stop's certificate. A
 //!   `Stopped` quiesce publishes `DeviceGone` for the statistics command and
-//!   requests. The timeout callback counts reports and records the last
+//!   requests. A configuration that names a report threshold registers the
+//!   timeout callback, which counts reports and records the last
 //!   `(qpair, command ID)`. The disable a quiesce starts is the driver's one
 //!   controller reset: the driver binds no other reset and no reconnect. A
 //!   controller keeps a host identifier until its reset, and SPDK sends none
@@ -73,23 +75,23 @@
 //!   `measure`, whose binary reaches both, and in no other build.
 
 #[cfg(test)]
-mod accepted_submit_tests;
+test_module! { mod accepted_submit_tests; }
 mod admin;
 #[cfg(test)]
 mod attach_tests;
 #[cfg(test)]
-mod authority_tests;
+test_module! { mod authority_tests; }
 mod certify;
 mod checks;
 #[cfg(test)]
-mod checks_tests;
+test_module! { mod checks_tests; }
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
 #[cfg(test)]
-mod ctratt_attach_tests;
+test_module! { mod ctratt_attach_tests; }
 #[cfg(test)]
-mod deposition_tests;
+test_module! { mod deposition_tests; }
 #[cfg(test)]
 mod device_request_tests;
 mod disk;
@@ -99,32 +101,40 @@ mod disk_tests;
 mod hardware_tests;
 mod holder;
 #[cfg(test)]
-mod host_id_tests;
+test_module! { mod host_id_tests; }
 #[cfg(test)]
-mod inline_refusal_tests;
+test_module! { mod inline_refusal_tests; }
 mod limits;
 #[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod long_write_tests;
 #[cfg(any(test, kestrike_lab))]
 mod marked_start;
 mod native;
 #[cfg(test)]
-mod notice_tests;
+test_module! { mod notice_tests; }
 #[cfg(test)]
 mod outstanding_tests;
+#[cfg(test)]
+mod page_list_tests;
 #[cfg(test)]
 mod pairs_tests;
 mod place;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 mod quiet;
+#[cfg(any(test, kestrike_lab))]
+mod quiet_port;
 #[cfg(test)]
 mod reach_tests;
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]
-mod report_share_tests;
+test_module! { mod report_share_tests; }
 #[cfg(test)]
 mod reservation_tests;
+#[cfg(test)]
+mod ring_tests;
 #[cfg(test)]
 mod rollback_tests;
 mod staging;
@@ -132,11 +142,11 @@ mod staging;
 mod staging_tests;
 mod statistics;
 #[cfg(test)]
-mod statistics_picks_tests;
+test_module! { mod statistics_picks_tests; }
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]
-mod stop_register_tests;
+test_module! { mod stop_register_tests; }
 #[cfg(test)]
 mod stop_tests;
 #[cfg(any(test, kestrike_lab))]
@@ -159,18 +169,29 @@ pub use disk::BoundClaim;
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
-pub use disk::drive::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, Turn};
+pub use disk::drive::{
+    DRAIN_BOUND_US, Drive, HeadRead, LendRefusal, Lent, PROOF_BOUND_US, Seat, Turn,
+};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use disk::held;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
-pub(crate) use disk_tests::{Call, Scripted, calls, pause};
-#[cfg(test)]
-pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
+pub(crate) use disk_tests::{
+    Call, Scripted, ScriptedAdmin, calls, pause, refuse_submit_as_gone, scripted_answers,
+    scripted_freed, scripted_medium, scripted_registrants, scripted_reservations, scripted_writes,
+};
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use hardware_tests::measure;
+#[cfg(test)]
+pub(crate) use hardware_tests::{AbortOnUnwind, cpus_of as cell_cpus_of};
 pub use holder::SeatPhase;
 pub(crate) use limits::MAX_COMMAND;
 pub use limits::{LimitsError, Slice};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use marked_start::Proven as QuietProven;
+#[cfg(test)]
+pub(crate) use marked_start::tests::NextOwner;
 #[cfg(any(test, kestrike_lab))]
 pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};
@@ -180,11 +201,11 @@ pub(crate) use outstanding_tests::{
     scripted_qpair_requests, scripted_registers, scripted_silent, scripted_silent_over,
     scripted_table,
 };
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use quiet::Certificate as QuietCertificate;
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
 pub use statistics::{
-    EbsStatistics, LatencyBin, LatencyHistogram, Reading, StatisticsError, StatisticsFailure,
-    StatisticsHandle, StatisticsReceipt,
+    DeviceNotes, EbsCounters, EbsStatistics, Grown, LatencyBin, LatencyHistogram, Reading,
+    StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt,
 };
+#[cfg(test)]
+pub(crate) use statistics_tests::page as statistics_page;
