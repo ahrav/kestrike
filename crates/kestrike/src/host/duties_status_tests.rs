@@ -2007,9 +2007,10 @@ pub(super) fn refusing((store, media): (Shared, Media), refused: Refused) -> (Sh
     (store, media)
 }
 
-/// What a tenure over a [`refusing_volume`] published: its exit, the entries of its statuses in order, whether its
-/// open settled with the log closed, the Publishes of its capture that committed, and at its end its open state,
-/// whether the log was open and how many suffixes the stored record named.
+/// What a tenure over a [`refusing_volume`] published: its exit, the entries of its statuses in order, each under its
+/// status's phase and exit label as the host agent seals it, whether its open settled with the log closed, the
+/// Publishes of its capture that committed, and at its end its open state, whether the log was open and how many
+/// suffixes the stored record named.
 struct Owing {
     exit: Exit,
     entries: Vec<VolumeEntry>,
@@ -2154,7 +2155,26 @@ fn owed_on(
                 taken = Some(fill().is_ok());
             }
             if let Some(status) = link.status.take() {
-                entries.extend(status.entry);
+                // A status with no entry behind the first collected entry would join two runs of reports
+                // into one window, so the case fails on one.
+                assert!(
+                    status.entry.is_some() || entries.is_empty(),
+                    "a published status with no entry behind the first entry"
+                );
+                // The host agent seals a status's entry, one of the status's tenure, volume and shard, under
+                // the status's phase and exit label (`Agent::seal`).
+                entries.extend(status.entry.map(|entry| {
+                    assert_eq!(
+                        (entry.tenure, entry.volume, entry.shard),
+                        (status.tenure, status.volume, status.shard),
+                        "the entry is its status's"
+                    );
+                    VolumeEntry {
+                        phase: Some(status.phase),
+                        ended: status.ended,
+                        ..entry
+                    }
+                }));
             }
             if exit.is_some() {
                 return exit;
@@ -2179,20 +2199,107 @@ fn owed_on(
     }
 }
 
+/// The serving plateau the sealed `entries` of an [`owing`] tenure hold, read from what each status sampled: every
+/// entry reads phase `serving` with no exit label, the owner's role, one tenure and a served count of zero. The
+/// tenure serves no request, so the count stays at zero, and the entries are a baseline and at least the window of
+/// `owner-stalled` of flat reports.
+fn plateau(entries: &[VolumeEntry]) {
+    use crate::failover::report::RecordedRole;
+    use crate::failover::report::alarm_tests::window_of;
+    let first = entries.first().expect("a sealed entry");
+    assert!(first.tenure.is_some(), "{first:?}");
+    for entry in entries {
+        let sampled = (entry.phase, entry.ended, entry.role);
+        let serving = (Some(Phase::Serving), None, Some(RecordedRole::Owner));
+        assert_eq!(sampled, serving, "{entry:?}");
+        let counted = (entry.tenure, entry.served);
+        assert_eq!(counted, (first.tenure, Some(0)), "{entry:?}");
+    }
+    assert!(entries.len() > window_of("owner-stalled"), "{entries:?}");
+}
+
+/// Every firing over `entries` of the shipped report rows that read an entry signal on a window of reports, one id
+/// a firing, sorted. The rows are judged for a monitor whose first report of the writer boot carries the tenure's
+/// first status, so each tenure count's first reading is its baseline; a monitor that holds the writer's report one
+/// sequence below with no entry of the tenure counts that first reading from zero, and no case here judges it.
+/// `store-unknown-rate`, `store-refused-rate` and `store-unavailable-rate`, the three such rows whose window is a
+/// time and not a count of reports, measure gains in `entries.store.unknown`, `entries.store.refused` and
+/// `entries.store.unavailable`: the first entry reads each of the three counts, and every entry reads them the
+/// same, so each rate is zero.
+fn fired_rows(entries: &[VolumeEntry]) -> Vec<String> {
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries};
+    let (counted, timed) = entry_rows();
+    let mut fired = Vec::new();
+    for id in &counted {
+        fired.extend(std::iter::repeat_n(
+            id.clone(),
+            fired_on_entries(id, entries),
+        ));
+    }
+    for row in ["publication-stuck", "chain-at-cap", "owner-stalled"] {
+        assert!(counted.iter().any(|id| id == row), "{row} is judged");
+    }
+    let timed: Vec<(&str, &str)> = (timed.iter())
+        .map(|(id, signal)| (id.as_str(), signal.as_str()))
+        .collect();
+    assert_eq!(
+        timed,
+        [
+            ("store-unknown-rate", "entries.store.unknown"),
+            ("store-refused-rate", "entries.store.refused"),
+            ("store-unavailable-rate", "entries.store.unavailable"),
+        ]
+    );
+    let counts = |entry: &VolumeEntry| {
+        let store = entry.store;
+        (store.unknown, store.refused, store.unavailable)
+    };
+    let first = counts(&entries[0]);
+    assert!(
+        first.0.is_some() && first.1.is_some() && first.2.is_some(),
+        "the three store counts on the first entry: {first:?}"
+    );
+    for entry in entries {
+        assert_eq!(counts(entry), first, "{entry:?}");
+    }
+    fired.sort_unstable();
+    fired
+}
+
 /// `publication-stuck` after a suffix reservation refused for `refused`. A capturing tenure whose reservation
 /// refuses `Chain` settles its open with the log closed and owes the Publish that reopens it. While every capture
 /// start is refused, every status reads the row's control value, from the first one on and with the suffix backlog
 /// unavailable, so the row fires once inside its window; `chain-at-cap` fires beside it only at the cap. The same
 /// tenure under a policy whose starts run publishes, reserves its suffix and opens the log inside the window: its
-/// statuses from the open log on read the clean value and the row stays silent.
+/// statuses from the open log on read the clean value and the row stays silent. Each tenure's entries hold the
+/// serving [`plateau`], so `owner-stalled` fires once on both, and each tenure's firings are compared whole. The
+/// held tenure's count of refused capture starts rises from status to status, so `replacement-refused` fires once
+/// on it and stays silent on its twin.
 fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Refused) {
     use super::capture_tests::policy_bounded;
     use super::step_tests::NEVER;
     use crate::failover::report::Gauge;
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
     let window = window_of("publication-stuck");
-    let limit = 2 * window + 4;
+    // Twice the window of `publication-stuck`, and no fewer entries than a baseline and the window of
+    // `owner-stalled`.
+    let limit = (2 * window + 4).max(window_of("owner-stalled") + 1);
     let full = |entry: &VolumeEntry| entry.pressure.ancestry == Gauge::known(4, 4);
+    let (held, committed): (&[&str], &[&str]) = match refused {
+        Refused::Cap => (
+            &[
+                "chain-at-cap",
+                "owner-stalled",
+                "publication-stuck",
+                "replacement-refused",
+            ],
+            &["chain-at-cap", "owner-stalled"],
+        ),
+        Refused::Region => (
+            &["owner-stalled", "publication-stuck", "replacement-refused"],
+            &["owner-stalled"],
+        ),
+    };
     // The storage holds more slots than the policy's bound admits, so every capture start is refused.
     let stuck = owing(refused, Some(policy_bounded(NEVER, 1)), limit);
     let entries = &stuck.entries;
@@ -2222,12 +2329,9 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
                 ),
         "{refused:?}: {line}"
     );
-    assert_eq!(
-        fired_on_entries("publication-stuck", entries),
-        1,
-        "{refused:?}: {entries:?}"
-    );
     assert_eq!(entries.len(), limit, "{refused:?}");
+    plateau(entries);
+    assert_eq!(fired_rows(entries), held, "{refused:?}: {entries:?}");
     for entry in entries {
         assert_eq!(entry.publication_due, Some(true), "{refused:?}: {entry:?}");
         assert_eq!(entry.suffix.blocks, Gauge::Unavailable, "{refused:?}");
@@ -2239,15 +2343,18 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
     }
     let refusals = entries.last().unwrap().captures.refused;
     assert!(refusals >= Some(window as u64), "{refused:?}: {refusals:?}");
+    // The count of refused capture starts rises on each status behind the first, which is the one run that
+    // `replacement-refused` fires on.
+    for pair in entries.windows(2) {
+        let rose = pair[0].captures.refused < pair[1].captures.refused;
+        assert!(
+            pair[0].captures.refused.is_some() && rose,
+            "{refused:?}: {pair:?}"
+        );
+    }
     assert_eq!(
         (stuck.published, stuck.ended.0, stuck.ended.1),
         (0, Open::Opened, false),
-        "{refused:?}"
-    );
-    let at_cap = usize::from(refused == Refused::Cap);
-    assert_eq!(
-        fired_on_entries("chain-at-cap", entries),
-        at_cap,
         "{refused:?}"
     );
 
@@ -2277,22 +2384,26 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
         clean: entries.last().unwrap().publication_due,
     };
     assert_eq!(twin, controls::publication_stuck(), "{refused:?}");
-    assert_eq!(
-        fired_on_entries("publication-stuck", entries),
-        0,
-        "{refused:?}: {entries:?}"
-    );
+    // At the cap the full chain is reported on the statuses ahead of the open log alone, so `chain-at-cap` has
+    // fired by then; the whole list below holds it to that one firing.
+    if refused == Refused::Cap {
+        let ahead = fired_on_entries("chain-at-cap", &entries[..opened]);
+        assert_eq!(ahead, 1, "{refused:?}: {entries:?}");
+    }
+    plateau(entries);
+    assert_eq!(fired_rows(entries), committed, "{refused:?}: {entries:?}");
 }
 
-/// A chain at its cap refuses the reservation: `chain-at-cap` fires once, and `publication-stuck` once while the
-/// owed Publish is held.
+/// A chain at its cap refuses the reservation: `chain-at-cap` and `owner-stalled` fire once each on both tenures,
+/// and `publication-stuck` and `replacement-refused` once each while the owed Publish is held.
 #[test]
 fn a_held_publication_at_a_chain_at_its_cap_gives_the_publication_stuck_row() {
     a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(Refused::Cap);
 }
 
 /// A required history that fills the delta region refuses the reservation with the chain below its cap:
-/// `chain-at-cap` stays silent, and `publication-stuck` fires once while the owed Publish is held.
+/// `chain-at-cap` stays silent, `owner-stalled` fires once on both tenures, and `publication-stuck` and
+/// `replacement-refused` once each while the owed Publish is held.
 #[test]
 fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
     a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(Refused::Region);
@@ -2520,18 +2631,17 @@ fn the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled() {
 
 /// An owner with no capture policy cannot publish, so a chain at its cap stops its open: no suffix step runs, every
 /// status reads `publication_due` and `roll_due` unavailable, and `publication-stuck` stays silent through twice its
-/// window. `chain-at-cap` fires once and is the one row that reports the tenure: every other row of the shipped
-/// catalog that reads an entry signal stays silent over these statuses. The rows are judged for a monitor whose
-/// first report of the writer boot carries the tenure's first status, so each tenure count's first reading is its
-/// baseline. `store-unknown-rate`, `store-refused-rate` and `store-unavailable-rate` measure gains in
-/// `entries.store.unknown`, `entries.store.refused` and `entries.store.unavailable` over time windows. All three
-/// counters stay constant across status entries, so each rate is zero. A
-/// monitor that holds the writer's report one sequence below with no entry of the tenure counts that first reading
-/// from zero, and this case does not judge it.
+/// window. The tenure keeps serving and serves no request, so its entries hold the serving [`plateau`].
+/// `chain-at-cap` and `owner-stalled` fire once each and are the two rows that report the tenure: every other row
+/// of the shipped catalog that reads an entry signal on a window of reports stays silent over these statuses, as
+/// [`fired_rows`] judges them, and the three rows on a window of time read counts that stay constant across the
+/// status entries.
 #[test]
-fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alone() {
-    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, window_of};
-    let limit = 2 * window_of("publication-stuck") + 4;
+fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_and_owner_stalled() {
+    use crate::failover::report::alarm_tests::window_of;
+    // Twice the window of `publication-stuck`, and no fewer entries than a baseline and the window of
+    // `owner-stalled`.
+    let limit = (2 * window_of("publication-stuck") + 4).max(window_of("owner-stalled") + 1);
     let stopped = owing(Refused::Cap, None, limit);
     let entries = &stopped.entries;
     assert_eq!(stopped.exit, Exit::Stopped);
@@ -2545,33 +2655,8 @@ fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alon
         let flags = (entry.publication_due, entry.roll_due);
         assert_eq!(flags, (None, None), "{entry:?}");
     }
-    let (counted, timed) = entry_rows();
-    let mut fired: Vec<(&str, usize)> = (counted.iter())
-        .map(|id| (id.as_str(), fired_on_entries(id, entries)))
-        .collect();
-    for row in ["publication-stuck", "chain-at-cap"] {
-        assert!(fired.iter().any(|(id, _)| *id == row), "{row} is judged");
-    }
-    fired.retain(|(_, count)| *count != 0);
-    assert_eq!(fired, [("chain-at-cap", 1)]);
-    let timed: Vec<(&str, &str)> = (timed.iter())
-        .map(|(id, signal)| (id.as_str(), signal.as_str()))
-        .collect();
-    assert_eq!(
-        timed,
-        [
-            ("store-unknown-rate", "entries.store.unknown"),
-            ("store-refused-rate", "entries.store.refused"),
-            ("store-unavailable-rate", "entries.store.unavailable"),
-        ]
-    );
-    let counts = |entry: &VolumeEntry| {
-        let store = entry.store;
-        (store.unknown, store.refused, store.unavailable)
-    };
-    for entry in entries {
-        assert_eq!(counts(entry), counts(&entries[0]), "{entry:?}");
-    }
+    plateau(entries);
+    assert_eq!(fired_rows(entries), ["chain-at-cap", "owner-stalled"]);
 }
 
 /// The roll and publication flags of `entry`, in the order `roll_due`, `roll_active`, `publication_due`.
