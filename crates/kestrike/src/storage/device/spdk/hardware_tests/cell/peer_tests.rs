@@ -340,6 +340,30 @@ fn a_fill_a_hit_and_an_invalidate_cross_the_rings() {
     });
 }
 
+/// A client's share of 192 requests keeps 128 places for its PUTs, and its session opens 96 slots.
+#[test]
+fn a_session_of_fewer_slots_than_its_client_s_puts_still_asks_the_64_gets_the_owner_gives_it() {
+    let mut config = OWNER;
+    (config.peer_requests, config.peer_put_reserve) = (192, 128);
+    let gets = |slots| {
+        let mut config = config;
+        config.caps.slots = slots;
+        let wire = Wire {
+            endpoint: OWNER.endpoint,
+            peers: PRINCIPALS.map(|principal| (principal, [0; 32])),
+            epoch: 1,
+            config,
+        };
+        let (session, bounds) = wire.bounds();
+        (session, bounds[GETS])
+    };
+    assert_eq!(
+        [192, 96, 48].map(gets),
+        [(192, 64), (96, 64), (48, 48)],
+        "a session's slots, and the gets it asks at once"
+    );
+}
+
 #[test]
 fn an_invalidate_the_owner_drops_is_unanswered_at_its_bound() {
     let asked = Asked {

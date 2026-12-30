@@ -34,10 +34,11 @@ pub(crate) struct Wire {
 impl Wire {
     /// One session's request slots, then its shares of gets, large PUTs and small PUTs.
     pub(super) fn bounds(&self) -> (u32, [u32; 3]) {
-        let slots = self.config.caps.slots.min(self.config.peer_requests).max(1);
+        let requests = self.config.peer_requests;
+        let slots = self.config.caps.slots.min(requests).max(1);
         let puts = &self.config.put;
         let bounds = [
-            slots.saturating_sub(self.config.peer_put_reserve),
+            (requests.saturating_sub(self.config.peer_put_reserve)).min(slots),
             puts.peer_puts.saturating_sub(puts.peer_small_puts),
             puts.peer_small_puts,
         ];
