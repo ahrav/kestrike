@@ -375,7 +375,14 @@ fn a_queued_answer_of_another_session_answers_no_frame() {
         remaining_ms: 0,
         ..request
     };
-    core.cancel(later, &cancel, 0);
+    core.cancel(
+        later,
+        &Header {
+            epoch: later.epoch,
+            ..cancel
+        },
+        0,
+    );
     assert_eq!(
         [queue(&mut core, 4), queue(&mut core, 5)],
         [Answer::Shared, Answer::Queued],
@@ -455,10 +462,13 @@ fn a_wake_and_an_end_empty_their_requests_answer_behind_an_earlier_one() {
     ];
     for (row, (epoch, slot), wakes) in rows {
         let (mut core, _) = built(0);
-        let request = get(0, 7, 1);
         let later = Admitted {
             epoch: 5,
             ..session(1)
+        };
+        let request = Header {
+            epoch: later.epoch,
+            ..get(0, 7, 1)
         };
         let GetOutcome::Read { id, .. } = core.get(later, &request, 0) else {
             panic!("premise: the GET starts a read under the later session");
