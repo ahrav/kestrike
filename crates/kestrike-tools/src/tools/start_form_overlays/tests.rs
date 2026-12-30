@@ -2458,7 +2458,7 @@ fn the_install_s_queries_start_in_the_children_s_environment() {
                 let line = format!(
                     "one: no verdict: no native install that HEAD's rule takes at \
                      /usr/local/lib/pkgconfig: pkg-config {query} ended with status 1 (row A1 of \
-                     the table of an answer in crates/spdk-sys/native/answer.rs): refused\n"
+                     the table of an answer in crates/kestrike-tools/src/tools/native_install/reader.rs): refused\n"
                 );
                 let found = (ended.code(), out, said);
                 assert_eq!(found, (Some(i32::from(NO_VERDICT)), line, String::new()));
