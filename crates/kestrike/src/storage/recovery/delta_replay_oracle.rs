@@ -360,7 +360,7 @@ pub fn oracle_patch(
         .collect();
     slots.sort_unstable();
     packed.sort_unstable();
-    let patch = Patch::new(excluded, keys, slots, packed);
+    let patch = Patch::new((excluded, keys), slots, packed);
     let live = resolve(entries, fate, (&levels, &wide), &mut report);
     Ok((live, report, patch, checked))
 }

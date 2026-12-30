@@ -5,6 +5,7 @@
 //! ends before the first slot window lands.
 
 use super::*;
+use crate::instrument::{live_bytes, peak_bytes};
 use crate::storage::geometry::EXTENT_LIMIT;
 use crate::storage::recovery::checkpoint::{Done, Work};
 use crate::storage::recovery::delta::{Cause, identity_of};
@@ -217,7 +218,8 @@ fn measured(
     let (mut slots, mut pending) = (Vec::with_capacity(32), Vec::with_capacity(depth));
     let (mut raw, mut failed, mut reads, mut rereads) = (0, false, 0, 0);
     let mut folding = true;
-    let live = crate::instrument::live_bytes();
+    let (mut most, mut ahead) = (0, 0);
+    let live = live_bytes();
     crate::instrument::reset_peak();
     while slots.is_empty() {
         while pending.len() < depth && slots.is_empty() {
@@ -245,9 +247,23 @@ fn measured(
             };
             assert!(job.job().is_none(), "a suffix read");
             while let Some(job) = reader.decode().work() {
-                assert!(matches!(job, Work::Replay(_)), "{what}");
+                let lists = match job {
+                    Work::Replay(_) => false,
+                    Work::Lists(_) => true,
+                    other => panic!("{what}: {other:?} ahead of the slot"),
+                };
+                let before = peak_bytes();
+                crate::instrument::reset_peak();
                 let done = run(job);
-                folding &= matches!(done, Done::Folded(_));
+                folding &= matches!(done, Done::Folded(_) | Done::Lists(_));
+                // The rest job can run when the lists job reaches its peak, so `ahead` counts the difference between the
+                // lists job's peak and final values.
+                let peak = peak_bytes();
+                most = most.max(before.wrapping_sub(live));
+                most = most.max(peak.wrapping_sub(live) + ahead);
+                if lists {
+                    ahead = peak.wrapping_sub(live_bytes());
+                }
                 reader.decode().landed(done);
             }
         }
@@ -260,7 +276,7 @@ fn measured(
         rereads += 1;
         assert!(reader.completed(range, image(range)).job().is_none());
     }
-    let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+    let peak = most.max(peak_bytes().wrapping_sub(live));
     while !slots.is_empty() {
         for range in slots.drain(..) {
             if let Some(job) = reader.completed(range, image(range)).job() {

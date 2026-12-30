@@ -22,11 +22,6 @@
 //!   entries a fault names; [`SuffixReport::installable`] states the replay's own condition for installing, and the
 //!   warm install also refuses a load that withheld any entry.
 //!   An entry that a record excluded neither supersedes another entry nor counts as superseded itself.
-//!
-//! [`Fold`] replays the suffixes alone and returns a [`Patch`] that gives each checkpoint entry its ONE-OWNER fate
-//! separately: checkpoint entries that passed the load guard share no key, slot or unit, so a checkpoint entry is
-//! superseded exactly when it meets a key, slot or unit of a suffix entry no record excluded, and no checkpoint entry
-//! changes a suffix entry's fate.
 
 use crate::failover::records::{Layout, Suffix};
 use crate::index::Key;
@@ -46,7 +41,7 @@ use super::delta::{
     Assembler, Block, BlockHole, Decoded, Identity, Inserted, MOVE, Move, Name, Part, Removed,
     UNIT_LEN, blocks, command, halves, moved, name_of, names, open, span, verifies,
 };
-use super::held::{Bound, Live, Placed, Table};
+use super::held::{Bound, Lists, Live, Placed, Rest, Table};
 use super::load_guard::{LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range};
 use super::suffix::BOUND_VERSION;
 
@@ -254,19 +249,14 @@ fn sorted<T: Ord + Copy + Default>(
 }
 
 fn merged(
-    (a, b, c): (
-        impl Iterator<Item = u32>,
-        impl Iterator<Item = u32>,
-        impl Iterator<Item = u32>,
-    ),
+    (a, b): (impl Iterator<Item = u32>, impl Iterator<Item = u32>),
 ) -> impl Iterator<Item = u32> {
-    let (mut a, mut b, mut c) = (a.peekable(), b.peekable(), c.peekable());
+    let (mut a, mut b) = (a.peekable(), b.peekable());
     std::iter::from_fn(move || {
-        let heads = [a.peek(), b.peek(), c.peek()];
+        let heads = [a.peek(), b.peek()];
         let least = heads.into_iter().flatten().min().copied()?;
         while a.next_if_eq(&least).is_some() {}
         while b.next_if_eq(&least).is_some() {}
-        while c.next_if_eq(&least).is_some() {}
         Some(least)
     })
 }
@@ -283,6 +273,7 @@ fn bucket(key: &Key, bits: u32) -> usize {
 pub(super) struct Exclusions {
     short: Vec<Name>,
     whole: Vec<Whole>,
+    slots: Box<[u32]>,
 }
 
 impl Exclusions {
@@ -290,23 +281,22 @@ impl Exclusions {
         let whole = (removed.clone()).filter_map(|gone| Some((gone.name, gone.rest?)));
         let short = removed.filter(|gone| gone.rest.is_none());
         let short = short.map(|gone| gone.name);
+        let short = sorted(short.clone().count(), short, |name| *name);
+        let whole = sorted(whole.clone().count(), whole, |whole| whole.0);
+        let mut slots = Vec::with_capacity(short.len() + whole.len());
+        slots.extend(merged((
+            short.iter().map(|name| slot_of(name.0)),
+            whole.iter().map(|whole| slot_of(whole.0.0)),
+        )));
         Self {
-            short: sorted(short.clone().count(), short, |name| *name),
-            whole: sorted(whole.clone().count(), whole, |whole| whole.0),
+            short,
+            whole,
+            slots: slots.into_boxed_slice(),
         }
     }
 
     fn is_empty(&self) -> bool {
         self.short.is_empty() && self.whole.is_empty()
-    }
-
-    fn beside(&self, slots: &[u32]) -> Box<[u32]> {
-        let short = self.short.iter().map(|name| slot_of(name.0));
-        let whole = self.whole.iter().map(|whole| slot_of(whole.0.0));
-        let most = slots.len() + self.short.len() + self.whole.len();
-        let mut named = Vec::with_capacity(most);
-        named.extend(merged((slots.iter().copied(), short, whole)));
-        named.into_boxed_slice()
     }
 
     fn holds(&self, seek: &mut Seek, entry: &Identity) -> bool {
@@ -332,7 +322,6 @@ pub struct Patch {
     excluded: Exclusions,
     keys: Bucketed<Key>,
     slots: Vec<u32>,
-    named: Box<[u32]>,
     spans: Vec<(u64, u64)>,
     /// The end of every [`STRIDE`]th span, which a span search reads before the spans themselves.
     ends: Vec<u64>,
@@ -416,15 +405,20 @@ fn probe(word: u64, words: usize) -> (usize, u64) {
     (at as usize, bits)
 }
 
-impl Patch {
-    pub(super) fn empty() -> Self {
-        let keys = Bucketed::new(0, std::iter::empty(), |key| key);
-        Self::new(Exclusions::default(), keys, Vec::new(), Vec::new())
-    }
+pub(super) type Listed = (Exclusions, Bucketed<Key>);
 
-    pub(super) fn new(
-        excluded: Exclusions,
-        keys: Bucketed<Key>,
+/// [`listed`](Self::listed) adds the exclusion and key lists to `Unlisted` and returns the complete [`Patch`].
+#[derive(Debug)]
+pub struct Unlisted {
+    slots: Vec<u32>,
+    spans: Vec<(u64, u64)>,
+    ends: Vec<u64>,
+    filter: Vec<u64>,
+}
+
+impl Unlisted {
+    pub(super) fn new<'k>(
+        (count, keys): (usize, impl Iterator<Item = &'k Key>),
         slots: Vec<u64>,
         packed: Vec<u64>,
     ) -> Self {
@@ -438,32 +432,52 @@ impl Patch {
         }
         let held: Vec<u32> = slots.iter().map(|&slot| slot as u32).collect();
         drop(slots);
-        let mut patch = Self {
-            named: excluded.beside(&held),
-            excluded,
-            keys,
-            slots: held,
-            ends: (spans.iter().step_by(STRIDE).map(|span| span.1)).collect(),
-            spans,
-            filter: Vec::new(),
-        };
-        let blocks: usize = patch
-            .spans
-            .iter()
-            .map(|&span| block_words(span).count())
-            .sum();
-        let words = patch.keys.items.len() + blocks;
-        patch.filter = vec![0; (32 * words).next_power_of_two().max(64) / 64];
-        let mut filter = std::mem::take(&mut patch.filter);
-        let words = filter.len();
+        let blocks: usize = (spans.iter().map(|&span| block_words(span).count())).sum();
+        let words = (32 * (count + blocks)).next_power_of_two().max(64) / 64;
+        let mut filter = vec![0; words];
         let mut set = |word| {
             let (at, bits) = probe(word, words);
             filter[at] |= bits;
         };
-        patch.keys.items.iter().map(key_word).for_each(&mut set);
-        (patch.spans.iter().flat_map(|&span| block_words(span))).for_each(set);
-        patch.filter = filter;
-        patch
+        keys.map(key_word).for_each(&mut set);
+        (spans.iter().flat_map(|&span| block_words(span))).for_each(set);
+        Self {
+            slots: held,
+            ends: (spans.iter().step_by(STRIDE).map(|span| span.1)).collect(),
+            spans,
+            filter,
+        }
+    }
+
+    pub(super) fn listed(self, (excluded, keys): Listed) -> Patch {
+        let Self {
+            slots,
+            spans,
+            ends,
+            filter,
+        } = self;
+        Patch {
+            excluded,
+            keys,
+            slots,
+            spans,
+            ends,
+            filter,
+        }
+    }
+}
+
+impl Patch {
+    #[cfg(test)]
+    pub(super) fn new((excluded, keys): Listed, slots: Vec<u64>, packed: Vec<u64>) -> Self {
+        let held = (keys.items.len(), keys.items.iter());
+        Unlisted::new(held, slots, packed).listed((excluded, keys))
+    }
+
+    #[cfg(test)]
+    pub(super) fn empty() -> Self {
+        let keys = Bucketed::new(0, std::iter::empty(), |key| key);
+        Self::new((Exclusions::default(), keys), Vec::new(), Vec::new())
     }
 
     /// The first span that ends past unit `start`. The search starts at the last sampled span that ends at or before
@@ -517,11 +531,11 @@ impl Patch {
         };
         let slot = slot_of(entry.allocation);
         let of = |held: &u32| *held;
-        let named = seek.named.from(&self.named, of, slot).first() == Some(&slot);
+        let named = seek.named.from(&self.excluded.slots, of, slot).first() == Some(&slot);
         if named && self.excluded.holds(seek, entry) {
             return Fate::Excluded;
         }
-        let taken = named && seek.slots.from(&self.slots, of, slot).first() == Some(&slot);
+        let taken = seek.slots.from(&self.slots, of, slot).first() == Some(&slot);
         let key = || self.hits(key_word(&entry.key)) && self.keys.holds(&entry.key, &entry.key);
         match taken || key() || extents.iter().any(meets) {
             true => Fate::Superseded,
@@ -665,7 +679,32 @@ pub struct Fold {
     asked: Vec<usize>,
 }
 
+#[cfg(any(test, fuzzing))]
 pub type Folded = (Live, SuffixReport, Patch, Checked);
+
+#[derive(Debug, Default)]
+pub struct Settle {
+    rest: Rest,
+    ends: Vec<u32>,
+    extents: usize,
+    report: SuffixReport,
+    checked: Checked,
+}
+
+impl Settle {
+    pub(super) fn refused(report: SuffixReport) -> Self {
+        Self {
+            report,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn settled(mut self) -> (Live, SuffixReport, Unlisted, Checked) {
+        let report = &mut self.report;
+        let (live, patch) = self.rest.settle(&self.ends, self.extents, report);
+        (live, self.report, patch, self.checked)
+    }
+}
 
 impl Fold {
     pub fn new(
@@ -722,15 +761,26 @@ impl Fold {
         }
     }
 
-    pub fn finish(mut self) -> Folded {
+    pub fn apart(mut self) -> (Lists, Settle) {
         while self.expects().is_some() {
             self.block(None);
         }
-        let (live, patch) = match self.table.take() {
-            Some(table) => table.settle(&self.ends, self.limits.extents, &mut self.report),
-            None => (Live::default(), Patch::empty()),
+        let (lists, rest) = self.table.take().map(Table::apart).unwrap_or_default();
+        let settle = Settle {
+            rest,
+            ends: self.ends,
+            extents: self.limits.extents,
+            report: self.report,
+            checked: self.checked,
         };
-        (live, self.report, patch, self.checked)
+        (lists, settle)
+    }
+
+    #[cfg(any(test, fuzzing))]
+    pub fn finish(self) -> Folded {
+        let (lists, settle) = self.apart();
+        let (live, report, patch, checked) = settle.settled();
+        (live, report, patch.listed(lists.listed()), checked)
     }
 
     fn records(&mut self) {

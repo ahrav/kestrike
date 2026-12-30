@@ -1,5 +1,7 @@
 //! Suffix replay holds entries and exclusions under a byte bound.
 
+use std::sync::Arc;
+
 use crate::failover::records::{Layout, Suffix};
 use crate::index::Key;
 
@@ -11,14 +13,13 @@ use super::delta::{
     COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, Move, Name, PART_HEADER, Part,
     REMOVE_LEN, Removed, SHORT_LEN, UNIT_LEN, name_of, removes_a_block, room, span,
 };
-use super::delta_replay::{Bucketed, Exclusions, Patch, SuffixReport, Whole, replayed};
+use super::delta_replay::{Bucketed, Exclusions, Listed, SuffixReport, Unlisted, Whole, replayed};
 use super::load_guard::{LoadLimits, apart_in_bounds, fingerprint, key_high, sort_high};
 
 const CHUNK: usize = 1 << 10;
 const GONE: u32 = 1 << 31;
 const FREE: u32 = u32::MAX;
 const SHORT: u32 = 0;
-const LEFT: u32 = 1;
 
 const LOCATOR: usize = size_of::<u64>();
 /// `HELD` is the per-entry byte allowance in the suffix replay bound.
@@ -250,11 +251,37 @@ struct Told {
     moves: Option<Slab<u64>>,
 }
 
+#[derive(Debug, Default)]
+struct Names {
+    gone: Slab<Gone>,
+    told: Box<Told>,
+}
+
+impl Names {
+    fn stated(&self, gone: &Gone) -> Option<(Key, u64)> {
+        (gone.rest != SHORT).then(|| *self.told.rest.at(gone.rest - 1))
+    }
+
+    fn unit(&self, gone: &Gone) -> Option<u64> {
+        let moves = self.told.moves.as_ref().filter(|_| gone.rest != SHORT)?;
+        Some(*moves.at(gone.rest - 1)).filter(|&unit| unit != 0)
+    }
+
+    fn removed(&self, gone: &Gone) -> Option<Removed> {
+        let (name, rest) = (gone.name, self.stated(gone));
+        (self.unit(gone).is_none()).then_some(Removed { name, rest })
+    }
+
+    fn removes(&self, gone: &Gone, entry: &Identity) -> bool {
+        let named = || self.removed(gone).is_some_and(|gone| gone.names(entry));
+        gone.name == name_of(entry) && named()
+    }
+}
+
 #[derive(Debug)]
 pub struct Table {
     held: Slab<Held>,
-    gone: Slab<Gone>,
-    told: Box<Told>,
+    names: Names,
     most: u32,
     node: u32,
     buckets: Vec<u32>,
@@ -280,11 +307,13 @@ impl Table {
         }
         Some(Self {
             held: Slab::default(),
-            gone: Slab::default(),
-            told: Box::new(Told {
-                rest: Slab::default(),
-                moves: bound.tails.then(Slab::default),
-            }),
+            names: Names {
+                gone: Slab::default(),
+                told: Box::new(Told {
+                    rest: Slab::default(),
+                    moves: bound.tails.then(Slab::default),
+                }),
+            },
             most: nodes as u32,
             node: bound.node() as u32,
             buckets: vec![0; nodes.next_power_of_two()],
@@ -303,12 +332,12 @@ impl Table {
 
     fn past(&self) -> bool {
         let live = self.count.min(self.slots);
-        let short = self.gone.len - self.told.rest.len;
+        let short = self.names.gone.len - self.names.told.rest.len;
         let used = self.count * HELD
             + self.spans * EXTENT
-            + self.told.rest.len * self.node as usize
+            + self.names.told.rest.len * self.node as usize
             + (short * FOLDED).max(short * NAMED + live * LIVE);
-        used > self.pool || self.held.len.max(self.gone.len) >= (GONE - 1) as usize
+        used > self.pool || self.held.len.max(self.names.gone.len) >= (GONE - 1) as usize
     }
 
     pub fn bucket(&self, name: Name) -> usize {
@@ -320,7 +349,7 @@ impl Table {
     pub fn request(&self, bucket: usize) {
         let node = self.buckets[bucket];
         if node & GONE != 0 {
-            hint_read((&raw const *self.gone.at((node & !GONE) - 1)).cast());
+            hint_read((&raw const *self.names.gone.at((node & !GONE) - 1)).cast());
         } else if node != 0 {
             let held: *const u8 = (&raw const *self.held.at(node - 1)).cast();
             hint_read(held);
@@ -332,8 +361,8 @@ impl Table {
         let bucket = bucket_of(name_of(&new.identity), self.buckets.len());
         let (mut behind, mut node) = (0, self.buckets[bucket]);
         while node & GONE != 0 {
-            let gone = self.gone.at((node & !GONE) - 1);
-            if self.removes(gone, &new.identity) {
+            let gone = self.names.gone.at((node & !GONE) - 1);
+            if self.names.removes(gone, &new.identity) {
                 return Placed::Excluded;
             }
             (behind, node) = (node, gone.next);
@@ -375,38 +404,19 @@ impl Table {
         self.link(bucket, behind, at + 1);
     }
 
-    fn stated(&self, gone: &Gone) -> Option<(Key, u64)> {
-        (gone.rest != SHORT).then(|| *self.told.rest.at(gone.rest - 1))
-    }
-
-    fn unit(&self, gone: &Gone) -> Option<u64> {
-        let moves = self.told.moves.as_ref().filter(|_| gone.rest != SHORT)?;
-        Some(*moves.at(gone.rest - 1)).filter(|&unit| unit != 0)
-    }
-
-    fn removed(&self, gone: &Gone) -> Option<Removed> {
-        let (name, rest) = (gone.name, self.stated(gone));
-        (self.unit(gone).is_none()).then_some(Removed { name, rest })
-    }
-
-    fn removes(&self, gone: &Gone, entry: &Identity) -> bool {
-        let named = || self.removed(gone).is_some_and(|gone| gone.names(entry));
-        gone.name == name_of(entry) && named()
-    }
-
     pub fn shift(&mut self, moved: &Move) -> bool {
         let whole = Removed::from(moved.identity);
         let bucket = bucket_of(whole.name, self.buckets.len());
         let (mut node, mut known) = (self.buckets[bucket], false);
         while node & GONE != 0 {
-            let gone = self.gone.at((node & !GONE) - 1);
-            if self.removes(gone, &moved.identity) {
+            let gone = self.names.gone.at((node & !GONE) - 1);
+            if self.names.removes(gone, &moved.identity) {
                 return true;
             }
             let (next, rest) = (gone.next, gone.rest);
             if gone.name == whole.name
-                && self.stated(gone) == whole.rest
-                && let Some(moves) = &mut self.told.moves
+                && self.names.stated(gone) == whole.rest
+                && let Some(moves) = &mut self.names.told.moves
             {
                 *moves.at_mut(rest - 1) = moved.to;
                 known = true;
@@ -431,10 +441,10 @@ impl Table {
     fn name(&mut self, bucket: usize, named: &Removed, unit: u64) -> bool {
         let rest = match named.rest {
             Some(rest) => {
-                if let Some(moves) = &mut self.told.moves {
+                if let Some(moves) = &mut self.names.told.moves {
                     moves.push(unit, self.most);
                 }
-                self.told.rest.push(rest, self.most) + 1
+                self.names.told.rest.push(rest, self.most) + 1
             }
             None => SHORT,
         };
@@ -443,7 +453,7 @@ impl Table {
             next: self.buckets[bucket],
             rest,
         };
-        let at = self.gone.push(named, self.most);
+        let at = self.names.gone.push(named, self.most);
         self.buckets[bucket] = (at + 1) | GONE;
         !self.past()
     }
@@ -451,7 +461,7 @@ impl Table {
     fn link(&mut self, bucket: usize, behind: u32, node: u32) {
         match behind {
             0 => self.buckets[bucket] = node,
-            gone if gone & GONE != 0 => self.gone.at_mut((gone & !GONE) - 1).next = node,
+            gone if gone & GONE != 0 => self.names.gone.at_mut((gone & !GONE) - 1).next = node,
             held => self.held.at_mut(held - 1).next = node,
         }
     }
@@ -463,16 +473,16 @@ impl Table {
         while node != 0 {
             if node & GONE != 0 {
                 let at = (node & !GONE) - 1;
-                let gone = self.gone.at(at);
+                let gone = self.names.gone.at(at);
                 let (next, rest) = (gone.next, gone.rest);
                 if gone.name == removed.name {
-                    let Some(stated) = self.stated(gone) else {
+                    let Some(stated) = self.names.stated(gone) else {
                         return true;
                     };
                     match removed.rest {
-                        None => (self.gone.at_mut(at).rest, found) = (SHORT, true),
+                        None => (self.names.gone.at_mut(at).rest, found) = (SHORT, true),
                         Some(own) if own == stated => {
-                            if let Some(moves) = &mut self.told.moves {
+                            if let Some(moves) = &mut self.names.told.moves {
                                 *moves.at_mut(rest - 1) = 0;
                             }
                             found = true;
@@ -500,32 +510,77 @@ impl Table {
         found || self.name(bucket, removed, 0)
     }
 
-    pub fn settle(self, ends: &[u32], extents: usize, report: &mut SuffixReport) -> (Live, Patch) {
-        let nodes = || self.gone.iter().map(|(_, gone)| gone);
-        let excluded = Exclusions::of(nodes().filter_map(|gone| self.removed(gone)));
-        let shifts = || {
-            nodes().filter_map(|gone| {
-                let (name, rest) = (gone.name, self.stated(gone));
-                let identity = Removed { name, rest }.whole()?;
-                let to = self.unit(gone)?;
-                Some(Shift { identity, to })
-            })
+    pub fn apart(self) -> (Lists, Rest) {
+        let (held, names) = (Arc::new(self.held), Arc::new(self.names));
+        let lists = Lists {
+            held: Arc::clone(&held),
+            names: Arc::clone(&names),
+            count: self.count,
         };
-        let mut moved = Vec::with_capacity(shifts().count());
-        moved.extend(shifts());
-        let Self {
-            mut held,
-            gone,
-            told,
-            count,
-            ..
-        } = self;
-        drop((gone, told));
+        let count = self.count;
+        (lists, Rest { held, names, count })
+    }
+}
+
+/// `Lists` and [`Rest`] can run concurrently on different threads.
+#[derive(Debug, Default)]
+pub struct Lists {
+    held: Arc<Slab<Held>>,
+    names: Arc<Names>,
+    count: usize,
+}
+
+impl Lists {
+    pub fn is_empty(&self) -> bool {
+        self.held.len == 0 && self.names.gone.len == 0
+    }
+
+    pub(super) fn listed(self) -> Listed {
+        let nodes = self.names.gone.iter().map(|(_, gone)| gone);
+        let excluded = Exclusions::of(nodes.filter_map(|gone| self.names.removed(gone)));
+        drop(self.names);
+        let keys = standing(&self.held).map(|(_, entry)| entry.identity.key);
+        (excluded, Bucketed::new(self.count, keys, |key| key))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Rest {
+    held: Arc<Slab<Held>>,
+    names: Arc<Names>,
+    count: usize,
+}
+
+fn standing(held: &Slab<Held>) -> impl Iterator<Item = (u32, &Held)> + Clone {
+    held.iter().filter(|(_, entry)| entry.stands())
+}
+
+impl Rest {
+    pub fn settle(
+        self,
+        ends: &[u32],
+        extents: usize,
+        report: &mut SuffixReport,
+    ) -> (Live, Unlisted) {
+        let Self { held, names, count } = self;
+        let mut moved = Vec::new();
+        if names.told.moves.is_some() {
+            let shifts = || {
+                names.gone.iter().filter_map(|(_, gone)| {
+                    let (name, rest) = (gone.name, names.stated(gone));
+                    let identity = Removed { name, rest }.whole()?;
+                    let to = names.unit(gone)?;
+                    Some(Shift { identity, to })
+                })
+            };
+            moved.reserve_exact(shifts().count());
+            moved.extend(shifts());
+        }
+        drop(names);
         let (fate, slots, spans) = fates(&held, ends);
-        let entries = || held.iter().filter(|(_, entry)| entry.stands());
         let mut levels = vec![false; ends.len()];
-        let mut words: Vec<u64> = Vec::new();
-        for (at, entry) in entries() {
+        let (mut words, mut left): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+        for (at, entry) in standing(&held) {
             let wide = entry.extents().len() > extents;
             match fate[at as usize] {
                 0 if wide => report.wide += 1,
@@ -539,13 +594,10 @@ impl Table {
                 }
                 _ => report.superseded += 1,
             }
+            left.extend(entry.place());
             report.paired += u64::from(entry.paired());
         }
-        for (at, &fate) in fate.iter().enumerate() {
-            held.at_mut(at as u32).next = if fate == 0 { 0 } else { LEFT };
-        }
         drop(fate);
-        let entries = || held.iter().filter(|(_, entry)| entry.stands());
         let withheld = (0..levels.len()).filter(|&level| levels[level]);
         report.withheld_suffixes.extend(withheld);
         let mut aux = Vec::new();
@@ -556,14 +608,15 @@ impl Table {
         }
         let order = words.iter().map(|&word| word as u32).collect();
         drop((words, aux));
-        let keys = Bucketed::new(
-            count,
-            entries().map(|(_, entry)| entry.identity.key),
-            |key| key,
-        );
-        let patch = Patch::new(excluded, keys, slots, spans);
-        let moved = moved.into_boxed_slice();
-        (Live { held, order, moved }, patch)
+        let keys = standing(&held).map(|(_, entry)| &entry.identity.key);
+        let patch = Unlisted::new((count, keys), slots, spans);
+        let live = Live {
+            held,
+            order,
+            left: left.into_boxed_slice(),
+            moved: moved.into_boxed_slice(),
+        };
+        (live, patch)
     }
 }
 
@@ -571,7 +624,7 @@ const WITHHELD: u8 = 1;
 const SUPERSEDED: u8 = 2;
 
 fn fates(held: &Slab<Held>, ends: &[u32]) -> (Vec<u8>, Vec<u64>, Vec<u64>) {
-    let entries = || held.iter().filter(|(_, entry)| entry.stands());
+    let entries = || standing(held);
     let order = |at: u32| held.at(at).order;
     let mut fate = vec![0; held.len];
     let sorted = |mut words: Vec<u64>| {
@@ -669,8 +722,9 @@ pub struct LiveEntry<'a> {
 
 #[derive(Debug, Default)]
 pub struct Live {
-    held: Slab<Held>,
+    held: Arc<Slab<Held>>,
     order: Box<[u32]>,
+    left: Box<[u64]>,
     moved: Box<[Shift]>,
 }
 
@@ -689,9 +743,7 @@ impl Live {
     }
 
     pub fn left(&self) -> impl Iterator<Item = u64> + '_ {
-        let left = self.held.iter().map(|(_, entry)| entry);
-        let left = left.filter(|entry| entry.stands() && entry.next == LEFT);
-        left.filter_map(Held::place)
+        self.left.iter().copied()
     }
 
     pub fn moved(&self) -> &[Shift] {
@@ -735,7 +787,7 @@ impl LiveEntry<'_> {
 impl Table {
     pub fn admits(bound: &Bound, inserts: usize, short: usize) -> bool {
         let mut table = Self::new(bound).expect("the bound has a table");
-        (table.count, table.spans, table.gone.len) = (inserts, inserts, short);
+        (table.count, table.spans, table.names.gone.len) = (inserts, inserts, short);
         !table.past()
     }
 

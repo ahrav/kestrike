@@ -1933,6 +1933,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             input: reading.reader.decode().guard_bytes(),
             output: 0,
         };
+        if reading.reader.decode().lists_due()
+            && helpers.reserve(Charge::default())
+            && let Some(work) = reading.reader.decode().lists()
+        {
+            helpers.dispatch(Charge::default(), Job::Slot(work));
+        }
         while helpers.reserve(guard) {
             let Some(work) = reading.reader.decode().work() else {
                 helpers.unreserve(guard);

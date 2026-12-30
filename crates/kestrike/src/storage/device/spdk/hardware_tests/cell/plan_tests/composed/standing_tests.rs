@@ -306,7 +306,7 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
             (shape.keys, shape.values().packets, pools, attach)
         })
     };
-    let attach = Ok(521_193_822);
+    let attach = Ok(521_194_638);
     assert_eq!(
         check(DRIVE_MOST, "whole"),
         Ok((DRIVE_MOST, None, Ok([50_331_648, 8_200]), attach.clone()))
