@@ -91,7 +91,8 @@ use sha2::{Digest, Sha256};
 use crate::bind::record_step::{RecordStep, step};
 #[cfg(any(test, kestrike_lab))]
 use crate::bind::{
-    AUTHORITY_NAME, DISPLACED_SUFFIX, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record,
+    AUTHORITY_NAME, DISPLACED_SUFFIX, DROP_RECORD_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX,
+    staged_record,
 };
 use crate::bind::{
     DisplacedTaken, Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock,
@@ -2315,7 +2316,7 @@ pub fn lab_client<'l>(
     Ok((lock, client, (shard, host, NAMESPACE)))
 }
 
-/// Whether `name` is the authority record or its staging entry, in any ASCII case, as a directory that folds
+/// Whether `name` is the record `record` or its staging entry, in any ASCII case, as a directory that folds
 /// names by ASCII case resolves it. The state directory has no case folding, which no code checks, so the
 /// spellings by ASCII case are a guard beyond that premise. A directory that gives a name a second spelling
 /// by another rule, a short alias or a fold beyond ASCII, resolves spellings this does not tell and is
@@ -2323,13 +2324,22 @@ pub fn lab_client<'l>(
 /// such a name for staging through the bytes it drops, which keeps the record writer and the admission off
 /// it, and a reset removes by the spellings its text lists and not by that wider reservation.
 #[cfg(any(test, kestrike_lab))]
+fn spelled(name: &[u8], record: &str) -> bool {
+    let named = staged_record(name).unwrap_or(name);
+    name.is_ascii() && named.eq_ignore_ascii_case(record.as_bytes())
+}
+
+/// Whether `name` is the authority record or its staging entry, in any ASCII case ([`spelled`]).
+#[cfg(any(test, kestrike_lab))]
 fn authority(name: &[u8]) -> bool {
-    let record = staged_record(name).unwrap_or(name);
-    name.is_ascii() && record.eq_ignore_ascii_case(AUTHORITY_NAME.as_bytes())
+    spelled(name, AUTHORITY_NAME)
 }
 
 /// Whether `name` is one of the volume's local records in the state directory, in any ASCII case: the
-/// authority record, its staging entry, a retained refusal or a single-reach hold.
+/// authority record, its staging entry, a retained refusal, a single-reach hold, or the record of a cleared
+/// checkpoint or its staging entry ([`spelled`]). A reset removes that record with the volume's others: the
+/// record names a tenure by `(g, owner, E)`, a reset starts the volume's generations again, and a record
+/// that stood behind it could read as the new volume's own.
 #[cfg(any(test, kestrike_lab))]
 fn local_record(name: &std::ffi::OsStr) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -2337,7 +2347,10 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
     let retained = |prefix: &str| {
         (name.get(..prefix.len())).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
     };
-    authority(name) || retained(REFUSAL_PREFIX) || retained(UNCONFIRMED_PREFIX)
+    authority(name)
+        || spelled(name, DROP_RECORD_NAME)
+        || retained(REFUSAL_PREFIX)
+        || retained(UNCONFIRMED_PREFIX)
 }
 
 /// The order a reset removes the store directory's entries in: the last one stands until the local records
@@ -2909,11 +2922,12 @@ fn unguarded(
 /// behind it, created where it was absent as every open of the store creates it. A local record is told by
 /// its name alone ([`local_record`]): on a state directory that does not fold case, the reset also removes
 /// the regular files whose names are an ASCII-case spelling of the authority record's name or a staged
-/// spelling of it (the staging suffix in any ASCII case, with a trailing period behind it among them), or
+/// spelling of it (the staging suffix in any ASCII case, with a trailing period behind it among them), the
+/// same spellings of the name of the record of a cleared checkpoint, or
 /// that open with a retained record's prefix in any ASCII case. No writer of the owner's
 /// makes such a name, the admission refuses the configuration and the key file under each, and only the
-/// directory's user or root can place one. A name that holds a byte outside ASCII is no spelling of the
-/// authority record's name or of its staged name, whatever the record writer's reservation of staging
+/// directory's user or root can place one. A name that holds a byte outside ASCII is no spelling of either
+/// record's name or of its staged name, whatever the record writer's reservation of staging
 /// names makes of it, and a file under one stands behind a reset. A sync answers for the
 /// removals of its own run: it proves nothing of a removal whose sync an earlier run reported as failed,
 /// which the next mount of the file system shows.
