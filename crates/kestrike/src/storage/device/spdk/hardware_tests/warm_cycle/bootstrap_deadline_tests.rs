@@ -31,12 +31,14 @@ impl<'a> Start<'a> for Sim<'a> {
 
     fn halted(&mut self, mut disk: Self::Disk) -> Result<(), Cut> {
         let left = self.control().map_or(0, SimControl::outstanding);
-        let ended = left == 0 || disk.quiesce() == QuiesceStatus::Stopped;
-        let stopped = self.stop_driver(disk);
-        match ended {
-            true => stopped,
-            false => Err(Cut::unproven(format!("{left} commands stay in flight")).behind(stopped)),
+        if left == 0 || disk.quiesce() == QuiesceStatus::Stopped {
+            return self.stop_driver(disk);
         }
+        // The rig's `Ok` proves the stop and ends the driver's queue, so a stop with no proof is one that the rig refuses.
+        let refuses = std::mem::replace(&mut self.stop_refuses, true);
+        let stopped = self.stop_driver(disk);
+        self.stop_refuses = refuses;
+        Err(Cut::unproven(format!("{left} commands stay in flight")).behind(stopped))
     }
 }
 
