@@ -102,9 +102,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_read(token, device, memory) }?;
         commanded(1);
-        (self.out).asked(token, device.byte_len(), || {
-            self.disk.geometry().queue_depth
-        });
+        (self.out).asked(token, device, || self.disk.geometry().queue_depth);
         Ok(())
     }
 
@@ -118,9 +116,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_write(token, device, memory) }?;
         commanded(1);
-        (self.out).sent(token, device.byte_len(), || {
-            self.disk.geometry().queue_depth
-        });
+        (self.out).sent(token, device, || self.disk.geometry().queue_depth);
         Ok(())
     }
 
@@ -139,9 +135,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
         unsafe { self.disk.submit_write_list(token, device, pieces) }?;
         commanded(1);
-        (self.out).sent(token, device.byte_len(), || {
-            self.disk.geometry().queue_depth
-        });
+        (self.out).sent(token, device, || self.disk.geometry().queue_depth);
         Ok(())
     }
 

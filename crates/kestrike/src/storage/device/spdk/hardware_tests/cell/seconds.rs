@@ -1,4 +1,4 @@
-//! For each second of a phase, the tally reports the least count of write commands outstanding at a poll's start, the median write time, the poll-gap time and the bytes of successful writes.
+//! For each second of a phase, the tally reports the minimum outstanding write count at a poll's start, the median write time, the poll-gap time and the bytes of successful writes. It counts payload writes by length, writes that begin below the payload, and breaks in the commands' contiguity.
 //!
 //! [`begin`] opens the thread's tally. Before each driver poll, the timed loop passes its microsecond reading to [`turn`]. The first such reading starts second 0. [`Out`] counts at the boundary where [`Capped`](super::cap::Capped) calls its driver. [`end`] returns the phase's [`Second`]s.
 //!
@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 
 use serde_json::{Value, json};
 
-use crate::storage::{Classification, CommandToken, Completion, CompletionSink, Disk};
+use crate::storage::{Classification, CommandToken, Completion, CompletionSink, DeviceRange, Disk};
 
 pub(crate) const SECOND_US: u64 = 1_000_000;
 const OCTAVE_STEPS: u32 = 5;
@@ -34,21 +34,53 @@ fn span(step: usize) -> (u64, u64) {
     }
 }
 
+const SIZES_FROM: [u32; 2] = [128 << 10, 252 << 10];
+
+/// Counts the write commands the driver takes in one second.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Payload {
+    /// Counts payload writes in three length ranges: below 128 KiB, 128 KiB up to but excluding 252 KiB, and 252 KiB or more.
+    pub(crate) sizes: [u64; 3],
+    /// Counts writes that begin below the payload.
+    pub(crate) outside: u64,
+}
+
+impl Payload {
+    fn took(&mut self, payload_from: u64, device: DeviceRange) {
+        if device.start() < payload_from {
+            self.outside += 1;
+            return;
+        }
+        let len = device.byte_len();
+        self.sizes[SIZES_FROM.iter().filter(|&&from| len >= from).count()] += 1;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Second {
     pub(crate) writes_out_least: Option<u32>,
     pub(crate) write_at_drive_us: Option<u64>,
     pub(crate) poll_gaps_us: Option<u64>,
     pub(crate) written_bytes: u64,
+    /// Passing `None` to [`payload_from`] disables payload counts.
+    pub(crate) payload: Option<Payload>,
+    /// Counts commands whose start offset differs from the preceding command's end offset.
+    pub(crate) apart: Option<u64>,
 }
 
 impl Second {
     pub(crate) fn stated(&self) -> Value {
+        let payload = |count: fn(Payload) -> u64| self.payload.map(count);
         json!([
             self.writes_out_least,
             self.write_at_drive_us,
             self.poll_gaps_us,
-            self.written_bytes
+            self.written_bytes,
+            payload(|payload| payload.sizes[0]),
+            payload(|payload| payload.sizes[1]),
+            payload(|payload| payload.sizes[2]),
+            payload(|payload| payload.outside),
+            self.apart,
         ])
     }
 }
@@ -88,6 +120,8 @@ struct Closed {
     least: Option<u32>,
     median_us: Option<u64>,
     bytes: u64,
+    payload: Payload,
+    apart: u64,
     gaps_from: usize,
 }
 
@@ -99,6 +133,9 @@ struct Tally {
     timed: u32,
     gaps: Box<[u64]>,
     bytes: u64,
+    payload: Payload,
+    apart: u64,
+    behind: Option<u64>,
     closed: Vec<Closed>,
     gap_steps: Vec<(u16, u64)>,
 }
@@ -128,12 +165,18 @@ thread_local! {
     static TALLY: RefCell<Option<Tally>> = const { RefCell::new(None) };
     static COMMANDS: Cell<[Commands; 2]> = const { Cell::new([NONE; 2]) };
     static TIMES_READS: Cell<bool> = const { Cell::new(true) };
+    static PAYLOAD_FROM: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// Whether the calling thread notes the time of each read command. The note and its look-up cost tens of nanoseconds a read, which
 /// a hit on a local drive pays for with a share of its time.
 pub(crate) fn times_reads(on: bool) {
     TIMES_READS.set(on);
+}
+
+/// Sets the payload start offset for the calling thread's volume.
+pub(crate) fn payload_from(start: Option<u64>) {
+    PAYLOAD_FROM.set(start);
 }
 
 pub(crate) fn begin() {
@@ -167,6 +210,9 @@ impl Tally {
             timed: 0,
             gaps: vec![0; STEPS].into_boxed_slice(),
             bytes: 0,
+            payload: Payload::default(),
+            apart: 0,
+            behind: None,
             closed: Vec::new(),
             gap_steps: Vec::new(),
         }
@@ -195,6 +241,15 @@ impl Tally {
         }
     }
 
+    fn took(&mut self, kind: usize, device: DeviceRange) {
+        let apart = self.behind.is_some_and(|behind| behind != device.start());
+        self.apart += u64::from(apart);
+        self.behind = Some(device.end());
+        if kind == WRITES {
+            self.payload.took(PAYLOAD_FROM.get().unwrap_or(0), device);
+        }
+    }
+
     fn ended(&mut self, sent_us: u64, whole: Option<u32>) {
         self.bytes = self.bytes.saturating_add(u64::from(whole.unwrap_or(0)));
         if sent_us != UNREAD && self.polled_us != UNREAD {
@@ -220,6 +275,8 @@ impl Tally {
             least: self.least.take(),
             median_us,
             bytes: std::mem::take(&mut self.bytes),
+            payload: std::mem::take(&mut self.payload),
+            apart: std::mem::take(&mut self.apart),
             gaps_from: self.gap_steps.len(),
         });
         for (step, sum) in (0u16..).zip(self.gaps.iter_mut()) {
@@ -263,6 +320,8 @@ impl Tally {
                 write_at_drive_us: second.median_us,
                 poll_gaps_us: second.least.and(median).map(|_| gaps),
                 written_bytes: second.bytes,
+                payload: PAYLOAD_FROM.get().map(|_| second.payload),
+                apart: TIMES_READS.get().then_some(second.apart),
             }
         };
         self.closed.iter().zip(ends).map(stated).collect()
@@ -371,15 +430,25 @@ impl Out {
         phase != 0
     }
 
-    pub(crate) fn sent(&mut self, token: CommandToken, bytes: u32, depth: impl FnOnce() -> u32) {
-        if self.took(token, bytes, WRITES, depth) {
+    pub(crate) fn sent(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        depth: impl FnOnce() -> u32,
+    ) {
+        if self.took(token, device, WRITES, depth) {
             self.writes += 1;
         }
     }
 
-    pub(crate) fn asked(&mut self, token: CommandToken, bytes: u32, depth: impl FnOnce() -> u32) {
+    pub(crate) fn asked(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        depth: impl FnOnce() -> u32,
+    ) {
         if TIMES_READS.get() {
-            self.took(token, bytes, READS, depth);
+            self.took(token, device, READS, depth);
         } else if PHASE.get() != 0 {
             counted(READS, |commands| commands.count += 1);
         }
@@ -388,17 +457,20 @@ impl Out {
     fn took(
         &mut self,
         token: CommandToken,
-        bytes: u32,
+        device: DeviceRange,
         kind: usize,
         depth: impl FnOnce() -> u32,
     ) -> bool {
         let open = self.open(depth);
         if open {
             counted(kind, |commands| commands.count += 1);
+            TALLY.with_borrow_mut(|tally| {
+                tally.iter_mut().for_each(|tally| tally.took(kind, device))
+            });
             self.table.put(Sent {
                 token: token.raw(),
                 at_us: NOW.get(),
-                bytes,
+                bytes: device.byte_len(),
                 kind,
                 live: true,
             });

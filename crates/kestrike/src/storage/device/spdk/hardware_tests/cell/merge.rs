@@ -776,7 +776,17 @@ struct Written {
     refill: Option<Keyed<Carried>>,
 }
 
-type Second = (Option<u32>, Option<u64>, Option<u64>, u64);
+type Second = (
+    Option<u32>,
+    Option<u64>,
+    Option<u64>,
+    u64,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
