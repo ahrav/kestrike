@@ -2076,7 +2076,7 @@
    "order": ["Write::Create(_) => Some(Version::FIRST),", "Write::Exact { expect, .. } => expect.next(),", "if reused || expected != Some(version) {"]},
   {"case": "the_committed_retirement_runbook_takes_a_record_as_admitted_only_on_a_row_the_tick_formed_from_it",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
-   "region": [{"after": "let unobserved = |shard: &ShardView, source| ShardPlan {"}, {"before": "Ok(Some(records)) if !records.record.storable() => {"}],
+   "region": [{"after": "let unobserved = |shard: &ShardView, source| ShardPlan {"}, {"before": "Ok(Some(records)) if !records.record.steered() => {"}],
    "order": ["state: ShardState::Unobserved(source),",
              "Err(source) => {",
              "let plan = unobserved(shard, *source);",
