@@ -8,7 +8,7 @@ use super::fetch::Outcome;
 use super::frame::{Kind, Status, parse};
 use super::geometry::FragmentGeometry;
 use super::owner::{OwnerConfig, OwnerError};
-use super::owner_tests::{OWNER, PRINCIPALS, RECEIPT_TURNS, key, payload};
+use super::owner_tests::{OWNER, PRINCIPALS, RECEIPT_TURNS, client_config, key, payload};
 use super::parked::{PLANT, Plant};
 use super::put_tests::{Scene, scene_with};
 use super::requests::RequestId;
@@ -70,6 +70,12 @@ fn gets(scene: &Scene<'_, '_>, peer: u16) -> u32 {
 }
 
 fn refused(scene: &mut Scene<'_, '_>, peer: usize, id: RequestId) -> bool {
+    for _ in 0..client_config(peer).fetch.retry_us / 100 + 3 {
+        if scene.clients[peer].outcome(id).is_none() {
+            let _ = scene.clients[peer].poll(scene.turn * 100);
+            scene.polls(1);
+        }
+    }
     let end = scene.clients[peer].outcome(id);
     end == Some(Outcome::Pressure(Status::RequestPressure)) && scene.clients[peer].retire(id)
 }
@@ -334,11 +340,20 @@ fn a_get_that_finds_no_place_takes_a_finished_hit_s_common_place_and_no_running_
         finished(scene, &held[..1]);
         assert_eq!(held_of(scene), (3, 0, 2), "a finished hit keeps its place");
         let own = ask(scene, 1, LONG_US);
-        assert!(past(scene), "the hit's datagram is on the wire");
+        let common = ask(scene, 1, LONG_US);
+        assert_eq!(
+            (common.1, scene.owner.serve_report().waited),
+            (None, 2),
+            "the hit's datagram is on the wire"
+        );
         assert_eq!((held_of(scene), given_up(scene)), ((3, 1, 2), 0));
         let _ = scene.clients[0].poll(scene.turn * 100);
-        let common = ask(scene, 1, LONG_US);
+        scene.polls(1);
         assert_eq!((held_of(scene), given_up(scene)), ((2, 2, 2), 1));
+        assert_eq!(scene.owner.serve_report().woken, 1);
+        for read in scene.control.held() {
+            scene.control.hold(read.token);
+        }
         assert!(past(scene), "peer 0's two other GETs still read");
         finished(scene, &held[1..]);
         let _ = scene.clients[0].poll(scene.turn * 100);
@@ -361,6 +376,26 @@ fn a_get_that_finds_no_place_takes_a_finished_hit_s_common_place_and_no_running_
             taken(scene, 1, &others, &[]),
             vec![complete(&payload(1_000, 1)); 3]
         );
+        assert_eq!((scene.live(), scene.owner.common_held()), (0, 0));
+    });
+}
+
+#[test]
+fn a_get_behind_its_client_s_running_reads_is_served_once_one_of_them_returns() {
+    over_the_rest(LONG_US, Plant::None, |scene, held| {
+        let counts = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.serve_report();
+            (report.waited, report.woken, report.refused_pressure.peer)
+        };
+        assert_eq!(counts(scene), (1, 0, 1), "premise: no read of three ended");
+        let (fifth, read) = ask(scene, 0, LONG_US);
+        assert_eq!((counts(scene), read), ((2, 0, 1), None));
+        let served = taken(scene, 0, &[held[0].0, fifth], &held[1..]);
+        assert_eq!(served, vec![complete(&payload(1_000, 1)); 2]);
+        assert_eq!(counts(scene), (2, 1, 1));
+        let rest = taken(scene, 0, &[held[1].0, held[2].0], &[]);
+        assert_eq!(rest, vec![complete(&payload(1_000, 1)); 2]);
+        rounds(scene, RECEIPT_TURNS);
         assert_eq!((scene.live(), scene.owner.common_held()), (0, 0));
     });
 }
@@ -518,6 +553,17 @@ fn repeated(scene: &Scene<'_, '_>, wire: u64) -> Option<Vec<u8>> {
     repeat
 }
 
+fn asked_again(scene: &mut Scene<'_, '_>, wire: u64) -> Vec<u8> {
+    for _ in 0..400 {
+        let _ = scene.clients[0].poll(scene.turn * 100);
+        if let Some(repeat) = repeated(scene, wire) {
+            return repeat;
+        }
+        scene.turns(1);
+    }
+    panic!("premise: the client asks again");
+}
+
 fn at_a_late_answer(body: impl FnOnce(&mut Scene<'_, '_>, &Held, u64, &[u8], &[u8]) -> u32) {
     over_the_rest(LONG_US, Plant::None, |scene, held| {
         uploaded(scene, 5, 0, &payload(900, 5));
@@ -527,16 +573,7 @@ fn at_a_late_answer(body: impl FnOnce(&mut Scene<'_, '_>, &Held, u64, &[u8], &[u
         let answer = answers(scene, wire);
         assert_eq!(answer.len(), 1, "premise: the first answer is on its way");
         given_up_at_rest(scene, held, &[]);
-        let mut repeat = None;
-        for _ in 0..400 {
-            let _ = scene.clients[0].poll(scene.turn * 100);
-            repeat = repeated(scene, wire);
-            if repeat.is_some() {
-                break;
-            }
-            scene.turns(1);
-        }
-        let repeat = repeat.expect("premise: the client asks again");
+        let repeat = asked_again(scene, wire);
         assert_eq!(held_of(scene), (2, 0, 1));
         let rests = body(scene, held, wire, &answer[0], &repeat);
         let rest = taken(scene, 0, &[held[1].0, held[2].0], &[]);
@@ -652,6 +689,10 @@ fn a_repeat_behind_a_give_up_counts_in_its_client_s_share() {
         );
         let before = refusals(scene);
         scene.nets[0].borrow_mut().inject(1, repeat);
+        scene.turns(2);
+        assert_eq!((held_of(scene), refusals(scene)), ((2, 2, 2), before));
+        let again = asked_again(scene, wire);
+        scene.nets[0].borrow_mut().inject(1, &again);
         scene.turns(2);
         assert_eq!((held_of(scene), refusals(scene)), ((2, 2, 2), before + 1));
         assert_eq!(answers(scene, wire).len(), 1);
