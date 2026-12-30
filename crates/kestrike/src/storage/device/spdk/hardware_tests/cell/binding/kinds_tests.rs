@@ -3585,7 +3585,7 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     let parting = [
         "Under these two kinds the owner's release behind its stop takes the end of the parting that the shared text states: it waits for the device until 100 ms ahead of that end.",
         "The owner admits its release, and an answer of the release, ahead of that end alone, and holds an answer at or behind that end as a refusal.",
-        "A write of the release in flight at that end can return after the end. The owner attempts to publish status 1 if the write returns before the service manager ends it.",
+        "A write of the release in flight at that end can return after the end. The owner attempts to publish status 1 once the write returns.",
         "Where that end has passed or is unread at the owner's check ahead of its release, the owner leaves the device as it stands, keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, attempts to publish status 1 and exits 1.",
         "Where the end passes during a release that returns its record, the record is gone and the owner attempts to publish status 1 and exits 1 with the block node unread.",
         "An owner that fails ahead of its open hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested. The block node must answer a whole read before a separate limit ends.",

@@ -74,7 +74,8 @@ alone: a fill of the held key at another version or of another class is served a
 At that state the owner lodges cell-hold.<ordinal>, one synced line that states the form, the run, the cycle,
 the start's ordinal, the instant, the fill's key and version and the owner's reading of CLOCK_MONOTONIC in
 microseconds, or null where the clock gave none, and then makes no call on the volume, the device or the
-socket: its thread parks until the process ends, so a stop of its unit ends it by the unit's stop timeout.
+socket: its thread parks until the process ends. A stop of its unit is left with an owner that is not shown
+ended, and it takes an order's kill, an interruption or the host's boot to end it.
 A device that ends every write of the fill inside one poll passes data-sent unheld, and the owner then
 acknowledges the fill. An asker that leaves ahead of the reply's last byte ends the arming.
 fill with the variable set holds the state directory open and reads and writes through that directory,

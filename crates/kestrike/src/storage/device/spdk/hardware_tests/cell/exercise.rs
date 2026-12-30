@@ -47,7 +47,8 @@ Run each ignored case as root in the host's PID namespace:
 where <binary> is the measure binary, whose subcommands owner, start, fill, stop and check run the cases of
 cell::commands.
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
-pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
+pattern and the ledger; stop asks the unit to end and, behind its end, releases the device and prints RELEASE;
+check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. Behind a warm
@@ -565,7 +566,7 @@ start's wait for the open record fails where the owner's confirmed ready record 
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
 Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
-stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
+a stop asks the unit to end and releases behind its end alone. start refuses a state directory that does not exist with exit 2
 and creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
 refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern

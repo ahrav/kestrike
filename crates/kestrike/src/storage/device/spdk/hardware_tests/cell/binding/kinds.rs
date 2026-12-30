@@ -1134,8 +1134,8 @@ const PARTING: &str = "\
 Under these two kinds the owner's release behind its stop takes the end of the parting that the shared text
 states: it waits for the device until 100 ms ahead of that end. The owner admits its release, and an answer of
 the release, ahead of that end alone, and holds an answer at or behind that end as a refusal. A write of the
-release in flight at that end can return after the end. The owner attempts to publish status 1 if the write
-returns before the service manager ends it. Where that end has passed or is unread at the owner's check ahead
+release in flight at that end can return after the end. The owner attempts to publish status 1 once the write
+returns. Where that end has passed or is unread at the owner's check ahead
 of its release, the owner leaves the device as it stands, keeps the record for this entry's stop case,
 storage::device::spdk::hardware_tests::cell::binding::kinds::stop, attempts to publish status 1 and
 exits 1. Where the end passes during a release that returns its record, the record is gone and the owner

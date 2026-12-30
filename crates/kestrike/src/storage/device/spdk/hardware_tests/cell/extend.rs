@@ -1,5 +1,6 @@
-//! `Extending` asks the service manager, once each period, to extend the stop timeout of the unit this process
-//! runs in. Each ask is one datagram to the unit's notify socket.
+//! `Extending` asks the service manager, once each period, for more time for the stop of the unit this process
+//! runs in. Each ask is one datagram to the unit's notify socket. The cell's own launch states no stop timeout,
+//! so the asks hold off only a manager that keeps one all the same.
 
 use std::ffi::OsStr;
 use std::io;
