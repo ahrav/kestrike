@@ -2063,8 +2063,8 @@ refusal's code it prints `unread_units`, `first_unread_unit`, `unread_blocks`, `
 `disputed_units`, `disputed_blocks`, `second_reads`, `first_unit_read` and `first_lsn_read` (the type `Unread` of
 the storage's open reason). The line
 carries these fields only where the load is refused, and it counted a unit or a block unread, or a failed command whose units each then
-read alone. Such a command adds `failed_reads`, the count of them, and `failed_read_units`, the first unit of each. They are no damage: the host report carries no field for them and
-no row fires on them. The recovery line of an owner that served a hit prints the count under `failed-reads` and the
+read alone. Such a command adds `failed_reads`, the count of them, and `failed_read_units`, the first unit of each. They are no damage. An owner that goes on to serve counts each
+in `entries.read_failed`, and `read-failed` fires on the rise ([RB-route-device](RB-route-device.md)). The recovery line of an owner that served a hit prints the count under `failed-reads` and the
 first unit of each such command under `failed-read-units`, with `-` where there is none. The open line of a start that
 a command past its 30 s bound ended prints `failed_reads` and `failed_read_units` alone, behind
 `MetadataOutcome::Bootstrapping`, where such a command came first. A load that lost
@@ -4612,8 +4612,9 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   states that park and what serves the shard again. The device is compared first, so a record of format 7 can meet
   both causes under that build, and an artifact that writes wide formats ends the second alone: name both in the
   escalation unless an open line of that incarnation names the check. On either format compare
-  the `reach:` line with the kind and the PCI pair that the host's mappings name. The read of the host's mappings
-  file: `TBD - BLOCKS EXECUTION`. Retain the volume, change neither the record nor the mappings by hand, and
+  the `reach:` line with the kind and the PCI pair that the host's mappings name. On that host
+  `kestrike-inspect plan --config <file>` prints the mapping's kind behind `kind=`; the read of its PCI pair:
+  `TBD - BLOCKS EXECUTION`. Retain the volume, change neither the record nor the mappings by hand, and
   escalate to `{escalation_owner}` with the entry, the `format:` and `reach:` lines and the mapping where it was read.
   A `window` park is a setting to correct: `window_us` in the owner's configuration file is above 10,000,000
   microseconds (`SingleReachCheck::Window`, `WINDOW_MAX_US` in `failover/single_reach.rs`). The refusal comes ahead of

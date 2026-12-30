@@ -2378,7 +2378,8 @@ directory and the host disagree on, after a key change on one side, or a report 
   `status.json` in this step and in step F2: where that Action allows no read of `status.json`, make none,
   of it or of any other name in `{state_dir}`, and go where that Action sends. Then compare
   the host's entry in `report_keys` of `{directory_file}` with the key the host derives
-  (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a
+  (`TBD - BLOCKS EXECUTION`: no command prints a host's report key, and no step gives a file of a report that the
+  host sealed, over which `kestrike-reconciler report` ends 1 with `Tag` where the two keys differ); read the directory's `version` history for a
   key edit. On this tree the reconciler's report source answers `Unreachable` for every host, so no report reaches
   the tag check and `report-forged` cannot fire from the service.
 - **Expected invariant:** a refused report leaves in place the last report that the loop accepted from the host. It
