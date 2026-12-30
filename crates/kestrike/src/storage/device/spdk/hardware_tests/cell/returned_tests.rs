@@ -304,7 +304,7 @@ impl Cycle {
         };
         publish(&self.held(), &record_name("open", ordinal), &line);
         let noted = serde_json::json!({
-            "form": 2,
+            "form": 3,
             "run": self.base().run,
             "cycle": self.base().cycle,
             "ordinal": ordinal,
@@ -317,6 +317,8 @@ impl Cycle {
             "seed": SEED,
             "keys": KEYS,
             "queue": null,
+            "ceiling_ns": 1_000_000,
+            "recovery": null,
         });
         let name = record_name("gated", ordinal);
         publish(&self.held(), &name, &format!("{noted}\n"));

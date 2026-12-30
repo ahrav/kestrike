@@ -229,7 +229,12 @@ fn holds_twin(
     if wanted.depth.is_some() {
         wanted.depth = Some(Depth::from(crate::json::Integer::from(bound + 1)));
     }
-    if name == "join-pass-publication-safety" {
+    if [
+        "join-pass-publication-safety",
+        "join-coverage-replacement-safety",
+    ]
+    .contains(&name.as_str())
+    {
         wanted.deadline = Some(5400_u64.into());
     }
     if let Some((old, new)) = replaced {
@@ -284,16 +289,39 @@ fn reduced(name: &str, old: &str, new: &str) -> String {
 #[test]
 fn the_replacement_cases_hold_the_recorded_searches_of_coverage_preserve_over_their_own_module() {
     let prefix = "join-coverage-replacement-";
-    let models = [
+    // Each copy holds its model's two steps and its witnesses as two comments.
+    let held = |text: String, marks: [(&str, &str); 4]| {
+        let text = marks.iter().fold(text, |text, (old, new)| {
+            assert_eq!(text.matches(old).count(), 1, "{old}");
+            text.replace(old, new)
+        });
+        assert_eq!(text.matches("/*").count(), 2);
+        assert_eq!(text.matches("*/").count(), 2);
+        text
+    };
+    let coverage = [
+        ("  action step = any {\n", "  /* action step = any {\n"),
         (
-            "coverage.qnt",
-            reduced(
-                "coverage.qnt",
-                "  pure val REQUESTS = 6\n",
-                "  pure val REQUESTS = 13\n",
-            ),
+            "answer(t, WIDE, v) },\n  }\n",
+            "answer(t, WIDE, v) },\n  } */\n",
         ),
-        ("preserve.qnt", first_module("preserve.qnt")),
+        ("  val witnessFencedAll = ", "  /* val witnessFencedAll = "),
+        ("pages.get(p).sat)\n}\n", "pages.get(p).sat) */\n}\n"),
+    ];
+    let limited = reduced(
+        "coverage.qnt",
+        "  pure val REQUESTS = 6\n",
+        "  pure val REQUESTS = 13\n",
+    );
+    let preserve = [
+        ("  action step = any {\n", "  /* action step = any {\n"),
+        ("    corrupt(u),\n  }\n", "    corrupt(u),\n  } */\n"),
+        ("  val witnessWarm = ", "  /* val witnessWarm = "),
+        ("st.live.get(k) != 0)\n}\n", "st.live.get(k) != 0) */\n}\n"),
+    ];
+    let models = [
+        ("coverage.qnt", held(limited, coverage)),
+        ("preserve.qnt", held(first_module("preserve.qnt"), preserve)),
     ];
     let cases = listed(prefix);
     assert_eq!(cases.len(), REPLACEMENT.len());
@@ -315,31 +343,31 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
         "safety",
         "safety",
         None,
-        "1fcb429e87eb7d3f24805fb3b5c2c1a38d7cb3160085926dc46b1b3e48a2da19",
+        "997ef445ad4db4ac5003bb9eff2885ffe9c39d9653329acbff093b9aefd87c88",
     ),
     (
         "reach-witnessLostBeforeCommit",
         "witnessLostBeforeCommit",
         None,
-        "05d283902f22b2c8e7375894f656b7457d557f723ee7522f6e2597baa3879336",
+        "45b066cf5776426924c8610e55a427d0feec8ce9f4bb58f0013f33a0b97a1424",
     ),
     (
         "reach-witnessUnknownPublishRecovered",
         "witnessUnknownPublishRecovered",
         None,
-        "d3ccb855e706e3a7a190115b54c8dfd870ff8cbd7c308b38067cbcf5b279a137",
+        "19ccdc3d8160bd50f1a6d7eccf262df9a9ad3bc54273cd4e9f1637550bf35c40",
     ),
     (
         "reach-witnessLostAfterCommit",
         "witnessLostAfterCommit",
         None,
-        "a8180bf0400184017ab18d50c8ec04de511ff8280d393fd4f501b20ebe625a15",
+        "f13ae4e1316631c0e93149379d9e7a20a757419d15534cfe4a59e012167d09dc",
     ),
     (
         "reach-witnessAppliedBehindLoss",
         "witnessAppliedBehindLoss",
         None,
-        "b678b2cbdcb52c038723dd3a45d1fc0216bf5310f34996d01ca93d15752a5244",
+        "2008efe04e6e71202d4da82fad6c9ebafa6b0450234d5141ae5995c4f98a32d7",
     ),
     (
         "mutant-publish-before-read-back",
@@ -348,7 +376,7 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
             "pub == 0, back == STAGE, joint(\"submit\"),",
             "pub == 0, joint(\"submit\"),",
         )),
-        "b97126fa91c79d7a2da75176107ae94a789deffdfc49591ec91092f38f6461c0",
+        "85e3dfdd9107664239dbd04a86c7f1af1f5568b8c57f4bc1f3627c3c287a6e2a",
     ),
     (
         "mutant-replay-from-earlier-cut",
@@ -357,7 +385,7 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
             "if (not(commits)) keepS else if (waits) S::publishPass else S::landAsked,",
             "keepS,",
         )),
-        "ea07c570f144dac19774323607fd2f12ed77421d830e2f2eea8285fbeb4ac096",
+        "8021315faa7dfd8d7c6e31f4ffbb2fbbb7a670f7446aaf16a1b80ebcf4d42e60",
     ),
 ];
 

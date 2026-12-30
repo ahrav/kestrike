@@ -273,6 +273,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         self.disk.long_write()
     }
 
+    fn long_read(&self) -> u32 {
+        self.disk.long_read()
+    }
+
     unsafe fn submit_read(
         &mut self,
         _: CommandToken,
@@ -1741,6 +1745,9 @@ fn served(
     };
     let _composed = composing(Composition::Cache { named: None });
     let base = &exercise.base;
+    if let Err(why) = super::pass::Loaded::unwritten(&base.state, ordinal) {
+        return usage(&why);
+    }
     let instance = (binder.host().instance_and_boot()).map(|(instance, _)| instance);
     let tenure = |road: &mut Return, lock| {
         let (tenure, start) = ((shape, pattern), (ordinal, lock));

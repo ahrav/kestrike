@@ -161,6 +161,7 @@ fn a_start_takes_the_form_of_each_start_that_entered_a_tenure_whatever_became_of
     let lost = [
         "ready",
         "instant",
+        "loaded",
         "successor",
         "returned",
         "gated",
@@ -394,7 +395,9 @@ fn a_start_hands_its_unit_the_form_and_another_word_ends_it_and_the_owner_with_2
     let expected = [
         "KESTRIKE_CELL_INSTANT",
         "KESTRIKE_CELL_POINT",
+        "KESTRIKE_FIS_TIMEOUT_US",
         "KESTRIKE_CELL_ENDINGS",
+        "KESTRIKE_CELL_CEILING",
         "KESTRIKE_CELL_TAKEOVER",
     ];
     assert_eq!(start_read, expected, "the start");

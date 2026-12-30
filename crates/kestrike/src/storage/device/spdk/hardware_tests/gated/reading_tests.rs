@@ -7533,11 +7533,11 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
-/// record, a gated owner ten more: its endings record, its recording disk's four, its instant, successor,
+/// record, a gated owner eleven more: its endings record, its recording disk's four, its instant, loaded, successor,
 /// returned and gated records and its record of its last status; and the fixture owner one more, its hold record.
 /// No other command writes them. So one of them that stands at an earlier start with no tenure record is what is
 /// left of a tenure whose own record is gone, and the first-tenure rule takes it as an entered tenure: the device
-/// may hold that tenure's writes. For each of the fifteen, standing alone, those of the gated owner and the fixture
+/// may hold that tenure's writes. For each of the sixteen, standing alone, those of the gated owner and the fixture
 /// owner as an empty entry, and the status and hold records as one that ends in a cut line too: a start and an
 /// owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
@@ -7561,6 +7561,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("overwrite", String::new()),
             ("readback", String::new()),
             ("instant", String::new()),
+            ("loaded", String::new()),
             ("successor", String::new()),
             ("returned", String::new()),
             ("gated", String::new()),
@@ -7584,7 +7585,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
         (json!(false), json!(UNREAD)),
     );
     let first = Armed::First(HELD);
-    for at in 0..17 {
+    for at in 0..18 {
         // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -7750,7 +7751,7 @@ fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
         let (_, body) = source.split_once(command).unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();
         let steps = [
-            "Given::read(&instant::crash_words(var))",
+            "Given::launching(&instant::crash_words(var))",
             "let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));",
             cell_s,
         ];

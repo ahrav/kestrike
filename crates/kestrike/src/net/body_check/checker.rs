@@ -281,6 +281,15 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
         Some(verdict)
     }
 
+    /// True when the checker's thread has a verdict standing for each job out.
+    #[cfg(test)]
+    pub(crate) fn answered(&self) -> bool {
+        match &self.mode {
+            Mode::Thread { verdicts, .. } => verdicts.standing() == self.out(),
+            Mode::Inline { .. } => true,
+        }
+    }
+
     pub fn failed(&self) -> bool {
         match &self.mode {
             Mode::Thread { shared, .. } => shared.ended.load(Ordering::Acquire) != 0,
