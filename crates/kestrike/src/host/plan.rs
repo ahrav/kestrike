@@ -392,7 +392,7 @@ const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least.
 pub(crate) const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
-const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
+pub(crate) const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// Each checkpoint unit in a capture pass consumes two I/O units of the recovery I/O share.
 const UNIT_SHARE: u64 = 2 * IO_UNIT as u64;
 
