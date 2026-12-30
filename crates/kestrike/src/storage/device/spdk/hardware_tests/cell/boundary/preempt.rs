@@ -6,12 +6,11 @@
 //! host's start waited, and each row behind it counts as one behind the boundary. The record states what the former's
 //! host knows. The preempt itself stands in the successor's fence record, on the other host.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value};
 use sha2::Digest;
 
-use super::super::exercise::record_name;
 use super::super::ledger::Ledger;
 use super::super::tools::hex;
 use super::super::units::digest_formed;
@@ -78,12 +77,6 @@ impl Beside {
             ordinal: number("ordinal"),
             session: number("session"),
         }
-    }
-
-    /// `stream` is the path of the former's pending record: it stands beside the open record at `open`, under the name that
-    /// it has on the former's host.
-    pub(crate) fn stream(&self, open: &Path) -> Option<PathBuf> {
-        Some(open.with_file_name(record_name("pending", self.ordinal?)))
     }
 }
 

@@ -11,7 +11,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
@@ -26,8 +25,9 @@ use super::super::super::cell::pattern::{Act, Fate, Pattern};
 use super::super::super::cell::rules::{Arm, Event, Opening};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
+use super::super::super::io2::tenure_tests::lifecycle_once_free;
 use super::super::boundary::{
-    ASKED, DETACHED, FORMER, LISTED, Listening, SESSION, SUCCESSOR, marking, probing,
+    ASKED, DETACHED, FORMER, LISTED, Listening, SESSION, SUCCESSOR, mark, probing,
 };
 use super::super::commands::cause;
 use super::super::commands_tests::remote;
@@ -43,7 +43,6 @@ use super::fence::Fence;
 use super::fence_tests::{Run, standing, without};
 use super::form::Form;
 use super::hosts_tests::{Plant, Step, stepped};
-use super::marked::mark;
 use super::records::Pending;
 use super::verdict::Taking;
 use crate::bind::record_step::{RecordStep, scripted_run};
@@ -174,23 +173,15 @@ impl Crossing {
         let [former, successor] = ["former", "successor"].map(|role| instance_of(&self.step, role));
         INSTANCE.set(Some(former.clone()));
         let given = [(FORMER, former.as_str()), (SUCCESSOR, successor.as_str())];
-        let words: HashMap<String, OsString> = (given.iter().chain(more))
+        let form = form.map(|form| ("TAKEOVER", form.word()));
+        let words: HashMap<String, OsString> = (given.iter().chain(&form).chain(more))
             .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.into()))
             .collect();
         let var = |name: &str| words.get(name).cloned();
-        let of = (issued(), shape().bytes);
+        let of = (own_euid(), (issued(), shape().bytes));
         let exercise = &self.former().exercise;
         let mut out = Vec::new();
-        let exit = match form {
-            Some(form) => {
-                let by = ((own_euid(), form), of);
-                mark(&var, exercise, by, (listening, timing), &mut out)
-            }
-            None => {
-                let seen = (SystemTime::now(), listening);
-                marking(&var, exercise, own_euid(), seen, &mut out)
-            }
-        };
+        let exit = mark(&var, exercise, of, (listening, timing), &mut out);
         (exit, String::from_utf8(out).unwrap())
     }
 
@@ -645,6 +636,32 @@ fn mark_refuses_each_record_of_the_former_that_bounds_no_takeover_and_leaves_no_
     let unarmed = crossing.marks_as(None, &detach);
     refused(2, unarmed, "a detach's mark over an armed start");
 
+    let filling = Book::open(dir, &crossing.former().exercise.header()).unwrap();
+    refused(2, crossing.marks(), "a fill that holds the ledger");
+    drop(filling);
+    let held = lifecycle_once_free(dir).unwrap();
+    refused(
+        2,
+        crossing.marks(),
+        "a command that holds the lifecycle lock",
+    );
+    drop(held);
+    let [own, other] = ["former", "successor"].map(|role| instance_of(&crossing.step, role));
+    for (words, what) in [
+        (&[(FORMER, other.as_str())][..], "one cell twice"),
+        (&[(SUCCESSOR, own.as_str())], "this host twice"),
+        (
+            &[(FORMER, other.as_str()), (SUCCESSOR, own.as_str())],
+            "the two cells swapped",
+        ),
+        (
+            &[(SUCCESSOR, "host-b")],
+            "a successor that is no instance ID",
+        ),
+    ] {
+        refused(2, crossing.marks_as(Some(crossing.form), words), what);
+    }
+
     assert_eq!(crossing.marks().0, 0, "the whole records");
     let marked = crossing.boundary();
     assert_eq!(crossing.marks(), (2, String::new()), "a second mark");
@@ -675,13 +692,15 @@ fn mark_waits_for_the_former_s_end_ahead_of_its_look_and_states_none_at_its_limi
     let limit_us = crossing.former().base().limit_s * 1_000_000;
     let waits = |comes: bool| {
         std::fs::remove_file(&end).unwrap();
-        // A rule on the start itself decides ahead of the wait, which this pause would not outlive.
+        // The rules on the start decide ahead of the wait: with no end on file this call would else pause.
         let other = crossing.marks_as(Some(Form::Refused), &[]);
         assert_eq!(other, (2, String::new()), "another form than the start's");
         let (now, pauses) = (Cell::new(1_000_u64), Cell::new(0));
         let mut clock = || Some(now.get());
         let mut pause = |_| {
             pauses.set(pauses.get() + 1);
+            // Another command of the former can take the lifecycle lock while `mark` waits.
+            drop(lifecycle_once_free(crossing.former().dir()).unwrap());
             now.set(now.get() + limit_us / 4);
             if comes && pauses.get() == 3 {
                 crossing.ends(&cause);
@@ -1656,7 +1675,7 @@ fn probe_asks_nothing_over_another_start_s_record_and_keeps_each_reply() {
         assert_eq!(crossing.boundary().unwrap()["replies"], replies);
         assert_eq!(told(&crossing.checks(|_| {})), "check:6");
     });
-    // An entry that another writer put in the place of the record that `probe` wrote stays.
+    // Another writer's entry in the place of the record that `probe` wrote stays.
     let (staged, theirs) = (dir.join("cell-boundary.1.tmp"), b"another writer's\n");
     let put = Cell::new(false);
     let observe = move |at| {

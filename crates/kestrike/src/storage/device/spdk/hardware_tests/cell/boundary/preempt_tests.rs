@@ -220,8 +220,8 @@ fn the_opening_rows_of_a_ledger_are_counted_only_where_the_bytes_are_the_reading
     assert_eq!(rows(of(0)), None, "no header");
 }
 
-/// A reading of the ledger is one of a regular file inside a ledger's size. A device with no end would hold its reader,
-/// and a file past the size its hashing, and each is refused at once.
+/// A reading of the ledger is one of a regular file inside a ledger's size. A device with no end would hold its reader
+/// and a larger file its hashing, so each is refused at once.
 #[test]
 fn a_reading_of_the_ledger_takes_a_regular_file_inside_a_ledger_s_size() {
     let scratch = Scratch::new();

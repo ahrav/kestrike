@@ -1454,9 +1454,9 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
     }
 }
 
-/// The second host starts behind the line of `pending`, so a reading that bounds no rows of the cycle's ledger is told
-/// ahead of it: a torn row behind the last whole one, and the rows of another cycle. No later command gives such a cycle a
-/// result.
+/// The second host starts behind the line of `pending`, so `pending` tells ahead of it a reading that bounds no rows of the
+/// cycle's ledger: one with a torn row behind the last whole one, and one of another cycle's rows. No later command would
+/// give such a cycle a result.
 #[test]
 fn pending_prints_no_line_over_bytes_that_are_no_whole_rows_of_the_cycle() {
     for torn in [true, false] {

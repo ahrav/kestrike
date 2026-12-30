@@ -34,7 +34,7 @@ use super::super::successor as overtaking;
 use super::commands::{issuing, overtaken};
 use super::fence::{Fence, Issuer};
 use super::form::{EXTENTS, Form};
-use super::records::{Of, Pending, Reread};
+use super::records::{Answer, Of, Pending, Reread};
 
 /// The rule that a boundary of another start than the pair's former fails by.
 const FORMER: &str = "check:former";
@@ -109,7 +109,8 @@ impl Carried {
                 "the peer's ledger is another file than the boundary record states".to_owned(),
             );
         }
-        let stream = (preempt.beside.stream(open))
+        let stream = (preempt.beside.ordinal)
+            .map(|ordinal| open.with_file_name(record_name(Pending::KIND, ordinal)))
             .ok_or_else(|| "the peer's open record states no ordinal".to_owned());
         Ok(Self {
             boundary,

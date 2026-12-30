@@ -31,6 +31,7 @@ use super::reading::launched;
 use super::takeover::{self, Form};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
+use crate::failover::evidence::Pair;
 use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
     ERA, Layout, MIN_SLOTS, ShardRecord, VolumeId, VolumeRecord, prefix_floor, slot_units,
@@ -171,17 +172,29 @@ fn printed(out: &mut impl Write, line: &str) -> i32 {
 /// preempt on a made mark ([`takeover::mark`]).
 pub(crate) fn mark_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
-    let stated = stated_as(var, caller).and_then(|exercise| Ok((exercise, Form::read(var)?)));
-    match stated {
-        Ok((exercise, Some(form))) => {
-            let of = ((0, form), (demanded(), exercise.base.bytes));
+    match stated_as(var, caller) {
+        Ok(exercise) => {
+            let of = (0, (demanded(), exercise.base.bytes));
             let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
-            takeover::mark(var, &exercise, of, (&answering, timing), &mut Printed)
+            mark(var, &exercise, of, (&answering, timing), &mut Printed)
         }
-        Ok((exercise, None)) => {
-            let seen = (SystemTime::now(), &answering as Listening<'_>);
-            marking(var, &exercise, 0, seen, &mut Printed)
+        Err(why) => usage(&why),
+    }
+}
+
+/// `mark` is [`mark_command`] behind its exercise. The takeover's word alone selects the boundary's form.
+pub(super) fn mark(
+    var: Var<'_>,
+    exercise: &Exercise,
+    (owner, of): (u32, (Pair, u64)),
+    (listening, timing): (Listening<'_>, Timing<'_>),
+    out: &mut impl Write,
+) -> i32 {
+    match Form::read(var) {
+        Ok(Some(form)) => {
+            takeover::mark(var, exercise, ((owner, form), of), (listening, timing), out)
         }
+        Ok(None) => marking(var, exercise, owner, (SystemTime::now(), listening), out),
         Err(why) => usage(&why),
     }
 }
