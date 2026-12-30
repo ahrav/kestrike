@@ -3316,6 +3316,19 @@ at once, a step of 256 blocks 51 and a step of 2,048 blocks 409, so an owner who
 than its step holds grants keeps the others waiting for a publication ahead
 of them.
 
+A grant that no byte follows holds its room until the PUT's deadline, which the
+owner caps at 30 s (`max_wait_us` in `crates/kestrike/src/host/plan.rs`), or
+until its client opens a session again. Under 256 keys the step is 64 blocks,
+so one client that dies with its share of the 23 grants of an `nvme` owner can
+stop the PUTs of every other client for that long. Each PUT that waits
+meanwhile ends failed at its own deadline with none of its bytes sent. On a
+simulated drive the PUTs of one client stood still for 28 s beside one dead
+client of two, and for 29 s beside two of three, up to the thirtieth second.
+Set `keys_max` to 256 or more on a drive with more than one client: the step
+is then 256 blocks, and no PUT of the same runs waited
+(`host::plan::tests::flush::clients_that_die_with_grants_stop_the_others_until_30_s_under_256_keys_and_at_256_do_not`).
+No device ran for these figures.
+
 A checkpoint pass alone raises the journal's capacity. Ahead of it a PUT's
 grant also leaves one block in 128 of the region for INVALIDATEs, 32 at the
 most, and an eviction or an expiry is refused where it would take one of
