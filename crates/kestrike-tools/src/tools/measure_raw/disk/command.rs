@@ -624,7 +624,7 @@ impl Command<'_> {
                 self.host.overwrites.most.as_secs()
             )),
             Ok(Ok(None)) => Err(format!(
-                "fio's run passed {} s, and {GONE}",
+                "fio's end and its output were not read within {} s, and {GONE}",
                 limit.as_secs()
             )),
             Ok(Err(error)) => {

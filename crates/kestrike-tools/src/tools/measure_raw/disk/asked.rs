@@ -521,9 +521,9 @@ that changes and returns between two of these reads is not seen. device_commands
 that the device queues of the rung hold together, one fewer than its entries for each.
 device_in_flight is a bound worked out from these and no reading: at most so many of
 asked_in_flight are whole at the device, since each request takes as many commands as the smallest
-size asked needs. It counts whole requests: commands of one request more for each device queue can be
-at the device, and it can be 0 while requests work, where each takes more commands than a queue holds. The
-rest waits in the kernel, but for neighbouring writes that it merges into one command. load_ahead_s
+size asked needs. It counts whole requests: commands of further requests can be at the device too, up
+to device_commands in all, and it can be 0 while requests work, where each takes more commands than a
+queue holds. A command that finds no entry waits in the kernel, which merges neighbouring writes into one. load_ahead_s
 is 12 s for each rung of the same climb right ahead of this one that asked for as much in flight or
 more, back to the first that asked for less, and this one's warm-up; a point has its warm-up alone.
 A rung or a point is taken where each queue ran its 10 s and all ran at least half of them together.

@@ -4941,8 +4941,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   descriptor; a rewrite of the file in place is not covered. fio counts the processors online by
   its own C library, and the command by the kernel's list.
 - A signal that was ignored when the command started stays ignored, as SIGHUP is under `nohup`.
-  `--limit-s` bounds the waits and the runs of fio; the making of the record, its first sync, its
-  write and the reads of the drive's facts stand outside it.
+  `--limit-s` bounds the waits and the runs of fio. It cuts short neither the making of the record, its first
+  sync and its write, nor the reads of the drive's facts, nor, on the kernel's road, the wait for a killed fio to
+  end, which a drive that stops answering holds for as long as the kernel's own timeouts take.
 - Read a climb's `ceiling` alone. It is the rate of the rung that a climb ended on, run once more
   behind the doublings that raised nothing. `best_rung` can stand above it, since a drive can serve
   a burst to the first load that asks for more than it holds. A burst that outlasts the repeat still
@@ -5032,8 +5033,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   regions. `queue_entries` of a drive are the entries of one device queue. `device_commands` is the
   commands that the device queues of the rung hold together, one fewer than its entries for each.
   `device_in_flight` is a bound worked out from these and no reading. It counts whole requests:
-  commands of one request more for each device queue can be at the device, and it can be 0 while
-  requests work, where each takes more commands than a queue holds. Both read null on the road through SPDK.
+  commands of further requests can be at the device too, up to `device_commands` in all, and it can be 0
+  while requests work, where each takes more commands than a queue holds. Both read null on the road through SPDK.
   `exit` is 1 and `refusal` holds the cause where the command ended early, where a climb of a sweep
   on one road is unsettled, or where a load and size of a sweep on both roads holds no ceiling.
 
