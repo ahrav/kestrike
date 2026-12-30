@@ -32,7 +32,8 @@ use crate::storage::{
     ServingClock, Storage, Turn,
 };
 
-const PARK: Duration = Duration::from_micros(200);
+/// Between two turns of the loop that keeps the drive, as long as the pause of the product's own lane (`host/lane.rs`).
+const PARK: Duration = Duration::from_millis(1);
 /// The new keys that each owner fills and every sibling is then asked for.
 const THEIRS: u64 = 256;
 /// The phases of fills that are offered until each stands. No figure is made of them.
