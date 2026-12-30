@@ -1049,14 +1049,17 @@ fn a_serial_that_the_binder_s_grammar_refuses_is_refused_ahead_of_any_act() {
 const LIMITED: &str = "KESTRIKE_TEST_MEASURE_RAW_LIMITED";
 
 #[test]
-fn the_host_s_limit_on_a_file_s_size_is_the_soft_one() {
-    let name = "the_host_s_limit_on_a_file_s_size_is_the_soft_one";
+fn the_host_s_limits_on_a_file_s_size_and_on_open_files_are_the_soft_ones() {
+    let name = "the_host_s_limits_on_a_file_s_size_and_on_open_files_are_the_soft_ones";
     if started_again(LIMITED).is_some() {
-        let limit = (Host::own().file_size)().expect("the limit reads");
+        let host = Host::own();
+        let limit = (host.file_size)().expect("the limit reads");
         assert_eq!(limit, 1 << 30);
+        let files = (host.files)(&host.root).expect("the limit reads");
+        assert_eq!(files, 77);
         return;
     }
-    let lowered = "set +o posix; ulimit -S -f 1048576 && exec \"$0\" \"$@\"";
+    let lowered = "set +o posix; ulimit -S -f 1048576 && ulimit -S -n 77 && exec \"$0\" \"$@\"";
     let mut role = std::process::Command::new("/bin/bash");
     role.args(["-c", lowered]);
     role.arg(std::env::current_exe().expect("this program"));

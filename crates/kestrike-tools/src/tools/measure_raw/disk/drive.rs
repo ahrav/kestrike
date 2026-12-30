@@ -86,7 +86,13 @@ impl Host {
     }
 }
 
-fn soft_limit(resource: libc::__rlimit_resource_t) -> io::Result<u64> {
+/// The C libraries give a resource's number unlike types.
+#[cfg(target_env = "gnu")]
+type Resource = libc::__rlimit_resource_t;
+#[cfg(not(target_env = "gnu"))]
+type Resource = libc::c_int;
+
+fn soft_limit(resource: Resource) -> io::Result<u64> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
