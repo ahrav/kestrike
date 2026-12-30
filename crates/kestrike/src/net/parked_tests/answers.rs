@@ -785,8 +785,9 @@ fn a_parked_frame_the_link_carries_twice_counts_once() {
 /// and the GET's outcome behind it. The reader sends the GET's first frame
 /// and is not polled again until the owner's one answer waits at its end of
 /// the link. With `raise`, the case then writes the route table that the
-/// scene's clients share: it binds the shard's route two activated epochs
-/// above the tenure of the reader's session, with no session admitted,
+/// scene's clients share: it binds the shard's route at the next activated
+/// epoch above the tenure of the reader's session, whose value is two
+/// higher, with no session admitted,
 /// ahead of that poll.
 fn an_answer_received_under_the_route(raise: bool) -> (u32, u64, Option<Outcome>) {
     let mut shown = None;
