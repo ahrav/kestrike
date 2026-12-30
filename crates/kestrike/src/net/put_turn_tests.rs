@@ -2607,12 +2607,12 @@ fn uploads_that_wait_for_a_write_command_count_toward_a_turn_s_grants_and_the_fi
         assert_eq!(scene.owner.put_report().live_peak, 4);
         scene.owner.bound_open_writes(commands);
         take_granted();
-        GRANTS_AT.set(2);
+        GRANTS_AT.set(Some(2));
         let granted = [(); 2].map(|()| {
             scene.polls(1);
             (take_granted(), ready(&mut scene))
         });
-        GRANTS_AT.set(32);
+        GRANTS_AT.set(None);
         assert_eq!(
             granted,
             [(2, [2, 0]), (2, [0, 2])],
