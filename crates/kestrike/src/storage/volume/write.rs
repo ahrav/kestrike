@@ -80,16 +80,8 @@ pub(crate) struct WriteSet {
     pub(crate) generation: u64,
 }
 
-/// The commands of the longest record whose parts a fill gathers.
-pub(crate) const GATHERED: usize = 4;
-
-/// The runs of a gathered record's third and fourth parts, beside the two of its [`Pair`].
-type Further<'a> = [ListRun<'a>; GATHERED - 2];
-
 pub(super) struct Lending<'a> {
     pairs: Box<[Pair<'a>]>,
-    /// One entry for each pair on a volume that gathers, and none on another.
-    further: Box<[Further<'a>]>,
     of: Box<[u16]>,
     live: u32,
     /// The storage's count of fills that ended without their volume, as the last walk read it: while it stands, no pair's fill has ended.
@@ -127,21 +119,16 @@ impl Lending<'_> {
         }
     }
 
-    pub(super) fn bytes(write_sets: u32, (fills, pieces, gathers): (usize, usize, bool)) -> usize {
+    pub(super) fn bytes(write_sets: u32, fills: usize, pieces: usize) -> usize {
         let pairs = Self::pairs(fills, pieces);
         let run = ListRun::heap_bytes(pieces);
         let slots = Self::slots(write_sets, pairs);
-        let further = match gathers {
-            true => size_of::<Further<'_>>().saturating_add(run.saturating_mul(GATHERED - 2)),
-            false => 0,
-        };
-        let pair = size_of::<Pair<'_>>().saturating_add(run.saturating_mul(2));
         pairs
-            .saturating_mul(pair.saturating_add(further))
+            .saturating_mul(size_of::<Pair<'_>>().saturating_add(run.saturating_mul(2)))
             .saturating_add(slots.saturating_mul(size_of::<u16>()))
     }
 
-    pub(super) fn new(write_sets: u32, (fills, pieces, gathers): (usize, usize, bool)) -> Self {
+    pub(super) fn new(write_sets: u32, fills: usize, pieces: usize) -> Self {
         let pair = || Pair {
             runs: [
                 ListRun::with_capacity(pieces),
@@ -150,11 +137,8 @@ impl Lending<'_> {
             set: None,
         };
         let pairs: Box<[Pair<'_>]> = (0..Self::pairs(fills, pieces)).map(|_| pair()).collect();
-        let further = pairs.iter().filter(|_| gathers);
-        let further = further.map(|_| std::array::from_fn(|_| ListRun::with_capacity(pieces)));
         let slots = Self::slots(write_sets, pairs.len());
         Lending {
-            further: further.collect(),
             pairs,
             of: vec![NO_PAIR; slots].into_boxed_slice(),
             live: 0,
@@ -169,19 +153,10 @@ impl<'a> Lending<'a> {
         (self.pairs.get(pair)?.set == Some(set)).then_some(pair)
     }
 
-    /// Run `run` of `pair`: a gathered record's part by its index, and of another record the header's run and the later one.
-    fn run(&mut self, pair: usize, run: usize) -> &mut ListRun<'a> {
-        match run.checked_sub(2) {
-            None => &mut self.pairs[pair].runs[run],
-            Some(further) => &mut self.further[pair][further],
-        }
-    }
-
     fn release(&mut self, pair: usize) {
-        let further = self.further.get_mut(pair).into_iter().flatten();
         let held = &mut self.pairs[pair];
         if let Some(set) = held.set.take() {
-            held.runs.iter_mut().chain(further).for_each(ListRun::clear);
+            held.runs.iter_mut().for_each(ListRun::clear);
             self.of[set.slot as usize] = NO_PAIR;
             self.live -= 1;
         }
@@ -329,7 +304,6 @@ pub(crate) struct WriteCut {
     join: u32,
     pages_out: Option<u32>,
     lends_large: bool,
-    gathers: bool,
     part: u32,
     max: u32,
 }
@@ -346,13 +320,6 @@ impl WriteCut {
             true => self.part,
             false => self.max,
         }
-    }
-
-    /// SIDE-BY-SIDE: whether the parts of an extent of `units` units wait in the fill for the record's last byte and then leave one behind another. `whole` states whether the extent is its object's only one. A record of more than [`GATHERED`] parts, which is longer than the volume's longest command, keeps none: a fill has places for that many.
-    pub(crate) fn gathers(self, units: u32, whole: bool) -> bool {
-        let len = u64::from(units) * IO_UNIT as u64;
-        let fits = len <= GATHERED as u64 * u64::from(self.part);
-        self.gathers && whole && fits && self.lists(units)
     }
 
     fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {
@@ -676,19 +643,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_max as usize
     }
 
-    /// SIDE-BY-SIDE: whether commands wait for the volume, so that a record's parts are worth keeping together: a read waits for the read share, the writes hold half or more of their share, or [`write_room`](Self::write_room) is less than the parts of a record. A volume below that has operations to spare, and a part that leaves early there shortens the wait for the last ones.
-    pub(crate) fn presses_parts(&self) -> bool {
-        self.waiting.share()
-            || self.write_room() < self.write_max.div_ceil(self.write_part)
-            || 2 * self.write_held >= self.write_and_metadata_shares()
-    }
-
     pub(crate) fn cut(&self) -> WriteCut {
         WriteCut {
             join: self.write_join,
             pages_out: self.pages_out,
             lends_large: self.lends_large,
-            gathers: self.gathers,
             part: self.write_part,
             max: self.write_max,
         }
@@ -869,7 +828,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
         };
-        let run = self.lending.run(pair, run);
+        let run = &mut self.lending.pairs[pair].runs[run];
         let listed = match pad {
             true => self.table.list_padded(run, piece),
             false => self.table.list(run, piece),
@@ -881,7 +840,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn lent_run(&mut self, set: WriteSet, run: usize) -> Option<Listing<'_, 'a>> {
         self.writes.get(set.slot, set.generation)?;
         let pair = self.lending.pair(set)?;
-        Some(self.table.listing(self.lending.run(pair, run)))
+        Some(self.table.listing(&mut self.lending.pairs[pair].runs[run]))
     }
 
     /// `front` returns `true` when the first piece of `set`'s first run accepts `header` into its front pad and extends to cover it. A missing pair or empty first run yields `false`.
@@ -903,7 +862,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unreachable!("a segment with a lent run belongs to a write set that holds a pair")
         };
         let mut at = at;
-        let run = self.lending.run(pair, run);
+        let run = &mut self.lending.pairs[pair].runs[run];
         self.report.write_lists_copied += u64::from(!run.is_empty());
         for hold in run.drain() {
             let bytes = hold.bytes();
@@ -1108,7 +1067,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (result, listed) = match listed {
             None => (self.table.submit_write(buffer, range), false),
             Some((pair, run, head, tail)) => {
-                let holds = self.lending.run(pair, run);
+                let holds = &mut self.lending.pairs[pair].runs[run];
                 let result = (self.table).submit_write_list(buffer, head, holds, tail, range);
                 (result, true)
             }

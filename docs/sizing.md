@@ -1113,25 +1113,15 @@ bytes reads it in two commands of 131,072 bytes. A volume of 16,000
 operations and 4,000,000,000 bytes has 1.05 operations for each 262,144
 bytes and reads it in one command, as an owner with no stated rate does. The
 table's shares, the gets and the puts are those of whole buffers at each
-count, so a read's commands take read commands that stand free. A read that
-finds fewer free than it has commands waits until it finds them all, the reads
-that come later wait behind it, and its commands leave one behind another.
+count, so a read's further commands take read commands that stand free and
+wait where none does.
 
 A put writes by the same cut: a record of more than 131,072 bytes leaves in
 write commands of 65,536 bytes on this volume, each once its own fragments are
 in and checked, and the one with the record's header leaves last. A body of
 253,888 bytes arrives in 32 fragments, 8 to a command: its first write leaves
 with fragment 16 and its last with fragment 32, where its one write would
-leave. That order keeps a body that is refused while it arrives from having
-its header on the volume, and it protects nothing at a power cut, since open
-commands land in any order. While a get waits for a read command, or half or
-more of the write commands are taken, or fewer stand free than such a record
-has parts, its parts wait in the owner. They leave once the record is whole
-and checked and a write command is free for each, one behind another. A put
-that came later takes no command meanwhile, and one that came earlier goes
-ahead. A put that finds no free write buffer for its next part sends the
-parts it holds at once. So each command of
-a get lies inside one write command. The writes
+leave. So each command of a get lies inside one write command. The writes
 take no read slot, and a turn of the owner submits at most 16 of them where
 one command carries a whole record and a turn submits 8.
 
