@@ -682,12 +682,12 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   waits `tick_us + detach_settle_us` from its second survey (RECORD-SETTLED); every owner's store client ends
   each call within the `store_deadline_us` its periods were built with; the cited case passes at the commit
   that opens the standby gate; REQUEST-SETTLE is accepted by name, with a longest observed time below
-  `detach_settle_us`; for a change from which the fence mark's confirmation binds, the build writes the fence mark; and, in a zone with a disk that one host reaches, each of
+  `detach_settle_us`; for the change from which the fence mark's confirmation binds and for each later one, the build writes the fence mark; and, in a zone with a disk that one host reaches, each of
   those premises holds. `detach_settle_us` exceeds `LISTING_HOLD_US` by more than the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay.
 - **Timeout:** none.
 - **Deviation:** two reconcilers can run in one zone with overlapping lives, an owner's store call can
   outlast its `store_deadline_us`, the cited case fails or is absent, REQUEST-SETTLE is accepted by nobody or a
-  recorded request acted later than `detach_settle_us`, the build writes no fence mark for a change from which that confirmation binds, one of those premises fails or its
+  recorded request acted later than `detach_settle_us`, the build writes no fence mark for the change from which that confirmation binds or for a later one, one of those premises fails or its
   read cannot be made in a zone with a disk that one host reaches, or no stated bound on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay fits inside `detach_settle_us` less `LISTING_HOLD_US`: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
