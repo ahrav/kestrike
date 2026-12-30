@@ -2663,9 +2663,9 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   line with no row. A line of the source that holds white space alone, which the backslash takes
   with the line feed, or nothing but the backslash that carries the text on, holds no such byte
   and is no starting line. The first form stands on the line on which its literal opens,
-  where its `#!` stands. An `exec` of an absolute path in a script's text, which the item above
-  takes with the line on which the literal opens, is a line of that item alone and no starting
-  line beside it.
+  where its `#!` stands. An `exec` of an absolute path on a later line of a script's text, which the
+  item above takes with the line on which the literal opens, is a line of that item alone and no
+  starting line beside it.
 
   Where a Rust source opens with an interpreter line as the compiler tells one, a shell's
   among them, the rule reads

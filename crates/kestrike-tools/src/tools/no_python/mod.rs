@@ -119,7 +119,7 @@ fn help() -> String {
          absolute path to such a name; and a literal that spells a script's text, opening with\n\
          #! and a word that does not open with [, in which the word behind an exec on a later\n\
          line is such an absolute path, its name on one line of the file. A comment\n\
-         passes, and so does a start the file spells in no such form.\n\n\
+         passes, and so can a start the file spells in no such form.\n\n\
          A line of a file whose name ends in .rs, outside the rule's own directories\n\
          crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
          starts a Python interpreter as well, and passes on a row of the port list as every\n\

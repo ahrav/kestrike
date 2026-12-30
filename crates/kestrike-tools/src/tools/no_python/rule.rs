@@ -1845,8 +1845,8 @@ fn calls(ahead: &[u8]) -> bool {
 /// source that holds white space alone, which the backslash takes with the line feed, or only
 /// the backslash that carries the text on, holds no such byte. The first form stands on
 /// the line on which its literal opens, where its `#!` stands. So does an `exec` of an
-/// absolute path in a script's text, which [`launches`] takes with the line on which the
-/// literal opens: the form stays on that line, so the one start is one finding. A
+/// absolute path on a later line of a script's text, which [`launches`] takes with the line on
+/// which the literal opens: the form stays on that line, so the one start is one finding. A
 /// literal is read for a form only where its text holds the letters as the source spells them,
 /// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
 /// is that of its own bytes. The function reads one source by its text, so these pass it: a
