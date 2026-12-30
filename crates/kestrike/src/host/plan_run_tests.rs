@@ -4,19 +4,21 @@
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
+use super::first_pass::ask;
 use super::pace::Projected;
 use super::{
-    LAB, ROUND_US, Round, SlotRun, Stepping, TURN_ROUNDS, Upload, WHOLE_SLOT, configured, get,
-    hdd_facts, holding_mib, opened, planned_on, put_for, rotating, single_reach_served,
+    LAB, REQUESTS, ROUND_US, Round, SlotRun, Stepping, TURN_ROUNDS, Upload, WHOLE_SLOT, configured,
+    get, hdd_facts, holding_mib, opened, planned_on, put_for, rotating, single_reach_served,
     turning_key,
 };
 use crate::bind::DeviceKind;
-use crate::failover::records::FIRST_SLOT_UNIT;
-use crate::host::Exit;
+use crate::failover::records::{FIRST_SLOT_UNIT, delta_blocks};
 use crate::host::config::{Config, ENGINE_BYTES};
 use crate::host::duties::capture_tests::project_members;
+use crate::host::duties::roll_tests;
 use crate::host::recover::Role;
 use crate::host::serve::loop_tests::journal_units;
+use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, UploadOutcome};
 use crate::storage::IO_UNIT;
@@ -244,8 +246,8 @@ enum Plant {
     FailedRead,
     /// The third transfer of the first write fails.
     FailedWrite,
-    /// The tenure stops this many rounds behind the pass's first turn at the device.
-    Stop(u64),
+    /// The pass is the tenure's second, and a restart is asked this many rounds behind its first turn at the device.
+    Restart(u64),
 }
 
 const HELD: u64 = 40;
@@ -257,6 +259,7 @@ struct Ran {
     commands: Vec<(u64, Operation, u32, u32)>,
     /// The round of the pass's first turn at its unit commands.
     given: Option<u64>,
+    /// The record names the pass's checkpoint at the end.
     published: bool,
     /// The units of the stage that stand whole in the slot at the end.
     whole: u32,
@@ -270,9 +273,9 @@ impl Ran {
     }
 }
 
-/// Runs the first pass of a tenure on a rotating disk over a stage of [`STAGE`] units, each its number in its last
-/// four bytes, to its publication or to the stop.
-fn first_pass(plant: Plant) -> Ran {
+/// Runs one pass of a tenure on a rotating disk over a stage of [`STAGE`] units, each its number in its last four bytes,
+/// to its publication or to the end of the tenure that a restart asks for.
+fn pass(plant: Plant) -> Ran {
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: 32_768,
@@ -289,11 +292,33 @@ fn first_pass(plant: Plant) -> Ran {
     let layout = plan.layout();
     let (mut ran, mut rounds) = (Ran::default(), 0_u64);
     let (mut start, mut held, mut planted) = (None::<u64>, None, false);
+    let second = matches!(plant, Plant::Restart(_));
+    let mut stood = None::<u64>;
+    REQUESTS.set(second.then(Vec::new));
+    roll_tests::reset();
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         let capture = round.control.capture();
         round.control.clear_capture();
-        let given = WHOLE_SLOT.get().and_then(|(_, run)| run.given);
+        let run = WHOLE_SLOT.get().map_or(each, |(_, run)| run);
+        if second && run.passes == 0 {
+            return;
+        }
+        if second && !run.running && start.is_none() {
+            // The changes above the first pass's cut make the second due at the ceiling and leave an exit its reach.
+            TURN_ROUNDS.set(20);
+            let blocks = delta_blocks(&layout);
+            let cut = *stood.get_or_insert(volume.shard().cut);
+            let above = round.storage.with_suffix(|log| log.head() - cut);
+            if above.is_ok_and(|above| above < blocks * 3 / 8) {
+                for _ in 0..2_000 {
+                    let _ = round.storage.probe_append(round.now * 1_000);
+                }
+            }
+            return;
+        }
+        TURN_ROUNDS.set(1);
+        let given = run.given;
         if let (None, Some((_, slot, _))) = (start, given) {
             let first = layout.prefix_unit(slot, 0).expect("the slot's first unit");
             (start, ran.given) = (Some(first * IO_UNIT as u64), Some(rounds));
@@ -350,12 +375,16 @@ fn first_pass(plant: Plant) -> Ran {
         if let Some((token, _)) = held.filter(|(_, until)| rounds == *until) {
             round.control.release(token);
         }
-        let stops = match (plant, ran.given) {
-            (Plant::Stop(behind), Some(given)) => rounds >= given + behind,
-            _ => volume.shard().checkpoint.is_some(),
-        };
-        if stops {
-            round.stop.store(true, Ordering::Relaxed);
+        match (plant, ran.given) {
+            (Plant::Restart(behind), Some(given)) => {
+                if rounds == given + behind {
+                    ask(&volume, 1);
+                }
+            }
+            _ if volume.shard().checkpoint.is_some() => {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            _ => {}
         }
     };
     let exit = single_reach_served(
@@ -366,8 +395,14 @@ fn first_pass(plant: Plant) -> Ran {
         (1, Some(LAB)),
         script,
     );
-    assert_eq!(exit, Exit::Stopped, "{plant:?}: {ran:?}");
-    ran.published = volume.shard().checkpoint.is_some();
+    REQUESTS.set(None);
+    let ends = match second {
+        true => Exit::Rerun(Rerun::Planned),
+        false => Exit::Stopped,
+    };
+    assert_eq!(exit, ends, "{plant:?}: {ran:?}");
+    let record = volume.shard();
+    ran.published = record.checkpoint.is_some() && stood.is_none_or(|cut| record.cut != cut);
     let start = start.expect("the pass reached its units") as usize;
     let media = volume.media.borrow();
     let unit = |at: u32| {
@@ -399,7 +434,7 @@ fn behind(first: &[(Operation, u32, u32)]) -> Vec<(Operation, u32, u32)> {
 
 #[test]
 fn a_pass_on_a_rotating_disk_sends_each_run_of_1_mib_at_once_and_moves_64_units_of_it_a_turn() {
-    let ran = first_pass(Plant::Nothing);
+    let ran = pass(Plant::Nothing);
     assert_eq!(ran.sent(), behind(&[(WRITE, 0, RUN), (READ, 0, RUN)]));
     assert_eq!((ran.published, ran.whole), (true, STAGE), "{ran:?}");
     let given = ran.given.expect("the pass ran");
@@ -415,7 +450,7 @@ fn a_pass_on_a_rotating_disk_sends_each_run_of_1_mib_at_once_and_moves_64_units_
 #[test]
 fn a_unit_that_changed_in_any_transfer_of_a_run_is_found_and_written_again_alone() {
     for torn in [0, 63, 64, 200, 255] {
-        let ran = first_pass(Plant::Torn(torn));
+        let ran = pass(Plant::Torn(torn));
         let first = [
             (WRITE, 0, RUN),
             (READ, 0, RUN),
@@ -429,7 +464,7 @@ fn a_unit_that_changed_in_any_transfer_of_a_run_is_found_and_written_again_alone
 
 #[test]
 fn a_transfer_that_fails_fails_its_whole_run_once_every_other_transfer_has_ended() {
-    let ran = first_pass(Plant::FailedRead);
+    let ran = pass(Plant::FailedRead);
     let first = [(WRITE, 0, RUN), (READ, 0, RUN), (READ, 0, RUN)];
     assert_eq!(ran.sent(), behind(&first));
     let at: Vec<u64> = ran.commands.iter().map(|command| command.0).collect();
@@ -439,31 +474,38 @@ fn a_transfer_that_fails_fails_its_whole_run_once_every_other_transfer_has_ended
     );
     assert_eq!((ran.published, ran.whole), (true, STAGE), "{ran:?}");
 
-    let ran = first_pass(Plant::FailedWrite);
+    let ran = pass(Plant::FailedWrite);
     let first = [(WRITE, 0, RUN), (WRITE, 0, RUN), (READ, 0, RUN)];
     assert_eq!(ran.sent(), behind(&first));
     assert_eq!((ran.published, ran.whole), (true, STAGE), "{ran:?}");
 }
 
-/// The stops fall in each turn of the first run: while its buffer fills, while its write is out, while its read-back
-/// is, and between the turns that compare it.
+/// A restart that finds the pass under way takes the checkpoint that stands and drops the pass. The requests fall in
+/// each turn of the pass's first run: while its buffer fills, while its write is out, while its read-back is, and
+/// between the turns that compare it.
 #[test]
-fn a_stop_at_any_turn_of_a_run_publishes_no_checkpoint_and_sends_no_part_of_a_run() {
-    let whole = first_pass(Plant::Nothing);
+fn a_restart_asked_at_any_turn_of_a_run_ends_behind_that_run_and_publishes_no_part_of_the_pass() {
+    let whole = pass(Plant::Restart(1_000));
     let given = whole.given.expect("the pass ran");
     let at = |nth: usize| whole.commands[nth].0 - given;
     let mut sent = Vec::new();
     for rounds in (0..=at(0) + 1).chain(at(1) - 1..=at(1) + 6) {
-        let ran = first_pass(Plant::Stop(rounds));
-        assert!(!ran.published, "a stop {rounds} rounds behind: {ran:?}");
-        let whole = |&(_, _, unit, units): &(u64, Operation, u32, u32)| {
-            unit.is_multiple_of(RUN) && units == RUN
-        };
-        assert!(ran.commands.iter().all(whole), "{rounds}: {ran:?}");
-        sent.push(ran.commands.len());
+        let ran = pass(Plant::Restart(rounds));
+        assert!(!ran.published, "asked {rounds} rounds behind: {ran:?}");
+        let runs = ran.sent();
+        assert!(
+            [
+                &[][..],
+                &[(WRITE, 0, RUN)],
+                &[(WRITE, 0, RUN), (READ, 0, RUN)]
+            ]
+            .contains(&&runs[..]),
+            "asked {rounds} rounds behind: {ran:?}"
+        );
+        sent.push(runs.len());
     }
     assert!(
-        sent.is_sorted() && [0, 1, 2].iter().all(|count| sent.contains(count)),
-        "premise: the stops fall ahead of the write, behind it and behind the read-back: {sent:?}"
+        sent.is_sorted() && [1, 2].iter().all(|count| sent.contains(count)),
+        "premise: the requests fall ahead of the read-back and behind it: {sent:?}"
     );
 }
