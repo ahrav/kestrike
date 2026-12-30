@@ -42,10 +42,12 @@
 //!   within the shard; the recovery attempt count and the detector's nomination count restart under a new
 //!   `WriterId::boot`. The contract's `resets` map names each count's reset identity, and its `reset_identities`
 //!   map gives the report fields that key each identity.
-//! - HELD-SHAPE: a restart that ended held at a named check reports one diagnostic entry, whose shape
+//! - HELD-SHAPE: a restart that ended held at a named check hands its host one diagnostic entry, whose shape
 //!   [`VolumeEntry::held_shape`] names: role `Owner`, phase `Held`, the exit label `held`, its recovery part, and as
 //!   its tenure the `(g, 2E)` of the `(g, owner, E)` its refusal names ([`held_tenure`]), a record the restart read
-//!   or the one its acknowledged bump wrote. The tenure identifies that record and can equal the tenure of the
+//!   or the one its acknowledged bump wrote. A bump for which the store client returned a denial, a rejection or a
+//!   failed condition builds none, and a hand-over can be given up, so a report without the entry does not show that
+//!   no restart held. The tenure identifies that record and can equal the tenure of the
 //!   earlier session that set `E`. Every other field reads null or unavailable, so the entry starts a series of
 //!   its recovery part alone. The decoder accepts an entry of phase held beside a tenure and a refused recovery
 //!   part whose next step is `hold` only in one of the held shapes.
@@ -1102,8 +1104,9 @@ thread_local! {
 }
 
 impl Recovery {
-    /// Whether this is the recovery part of a restart held after a bump whose reply is unknown: kind `restart`,
-    /// outcome `refused`, check `bump`, next `hold` and store class `unknown`.
+    /// Whether this is the recovery part of a restart held after a bump that the store client returned as unknown, one
+    /// throttled first and then refused or not sent among them: kind `restart`, outcome `refused`, check `bump`, next
+    /// `hold` and store class `unknown`.
     pub fn unknown_bump_hold(&self) -> bool {
         #[cfg(test)]
         let store = (self.store).map(|class| match ANY_STORE_CLASS.get() {
@@ -1789,7 +1792,8 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
     epoch.is_activated().then_some((read.generation, epoch))
 }
 
-/// [`VolumeEntry::held_shape`] classifies the final entry of an incarnation that ended held.
+/// The shapes [`VolumeEntry::held_shape`] tells apart among the final entries of incarnations that ended held. Such an
+/// entry can have none of them, as one that names no tenure does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldShape {
     BumpUnknown,
@@ -1926,11 +1930,11 @@ impl VolumeEntry {
             && self.serving == Some(serving::State::Serving)
     }
 
-    /// Whether this is the diagnostic entry of a restart held after a bump whose reply is unknown (HELD-RESTART): role
-    /// `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, the recovery part of
-    /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flip, exit
-    /// request, count or duration. Its tenure is [`held_tenure`] of the `(g, owner, E)` the restart read: the shard
-    /// record stands at `E` or, when the bump committed, at `E + 1`. That tenure names no session of the held
+    /// Whether this is the diagnostic entry of a restart held after a bump that the store client returned as unknown
+    /// (HELD-RESTART): role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, the recovery
+    /// part of [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state,
+    /// flip, exit request, count or duration. Its tenure is [`held_tenure`] of the `(g, owner, E)` the restart read:
+    /// the shard record stands at `E` or, when the bump committed, at `E + 1`. That tenure names no session of the held
     /// incarnation and can equal the tenure of the earlier session whose bump set `E`, so a reader that keys a series
     /// or a join on an entry's tenure tells this entry apart by this predicate. A decoded entry of phase `Held` beside
     /// that recovery part and a tenure meets it, since [`VolumeEntry::decode`] refuses that phase, recovery part and

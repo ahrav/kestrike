@@ -822,9 +822,10 @@ on a shard it watches an action of, its view reads this entry in the owner's las
 the gate halts `restart-refused` ([RB-wave](RB-wave.md#step-5-a-halted-wave)) while the row prints no `RestartHeld`.
 
 Every other hold of this section whose incarnation ended `Exit::Held` hands its host a final status
-(`held_status` in `host/recover.rs`), three holds apart: a bump that the store denied, rejected or refused on its
-condition reads class `refused` as the bump that was not sent does, and the host code builds no final status for
-it. The agent latches each other hold's status and each report seals its entry through the next
+(`held_status` in `host/recover.rs`), three holds apart: a bump for which the store client returned a denial, a
+rejection or a failed condition reads class `refused` as the bump that was not sent does, and the host code builds no
+final status for it. A bump throttled first and then refused or not sent returns as unknown and is none of the three.
+The agent latches each other hold's status and each report seals its entry through the next
 incarnation's `Starting` status, so `hold-store` fires once for a fault whose reruns each end inside the restart
 grace. The grace counts from the first `Starting` status labelled held that the agent takes behind the latched
 status, and the count ends where the agent takes the next final status, which replaces the latched one. The
