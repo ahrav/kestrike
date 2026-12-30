@@ -5838,6 +5838,33 @@ fn erased_drops_the_row_and_the_latch_of_its_volume_alone_and_keeps_the_order_of
     assert_eq!(shards(&mut agent, 4, &[]), [1, 2]);
 }
 
+/// [`Agent::erased`] drops the exit of an ended incarnation that the agent keeps of its volume for a later
+/// report, and leaves another volume's. An agent with no sync takes the last status of a process of shard
+/// 1's volume and of one of shard 2's, each of a tenure that withdrew to restart and states its exit: the
+/// agent keeps each exit for the entries of the volume's next incarnation, and no report has carried
+/// either as an ended exit. Told that the store of the first volume was erased, the agent takes a
+/// successor's status of each volume, and the report it then seals carries the kept exit in shard 2's
+/// entry and none in shard 1's. An agent whose word dropped the row and the latch and left the kept exits
+/// would carry shard 1's as well.
+#[test]
+fn erased_drops_the_exit_kept_of_its_volume_for_a_later_report_and_leaves_another_volume_s() {
+    use crate::failover::report::{ExitStatus, Restart};
+    let withdrew = ExitStatus::Restarting(Restart::TransferUnknown);
+    let ((first, _), (second, kept)) = (leaving(1, withdrew), leaving(2, withdrew));
+    let mut agent = agent();
+    let sealed = sealed_entries(&mut agent, 0, &[first, second], None);
+    let ended: Vec<_> = sealed.iter().map(|entry| entry.ended_exit).collect();
+    assert_eq!(ended, [None, None], "no report has carried a kept exit");
+    agent.erased(first.volume);
+    let later = [successor(1, 1), successor(2, 1)];
+    let entries = sealed_entries(&mut agent, REPORT_US, &later, None);
+    let mut exits: Vec<_> = (entries.iter())
+        .map(|entry| (entry.shard.get(), entry.ended_exit))
+        .collect();
+    exits.sort_unstable_by_key(|&(shard, _)| shard);
+    assert_eq!(exits, [(1, None), (2, Some(kept))]);
+}
+
 /// A final held status is judged against the last sync alone. After a sync whose record moved two attempts past the
 /// restart's read and then a lagging sync of a record older than the read, the restart's final held status latches,
 /// since a record older than the read supports a latch. The latch stands on a turn with no sync and clears on the
