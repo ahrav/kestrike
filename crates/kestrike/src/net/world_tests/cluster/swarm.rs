@@ -19,21 +19,21 @@
 //! but the lengths it draws the torn-write and partial-read rates of its
 //! devices the same way, so no earlier field depends on them.
 //!
-//! The lengths draw last. An earlier draw gives the phase count a bound in
-//! 1 to [`PHASES`] and the operations a phase a bound in 1 to
-//! [`PHASE_OPS`], each count of the range as likely as another, and a
-//! member's count is drawn in 1 to its bound, then its window in 1 to its
-//! phase count. Of `n` counts the count `k` has the odds
-//! `(H(n) - H(k - 1)) / n`, where `H(k)` is `1 + 1/2 + ... + 1/k`, and the
-//! mean count is `(n + 3) / 4`: 8.75 phases of 24.75 operations. The
-//! longest count keeps the odds `1 / n^2`, so no length of the envelope is
-//! excluded, and a long run is drawn less often than a short one. A root
-//! is one try at a failing check, and a run's time grows with its length
-//! whether or not it meets one, so the family draws a short try more often
-//! than a long one, as a restart schedule runs its short cutoffs more often
-//! than its long ones (Luby, Sinclair and Zuckerman, *Optimal Speedup of
-//! Las Vegas Algorithms*, Information Processing Letters 47, 1993); counts
-//! as likely as one another give the longest members most of the roots'
+//! The lengths draw last. One member in [`WHOLE_ONE_IN`] is whole: it runs
+//! the phase count that an earlier draw placed in 1 to [`PHASES`] and the
+//! operations a phase that one placed in 1 to [`PHASE_OPS`], each count of
+//! its range as likely as another. Each other member is short: it draws its
+//! phase count in 1 to [`SHORT_PHASES`] and its operations a phase in 1 to
+//! [`SHORT_PHASE_OPS`], level as well. Every member then draws its window
+//! in 1 to its phase count. A whole member generates 800 operations in the
+//! mean of the two ranges and a short one 56, so the members' mean is 242,
+//! and no length of the envelope is excluded. A root is one try at a
+//! failing check, and a run's time grows with its length whether or not it
+//! meets one, so the family shares its roots' time between short tries and
+//! long ones, as a restart schedule shares it between its short cutoffs and
+//! its long ones (Luby, Sinclair and Zuckerman, *Optimal Speedup of Las
+//! Vegas Algorithms*, Information Processing Letters 47, 1993); a family
+//! of whole members alone gives its longest members most of the roots'
 //! time.
 //!
 //! Every member keeps the cluster world's checks and probes. Its minima
@@ -66,6 +66,14 @@ pub(super) const MEMBERS: u64 = 4096;
 /// one of its fault phases issues.
 const PHASES: u32 = 32;
 const PHASE_OPS: u32 = 96;
+
+/// One member in this many keeps the two lengths its level draws gave.
+const WHOLE_ONE_IN: u32 = 4;
+
+/// The most fault phases a short member runs, and the most generated
+/// operations one of its fault phases issues.
+const SHORT_PHASES: u32 = 8;
+const SHORT_PHASE_OPS: u32 = 24;
 
 /// The greatest loss, duplication and reordering percentage, and the most
 /// turns a datagram waits.
@@ -253,12 +261,14 @@ pub(super) fn drawn(index: u64) -> Shape {
     };
     shape.device.write_torn = later(DEVICE_RATE);
     shape.device.read_partial = later(DEVICE_RATE);
-    // The lengths draw last, each under the count drawn above as its bound, and the window
-    // under the phases that leaves, so every field but these three and the healed minimum
-    // keeps the value its earlier draw gave it.
+    // The lengths draw last, so every field but the two lengths, the window and the healed
+    // minimum keeps the value its earlier draw gave it. A short member takes both lengths
+    // anew; a whole one keeps them, and its window is drawn again as a short member's is.
     let mut under = |bound: u32| 1 + below(u64::from(bound)) as u32;
-    shape.phases = under(shape.phases);
-    shape.phase_ops = under(shape.phase_ops);
+    if under(WHOLE_ONE_IN) != 1 {
+        shape.phases = under(SHORT_PHASES);
+        shape.phase_ops = under(SHORT_PHASE_OPS);
+    }
     shape.window = under(shape.phases);
     shape.minima.healthy = u64::from(shape.phases);
     shape
@@ -514,20 +524,25 @@ mod tests {
         assert_eq!((quiet.write_torn, quiet.read_partial), (0, 0));
     }
 
-    /// Members 0, 4, 5 and 6 run these phases, operations a phase and
-    /// windows, each length drawn under the bound the member's earlier draw
-    /// gave it: 16 and 43, 32 and 82, 8 and 12, 7 and 26.
+    /// Members 1 and 7 are whole and run the lengths their level draws gave,
+    /// 31 phases of 15 operations and 3 of 89. Members 0, 4, 5 and 6 are
+    /// short: their level draws gave 16 and 43, 32 and 82, 8 and 12, 7 and
+    /// 26, and they run these phases and operations a phase. Each row ends
+    /// with the member's window.
     ///
-    /// A draw that reaches no further than the bounds fails each row, and one
-    /// that takes the window from the bound of the phases fails member 4,
-    /// whose window would be 30.
+    /// A draw that keeps every member whole fails the four short rows, one
+    /// that makes every member short fails members 1 and 7, and one that
+    /// keeps a whole member's earlier window fails member 1, whose earlier
+    /// window is 16.
     #[test]
-    fn members_draw_their_lengths_under_their_earlier_bounds() {
-        const LENGTHS: [(u64, [u32; 3]); 4] = [
-            (0, [4, 26, 2]),
-            (4, [30, 36, 18]),
-            (5, [8, 2, 7]),
-            (6, [7, 6, 3]),
+    fn members_run_whole_or_short_lengths() {
+        const LENGTHS: [(u64, [u32; 3]); 6] = [
+            (0, [4, 10, 4]),
+            (1, [31, 15, 14]),
+            (4, [6, 6, 2]),
+            (5, [6, 7, 4]),
+            (6, [8, 5, 5]),
+            (7, [3, 89, 1]),
         ];
         for (index, lengths) in LENGTHS {
             let member = drawn(index);
@@ -539,18 +554,25 @@ mod tests {
         }
     }
 
-    /// A count drawn in 1 to a bound that is level over 1 to `n` has the
-    /// mean `(n + 3) / 4`: 8.75 phases and 24.75 operations a phase. Of the
-    /// 4,096 members the count 1 takes the share `H(32) / 32`, about 519,
-    /// and every phase count of the envelope is drawn. The members' means
-    /// stand within a twentieth of the law's and the one-phase members
-    /// within a tenth.
+    /// Of the 4,096 members one in four is whole, and a whole member stands
+    /// above a short range, in its phases or its operations a phase, with
+    /// the odds 15 in 16: 960 members in the mean. The members' mean lengths
+    /// are a quarter of the whole ranges' midpoints and three quarters of the
+    /// short ranges': 7.5 phases and 21.5 operations a phase. The count above
+    /// the short ranges stands within a tenth of the law's and each mean
+    /// within a twentieth, and every phase count of the envelope is drawn.
     ///
-    /// A level draw of the lengths fails each bound: its means are 16.5 and
-    /// 48.5 and its one-phase members about 128.
+    /// Whole members alone fail each bound, with 3,840 members above the
+    /// short ranges and means of 16.5 and 48.5, and so do short members
+    /// alone, with none above and means of 4.5 and 12.5.
     #[test]
-    fn members_draw_short_lengths_more_often_than_long_ones() {
+    fn one_member_in_four_is_whole() {
         let members: Vec<Shape> = (0..MEMBERS).map(drawn).collect();
+        let above = members
+            .iter()
+            .filter(|member| member.phases > SHORT_PHASES || member.phase_ops > SHORT_PHASE_OPS)
+            .count();
+        assert!((864..=1056).contains(&above), "{above}");
         let mean = |of: fn(&Shape) -> u32| {
             members
                 .iter()
@@ -560,10 +582,8 @@ mod tests {
         };
         let phases = mean(|member| member.phases);
         let phase_ops = mean(|member| member.phase_ops);
-        assert!((8.3125..9.1875).contains(&phases), "{phases}");
-        assert!((23.5125..25.9875).contains(&phase_ops), "{phase_ops}");
-        let single = members.iter().filter(|member| member.phases == 1).count();
-        assert!((468..571).contains(&single), "{single}");
+        assert!((7.125..7.875).contains(&phases), "{phases}");
+        assert!((20.425..22.575).contains(&phase_ops), "{phase_ops}");
         for count in 1..=PHASES {
             assert!(
                 members.iter().any(|member| member.phases == count),
