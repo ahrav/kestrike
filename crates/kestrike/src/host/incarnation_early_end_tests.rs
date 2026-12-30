@@ -16,6 +16,7 @@ use crate::host::recover::{
     fresh_request_status, fresh_rerun_status, setup_fault_status, short_request_status,
     unsupported_status,
 };
+use crate::net::ownership::Shard;
 use crate::storage::page_coverage::Withdraw;
 use crate::storage::{MetadataOutcome, Slot};
 
@@ -892,6 +893,43 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
     }
     let retiring = build(&Exit::Retire(at), State::Recovering, unsupported);
     assert_eq!(retiring, None, "a request to retire");
+}
+
+/// The final status of a fresh first acquisition whose bump the client did not send and that reruns, as that
+/// end's own builder makes it (`recover::fresh_rerun_status`) for the run `key` names: from the recovery
+/// status that one refused attempt of kind `fresh` leaves, read at the time its attempt started. Its entry
+/// reads kind `fresh`, outcome `refused` and the next step `stop`. A store request that the class refused ends
+/// no cycle (`CycleEnd::of`), so an owner's process behind this refusal exits as a rerun and its supervisor
+/// starts the next one; behind a read of the records that failed as unavailable, the sequence's other rerun,
+/// that process's cycle ends and no successor follows. The cases of a supervised host's sealed reports,
+/// which stand outside the host module, lay the status out as a frame of a stub child that exits as a rerun.
+pub(crate) fn fresh_refusal_final(key: (&Holder, Shard, Run)) -> Status {
+    let refusal = fresh::Refused {
+        check: fresh::Check::Bump(StoreError::Refused(crate::storage::store::Refusal::Unsent)),
+        flip: None,
+    };
+    let recovery = refused(RecoveryKind::Fresh, RecoveryRefusal::from(&refusal));
+    let exit = Exit::Rerun(Rerun::Unactivated);
+    fresh_rerun_status(key, &exit, &recovery, 0).expect("a fresh refusal's final status")
+}
+
+/// The final status of a bring-up that held short of `Live` under the authority state and over the root's
+/// outcome that `risen` gives, as that end's own builder makes it (`recover::unsupported_status`) for the run
+/// `key` names: behind a restart's sequence that completed, read at the time its attempt started, with the
+/// tenure of the holder's own host as its target. `None` where the builder builds no status, as over a root
+/// that reads open. For the cases of a supervised host's sealed reports, as [`fresh_refusal_final`] is.
+pub(crate) fn short_rise_final(
+    key: (&Holder, Shard, Run),
+    risen: (State, MetadataOutcome),
+) -> Option<Status> {
+    let acquired = Target {
+        owner: key.0.host,
+        ..Target::of(&fresh_tests::shard_record(1))
+    };
+    let held = Exit::Held { recovery: acquired };
+    let mut completed = running(RecoveryKind::Restart);
+    completed.complete();
+    unsupported_status(key, &held, risen, completed, 0)
 }
 
 #[path = "incarnation_held_back_status_tests.rs"]

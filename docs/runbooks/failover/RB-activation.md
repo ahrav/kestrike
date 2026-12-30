@@ -845,11 +845,11 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   (`single_refused_status` in `host/incarnation.rs`). Three rows, `fresh-refused`,
   `metadata-unsupported` and `first-format-held`, read the entry of a final status the host code hands over as its incarnation ends, unless
   that end unwound ahead of the hand-over: a fresh refusal that reruns, a hold over a root of an unsupported version, and a bring-up whose first format the volume's guard held back. An unwind behind the hand-over, of the cold fallback or of the custody's release, leaves the status the cell accepted. The supervisor that
-  hands such a status to a host agent ships on no tree. None of these three fires in a deployment until a shipped build seals
+  hands such a status to a host agent ships on no tree. It stands in a lab build alone, where its own host agent (`supervised_agent` in `bind/mod.rs`) takes the statuses its child wrote to the status pipe and seals them into its host report. None of these three fires in a deployment until a shipped build seals
   its entry. The sixth row's entry has two sources. A bring-up that ends on a setup fault leaves a final entry of its own under the label `fault`: the host code hands it over as the bring-up ends, unless that end unwound ahead of the hand-over, and the supervisor that hands it to a host agent stands in a lab build alone and ships on no tree. A serving successor's entry carries its predecessor's label, and only that source shows that a rerun served: the next incarnation carries its
   predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
-  `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the entry of a
-  successor that serves behind a faulted incarnation. The row reads no tenure: it fires once on a run of
+  `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the faulted
+  incarnation's own entry or the entry of a successor that serves behind it, behind a death by a signal or behind a served tenure that ended with no plan, to which the supervisor gives the same label at the next start. The row reads no tenure: it fires once on a run of
   consecutive reports of the host whose owner entry for the shard and the volume reads the label, fires again
   behind a report that omits the entry or carries it under another role or with another exit label or none, and
   raises nothing more for a second successor whose entry reads the label on the next report, which continues the
