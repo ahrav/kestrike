@@ -643,13 +643,13 @@ mod pmull {
             $multiply!($sums)
         };
     }
-    // The CRC chains read a window of their own, the 1,024 bytes around `{half}`: the step itself, or, where [`ahead`] finds the step off the four-byte grid, the bytes from the next 16-byte boundary, at most 15 bytes behind `{data}`. Each step seeds `{lo}` with the incoming `{hi}` for the window's first 512 bytes and starts `{hi}` at zero for its second 512 bytes. The next step folds in the previous `{lo}` by XORing the low 64 bits of its carry-less product with `v15` into the 8 bytes at offset 128. The two chains then advance independently. In the last pass over a window that is not its step, `{hi}` stops 16 bytes short of the window's end.
-    macro_rules! crc_pair {
-        (setup) => {
+    // The CRC chains read a window of their own, the 1,024 bytes around `{half}`: the step itself, or, where [`ahead`] finds the step off the four-byte grid, the bytes from the next 16-byte boundary, at most 15 bytes behind `{data}`. Each step seeds `{lo}` with the incoming `{hi}` for the window's first 512 bytes and starts `{hi}` at zero for its second 512 bytes. The next step folds in the previous `{lo}` by XORing the low 64 bits of its carry-less product with `v15` into the 8 bytes at offset 128. The two chains then advance independently, 512 bytes apart, so a body that no cache holds is asked for at two places at once. In the last pass over a window that is not its step, `{hi}` stops 16 bytes short of the window's end. Under `copy` each pair is also stored at its load's offset from `{to}`, the middle of the window's place in the target, and the pair a short last pass leaves out is neither read nor written.
+    macro_rules! crc_chains {
+        ($to:ident, setup) => {
             "fmov d15, {k}\n"
         };
         // Branches to `3:` in the last pass over windows that begin behind their steps. `{pair}` is free behind the step's last pair.
-        (short) => {
+        ($to:ident, short) => {
             concat!(
                 "sub {pair}, {half}, {data}\n",
                 "cmp {pair}, #512\n",
@@ -657,52 +657,16 @@ mod pmull {
                 "b.eq 3f\n",
             )
         };
-        (first) => {
+        // Folds the 16 bytes at `$at` from `{half}` into `$crc`, the first eight on top of `$seed`.
+        (keep, pair, $crc:literal, $seed:literal, $($at:literal),+) => {
             concat!(
-                "str {lo:w}, [{slot}]\n",
-                "ldr s14, [{slot}]\n",
-                "pmull v14.1q, v14.1d, v15.1d\n",
-                "ldp {a}, {b}, [{half}, #-512]\n",
-                "crc32cx {lo:w}, {hi:w}, {a}\n",
-                "crc32cx {lo:w}, {lo:w}, {b}\n",
-                crc_pair!(half, "{half}", "{lo:w}", "0", "+16-512"),
-            )
-        };
-        (front, low, "128") => {
-            concat!(
-                "ldp d24, d25, [{half}, #-384]\n",
-                "eor v14.8b, v14.8b, v24.8b\n",
-                "fmov {a}, d14\n",
-                "fmov {b}, d25\n",
-                "crc32cx {lo:w}, {lo:w}, {a}\n",
-                "crc32cx {lo:w}, {lo:w}, {b}\n",
-            )
-        };
-        (front, high, "0") => {
-            concat!(
-                "ldp {a}, {b}, [{half}]\n",
-                "crc32cx {hi:w}, wzr, {a}\n",
-                "crc32cx {hi:w}, {hi:w}, {b}\n",
-            )
-        };
-        (front, low, $off:literal) => {
-            crc_pair!(half, "{half}", "{lo:w}", $off, "-512")
-        };
-        (front, high, $off:literal) => {
-            crc_pair!(half, "{half}", "{hi:w}", $off, "")
-        };
-        (half, $base:literal, $crc:literal, $off:literal, $plus:literal) => {
-            concat!(
-                "ldp {a}, {b}, [",
-                $base,
-                ", #",
-                $off,
-                $plus,
+                "ldp {a}, {b}, [{half}, #",
+                $($at,)+
                 "]\n",
                 "crc32cx ",
                 $crc,
                 ", ",
-                $crc,
+                $seed,
                 ", {a}\n",
                 "crc32cx ",
                 $crc,
@@ -711,76 +675,91 @@ mod pmull {
                 ", {b}\n",
             )
         };
-        ($multiply:ident, $sums:literal, low, $off:literal) => {
-            $multiply!($sums, crc_pair!(half, "{half}", "{lo:w}", $off, "+16-512"))
-        };
-        ($multiply:ident, $sums:literal, high, "480") => {
-            $multiply!(
-                $sums,
-                concat!(
-                    crc_pair!(short),
-                    crc_pair!(half, "{half}", "{hi:w}", "480", "+16"),
-                    "3:\n",
-                )
-            )
-        };
-        ($multiply:ident, $sums:literal, high, $off:literal) => {
-            $multiply!($sums, crc_pair!(half, "{half}", "{hi:w}", $off, "+16"))
-        };
-        ($multiply:ident, $sums:literal) => {
-            $multiply!($sums, "add {half}, {half}, #1024\n")
-        };
-    }
-    // `crc_copy_one` folds each 16-byte input pair into `{crc}` in stream order and stores it at the same offset from `{to}` as its load from `{half}`, the middle of the window that [`crc_pair`] describes. The slot at `high` position `n` covers window bytes `2n + 32` through `2n + 63`, and the slot at `low` position `n` covers window bytes `2n` through `2n + 31`. The last pass over a window that is not its step leaves the window's last 16 bytes unread and unwritten.
-    macro_rules! crc_copy_one {
-        (setup) => {
-            ""
-        };
-        (first) => {
+        (copy, pair, $crc:literal, $seed:literal, $($at:literal),+) => {
             concat!(
-                crc_copy_one!(pair, "-512"),
-                crc_copy_one!(pair, "-496"),
-            )
-        };
-        (front, low, $off:literal) => {
-            crc_copy_one!(pair, "2*", $off, "-512")
-        };
-        (front, high, $off:literal) => {
-            crc_copy_one!(pair, "2*", $off, "-480")
-        };
-        (pair, $($at:literal),+) => {
-            concat!(
-                "ldp {a}, {b}, [{half}, #",
-                $($at,)+
-                "]\n",
-                "crc32cx {crc:w}, {crc:w}, {a}\n",
-                "crc32cx {crc:w}, {crc:w}, {b}\n",
+                crc_chains!(keep, pair, $crc, $seed, $($at),+),
                 "stp {a}, {b}, [{to}, #",
                 $($at,)+
                 "]\n",
             )
         };
-        ($multiply:ident, $sums:literal, low, $off:literal) => {
-            $multiply!($sums, crc_copy_one!(pair, "2*", $off, "-496"))
+        (keep, held) => {
+            ""
         };
-        ($multiply:ident, $sums:literal, high, "480") => {
+        (copy, held) => {
+            "stp d24, d25, [{to}, #-384]\n"
+        };
+        ($to:ident, first) => {
+            concat!(
+                "str {lo:w}, [{slot}]\n",
+                "ldr s14, [{slot}]\n",
+                "pmull v14.1q, v14.1d, v15.1d\n",
+                crc_chains!($to, pair, "{lo:w}", "{hi:w}", "-512"),
+                crc_chains!($to, pair, "{lo:w}", "{lo:w}", "-496"),
+            )
+        };
+        ($to:ident, front, low, "128") => {
+            concat!(
+                "ldp d24, d25, [{half}, #-384]\n",
+                crc_chains!($to, held),
+                "eor v14.8b, v14.8b, v24.8b\n",
+                "fmov {a}, d14\n",
+                "fmov {b}, d25\n",
+                "crc32cx {lo:w}, {lo:w}, {a}\n",
+                "crc32cx {lo:w}, {lo:w}, {b}\n",
+            )
+        };
+        ($to:ident, front, high, "0") => {
+            crc_chains!($to, pair, "{hi:w}", "wzr", "0")
+        };
+        ($to:ident, front, low, $off:literal) => {
+            crc_chains!($to, pair, "{lo:w}", "{lo:w}", $off, "-512")
+        };
+        ($to:ident, front, high, $off:literal) => {
+            crc_chains!($to, pair, "{hi:w}", "{hi:w}", $off)
+        };
+        ($to:ident, $multiply:ident, $sums:literal, low, $off:literal) => {
+            $multiply!(
+                $sums,
+                crc_chains!($to, pair, "{lo:w}", "{lo:w}", $off, "+16-512")
+            )
+        };
+        ($to:ident, $multiply:ident, $sums:literal, high, "480") => {
             $multiply!(
                 $sums,
                 concat!(
-                    crc_pair!(short),
-                    crc_copy_one!(pair, "2*", "480", "-464"),
+                    crc_chains!($to, short),
+                    crc_chains!($to, pair, "{hi:w}", "{hi:w}", "480", "+16"),
                     "3:\n",
                 )
             )
         };
-        ($multiply:ident, $sums:literal, high, $off:literal) => {
-            $multiply!($sums, crc_copy_one!(pair, "2*", $off, "-464"))
-        };
-        ($multiply:ident, $sums:literal) => {
+        ($to:ident, $multiply:ident, $sums:literal, high, $off:literal) => {
             $multiply!(
                 $sums,
-                "add {to}, {to}, #1024\nadd {half}, {half}, #1024\n"
+                crc_chains!($to, pair, "{hi:w}", "{hi:w}", $off, "+16")
             )
+        };
+        (keep, $multiply:ident, $sums:literal) => {
+            $multiply!($sums, "add {half}, {half}, #1024\n")
+        };
+        (copy, $multiply:ident, $sums:literal) => {
+            $multiply!(
+                $sums,
+                "add {half}, {half}, #1024\nadd {to}, {to}, #1024\n"
+            )
+        };
+    }
+    // The walk's CRC slots: [`crc_chains`] with no store.
+    macro_rules! crc_pair {
+        ($($slot:tt)*) => {
+            crc_chains!(keep, $($slot)*)
+        };
+    }
+    // The copy form's CRC slots: [`crc_chains`] with each pair stored.
+    macro_rules! crc_pair_copy {
+        ($($slot:tt)*) => {
+            crc_chains!(copy, $($slot)*)
         };
     }
     // `steps_eor3`, `steps_eor3_crc` and `steps_eor3_crc_copy` share the loop. After each pair's loads, `$crc!` receives the slot's position within the step.
@@ -986,7 +965,7 @@ mod pmull {
         let (low, high): (u64, u64);
         let (first, second): (u32, u32);
         let mut slot = 0u32;
-        // SAFETY: The caller supplies `count` readable 1,024-byte steps at `steps`. The digest uses the `steps_eor3` load bounds, with `last` inside the final step. The CRC loads read the windows from `steps + lead`: each 16-byte load starts at an offset from 0 through 496 within a window's 512-byte half, and the two 8-byte loads read 16 bytes at offset 128. With `lead` zero the windows are the steps. Otherwise the last pass skips its load at offset 496 of the second half, so every CRC load ends `16 - lead` bytes ahead of the steps' end or earlier. The store writes four bytes to `slot`. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
+        // SAFETY: The caller supplies `count` readable 1,024-byte steps at `steps`. The digest uses the `steps_eor3` load bounds, with `last` inside the final step. The CRC loads read the windows from `steps + lead`: each 16-byte load starts at an offset from 0 through 496 within a window's 512-byte half, the one at offset 128 of the first half into vector registers. With `lead` zero the windows are the steps. Otherwise the last pass skips its load at offset 496 of the second half, so every CRC load ends `16 - lead` bytes ahead of the steps' end or earlier. The store writes four bytes to `slot`. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
         unsafe {
             steps_asm!(
                 crc_pair,
@@ -1015,7 +994,7 @@ mod pmull {
         RunningCrc::past_words(first, HALF_WORDS - 2 * usize::from(lead != 0)) ^ second
     }
 
-    /// The result matches [`steps_eor3_crc`]. The loop writes to `to` the bytes its CRC covers, each at its place in the `count` steps: those from `lead` on, less the last `16 - lead` when `lead` is not zero.
+    /// The result matches [`steps_eor3_crc`], whose two CRC chains this loop runs as well. The loop writes to `to` the bytes its CRC covers, each at its place in the `count` steps: those from `lead` on, less the last `16 - lead` when `lead` is not zero.
     ///
     /// # Safety
     ///
@@ -1033,11 +1012,12 @@ mod pmull {
     ) -> u32 {
         let before = u128::from_le_bytes(*sum);
         let (low, high): (u64, u64);
-        let folded: u32;
-        // SAFETY: The caller supplies disjoint source and destination ranges of `count` 1,024-byte steps. The digest loads match those of `steps_eor3_crc`. Each pass loads 16-byte pairs at offsets -512, -496, …, 496 from `half`, 512 bytes into the window that begins `lead` bytes into its step, and stores each pair at the same offset from `to`, which starts `lead + 512` bytes into the destination; both advance by 1,024 after each pass. With `lead` not zero the last pass skips the pair at offset 496, so every load and store ends `16 - lead` bytes ahead of its range's end or earlier. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
+        let (first, second): (u32, u32);
+        let mut slot = 0u32;
+        // SAFETY: The caller supplies disjoint source and destination ranges of `count` 1,024-byte steps. The digest and CRC loads match those of `steps_eor3_crc`: each pass loads 16-byte pairs at offsets -512, -496, …, 496 from `half`, 512 bytes into the window that begins `lead` bytes into its step. It stores each pair at the same offset from `to`, which starts `lead + 512` bytes into the destination; both advance by 1,024 after each pass. With `lead` not zero the last pass skips the pair at offset 496, so every load and store ends `16 - lead` bytes ahead of its range's end or earlier. The store of the chains' join writes four bytes to `slot`. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
         unsafe {
             steps_asm!(
-                crc_copy_one,
+                crc_pair_copy,
                 low = inout(reg) before as u64 => low,
                 high = inout(reg) (before >> 64) as u64 => high,
                 data = inout(reg) steps => _,
@@ -1049,14 +1029,19 @@ mod pmull {
                 p1 = in(reg) P1,
                 half = inout(reg) steps.wrapping_add(lead + STEP_LEN / 2) => _,
                 to = inout(reg) to.wrapping_add(STEP_LEN / 2 + lead) => _,
-                crc = inout(reg) crc => folded,
+                lo = inout(reg) 0u32 => first,
+                hi = inout(reg) crc => second,
+                slot = in(reg) &raw mut slot,
+                k = in(reg) u64::from(RunningCrc::word_shift(HALF_WORDS + 17)),
                 a = out(reg) _,
                 b = out(reg) _,
                 options(nostack),
+                out("v14") _, out("v15") _,
             );
         }
         *sum = (u128::from(low) | u128::from(high) << 64).to_le_bytes();
-        folded
+        // A last pass that stopped short leaves `second` two words ahead of its half's end.
+        RunningCrc::past_words(first, HALF_WORDS - 2 * usize::from(lead != 0)) ^ second
     }
 
     macro_rules! fold_pair {
