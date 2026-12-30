@@ -116,6 +116,21 @@ fn a_watched_datagram_leaves_at_its_instant_and_a_prompt_one_passes_it() {
         assert_eq!((port.left(3), port.wrote(3)), (100, 100));
         port.unmark(3);
         assert_eq!((port.left(3), port.wrote(3)), (0, 0));
+        let mut inside = port.enter().expect("open rings");
+        let mut fragment = inside.acquire().expect("a buffer posted again");
+        assert!(inside.write(&mut fragment, 0, b"dataand its body"));
+        let stands = fragment.window(16);
+        inside.hand_fragment_at(fragment, (b"head", 16), 200, 3);
+        drop(inside);
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(stands.bytes(), b"dataand its body");
+        assert_eq!(port.fragment_left(3), 0);
+        now.store(200, Ordering::SeqCst);
+        assert_eq!(waited(), [b"headand its body"]);
+        let marks = (port.left(3), port.wrote(3), port.fragment_left(3));
+        assert_eq!(marks, (0, 0, 200));
+        port.unmark(3);
+        assert_eq!(port.fragment_left(3), 0);
     });
 }
 

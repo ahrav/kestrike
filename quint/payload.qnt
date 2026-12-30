@@ -21,8 +21,8 @@
 /// uploads that take pages one after the other, two pieces an upload and one first page a record. Its steps:
 /// - the header's check with the claim of the place (`receive`), the submit (`submit`), a submit that the drive has no
 ///   room for (`refuse`), the landing (`land`), the terminal (`terminal`, `failed`), the body's check with the second
-///   read of session, revocation and ownership (`settle`), the acknowledgment (`acknowledge`), the first page
-///   (`firstPage`) and the publication (`publish`);
+///   read of the session (`settle`), a second copy that takes the place of a waiting one (`resend`), the
+///   acknowledgment (`acknowledge`), the first page (`firstPage`) and the publication (`publish`);
 /// - an upload's end by a cancel or a deadline (`end`) and the return of its places (`giveBack`);
 /// - the removal (`evict`) and an object that leaves with no block (`leave`), a journal block's write (`writeBlock`),
 ///   its flush (`flushLog`) and the return of the places (`reuse`);
@@ -99,7 +99,8 @@ module payload {
   /// Ghosts: `pooled` are the packets that went back while the write or the check held them, `marked` the objects of
   /// which every body's check passed, every checksum agreed and every write ended with success, `refuted` the numbers
   /// of the uploads of which a check did not pass, which outlive the upload's slot and its owner, and `broken` the
-  /// rules that a step broke.
+  /// rules that a step broke. A check of a piece that no write was sent for and that the fill did not take stays out of
+  /// `refuted`, since its bytes reached nothing.
   type State = {
     phase: str, tenure: int, owned: bool, uploads: int -> Upload, passes: Set[Pass], pooled: Set[(int, int)],
     commands: int -> int -> Command, holders: Set[int], index: Set[int], log: List[Block], starts: int -> int,
@@ -335,31 +336,58 @@ module payload {
     st' = ended({...st, commands: st.commands.set(u, PARTS.mapBy(q =>
       if (carried(u, p).contains(q)) NO_COMMAND else command(u, q)))}, u)
   }
+  /// A second copy on a claimed place. The owner checks a copy whole at once: H, T and the word. A copy that passes takes
+  /// the place of one that the fill has not taken and whose pass is still to be read. The owner takes nothing from that
+  /// pass once it ends, so the model ends it here. Any other copy leaves nothing, but for one that differs from the bytes
+  /// that the owner checked, which ends the upload by `end`.
+  action resend(m: Frame): bool = {
+    val t = current
+    val genuine = m.whole and upload(m.id).moved != "key"
+    all {
+      tick, serving, t != NONE, genuine, m.id == t,
+      {
+        val g = piece(t, m.frag)
+        val unread = g.claimed and not(g.passed)
+        val untaken = g.sent == 0 and not(g.tried)
+        val sound = UPLOADS.exists(o => m.body == bodyOf(o, m.frag)) and matches(m.body, m.word)
+        all {
+          unread, untaken, sound,
+          st' = {...withPiece(st, t, m.frag, {...g, body: m.body, word: m.word, whole: m.whole, passed: true,
+              sum: m.body, proved: m.whole and m.body == bodyOf(t, m.frag) and m.word == m.body}),
+            passes: st.passes.filter(p => p.id != t or p.frag != m.frag)}
+        }
+      }
+    }
+  }
   /// The result of the pass over a body, at any step behind the claim and on another thread as well. The pass reads
   /// bytes that stay as they are, so its own moment makes no difference; over a packet that went back it finds either.
-  /// The owner reads the upload's authority again and compares the header's word with the checksum of the pass. A false
-  /// T, read behind the upload's end as well, and a word that differs are checks that did not pass, and either ends an
-  /// open upload.
+  /// - The owner reads the upload's session and key again and compares the header's word with the checksum of the pass. It
+  ///   reads neither the record's revocation nor its own ownership: a piece can pass, and be acknowledged, behind either.
+  /// - A false T over a piece that the fill has not taken frees the place, and the upload goes on with a later copy.
+  /// - A false T over a piece that the fill took, and a word that differs, end the upload.
   action settle(u: int, f: int, tag: bool): bool = {
     val t = current
     val back = st.pooled.contains((u, f))
     val own = st.passes.filter(p => p.id == u and p.frag == f)
-    val left = judged({...st, passes: st.passes.exclude(own)}, u, tag)
+    val rest = {...st, passes: st.passes.exclude(own)}
+    val moot = isOpen(u) and piece(u, f).sent == 0 and not(piece(u, f).tried)
+    val left = judged(rest, u, tag or moot)
     all {
       tick, serving, own.exists(p => p.ok == tag or back),
       st' = if (t == NONE) tidy(left) else {
         val g = piece(t, f)
         val sum = if (back) g.word else own.fold(NONE, (_, p) => p.sum)
         val same = u == t
+        val untaken = g.sent == 0 and not(g.tried)
         val keyed = upload(t).moved != "key"
-        val unrevoked = upload(t).moved != "record"
-        val held = st.owned
         val equal = matches(sum, g.word)
         val read = judged(left, t, u != t or matches(sum, g.word))
         val proved = u == t and not(back) and tag and g.whole and g.body == bodyOf(t, f) and g.word == g.body
         if (not(same and g.claimed)) tidy(left)
-        else if (tag and equal and keyed and unrevoked and held)
-          tidy(noted(withPiece(read, t, f, {...g, passed: true, sum: sum, proved: proved}), "settle", stands(t)))
+        else if (not(tag) and untaken) tidy(withPiece(left, t, f, NO_PIECE))
+        else if (tag and equal and keyed)
+          tidy(noted(withPiece(read, t, f, {...g, passed: true, sum: sum, proved: proved}), "settle",
+            upload(t).moved != "key"))
         else ended(read, t)
       }
     }
@@ -485,8 +513,9 @@ module payload {
     }
   }
 
-  /// The three ways an open upload loses its authority. Each check asks all three, so one of them at a time shows what
-  /// a check that leaves one out lets through.
+  /// The three ways an open upload loses its authority. Each submit and the publication ask all three, and the check of a
+  /// body asks for the session and its key alone. One of them goes at a time, which shows what a step that leaves one out
+  /// lets through.
   action rekey = all {
     tick, serving, current != NONE, stands(current),
     st' = withUpload(st, current, {...upload(current), moved: "key"})
@@ -592,8 +621,8 @@ module payload {
 
   val AckBehindBodyTag = unbroken("ack")
   val FirstPageInOrder = unbroken("page")
-  /// The upload's authority stood at each submit, a repeat of one included, at the check of each body that passed, and
-  /// at the publication.
+  /// The upload's authority stood at each submit, a repeat of one included, and at the publication. Its session and key
+  /// stood at the check of each body that passed.
   val AuthorityAtSubmit = unbroken("submit")
   val MovedSessionEndsUpload = unbroken("settle")
   val AuthorityAtListing = unbroken("list")
@@ -618,7 +647,7 @@ module payload {
   val HandedOutIsUnnamed = UPLOADS.forall(u =>
     (st.holders.contains(u) or PARTS.exists(p => pending(command(u, p)))) implies
       OBJECTS.forall(o => o == u or not(nameable(o)) or placesOf(o).intersect(placesOf(u)) == Set()))
-  /// No upload of which a check did not pass is ever listed, and none takes a piece behind that check.
+  /// No upload of which a taken piece's check did not pass is ever listed, and none takes a piece behind that check.
   val FailedCheckEndsUpload = unbroken("take") and st.refuted.intersect(listings) == Set()
   val safety = AckBehindBodyTag and FirstPageInOrder and AuthorityAtSubmit and MovedSessionEndsUpload
     and AuthorityAtListing and ListedIsProven and EntryIsNamed and EntryHoldsCheckedBytes and HitReturnsItsOwnBytes
@@ -671,6 +700,10 @@ module payload {
       receive(alteredHeader(u, f)),
       receive(alteredBody(u, f)),
       receive(wrongWord(u, f)),
+      resend(sentFrame(u, f)),
+      resend(alteredHeader(u, f)),
+      resend(alteredBody(u, f)),
+      resend(wrongWord(u, f)),
     },
     nondet u = 1.to(FILLS).oneOf()
     nondet shift = shifts(u).oneOf()

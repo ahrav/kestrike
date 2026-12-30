@@ -7,6 +7,7 @@ use crate::failover::records::{NamedCheckpoint, ShardRecord, VolumeId, VolumeRec
 use crate::failover::restart::tests::{volume_id, volume_record};
 use crate::failover::retire::Target;
 use crate::host::HostGate;
+use crate::soak::store::Paced;
 use crate::storage::checkpoint::tests::SESSION;
 use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits};
 use crate::storage::page_coverage::PageRequest;
@@ -1913,3 +1914,91 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
 }
 #[path = "lane_throttle_tests.rs"]
 mod throttle_tests;
+
+#[test]
+fn a_contained_panic_of_an_owner_s_lane_counts_against_that_owner_and_against_no_neighbour() {
+    let id = "host::lane::tests::a_contained_panic_of_an_owner_s_lane_counts_against_that_owner_and_against_no_neighbour";
+    crate::exact_child::run(id, std::time::Duration::from_secs(120), || {
+        use crate::host::panic_note::{adopt, mark};
+
+        let (own, beside) = (mark(0), mark(1));
+        adopt(Some(0));
+        let store = seeded();
+        started(&store, |lane| {
+            store.panic.store(true, Ordering::Release);
+            lane.submit(view()).unwrap();
+            assert!(matches!(lane.wait(), Some(Done::Panicked)));
+        });
+        let listings = mark(0);
+        started(&seeded(), |lane| {
+            let (planted, _begun, release) = listing();
+            lane.list(planted).expect("the one listing");
+            release.send(false).unwrap();
+            assert!(matches!(listed(lane), Done::Panicked));
+        });
+        adopt(None);
+        assert!(
+            own.struck() && listings.struck(),
+            "each panic of the lane and of its listing shows in the mark of the owner that started the lane"
+        );
+        assert!(!beside.struck(), "the neighbour's mark reads none");
+    });
+}
+
+/// STORE-PACED: the owner's thread submits a view and polls on while the store's wait of 300 ms stands on the lane's
+/// thread, which made the request. A call of 16 reads waits once and not once a read. A lane that ran a job at its
+/// submit, or a wait on the thread that submits, holds the submit for the store's time.
+#[test]
+fn a_paced_store_holds_the_lane_s_thread_and_no_submit_of_the_owner_s() {
+    const LEAST: std::time::Duration = std::time::Duration::from_millis(300);
+    let shared = crate::storage::store_tests::seeded();
+    client(&shared)
+        .create(Key::Volume(volume_id()), volume_record())
+        .unwrap();
+    let store = Locked::of(&shared);
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut paced = Paced::over(store.clone(), LEAST.as_micros() as u64);
+    let began = std::time::Instant::now();
+    assert_eq!(paced.read_all(&[Key::Shard(shard()); 16]).len(), 16);
+    let took = began.elapsed();
+    assert!(
+        took >= LEAST && took < 16 * LEAST,
+        "one wait a call and none a key: {took:?}"
+    );
+    store.batches.lock().unwrap().clear();
+    let opened = Client::open(paced, SharedLog::default()).unwrap();
+    let ahead = store.requests().len();
+    std::thread::scope(|scope| {
+        let gate = HostGate::qualified();
+        let mut lane = Lane::start(&gate, scope, &mut Some(opened), &storage, cpus()).unwrap();
+        // The first view raises the client's marks, behind which a paired view makes its one call alone.
+        lane.submit(view()).unwrap();
+        assert!(matches!(lane.wait(), Some(Done::View { .. })));
+        let began = std::time::Instant::now();
+        let paired = Job::View {
+            volume: volume_id(),
+            shard: shard(),
+            sent_at: 9,
+            paired: true,
+        };
+        lane.submit(paired).unwrap();
+        assert!(lane.poll().is_none(), "the view still waits at the store");
+        assert!(began.elapsed() < LEAST, "the submit held its caller");
+        assert!(matches!(lane.wait(), Some(Done::View { .. })));
+        assert!(
+            began.elapsed() >= LEAST,
+            "the store answered ahead of its pace"
+        );
+        drop(lane.end());
+    });
+    let threads = store.threads();
+    assert_eq!(threads.len() - ahead, 4, "two reads a view");
+    let batches = store.batches.lock().unwrap();
+    assert_eq!(
+        batches.len(),
+        1,
+        "the paired view makes one call: {batches:?}"
+    );
+    let lanes = |thread: &Option<String>| thread.as_deref() == Some("store-lane");
+    assert!(threads[ahead..].iter().all(lanes), "{threads:?}");
+}

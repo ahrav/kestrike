@@ -50,8 +50,9 @@ use crate::native::mock::{self, Counted, MockPort};
 use crate::native::{Link, RecoveryStage, RecoveryWatch};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
-use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
+use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, linked_under, scenario};
 use crate::net::link::{Counts, rx_drawn_stands};
+use crate::net::owner_tests::FOUR_SLOTS;
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
@@ -68,6 +69,7 @@ mod further_counts;
 mod peer_turns;
 mod port_counts;
 mod slot_of_two;
+mod upload_share;
 
 use port_counts::{SIX, over_watched_mock_port};
 
@@ -91,6 +93,8 @@ const UNOPENED: &str = "native::hosted::runtime_tests::a_start_whose_function_s_
 
 const SWEEP: &str =
     "native::hosted::runtime_tests::a_failed_stage_returns_its_error_with_every_release_run";
+
+const UNVALUED: &str = "native::hosted::runtime_tests::a_dataplane_value_the_bring_up_refuses_ends_the_start_unspent_at_its_thread_stage";
 
 /// The notice a thread writes where it parks for a start whose network function is in reach, as the bind's runbook quotes it.
 const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
@@ -180,6 +184,7 @@ pub(crate) struct Gate {
     empty_sends: AtomicUsize,
     /// A defect for the polling thread: the pass that takes it sets `PLANT` on that thread.
     planted: Mutex<Option<Plant>>,
+    shares: AtomicBool,
 }
 
 /// One INVALIDATE the driver's transport saw: whether the link took it, its key and the two ends of its interval. The link took each it accepted in a send and the one the uncertain post handed it; it did not take one that headed a send refused behind a frame set aside.
@@ -738,6 +743,7 @@ impl Scripted {
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
+        let counts = (dataplane.descriptors, dataplane.batch);
         move |script: &Script| {
             reached.fetch_add(1, Ordering::SeqCst);
             let counted = Some(Arc::clone(&script.counted));
@@ -749,6 +755,7 @@ impl Scripted {
             script.plant.set(staged);
             script.unwritable.set(unwritable);
             script.sized.set(Some(sized));
+            script.counts.set(Some(counts));
             script.supervisor.replace(supervisor);
             script.physical.set(made.is_some());
             script.made.replace(made);
@@ -868,7 +875,10 @@ fn link_start(
             charged.config.dataplane.reserve,
             charged.config.clients[0].batch,
         );
-        linked(SEED, &pools, sizes, charged.config.body_cap, |link| {
+        let mut under = FOUR_SLOTS;
+        under.put.ahead = 2 * u32::from(gate.shares.load(Ordering::SeqCst));
+        let body_cap = charged.config.body_cap;
+        linked_under(under, SEED, &pools, sizes, body_cap, |link| {
             let Linked {
                 mut end,
                 arena,
@@ -1694,6 +1704,41 @@ fn a_budget_that_holds_the_entries_and_not_the_backing_is_refused_at_load_naming
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
+/// The polling thread rejects zero `descriptors` or `batch` at `Stage::Thread` before the environment probe, leaving the process available for a corrected start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_dataplane_value_the_bring_up_refuses_ends_the_start_unspent_at_its_thread_stage() {
+    // The 120-second deadline bounds the test if a hosted start stalls.
+    crate::exact_child::run(UNVALUED, Duration::from_secs(120), || {
+        let scene = Scripted::new();
+        let refused_by = |value: bringup::ValueError, change: fn(&mut Config)| {
+            let mut unvalued = config();
+            change(&mut unvalued);
+            let refused = scene.start(unvalued, None, None).err();
+            let Some(StartError::Stage(refusal)) = refused else {
+                panic!("{value:?} refuses the start at a stage: {refused:?}");
+            };
+            let cause = Failure::Dataplane(bringup::StartError::Value(value));
+            assert_eq!((refusal.stage, refusal.cause), (Stage::Thread, cause));
+            assert_eq!(refusal.release, Ok(ReleaseReport::default()));
+            assert!(refusal.times.is_empty(), "{value:?}: no stage completed");
+            let steps = scene.steps();
+            assert_eq!((steps.read(), steps.clears()), ((0, 0), 0), "{value:?}");
+        };
+        refused_by(bringup::ValueError::Descriptors, |config| {
+            config.dataplane.descriptors = 0;
+        });
+        refused_by(bringup::ValueError::Batch, |config| {
+            config.dataplane.batch = 0;
+        });
+        let runtime = (scene.start(config(), None, None)).expect("the corrected value starts");
+        assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    });
+}
+
 /// The budget's own refusal inside a stage's cause, where the cause is one a hosted start's body can give: the memory stage's, the source slots', the driver's build's, and the engine client's for its own state or for its fetch core. `None` for every other cause, a refused thread and an engine's own check among them.
 fn budget_s_refusal(cause: &Failure) -> Option<EngineBudgetExceeded> {
     match cause {
@@ -1721,32 +1766,6 @@ fn a_refusal_at_the_runtime_s_memory_stage_reads_memory_as_the_end_record_s_word
     let release = Ok(ReleaseReport::default());
     let refused = StartError::stage(Stage::Memory, Failure::Budget(exceeded), release, vec![]);
     assert_eq!(super::failed_at(&refused), "Memory");
-}
-
-/// A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE, through a start: a payload pool of no descriptor passes the checks under the value's own public sum, which counts the pool at no byte, and the start is then refused at the payload pool's stage for the count, with no stage failed by the script, behind the ordered release of the stages ahead of it. The scripted stage refuses the count where the native pool's own size function gives none, as the native constructor does; that constructor's refusal is held on the constructor itself. A sum that refused the value at load would end this start as the configuration's, and a start that skipped the pool's stage for the count would come up.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_payload_pool_of_no_descriptor_passes_the_checks_and_is_refused_at_its_stage() {
-    let scene = Scripted::new();
-    let mut config = config();
-    config.dataplane.descriptors = 0;
-    config.dataplane.engine_bytes = whole(&config);
-    let refused = scene.start(config, None, None).err();
-    let Some(StartError::Stage(refusal)) = refused else {
-        panic!("the payload pool's stage refuses the start: {refused:?}");
-    };
-    assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::PayloadPool));
-    let count = bringup::StartError::PayloadPool(MempoolError::Count);
-    assert_eq!(refusal.cause, Failure::Dataplane(count));
-    // The release of a start that came up, less the two pools this start never built: the payload pool, whose stage refused, and the receive pool behind it.
-    let unbuilt = [ReleaseStage::PayloadPool, ReleaseStage::ReceivePool];
-    let released = RELEASE.into_iter().filter(|stage| !unbuilt.contains(stage));
-    let stages = refusal.release.map(|report| report.stages);
-    assert_eq!(stages, Ok(released.collect()), "the release ran to its end");
-    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
 }
 
 /// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition. A start that a stage refuses because its charge passes the sum, by the budget's own refusal with the sum as its limit, panics with words of its own, which the negative controls expect; every other refusal, a refused thread among them, panics with other words, so a control passes only where the sum was short of what the start charges.
@@ -1842,7 +1861,7 @@ fn request_table_s_charge(config: &Config) -> usize {
         receive_reserve: config.dataplane.reserve,
         batch: client.batch,
     };
-    let table = shape.validate::<ClientRequest>(&arena.expect("a valid arena"));
+    let table = shape.validate::<ClientRequest>(&arena.expect("a valid arena"), 0);
     table.expect("a valid shape").charge()
 }
 

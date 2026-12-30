@@ -33,9 +33,9 @@ use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
     CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, InitError, InitPhase,
-    LinuxPlatform, Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec,
-    RecordConfig, Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage,
-    StorageConfig, StoreLabel, TickConfig, ValidatedBufferConfig, ValidatedConfig, Volume,
+    KeptBytes, LinuxPlatform, Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind,
+    PoolSpec, RecordConfig, Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk,
+    Storage, StorageConfig, StoreLabel, TickConfig, ValidatedBufferConfig, ValidatedConfig, Volume,
     VolumeConfig, VolumeWatermarks,
 };
 
@@ -292,9 +292,9 @@ const FEED: FeedContract = FeedContract {
     contract: 1,
 };
 /// Attempts one bounded-clock reading makes before it re-evaluates its cached snapshot.
-const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub const CLOCK_READ_ATTEMPTS: u32 = 4;
 /// The widest suspend bracket a bounded-clock reading admits.
-const CLOCK_BRACKET_NS: u64 = 1_000_000;
+pub const CLOCK_BRACKET_NS: u64 = 1_000_000;
 const METADATA_CAP: usize = 64;
 /// With `SMOKE.pressure` leases and `SHAPE.read_ops` live reads on one key, the next read needs one more object right.
 pub(super) const OBJECT_RIGHTS: usize = 13;
@@ -678,6 +678,7 @@ pub(super) fn storage_config(
         feed: FEED,
         block_roots: 0,
         kept_tails: 0,
+        kept_bytes: KeptBytes::NONE,
         shared_tails: false,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },

@@ -70,6 +70,12 @@ fn attached<'s, 'a>(
     (volume, control)
 }
 
+/// Bounds under which one tick submits every command of a case.
+const WIDE: TickConfig = TickConfig {
+    submit_burst: 96,
+    ..TICK
+};
+
 /// The reads an owner holds and the commands each has out or granted.
 struct Owner {
     live: Vec<(ReadOp, u32)>,
@@ -180,7 +186,7 @@ fn drain(owner: &mut Owner, volume: &mut TestVolume<'_, '_>, control: &SimContro
 fn sixteen_behind_a_full_share() -> (Vec<ReadOp>, Vec<usize>) {
     let storage = storage(20, 16);
     let arena = arena_with_reads(80, BUFFER);
-    let (mut volume, control) = attached(&storage, &arena, TICK);
+    let (mut volume, control) = attached(&storage, &arena, WIDE);
     let records: Vec<Record> = (0..20).map(long).collect();
     for record in &records {
         place(&storage, &control, record);
@@ -205,6 +211,58 @@ fn sixteen_behind_a_full_share() -> (Vec<ReadOp>, Vec<usize>) {
 fn sixteen_long_reads_behind_a_full_share_each_leave_with_no_other_read_s_command_between_theirs() {
     let (queue, between) = sixteen_behind_a_full_share();
     assert_eq!(between, vec![0; 16], "{queue:?}");
+}
+
+/// Sixteen long reads of one turn that find a free share, in slots of their own with a short read behind each: the queue
+/// and, for each long read, the commands of other long reads between its first and its last.
+fn sixteen_of_one_turn() -> (Vec<ReadOp>, Vec<usize>) {
+    let storage = storage(32, 80);
+    let arena = arena_with_reads(96, BUFFER);
+    let (mut volume, control) = attached(&storage, &arena, WIDE);
+    let hits: Vec<Record> = (0..16).map(long).collect();
+    let shorts: Vec<Record> = (0..16).map(short).collect();
+    for record in hits.iter().chain(&shorts) {
+        place(&storage, &control, record);
+    }
+    let mut owner = Owner::new();
+    let batch: Vec<&Record> = hits.iter().zip(&shorts).flat_map(|(a, b)| [a, b]).collect();
+    let ops = turn(&mut owner, (&mut volume, &control), 0, &batch);
+    assert_eq!(owner.queue.len(), 80, "every command leaves in the turn");
+    let long: Vec<ReadOp> = ops.iter().copied().step_by(2).collect();
+    owner.queue.retain(|op| long.contains(op));
+    let between = long.iter().map(|op| owner.between(*op)).collect();
+    let queue = owner.queue.clone();
+    drain(&mut owner, &mut volume, &control);
+    assert_eq!(owner.ended, vec![ReadStatus::Complete; 32]);
+    (queue, between)
+}
+
+/// First commands that left as each read of a batch came would stand together, ahead of every read's further ones.
+#[test]
+fn sixteen_long_reads_of_one_turn_each_leave_with_no_other_long_read_s_command_between_theirs() {
+    let (queue, between) = sixteen_of_one_turn();
+    assert_eq!(between, vec![0; 16], "{queue:?}");
+}
+
+/// A long read that comes to a share with three slots free leaves none of its commands there: it waits for the fourth.
+#[test]
+fn a_new_long_read_that_finds_three_slots_free_leaves_no_part_ahead_of_the_others() {
+    let storage = storage(8, 6);
+    let arena = arena_with_reads(80, BUFFER);
+    let (mut volume, control) = attached(&storage, &arena, TICK);
+    let (hit, shorts) = (long(0), (0..3).map(short).collect::<Vec<_>>());
+    for record in shorts.iter().chain([&hit]) {
+        place(&storage, &control, record);
+    }
+    let mut owner = Owner::new();
+    let standing: Vec<&Record> = shorts.iter().collect();
+    turn(&mut owner, (&mut volume, &control), 0, &standing);
+    let op = turn(&mut owner, (&mut volume, &control), 0, &[&hit])[0];
+    assert_eq!(owner.commands(op), 0);
+    turn(&mut owner, (&mut volume, &control), 1, &[]);
+    assert_eq!((owner.commands(op), owner.between(op)), (4, 0));
+    drain(&mut owner, &mut volume, &control);
+    assert_eq!(owner.ended, vec![ReadStatus::Complete; 4]);
 }
 
 /// A local NVMe drive joins nothing, and its waiting reads take one command each in turn.
@@ -249,10 +307,9 @@ fn a_long_read_that_finds_three_slots_free_waits_for_the_fourth_and_no_new_read_
     assert_eq!(owner.ended, vec![ReadStatus::Complete; 13]);
 }
 
-/// The response pool bounds a read as the share does. The hit's first command takes the last free buffer, and its other
-/// three wait until three buffers are free: sent one for each buffer, they would leave turns apart.
+/// The response pool bounds a read as the share does: sent one for each buffer, its commands would leave turns apart.
 #[test]
-fn a_long_read_that_finds_two_buffers_free_for_three_commands_waits_for_the_third() {
+fn a_long_read_that_finds_three_buffers_free_waits_for_the_fourth() {
     let storage = storage(8, 8);
     let arena = arena_with_reads(5, BUFFER);
     let (mut volume, control) = attached(&storage, &arena, TICK);
@@ -264,14 +321,14 @@ fn a_long_read_that_finds_two_buffers_free_for_three_commands_waits_for_the_thir
     turn(&mut owner, (&mut volume, &control), 0, &[&records[0]]);
     let op = turn(&mut owner, (&mut volume, &control), 0, &[&records[1]])[0];
     let mut short = Vec::new();
-    while owner.commands(op) == 1 {
+    while owner.commands(op) == 0 {
         let free = arena.report(PoolKind::ReadResponse).free;
         turn(&mut owner, (&mut volume, &control), 1, &[]);
         short.push((free, owner.commands(op)));
     }
     let last = short.pop();
-    assert_eq!(last, Some((3, 4)), "{short:?}");
-    assert!(short.contains(&(2, 1)), "{short:?}");
+    assert_eq!(last, Some((4, 4)), "{short:?}");
+    assert!(short.contains(&(3, 0)), "{short:?}");
     drain(&mut owner, &mut volume, &control);
     assert_eq!(owner.ended, vec![ReadStatus::Complete; 2]);
 }
