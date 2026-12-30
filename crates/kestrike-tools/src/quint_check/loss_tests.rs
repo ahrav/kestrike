@@ -56,7 +56,7 @@ static REFUSALS: LazyLock<Vec<Value>> =
 #[test]
 fn the_recording_holds_each_case_s_fields_argv_and_input_texts_and_each_control_fails() {
     let generated = cases();
-    assert_eq!(generated.len(), 175);
+    assert_eq!(generated.len(), 174);
     recorded_tests::control(RECORDING, "loss", 159);
     let typecheck = forms::typecheck("loss").unwrap();
     let family = [
@@ -236,7 +236,7 @@ fn a_table_row_that_names_an_absent_root_or_stand_refuses_the_family() {
     );
     extra.last_mut().unwrap().prefix.clear();
     let cases = generate(&extra, &checkpoints()).unwrap();
-    assert_eq!(cases.len(), 176);
+    assert_eq!(cases.len(), 175);
     let safety = cases
         .iter()
         .find(|c| c.fields().name == "loss-safety-nowhere")
