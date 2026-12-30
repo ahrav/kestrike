@@ -3507,6 +3507,35 @@ fn a_loom_record_is_placed_by_its_own_module_in_the_library_of_the_module_s_crat
     assert_eq!(found, [binary.clone(), binary]);
 }
 
+/// One judgment holds each record of a job to the list of that record's own module, whatever
+/// an earlier record of the job cited: under [`ENTRIES`] the module `left` lists
+/// `m::model::own` and the module `right` does not, so a `loom` record of `right` that cites
+/// the id behind a record of `left` that cites it is refused as naming no test of the
+/// inventory, and the record of `left` is admitted in either order. A judgment that kept one
+/// answer for the job would hold the later record to the earlier module's list.
+#[test]
+fn two_records_of_one_job_are_each_held_to_the_list_of_their_own_module() {
+    let of_module = |id: &str, module: &str| {
+        record(id, "loom", r#"["m::model::own"]"#, "[]", "r").replacen(
+            '{',
+            &format!("{{\"module\": \"{module}\", "),
+            1,
+        )
+    };
+    let inventory = json::parse(ENTRIES).unwrap();
+    let unlisted = "m::model::own is not in the inventory for job loom";
+    for (first, second, refused) in [("left", "right", "b"), ("right", "left", "a")] {
+        let records = [of_module("a", first), of_module("b", second)];
+        let found: Vec<(Value, String)> = judged_in(&ENTRIES_SOURCES, &inventory, &records)
+            .into_iter()
+            .filter(|(_, code, _)| code == "nonexistent-test")
+            .map(|(record, _, reason)| (record, reason))
+            .collect();
+        let expected = [(Value::String(Text::from(refused)), unlisted.to_owned())];
+        assert_eq!(found, expected, "{first} ahead of {second}");
+    }
+}
+
 /// An inventory whose lanes' entries place their tests in the crate `k`: the `miri` entry in
 /// its library and the qualified lane `nightly` in the target `probe`.
 const KINDS: &str = r#"{"baseline": "b1", "loom": {},
