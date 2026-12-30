@@ -694,21 +694,21 @@ impl SuffixLog {
     }
 
     fn short(&self) -> bool {
-        let Some((limits, j)) = self.open else {
-            return false;
-        };
-        if self.holds_widest(limits) {
-            return false;
-        }
-        let below = self.reserved.saturating_sub(self.head).saturating_sub(1);
-        self.reserved < self.exhausted(j) || below >= widest_span()
+        self.short_and_spent().0
     }
 
-    fn spent(&self) -> bool {
-        match self.open {
-            Some((limits, _)) => !self.short() && !self.holds_widest(limits),
-            None => self.session != 0,
+    /// Whether the log lacks room for one widest-body record that a store step or a write can still give, and whether
+    /// nothing gives it any more. A log with that room is neither, and one that closed is spent.
+    fn short_and_spent(&self) -> (bool, bool) {
+        let Some((limits, j)) = self.open else {
+            return (false, self.session != 0);
+        };
+        if self.holds_widest(limits) {
+            return (false, false);
         }
+        let below = self.reserved.saturating_sub(self.head).saturating_sub(1);
+        let short = self.reserved < self.exhausted(j) || below >= widest_span();
+        (short, !short)
     }
 
     /// `room_stamp` changes when a completed write frees queue blocks and raises the durable end, when the
@@ -718,11 +718,12 @@ impl SuffixLog {
         let ends = (self.durable)
             .wrapping_add(self.certified)
             .wrapping_add(self.reserved);
+        let (short, spent) = self.short_and_spent();
         let word = ends.wrapping_mul(16)
             | u64::from(self.required) << 3
-            | u64::from(self.spent()) << 2
+            | u64::from(spent) << 2
             | u64::from(self.open.is_none()) << 1
-            | u64::from(self.short());
+            | u64::from(short);
         word as u16
     }
 
