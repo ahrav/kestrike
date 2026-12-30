@@ -1382,7 +1382,7 @@ fn cancel_and_oversize_end_with_custody_held() {
     );
 }
 
-/// The shaper admits everything until a control step sees the allowance exceeded, then shapes at seven eighths of the egress it measured; later steps lower the rate by an eighth while the count rises and raise it by the step while it holds, never below the floor; the bucket admits a burst at once and refills at the rate.
+/// The shaper admits everything until a control step sees the allowance exceeded, then shapes at seven eighths of the egress it measured; later steps lower the rate by an eighth at each second step while the count rises at every step, since the rise one control period behind a cut lowers nothing (ONE-CUT), and raise it by the step while it holds, never below the floor; the bucket admits a burst at once and refills at the rate.
 #[test]
 fn shaping_follows_the_allowance_exceeded_count() {
     let mut shaper = Shaper::new(0);
@@ -1440,7 +1440,10 @@ fn shaping_follows_the_allowance_exceeded_count() {
     let mut rate = shaper.rate();
     for step in 4..200 {
         shaper.control(step * Shaper::CONTROL_US, Some(11 + step));
-        rate = (rate - rate / 8).max(Shaper::FLOOR);
+        // The cut of step 2 stands two periods behind step 4, and each even step two behind the cut before it.
+        if step % 2 == 0 {
+            rate = (rate - rate / 8).max(Shaper::FLOOR);
+        }
         assert_eq!(shaper.rate(), rate, "step {step}");
     }
     assert_eq!(
@@ -1530,7 +1533,7 @@ fn a_held_count_leaves_an_unshaped_shaper_unshaped() {
 
 /// Two shapers under the qualified equal-share claim, stepped by literal counts at equal control periods.
 /// Shaped at seven eighths of measured egresses of 10 and 2 GB/s, they hold 8.75 and 1.75 GB/s, a 5:1 ratio one shared cut leaves in place, so backing off together alone leaves the shares unequal.
-/// Each later shared rise cuts both rates by an eighth, so the difference after `k` cuts stays within `k` bytes per second of `d_0 * 7^k / 8^k`, each cut rounding each rate up by less than one byte per second: earlier errors shrink by seven eighths per cut, so they sum below `k`, and the floored expected value adds less than one byte, so the integer gap is at most `k`; three held steps add [`Shaper::STEP`] to both, leaving the difference and lowering the faster shaper's share; the cut that takes the lower rate below [`Shaper::FLOOR`] clamps it there, and the difference leaves the seven-eighths law, since the lower rate no longer falls with the higher.
+/// Each later shared rise comes two control periods behind the cut before it, where ONE-CUT lets a rise cut, and cuts both rates by an eighth, so the difference after `k` cuts stays within `k` bytes per second of `d_0 * 7^k / 8^k`, each cut rounding each rate up by less than one byte per second: earlier errors shrink by seven eighths per cut, so they sum below `k`, and the floored expected value adds less than one byte, so the integer gap is at most `k`; three held steps add [`Shaper::STEP`] to both, leaving the difference and lowering the faster shaper's share; the cut that takes the lower rate below [`Shaper::FLOOR`] clamps it there, and the difference leaves the seven-eighths law, since the lower rate no longer falls with the higher.
 /// Once shaped, a step reads the rate and not the interval's egress, so the backlog after shaping is the shapers' own output and the test drives no further egress.
 /// With `withheld`, the faster shaper's step at that later cut sees its count unchanged, one shaper missing a shared rise, which premise (a) excludes.
 fn two_shapers_converge_in_shared_cuts(withheld: Option<u32>) {
@@ -1569,7 +1572,7 @@ fn two_shapers_converge_in_shared_cuts(withheld: Option<u32>) {
     );
     let d_0 = fast.rate() - slow.rate();
     for k in 1..=9u32 {
-        at += DURATION;
+        at += 2 * DURATION;
         count += 1;
         let missed = withheld == Some(k);
         fast.control(at, Some(if missed { count - 1 } else { count }));
@@ -1621,7 +1624,7 @@ fn two_shaped_shapers_contract_their_difference_by_seven_eighths_per_shared_cut(
     two_shapers_converge_in_shared_cuts(None);
 }
 
-/// The faster shaper misses the third shared rise: its step adds [`Shaper::STEP`] while the slower one cuts, and the difference grows at that event.
+/// The faster shaper misses the third shared rise: its step raises its rate while the slower one cuts, and the difference grows at that event.
 #[test]
 #[should_panic(expected = "event 3: difference")]
 fn negative_control_a_rise_one_shaper_misses_breaks_the_contraction() {

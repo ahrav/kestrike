@@ -21,6 +21,11 @@
 //! a bare `Shaper` shaped half a step under [`Shaper::CEILING`] rises to the ceiling at the first held count and
 //! stays there at the second.
 //!
+//! Two tests hold ONE-CUT of the shaper's comment, "a rise that a step reads less than two control periods behind a
+//! cut lowers nothing", on a bare `Shaper` whose count rises at every step behind its first cut, and on one whose
+//! count rises, holds and rises again. Each rate they expect is seven eighths of the rate before it, or that rate
+//! and one [`Shaper::STEP`], worked by hand from the 875 MB/s of the first cut.
+//!
 //! Each test records what it sees into a value and asserts once at its end.
 
 use crate::storage::EngineBudget;
@@ -267,4 +272,52 @@ fn a_held_count_raises_a_shapers_rate_to_the_ceiling_and_no_further() {
             Shaper::CEILING,
         )
     );
+}
+
+/// A bare `Shaper` shaped at 875 MB/s by the rise at its second step, as in the test of its held counts.
+fn shaped_at_the_second_step() -> Shaper {
+    let mut shaper = Shaper::new(0);
+    shaper.control(Shaper::CONTROL_US, Some(3));
+    assert!((0..2_500).all(|_| shaper.take(Shaper::CONTROL_US, 8_000)));
+    shaper.control(2 * Shaper::CONTROL_US, Some(4));
+    shaper
+}
+
+/// ONE-CUT under a count that rises at every step: the rise one control period behind a cut lowers nothing, and the
+/// rise two periods behind it takes an eighth off, so the rate falls at each second step: 875 MB/s, then
+/// 765.625 MB/s, then 669.921875 MB/s. A shaper that cut at every rise would read 765.625 MB/s at the third step,
+/// and one whose passed rise began a new wait would still read 875 MB/s at the fourth.
+#[test]
+fn a_rise_right_behind_a_cut_lowers_nothing_and_the_rise_behind_it_cuts_again() {
+    let mut shaper = shaped_at_the_second_step();
+    let shaped = shaper.rate();
+    let rises: Vec<u64> = (3..=6)
+        .map(|step| {
+            shaper.control(step * Shaper::CONTROL_US, Some(step + 2));
+            shaper.rate()
+        })
+        .collect();
+    assert_eq!(
+        (shaped, rises),
+        (
+            875_000_000,
+            vec![875_000_000, 765_625_000, 765_625_000, 669_921_875]
+        )
+    );
+}
+
+/// ONE-CUT passes over a rise and still records its count: behind the passed rise to 5 the same 5 is a held count,
+/// which adds a step to 885 MB/s, where a shaper that kept 4 as its last count would read a second rise there. The
+/// rise at the step behind the held one stands three periods behind the cut and takes an eighth off 885 MB/s.
+#[test]
+fn a_passed_rise_is_the_count_the_next_step_compares_with() {
+    let mut shaper = shaped_at_the_second_step();
+    let seen: Vec<u64> = [(3, 5), (4, 5), (5, 6)]
+        .into_iter()
+        .map(|(step, count)| {
+            shaper.control(step * Shaper::CONTROL_US, Some(count));
+            shaper.rate()
+        })
+        .collect();
+    assert_eq!(seen, vec![875_000_000, 885_000_000, 774_375_000]);
 }

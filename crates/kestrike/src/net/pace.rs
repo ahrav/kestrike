@@ -97,7 +97,9 @@ impl Pacer {
 ///
 /// A new shaper admits everything. Each [`Shaper::CONTROL_US`] the endpoint reports the device's exceeded count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers the rate by an eighth, and a count that held raises it by [`Shaper::STEP`], so the rate saws just below the share whose bursts the allowance queues, within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket holds [`Shaper::BURST`] bytes. The egress a shaped interval measures is the shaper's own output, so only the exceeded count moves the rate.
 ///
-/// Two endpoints converge toward equal shares under five premises: (a) each endpoint's control steps see every shared rise of the count as exactly one cut; (b) both run equal effective control periods; (c) both are already shaped and backlogged; (d) both rates stay inside [`Shaper::FLOOR`] and [`Shaper::CEILING`] through each step, which needs the fair share inside that range, so the allowance lies between twice the floor and twice the ceiling; and (e) only their shaped egress drives the exceedance. Then each shared cut multiplies the difference of their rates by seven eighths, to within a byte per second per cut, about 5.2 cuts per halving, and each held step adds [`Shaper::STEP`] to both, so the difference holds while the sum grows and the shares move toward equal.
+/// ONE-CUT: a rise that a step reads less than two control periods behind a cut lowers nothing. The interval of the step right behind a cut holds the datagrams that left at the rate before the cut, between the count's read and the cut, and those the allowance still counted while what it had queued drained, so its rise names the excess the cut has answered: a sender lowers its rate at most once for one round of its feedback (Ramakrishnan, Floyd and Black, RFC 3168, section 6.1.2). Control steps stand a control period apart or more, so the rise at the second step behind a cut lowers the rate again, and a rate that stays above its share falls by an eighth each second step.
+///
+/// Two endpoints converge toward equal shares under five premises: (a) each endpoint's control steps see every shared rise of the count as exactly one cut, or as a rise that ONE-CUT passes over in both; (b) both run equal effective control periods; (c) both are already shaped and backlogged; (d) both rates stay inside [`Shaper::FLOOR`] and [`Shaper::CEILING`] through each step, which needs the fair share inside that range, so the allowance lies between twice the floor and twice the ceiling; and (e) only their shaped egress drives the exceedance. Then each shared cut multiplies the difference of their rates by seven eighths, to within a byte per second per cut, about 5.2 cuts per halving, and each held step adds [`Shaper::STEP`] to both, so the difference holds while the sum grows and the shares move toward equal.
 ///
 /// Outside that regime lie idle-then-return demand, whose idle endpoint climbs on held counts and returns above its share; a rise one endpoint's step sees and the other's does not; differing control periods, which the owner's control tick, firing at or after the due time, can produce; a missing count on one endpoint; a step that clamps either rate, the floor holding the lower rate on a cut or the ceiling the higher on a held step; a share below the floor; and exceedance that egress outside the shapers drives.
 ///
@@ -117,6 +119,8 @@ pub struct Shaper {
     window_bytes: u64,
     /// The exceeded count of the last control step that recorded one, and that step's time.
     exceeded: Option<(u64, u64)>,
+    /// Two control periods behind the last cut: a rise read before this time lowers nothing (ONE-CUT). Zero until the first cut.
+    spared_until_us: u64,
 }
 
 impl Shaper {
@@ -144,6 +148,7 @@ impl Shaper {
             window_start_us: now_us,
             window_bytes: 0,
             exceeded: None,
+            spared_until_us: 0,
         }
     }
 
@@ -199,21 +204,25 @@ impl Shaper {
         self.window_bytes = self.window_bytes.saturating_sub(bytes);
     }
 
-    /// One control step at `now_us`. It compares the device's cumulative `exceeded` count with the last recorded count: an increase lowers the rate, from the interval's measured egress when the shaper was unshaped, and an unchanged count raises it. The first recorded count keeps the rate, and so does a count that comes a second or more behind the last recorded one, which does not say when in that time the allowance was exceeded. `None`, a device that reported no count, keeps the rate and the comparison baseline. Every step starts the next control interval.
+    /// One control step at `now_us`. It compares the device's cumulative `exceeded` count with the last recorded count: an increase lowers the rate, from the interval's measured egress when the shaper was unshaped, unless it comes less than two control periods behind the last cut (ONE-CUT), and an unchanged count raises it. The first recorded count keeps the rate, and so does a count that comes a second or more behind the last recorded one, which does not say when in that time the allowance was exceeded. `None`, a device that reported no count, keeps the rate and the comparison baseline. Every step starts the next control interval.
     pub fn control(&mut self, now_us: u64, exceeded: Option<u64>) {
         let compared =
             (self.exceeded).filter(|(_, at_us)| now_us.saturating_sub(*at_us) < Self::STALE_US);
         if let (Some((last, _)), Some(count)) = (compared, exceeded) {
             if count > last {
-                let from = if self.rate == Self::UNSHAPED {
-                    let elapsed = now_us.saturating_sub(self.window_start_us).max(1);
-                    self.tokens = Self::BURST;
-                    self.last_us = now_us;
-                    (u128::from(self.window_bytes) * u128::from(SCALE) / u128::from(elapsed)) as u64
-                } else {
-                    self.rate
-                };
-                self.rate = (from - from / 8).clamp(Self::FLOOR, Self::CEILING);
+                if now_us >= self.spared_until_us {
+                    let from = if self.rate == Self::UNSHAPED {
+                        let elapsed = now_us.saturating_sub(self.window_start_us).max(1);
+                        self.tokens = Self::BURST;
+                        self.last_us = now_us;
+                        (u128::from(self.window_bytes) * u128::from(SCALE) / u128::from(elapsed))
+                            as u64
+                    } else {
+                        self.rate
+                    };
+                    self.rate = (from - from / 8).clamp(Self::FLOOR, Self::CEILING);
+                    self.spared_until_us = now_us.saturating_add(2 * Self::CONTROL_US);
+                }
             } else if self.rate != Self::UNSHAPED {
                 self.rate = self.rate.saturating_add(Self::STEP).min(Self::CEILING);
             }
