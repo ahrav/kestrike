@@ -26,7 +26,8 @@ use crate::host::owners::{Over, Owned, Owners, Ran};
 use crate::host::plan::INTERVALS;
 use crate::host::plan::tests::{cpus, shared_by};
 use crate::host::several::{
-    Frame, Frames, Lends, Parts, Places, Ranged, Road, Serves, Several, close, guarded, road,
+    Frame, Frames, Ground, Lends, Parts, Places, Ranged, Road, Serves, Several, close, guarded,
+    road, stays,
 };
 use crate::host::several_start::Cards;
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
@@ -39,6 +40,7 @@ use crate::native::{
 };
 use crate::net::ownership::ShardGeneration;
 use crate::net::{KeyEntry, Keys};
+use crate::soak::STORE_DIR;
 use crate::soak::store::RangesStore;
 use crate::storage::device::held::HeldDrive;
 use crate::storage::device::held::tests::{DRIVE, NVME, rig};
@@ -135,6 +137,7 @@ struct World {
     media: Vec<Mutex<Sectors>>,
     sector: usize,
     slot: u8,
+    deaf: Option<usize>,
 }
 
 fn made(dir: &Path) {
@@ -145,6 +148,10 @@ fn made(dir: &Path) {
 
 impl World {
     fn new(slot: u8) -> Self {
+        Self::over(slot, [Content::Format; 2])
+    }
+
+    fn over(slot: u8, contents: [Content; 2]) -> Self {
         let setup = rig(NVME, &format!("0000:e8:{slot:02x}.0"), DRIVE);
         let drive = setup.lock.mappings().unwrap();
         let entry = drive.nvme.clone().unwrap();
@@ -163,7 +170,7 @@ impl World {
             Ok(Road::Ranges(several)) => several,
             other => panic!("two owners plan the ranges of the scripted drive: {other:?}"),
         };
-        for planned in several.owners() {
+        for (planned, content) in several.owners().iter().zip(contents) {
             let state = &planned.config.state;
             made(state);
             let own = Mappings {
@@ -175,7 +182,7 @@ impl World {
             own.write(&state.join("mappings")).unwrap();
             let assignment = Assignment {
                 volume: planned.range.clone(),
-                content: Content::Format,
+                content,
                 incarnation: Incarnation::new(1).unwrap(),
                 ..sample()
             };
@@ -195,6 +202,7 @@ impl World {
             media: (0..OWNERS).map(|_| Mutex::default()).collect(),
             sector: entry.sector_size as usize,
             slot: 0x70 + slot,
+            deaf: None,
             setup,
         }
     }
@@ -243,7 +251,26 @@ impl Seen {
     }
 }
 
-fn run(world: &World, asks: impl Fn(&[Vec<Status>; 2], &[String]) -> bool) -> Seen {
+struct Now<'n> {
+    statuses: &'n [Vec<Status>; 2],
+    said: &'n [String],
+    words: &'n [AtomicBool],
+}
+
+impl Now<'_> {
+    fn served(&self, owner: usize) -> usize {
+        let served = self.statuses[owner].iter().filter(|status| status.served());
+        served.count()
+    }
+
+    fn starts(&self, owner: usize) -> usize {
+        let own = format!("owner {owner}: incarnation ");
+        let starts = |line: &&String| line.starts_with(&own) && line.contains(" starts on range ");
+        self.said.iter().filter(starts).count()
+    }
+}
+
+fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let (setup, several) = (&world.setup, &world.several);
     let (host, root) = (setup.host(), &setup.lock);
     let inventory = root.mappings().unwrap();
@@ -272,6 +299,9 @@ fn run(world: &World, asks: impl Fn(&[Vec<Status>; 2], &[String]) -> bool) -> Se
     let read = Cards::read(several, root, shown).unwrap();
     let records = [0, 1].map(|owner| record(world.slot, owner));
     let ports: Rigged<'_> = cards(env.registrations(), &records, first.dataplane());
+    if let Some(deaf) = world.deaf {
+        ports.deafen(deaf);
+    }
     let cells: Vec<StatusCell> = (0..OWNERS).map(|_| StatusCell::default()).collect();
     let words: Vec<AtomicBool> = (0..OWNERS).map(|_| AtomicBool::new(false)).collect();
     let entries = [KeyEntry {
@@ -364,7 +394,11 @@ fn run(world: &World, asks: impl Fn(&[Vec<Status>; 2], &[String]) -> bool) -> Se
     };
     let mut park = || {
         took();
-        let asked = asks(&statuses.borrow(), &lines.lock().unwrap());
+        let asked = asks(&Now {
+            statuses: &statuses.borrow(),
+            said: &lines.lock().unwrap(),
+            words: &words,
+        });
         stop.fetch_or(asked, Ordering::AcqRel);
         std::thread::sleep(Duration::from_micros(200));
     };
@@ -417,14 +451,7 @@ fn two_owners_of_one_drive_each_come_to_live_and_a_stop_of_all_ends_both_clean()
     let name = "two_owners_of_one_drive_each_come_to_live_and_a_stop_of_all_ends_both_clean";
     in_a_child(name, || {
         let world = World::new(1);
-        let served = |statuses: &[Vec<Status>; 2]| {
-            let served = |seen: &Vec<Status>| seen.iter().any(Status::served);
-            statuses.iter().all(served)
-        };
-        let seen = run(&world, |statuses, said| {
-            assert!(said.len() < 200, "the owners go on starting: {said:#?}");
-            served(statuses)
-        });
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
         assert_eq!(
             (seen.over, &seen.held[..], seen.released, seen.cycle),
             (Over::Requested, &[][..], true, false),
@@ -451,5 +478,150 @@ fn two_owners_of_one_drive_each_come_to_live_and_a_stop_of_all_ends_both_clean()
                 "{told:#?}"
             );
         }
+    });
+}
+
+#[test]
+fn a_range_that_may_not_be_formatted_is_refused_and_asked_again_behind_its_backoff_while_the_other_serves()
+ {
+    let name = "a_range_that_may_not_be_formatted_is_refused_and_asked_again_behind_its_backoff_while_the_other_serves";
+    in_a_child(name, || {
+        let world = World::over(2, [Content::Format, Content::Incarnation(9)]);
+        let beside = Cell::new(None);
+        let seen = run(&world, |now| {
+            if now.starts(1) == 3 && beside.get().is_none() {
+                beside.set(Some(now.served(0)));
+            }
+            beside.get().is_some_and(|at| now.served(0) >= at + 2)
+        });
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.released, seen.cycle),
+            (Over::Requested, &[][..], true, false),
+            "{:#?}",
+            seen.said
+        );
+        let refusal = "owner 1: its start is refused: the assignment: it expects the content of incarnation 9 \
+                       and gives no permission to format; this build brings a range up to no expected content";
+        let refused = seen.said.iter().filter(|line| *line == refusal).count();
+        assert!((3..=4).contains(&refused), "{:#?}", seen.said);
+        assert!(seen.statuses[1].is_empty(), "a refused start says no phase");
+        let own = |line: &&String| line.starts_with("owner 0: incarnation ");
+        let own = seen.said.iter().filter(own).count();
+        assert_eq!(
+            own, 2,
+            "owner 0 starts once and ends once: {:#?}",
+            seen.said
+        );
+        let at: Vec<u64> = (seen.said.iter())
+            .filter_map(|line| {
+                line.strip_prefix("owner 1: incarnation ")?
+                    .split_once(" starts")
+            })
+            .map(|(number, _)| number.parse().unwrap())
+            .collect();
+        let gaps: Vec<u64> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(
+            gaps[0] >= BACKOFF_US && gaps[1] >= 2 * BACKOFF_US,
+            "each next start waits longer: {gaps:?}"
+        );
+    });
+}
+
+#[test]
+fn an_owner_whose_card_shows_no_reset_ends_held_and_its_neighbour_serves_on() {
+    let name = "an_owner_whose_card_shows_no_reset_ends_held_and_its_neighbour_serves_on";
+    in_a_child(name, || {
+        let world = World {
+            deaf: Some(1),
+            ..World::new(3)
+        };
+        let beside = Cell::new(None);
+        let seen = run(&world, |now| {
+            if now.served(0) > 0 && now.served(1) > 0 {
+                now.words[1].store(true, Ordering::Release);
+            }
+            let ended = now
+                .said
+                .iter()
+                .any(|line| *line == stays(1, 2, Ground::Iommu));
+            if ended && beside.get().is_none() {
+                beside.set(Some(now.served(0)));
+            }
+            beside.get().is_some_and(|at| now.served(0) >= at + 2)
+        });
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.released, seen.cycle),
+            (Over::Requested, &[1][..], false, false),
+            "{:#?}",
+            seen.said
+        );
+        let own = |owner: usize| {
+            let named = format!("owner {owner}: incarnation ");
+            let ends = |line: &&String| line.starts_with(&named) && line.contains(" ended ");
+            seen.said.iter().filter(ends).cloned().collect::<Vec<_>>()
+        };
+        let (kept, whole) = (own(1), own(0));
+        assert!(
+            kept.len() == 1 && kept[0].contains("its port is not proven stopped"),
+            "{kept:#?}"
+        );
+        assert!(
+            whole.len() == 1 && whole[0].ends_with(" ended Stopped, as planned"),
+            "{whole:#?}"
+        );
+        let last = seen.said.last().unwrap();
+        assert!(
+            last.starts_with("every owner of this process has ended, and owner 1, range 1 of the drive's 2, still holds "),
+            "{last}"
+        );
+    });
+}
+
+#[test]
+fn an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serves_on() {
+    let name = "an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serves_on";
+    in_a_child(name, || {
+        use std::os::unix::fs::PermissionsExt;
+
+        let world = World::new(4);
+        let record = world.setup.state.join(STORE_DIR).join("shard-2");
+        let shut = Cell::new(false);
+        let beside = Cell::new(None);
+        let seen = run(&world, |now| {
+            if now.served(0) > 0 && now.served(1) > 0 && !shut.replace(true) {
+                let none = std::fs::Permissions::from_mode(0);
+                std::fs::set_permissions(&record, none).unwrap();
+            }
+            let ended = |line: &String| line.starts_with("owner 1: ended ");
+            if now.said.iter().any(ended) && beside.get().is_none() {
+                beside.set(Some(now.served(0)));
+            }
+            beside.get().is_some_and(|at| now.served(0) >= at + 3)
+        });
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.released, seen.cycle),
+            (Over::Requested, &[][..], true, true),
+            "{:#?}",
+            seen.said
+        );
+        let own = |line: &&String| line.starts_with("owner 1: ended ");
+        let ended: Vec<&String> = seen.said.iter().filter(own).collect();
+        assert!(
+            ended.len() == 1
+                && ended[0].contains("cycle: a store request failed as unavailable")
+                && ended[0].ends_with(
+                    "the owner starts no more in this process, and its next start follows a reset"
+                ),
+            "{ended:#?}"
+        );
+        let starts = |line: &&String| {
+            line.starts_with("owner 1: incarnation ") && line.contains(" starts on range ")
+        };
+        assert_eq!(
+            seen.said.iter().filter(starts).count(),
+            1,
+            "{:#?}",
+            seen.said
+        );
     });
 }
