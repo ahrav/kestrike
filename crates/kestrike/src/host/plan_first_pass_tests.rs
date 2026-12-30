@@ -67,6 +67,7 @@ fn planned(published: bool) -> Ended {
 /// With `behind` set, the test reads the tenure following a planned restart that ended `behind` blocks above the
 /// predecessor's checkpoint.
 fn asked_in_the_first_pass(behind: Option<u64>, at: At) -> (Ended, u64) {
+    let _memory = super::holding_mib(1_720);
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: MEMBERS,
@@ -193,7 +194,6 @@ fn a_restart_asked_at_any_instant_of_the_first_pass_behind_a_start_ends_planned_
     ];
     let runs = halves.map(|rows| {
         std::thread::spawn(move || {
-            let _memory = super::holding_mib(1_470);
             let run = |&(behind, at, published)| {
                 let (ended, took_us) = asked_in_the_first_pass(behind, at);
                 (behind, at, ended == planned(published), ended, took_us)
