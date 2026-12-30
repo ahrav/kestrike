@@ -22,13 +22,13 @@ use crate::host::several::{Road, Several, road};
 const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
 const PAGE: u64 = 2 << 20;
 
-struct World {
+pub(crate) struct World {
     setup: Setup,
     several: Several,
     base: PathBuf,
     root: PathBuf,
     pool: PathBuf,
-    drive: Mappings,
+    pub(crate) drive: Mappings,
     record: Mappings,
 }
 
@@ -36,6 +36,16 @@ impl World {
     /// A drive's root with two owners below it, each with a record of an interface alone, on a host with the memory
     /// and the pages of both. A `listed` host may run without an IOMMU.
     fn new(listed: bool) -> Self {
+        let record = Mappings {
+            nvme: None,
+            eni: Some(eni(0)),
+            ..sample(None)
+        };
+        Self::over(listed, [record.clone(), record])
+    }
+
+    /// [`World::new`] over the two owners' records `owners`, with the drive's record of their instance and boot.
+    pub(crate) fn over(listed: bool, owners: [Mappings; 2]) -> Self {
         let base = crate::bind::fixture::temp_base();
         let base = crate::scratch::own_dir(&base, "several-start", 0o700);
         let [root, pool] = ["root", "pool"].map(|name| base.join(name));
@@ -61,20 +71,17 @@ impl World {
             pool,
             drive: Mappings {
                 nvme: Some(drive),
-                ..sample(None)
+                eni: None,
+                ..owners[0].clone()
             },
-            record: Mappings {
-                nvme: None,
-                eni: Some(eni(0)),
-                ..sample(None)
-            },
+            record: owners[0].clone(),
         };
         for made in [&world.root, &world.pool, &world.owner(0), &world.owner(1)] {
             owner_dir(made).unwrap();
         }
         world.drive.write(&world.root.join("mappings")).unwrap();
-        for owner in 0..2 {
-            world.recorded(owner, &world.record);
+        for (owner, record) in owners.iter().enumerate() {
+            world.recorded(owner, record);
         }
         let memory = world.several.cost().unwrap().memory() / 1024;
         let meminfo = format!("MemTotal: {memory} kB\n");
@@ -83,7 +90,7 @@ impl World {
         world
     }
 
-    fn owner(&self, owner: usize) -> PathBuf {
+    pub(crate) fn owner(&self, owner: usize) -> PathBuf {
         self.root.join(format!("owner.{owner}"))
     }
 
@@ -99,7 +106,7 @@ impl World {
         fs::write(node.join("free_hugepages"), pages.to_string()).unwrap();
     }
 
-    fn mark(&self) -> PathBuf {
+    pub(crate) fn mark(&self) -> PathBuf {
         self.root.join(BOOT_MARK_NAME)
     }
 
@@ -130,6 +137,12 @@ impl World {
         };
         change(&mut site);
         readied(&self.several, site, lift)
+    }
+
+    /// A start on a pool of 2 MiB pages behind a lift that found no mark.
+    pub(crate) fn ready(&self) -> Readied {
+        PAGED_RANGES.set(Some(PAGE));
+        ready(self.started(|_| Ok(())))
     }
 
     fn started(
@@ -164,7 +177,7 @@ impl World {
     }
 
     /// The count of the directories that starts hold in the pool.
-    fn starts(&self) -> usize {
+    pub(crate) fn starts(&self) -> usize {
         let listed = |dir: &Path| -> Vec<PathBuf> {
             let entries = fs::read_dir(dir).unwrap();
             entries.map(|entry| entry.unwrap().path()).collect()
@@ -241,7 +254,14 @@ fn a_listed_start_lays_its_mark_ahead_of_the_first_owner_s_lock_and_its_director
         "at the first owner's lock the mark stands and the pool holds no directory of the start"
     );
     let held = started.held.as_ref().expect("the ranges' directories");
-    assert!(held.range(0).is_some() && held.range(1).is_some() && started.laid.is_some());
+    assert!(
+        held.range(0).is_some()
+            && held.range(1).is_some()
+            && started.laid.take().is_some_and(|laid| {
+                started.laid.set(Some(laid));
+                true
+            })
+    );
     assert_eq!(fs::read_to_string(world.mark()).unwrap(), boot);
     for owner in 0..2 {
         let second = OwnerLock::acquire(&world.owner(owner)).map(drop);
@@ -263,7 +283,7 @@ fn a_listed_start_lays_its_mark_ahead_of_the_first_owner_s_lock_and_its_director
 
     let world = World::new(false);
     let started = ready(world.started(|_| Ok(())));
-    assert!(started.laid.is_none() && started.held.is_none() && !world.mark().exists());
+    assert!(started.laid.take().is_none() && started.held.is_none() && !world.mark().exists());
 }
 
 /// A bind that ended between the start's own lock and the owner's wrote the record that stands.

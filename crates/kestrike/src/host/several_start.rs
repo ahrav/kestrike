@@ -13,6 +13,7 @@
 //! - FILES-UNDER-THE-MARK: the ranges' directories are laid behind the records, while the mark stands.
 //! - UNDONE-AHEAD-OF-A-DEVICE: a refusal behind the lay leaves no directory and no mark. No device is taken by then.
 
+use std::cell::Cell;
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -42,26 +43,64 @@ pub struct Site<'a> {
     pub gate: Result<(), String>,
 }
 
-/// A process that holds its drive's lock and has taken no device.
+/// A process that holds its drive's lock and has taken no device. [`readied`] alone makes one, so the lock, the mark, the
+/// records and the directories are of one drive.
 pub struct Readied {
-    pub lock: OwnerLock,
-    pub admitted: Admitted,
-    /// The drive's own record.
-    pub drive: Mappings,
-    pub cards: Cards,
-    /// The mark that the process laid, on a host that may run without an IOMMU.
-    pub laid: Option<BootMark>,
-    pub held: Option<HeldRanges>,
+    lock: OwnerLock,
+    admitted: Admitted,
+    drive: Mappings,
+    cards: Cards,
+    /// The mark that the process laid, on a host that may run without an IOMMU. The bring-up takes it.
+    laid: Cell<Option<BootMark>>,
+    held: Option<HeldRanges>,
+}
+
+/// The parts of a [`Readied`] that the bring-up's stages take.
+pub(crate) struct Given<'r> {
+    pub(crate) lock: &'r OwnerLock,
+    pub(crate) admitted: &'r Admitted,
+    pub(crate) drive: &'r Mappings,
+    pub(crate) cards: &'r Cards,
+    pub(crate) held: Option<&'r HeldRanges>,
+    pub(crate) laid: Option<BootMark>,
 }
 
 impl Readied {
+    pub fn lock(&self) -> &OwnerLock {
+        &self.lock
+    }
+
+    /// The drive's own record.
+    pub fn drive(&self) -> &Mappings {
+        &self.drive
+    }
+
+    pub fn cards(&self) -> &Cards {
+        &self.cards
+    }
+
+    pub fn held(&self) -> Option<&HeldRanges> {
+        self.held.as_ref()
+    }
+
+    pub(crate) fn given(&self) -> Given<'_> {
+        Given {
+            lock: &self.lock,
+            admitted: &self.admitted,
+            drive: &self.drive,
+            cards: &self.cards,
+            held: self.held.as_ref(),
+            laid: self.laid.take(),
+        }
+    }
+
     /// Gives the directories back and lifts the mark of a process that takes no device. Returns the refusals.
     pub fn undone(self) -> Vec<String> {
         let files = self.held.map_or(Ok(None), |held| held.clear_behind(true));
         let files = files
             .err()
             .map(|error| format!("the start's directories in the pool stay: {error}"));
-        let mark = self.laid.map(|laid| self.lock.lift_boot_mark(laid));
+        let mark = self.laid.take().map(|laid| self.lock.lift_boot_mark(laid));
         let mark = mark.and_then(Result::err).map(|error| error.to_string());
         files.into_iter().chain(mark).collect()
     }
@@ -121,6 +160,24 @@ impl Cards {
 
     pub fn record(&self, owner: usize) -> Option<&Mappings> {
         self.owners.get(owner).map(|card| &card.record)
+    }
+
+    /// The record of each owner, in the owners' order.
+    pub fn records(&self) -> Vec<Mappings> {
+        let records = self.owners.iter().map(|card| card.record.clone());
+        records.collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stated(root: &OwnerLock, records: &[Mappings]) -> Self {
+        let owners = records.iter().map(|record| Card {
+            lock: Mutex::default(),
+            record: record.clone(),
+        });
+        Self {
+            root: root.directory().try_clone().unwrap(),
+            owners: owners.collect(),
+        }
     }
 
     /// The lock of `owner`, whose state directory is `state`.
@@ -236,7 +293,7 @@ pub fn readied(
             admitted,
             drive,
             cards,
-            laid,
+            laid: Cell::new(laid),
             held,
         }),
         Err::<_, String>(mut line) => {
@@ -250,4 +307,4 @@ pub fn readied(
 
 #[cfg(test)]
 #[path = "several_start_tests.rs"]
-mod tests;
+pub(crate) mod tests;

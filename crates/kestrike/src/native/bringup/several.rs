@@ -10,6 +10,7 @@
 //!   in `owners`, regardless of owner attachment.
 //! - KEPT-WHOLE: when a release step refuses, `run` skips every later step and leaks the memory they free.
 
+use std::io;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
@@ -20,7 +21,8 @@ use super::{
 };
 use crate::bind::{BootMark, BootMarkRefusal, HeldRanges, HeldStart, Mappings, OwnerLock};
 use crate::host::owners::Ran;
-use crate::host::several::{self, Admitted, Closed};
+use crate::host::several::{self, Closed};
+use crate::host::several_start::{Given, Readied};
 use crate::native::dataplane::DataplaneError;
 use crate::native::dma::{DmaObserved, DmaReport};
 use crate::native::ena::unstopped;
@@ -77,6 +79,8 @@ pub struct SeveralEnded<R, E> {
     pub release: Result<ReleaseReport, Stays<E>>,
     pub stopped: bool,
     pub unlifted: Option<BootMarkRefusal>,
+    /// Why a directory of this start stays in the hugepage pool behind the proven stop of every device.
+    pub unreturned: Option<io::Error>,
 }
 
 pub(crate) fn library(held: Option<&HeldRanges>) -> Option<Arc<HeldStart>> {
@@ -89,12 +93,7 @@ pub(crate) fn library(held: Option<&HeldRanges>) -> Option<Arc<HeldStart>> {
 )]
 pub fn bring_up_several<'l, P, N, C, B, R>(
     config: &DataplaneConfig<'_>,
-    drive: &Mappings,
-    owners: &[Mappings],
-    admitted: &Admitted,
-    lock: &OwnerLock,
-    laid: Option<BootMark>,
-    held: Option<&HeldRanges>,
+    ready: &Readied,
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -108,19 +107,19 @@ where
     C: DriveStage<'l, P, N>,
     B: FnOnce(LentDrive<'_, 'l, N>) -> (Ran<Drive<'l, N>>, R),
 {
-    if config.dma.allow_no_iommu && held.is_none() {
+    let given = ready.given();
+    if config.dma.allow_no_iommu && given.held.is_none() {
+        let (lock, laid) = Laid::of(given);
         return unstarted(StartError::Unheld, (lock, laid));
     }
     let mut stages = Native {
-        held: library(held),
+        held: library(given.held),
         ..Native::default()
     };
     run(
         &mut stages,
         config,
-        (drive, owners),
-        admitted,
-        (lock, laid, held),
+        given,
         supervisor,
         lines,
         platform,
@@ -137,9 +136,7 @@ where
 pub(crate) fn run<'l, P, S, N, C, B, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
-    (drive, owners): (&Mappings, &[Mappings]),
-    admitted: &Admitted,
-    (lock, mut mark, files): (&OwnerLock, Option<BootMark>, Option<&HeldRanges>),
+    given: Given<'_>,
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -154,30 +151,33 @@ where
     C: DriveStage<'l, P, N>,
     B: FnOnce(LentDrive<'_, 'l, N>) -> (Ran<Drive<'l, N>>, R),
 {
-    if config.dma.allow_no_iommu && mark.is_none() {
+    let (admitted, drive, owners) = (given.admitted, given.drive, given.cards.records());
+    let owners = owners.as_slice();
+    let (lock, mut laid) = Laid::of(given);
+    if config.dma.allow_no_iommu && laid.mark.is_none() {
         let unlaid = "the start laid no mark of the boot, and this host may run without an IOMMU";
-        return unstarted(StartError::BootMark(unlaid.to_owned()), (lock, None));
+        return unstarted(StartError::BootMark(unlaid.to_owned()), (lock, laid));
     }
     if usize::from(admitted.cost().owners) != owners.len() {
         return unstarted(
             StartError::Inventory(DataplaneError::Inventory("owners")),
-            (lock, mark),
+            (lock, laid),
         );
     }
     let allowed = match stages.several(drive, owners) {
         Ok(allowed) => allowed,
-        Err(error) => return unstarted(StartError::Inventory(error), (lock, mark)),
+        Err(error) => return unstarted(StartError::Inventory(error), (lock, laid)),
     };
     if let Err(error) = stage.claim() {
-        return unstarted(StartError::CallerClaim(error), (lock, mark));
+        return unstarted(StartError::CallerClaim(error), (lock, laid));
     }
     let Some(reservation) = stages.reserve() else {
-        return unstarted(StartError::Second, (lock, mark));
+        return unstarted(StartError::Second, (lock, laid));
     };
     let mut reservation = Slot(Some(reservation));
     let Some(core) = stages.core() else {
         reservation.give_back();
-        return unstarted(StartError::Core, (lock, mark));
+        return unstarted(StartError::Core, (lock, laid));
     };
     let arena = BufferConfig {
         pools: &HEAD,
@@ -187,7 +187,7 @@ where
         Ok(validated) => validated,
         Err(error) => {
             reservation.give_back();
-            return unstarted(StartError::Config(error), (lock, mark));
+            return unstarted(StartError::Config(error), (lock, laid));
         }
     };
     let observed = stages.observed();
@@ -198,7 +198,7 @@ where
             movable,
             ..observed
         });
-        return unstarted(refused, (lock, mark));
+        return unstarted(refused, (lock, laid));
     }
     let arena = match stages.arena(&validated, platform, budget) {
         Ok(arena) => arena,
@@ -214,11 +214,13 @@ where
                     ran: Vec::new(),
                 })),
             };
+            let (unreturned, unlifted) = laid.given_back(lock);
             return SeveralEnded {
                 body: Err(StartError::Arena(failure)),
                 release,
                 stopped: true,
-                unlifted: mark.and_then(|laid| lock.lift_boot_mark(laid).err()),
+                unlifted,
+                unreturned,
             };
         }
     };
@@ -261,7 +263,7 @@ where
                     let stopped = start.functions_stopped(&env, owners);
                     (Err(refused), stopped.map(|()| None).map_err(Short::Stage))
                 }
-                None => start.hold(&env, &arena, owners, stage, (&mut mark, files), body),
+                None => start.hold(&env, &arena, owners, stage, &mut laid, body),
             };
             let stopped = devices.is_ok();
             let ended = devices
@@ -285,12 +287,16 @@ where
     if release.is_ok() {
         reservation.give_back();
     }
-    let mark = mark.filter(|_| stopped);
+    let (unreturned, unlifted) = match stopped {
+        true => laid.given_back(lock),
+        false => (None, None),
+    };
     SeveralEnded {
         body,
         release,
         stopped,
-        unlifted: mark.and_then(|laid| lock.lift_boot_mark(laid).err()),
+        unlifted,
+        unreturned,
     }
 }
 
@@ -310,7 +316,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         arena: &BufferArena<P>,
         owners: &[Mappings],
         stage: &mut C,
-        (mark, files): (&mut Option<BootMark>, Option<&HeldRanges>),
+        laid: &mut Laid<'_>,
         body: B,
     ) -> Ended<R, C::Error>
     where
@@ -344,8 +350,8 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 return (Err(error), down);
             }
         };
-        let drive = match mark.take() {
-            Some(laid) => drive.marked(laid),
+        let drive = match laid.mark.take() {
+            Some(mark) => drive.marked(mark),
             None => drive,
         };
         let (ran, value) = body(LentDrive {
@@ -354,7 +360,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             probe: env.probe_log(),
             report,
         });
-        let down = self.closed(env, owners, ran, registration, (mark, files));
+        let down = self.closed(env, owners, ran, registration, laid);
         (Ok(value), down)
     }
 
@@ -364,7 +370,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         owners: &[Mappings],
         ran: Ran<Drive<'_, N>>,
         registration: ArenaRegistration<'_>,
-        (mark, files): (&mut Option<BootMark>, Option<&HeldRanges>),
+        laid: &mut Laid<'_>,
     ) -> Down<E> {
         let watchdog = match self.watchdog(ReleaseStage::Undo) {
             Ok(watchdog) => watchdog,
@@ -374,9 +380,9 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             }
         };
         let functions = || self.shown_stopped(env, owners);
-        match several::close(ran, functions, registration, &watchdog, files) {
-            Closed::Released { mark: back, .. } => {
-                *mark = back;
+        match several::close(ran, functions, registration, &watchdog, laid.files) {
+            Closed::Released { mark, files, .. } => {
+                (laid.mark, laid.files, laid.unreturned) = (mark, None, files.err());
                 self.ran.extend([
                     ReleaseStage::PortStop,
                     ReleaseStage::CallerStop,
@@ -466,14 +472,43 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     }
 }
 
+/// What the start laid ahead of its first device.
+struct Laid<'f> {
+    mark: Option<BootMark>,
+    files: Option<&'f HeldRanges>,
+    unreturned: Option<io::Error>,
+}
+
+impl<'f> Laid<'f> {
+    fn of(given: Given<'f>) -> (&'f OwnerLock, Self) {
+        let laid = Self {
+            mark: given.laid,
+            files: given.held,
+            unreturned: None,
+        };
+        (given.lock, laid)
+    }
+
+    /// Gives the directories in the pool back and then lifts the mark. No device can reach their pages any more.
+    fn given_back(self, lock: &OwnerLock) -> (Option<io::Error>, Option<BootMarkRefusal>) {
+        let files = self
+            .files
+            .map_or(Ok(None), |files| files.clear_behind(true));
+        let mark = self.mark.map_or(Ok(()), |mark| lock.lift_boot_mark(mark));
+        (self.unreturned.or(files.err()), mark.err())
+    }
+}
+
 fn unstarted<R, E>(
     error: StartError<E>,
-    (lock, laid): (&OwnerLock, Option<BootMark>),
+    (lock, laid): (&OwnerLock, Laid<'_>),
 ) -> SeveralEnded<R, E> {
+    let (unreturned, unlifted) = laid.given_back(lock);
     SeveralEnded {
         body: Err(error),
         release: Ok(ReleaseReport::default()),
         stopped: true,
-        unlifted: laid.and_then(|laid| lock.lift_boot_mark(laid).err()),
+        unlifted,
+        unreturned,
     }
 }

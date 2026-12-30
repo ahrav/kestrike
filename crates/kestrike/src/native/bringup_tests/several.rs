@@ -5,8 +5,10 @@ use super::boot_mark::{State, at, laid, watched};
 use super::*;
 use crate::bind::fixture::Live;
 use crate::bind::record_step::{RecordStep, SCRIPT};
+use crate::bind::{HeldRanges, ScratchStart};
 use crate::host::owners::{Over, Ran};
 use crate::host::several::{self, tests::admitted};
+use crate::host::several_start::{self, Cards, tests::World};
 use crate::native::bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, run};
 use crate::storage::Drive;
 use crate::storage::device::held::{HeldRefusal, tests as drives};
@@ -51,6 +53,7 @@ struct Controller {
     script: Rc<Script>,
     lease: Option<DeviceLease>,
     refuses: bool,
+    claims: Box<dyn Fn()>,
 }
 
 impl Controller {
@@ -59,6 +62,7 @@ impl Controller {
             script: Rc::clone(&process.script),
             lease: None,
             refuses: false,
+            claims: Box::new(|| {}),
         }
     }
 }
@@ -67,6 +71,7 @@ impl DriveStage<'static, TestPlatform, Driver> for Controller {
     type Error = Refused;
 
     fn claim(&mut self) -> Result<(), Refused> {
+        (self.claims)();
         (!self.refuses).then_some(()).ok_or(Refused)
     }
 
@@ -111,6 +116,7 @@ struct Given<'g> {
     admitted: several::Admitted,
     /// Whether the start laid its mark of the boot ahead of the bring-up.
     lays: bool,
+    held: Option<&'g HeldRanges>,
 }
 
 fn started<'l, C, R>(
@@ -131,9 +137,14 @@ where
     run(
         &mut process.stages,
         &admitting(),
-        (given.drive, given.owners),
-        &given.admitted,
-        (given.lock, laid, None),
+        several_start::Given {
+            lock: given.lock,
+            admitted: &given.admitted,
+            drive: given.drive,
+            cards: &Cards::stated(given.lock, given.owners),
+            held: given.held,
+            laid,
+        },
         process.supervisor.clone(),
         given.lines,
         platform,
@@ -197,6 +208,10 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
         }
         let owners = owners(&drive);
         let (_, lines) = handoff();
+        let pool = ScratchStart::new("several-ran");
+        let two = std::num::NonZeroU32::new(2).unwrap();
+        let held = setup.lock.held_ranges(pool.pool(), two).unwrap();
+        let start = held.start().made().unwrap().path().to_owned();
         let given = Given {
             drive: &drive,
             owners: &owners,
@@ -204,6 +219,7 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
             lines: &lines,
             admitted: admitted(drives::OWNERS),
             lays: true,
+            held: Some(&held),
         };
         let state = State(setup.state.clone());
         let laid = Some(drive.boot.as_bytes().to_vec());
@@ -226,9 +242,13 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
             (ran, "ran")
         });
         assert_eq!(ended.body.ok(), Some("ran"), "{bdf}");
-        assert!(ended.unlifted.is_none(), "{bdf}");
+        assert!(
+            ended.unlifted.is_none() && ended.unreturned.is_none(),
+            "{bdf}: {:?}",
+            ended.unreturned
+        );
         let (whole, live) = (over == Over::Requested && resets, process.mapped());
-        assert_eq!(ended.stopped, whole, "{bdf}");
+        assert_eq!((ended.stopped, start.exists()), (whole, !whole), "{bdf}");
         match (ended.release, over) {
             (Ok(report), Over::Requested) if resets => {
                 let order = [
@@ -313,6 +333,7 @@ fn each_refused_step_releases_in_one_order_what_the_steps_ahead_of_it_took_and_s
             lines: &lines,
             admitted: admitted(2),
             lays: true,
+            held: None,
         };
         process.script.fail.set(Some(stage));
         let taken = watched(&process, Vec::new());
@@ -374,6 +395,7 @@ fn a_function_whose_reset_is_not_shown_keeps_the_memory_and_the_mark_and_the_oth
             lines: &lines,
             admitted: admitted(2),
             lays: true,
+            held: None,
         };
         process.script.fail.set(Some(stage));
         let mut controller = Controller::of(&process);
@@ -441,6 +463,7 @@ fn a_release_step_that_refuses_keeps_the_arena_and_the_mark_and_runs_no_later_st
             lines: &lines,
             admitted: admitted(2),
             lays: true,
+            held: None,
         };
         process.script.fail.set(Some(stage));
         process.script.plant.set(Some(plant));
@@ -479,6 +502,7 @@ fn an_environment_that_fails_behind_its_probe_keeps_the_process_and_the_mark() {
             lines: &lines,
             admitted: admitted(2),
             lays: true,
+            held: None,
         };
         process.script.fail.set(Some(Stage::Environment));
         process.script.plant.set(plant);
@@ -541,6 +565,7 @@ fn a_start_that_is_not_admitted_or_laid_no_mark_reaches_no_device_and_takes_no_m
             lines: &lines,
             admitted: admitted(count),
             lays: refusal.is_some(),
+            held: None,
         };
         let mut controller = Controller::of(&process);
         controller.refuses = refusal == Some(StartError::CallerClaim(Refused));
@@ -600,4 +625,76 @@ fn the_native_library_takes_the_start_s_own_directory_of_the_ranges_and_none_whe
     );
     std::fs::remove_file(&rings).unwrap();
     assert!(library(None).is_none());
+}
+
+/// Each owner's record names a network function of its own. The bring-up is refused at its first claim, and behind the
+/// attach of the controller with every function shown stopped and with one that is not.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_them_back_behind_every_stop()
+ {
+    let _live = Live::enter();
+    let ends = [
+        (None, true),
+        (Some(Stage::CallerAttach), true),
+        (Some(Stage::CallerAttach), false),
+    ];
+    for (stage, resets) in ends {
+        let [first, second] = &owners(&drive())[..] else {
+            unreachable!("two owners")
+        };
+        let world = Rc::new(World::over(true, [first.clone(), second.clone()]));
+        let mut process = Process::new();
+        let controller_at = world.drive.nvme.as_ref().unwrap().bdf.clone();
+        listed(&process, &controller_at)[1].resets.set(resets);
+        process.script.fail.set(stage);
+        let ready = world.ready();
+        let mut controller = Controller::of(&process);
+        controller.refuses = stage.is_none();
+        let seen = Rc::new(RefCell::new(None));
+        let (at_claim, read) = (Rc::clone(&seen), Rc::clone(&world));
+        controller.claims = Box::new(move || {
+            let locks = [0, 1].map(|owner| OwnerLock::acquire(&read.owner(owner)).is_err());
+            let mark = std::fs::read_to_string(read.mark()).ok();
+            *at_claim.borrow_mut() = Some((mark, locks, read.starts()));
+        });
+        let (_, lines) = handoff();
+        let ended = run(
+            &mut process.stages,
+            &admitting(),
+            ready.given(),
+            process.supervisor.clone(),
+            &lines,
+            TestPlatform::heap(4096),
+            &mut EngineBudget::new(usize::MAX),
+            &mut controller,
+            unreached::<()>,
+        );
+        let named = format!("{stage:?}, the functions reset: {resets}");
+        assert_eq!(
+            seen.take(),
+            Some((Some(world.drive.boot.clone()), [true; 2], 1)),
+            "{named}: the first claim stands behind the start's own mark, locks and directory"
+        );
+        let given = [controller_at.as_str(), FUNCTIONS[0], FUNCTIONS[1]]
+            .map(|bdf| crate::native::pci_address(bdf).unwrap());
+        assert_eq!(
+            process.script.listing.borrow().as_deref(),
+            Some(&given[..]),
+            "{named}: the devices are the ones that the start's records name"
+        );
+        assert_eq!(ended.stopped, resets, "{named}");
+        assert_eq!(
+            (world.mark().exists(), world.starts()),
+            (!resets, usize::from(!resets)),
+            "{named}: the mark and the directories go together, behind every proven stop"
+        );
+        assert!(
+            ended.unlifted.is_none() && ended.unreturned.is_none(),
+            "{named}"
+        );
+    }
 }
