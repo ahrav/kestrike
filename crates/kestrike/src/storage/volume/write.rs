@@ -2215,7 +2215,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     #[cfg(test)]
     fn walk_uploads_writing(&self) -> u32 {
-        (0..self.writes.len())
+        (0..self.writes.high_water())
             .filter_map(|slot| self.writes.slot(slot))
             .filter(|record| record.progress.outstanding_commands > 0)
             .filter(|record| self.client_writes.of.get(usize::from(record.tag)).is_some())
@@ -2224,7 +2224,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     #[cfg(test)]
     fn walk_writes_of(&self, client: u16) -> u32 {
-        (0..self.writes.len())
+        (0..self.writes.high_water())
             .filter_map(|slot| self.writes.slot(slot))
             .filter(|record| self.client_writes.of.get(usize::from(record.tag)) == Some(&client))
             .map(|record| record.progress.outstanding_commands)
