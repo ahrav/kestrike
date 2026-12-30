@@ -60,6 +60,8 @@
 
 use super::super::exit::{Exit, Rerun};
 use super::super::lane::{Job, Publish};
+#[cfg(test)]
+use super::super::lane::{PASS_HOOK, Point};
 use super::{Duties, Open, Set, Unsettled, closed_to_writes};
 use crate::failover::planned::Published;
 use crate::failover::records::{NamedCheckpoint, ShardRecord, UNIT_ENTRIES};
@@ -240,6 +242,23 @@ pub(super) enum Unit {
     Rewritten(u32, u32),
     Read(u32, u32),
     Reading(u32, u32),
+}
+
+#[cfg(test)]
+impl Pass {
+    /// The point the pass stands at, `None` while it moves between two of them.
+    fn point(&self) -> Option<Point> {
+        match self {
+            Self::Idle => Some(Point::Idle),
+            Self::Walked { .. } => Some(Point::WalkDone),
+            Self::Writing {
+                unit: Unit::Write(at),
+                ..
+            } => (*at > 0).then_some(Point::UnitWritten(*at)),
+            Self::Proving { .. } => Some(Point::UnitsVerified),
+            _ => None,
+        }
+    }
 }
 
 fn again(retries: &mut u32, retry: Unit) -> Option<Unit> {
@@ -520,6 +539,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let dropped = std::mem::take(&mut capture.dropped);
         if std::mem::take(&mut capture.landed) {
             return None;
+        }
+        // A held turn makes no transition and starts no pass, and leaves a requested drop for the first turn behind
+        // the hold.
+        #[cfg(test)]
+        if let Some(hook) = PASS_HOOK.get() {
+            let named = (self.read.as_ref()).and_then(|read| read.value().checkpoint);
+            let own = named.filter(|named| named.session == owner.tenure().get());
+            if hook(capture.pass.point(), own) {
+                capture.dropped = dropped;
+                return None;
+            }
         }
         if matches!(capture.pass, Pass::Idle) {
             // The idle pass stays in place: a turn with no start due moves no pass state.
@@ -2069,4 +2099,71 @@ pub(crate) fn publish_ahead_due(
     let near = to_bound <= reach && end <= edge;
     let for_bound = outside && lets <= reach.saturating_mul(2) && near;
     for_capacity || for_bound
+}
+
+#[cfg(test)]
+mod held_tests {
+    use std::cell::Cell;
+    use std::sync::atomic::Ordering;
+
+    use super::super::capture_tests::{capture_duties_under, policy_every};
+    use super::{PASS_HOOK, Pass, Point, Unit};
+    use crate::host::Exit;
+    use crate::host::serve::loop_tests::staged_over;
+    use crate::host::serve::tests::warm_volume_certified;
+
+    thread_local! {
+        static HOLDS: Cell<bool> = const { Cell::new(true) };
+    }
+
+    #[test]
+    fn a_drop_that_arrives_while_a_pass_is_held_abandons_it_on_the_first_turn_behind_the_hold() {
+        const HELD_TURNS: u32 = 3;
+        for at in [Point::WalkDone, Point::UnitWritten(1), Point::UnitsVerified] {
+            HOLDS.set(true);
+            PASS_HOOK.set(Some(Box::leak(Box::new(move |point, _| {
+                point == Some(at) && HOLDS.get()
+            }))));
+            let turns = staged_over(warm_volume_certified(0), |mut stage| {
+                let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
+                let (held, ended) = (Cell::new(0), Cell::new(None));
+                let (served, _) = stage.serve_until(
+                    |_, _, stop| {
+                        if ended.get().is_some() {
+                            stop.store(true, Ordering::Release);
+                        }
+                    },
+                    |owner, now| {
+                        let exit = duties.turn(owner, now);
+                        let capture = duties.capture.as_mut().unwrap();
+                        if HOLDS.get() && capture.pass.point() == Some(at) {
+                            let stands = match &capture.pass {
+                                Pass::Walked { .. } => at == Point::WalkDone,
+                                Pass::Writing { unit, .. } => {
+                                    *unit == Unit::Write(1) && at == Point::UnitWritten(1)
+                                }
+                                Pass::Proving { .. } => at == Point::UnitsVerified,
+                                _ => false,
+                            };
+                            assert!(stands, "the pass at {at:?}");
+                            // The drop arrives once, ahead of further held turns.
+                            capture.dropped |= held.get() == 0;
+                            held.set(held.get() + 1);
+                            HOLDS.set(held.get() <= HELD_TURNS);
+                        } else if !HOLDS.get() && ended.get().is_none() {
+                            ended.set(Some((
+                                matches!(capture.pass, Pass::Finishing { .. }),
+                                capture.abandoned,
+                            )));
+                        }
+                        exit
+                    },
+                );
+                assert_eq!(served.exit, Exit::Stopped);
+                (held.get(), ended.get())
+            });
+            assert_eq!(turns, (HELD_TURNS + 1, Some((true, 1))), "{at:?}");
+        }
+        PASS_HOOK.set(None);
+    }
 }
