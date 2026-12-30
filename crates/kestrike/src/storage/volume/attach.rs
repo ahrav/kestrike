@@ -537,8 +537,6 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `begin_write_turn` captures the hold at turn start; `owed_runs` and `first_stays` use that value throughout the turn.
     pub(super) pace: super::pace::Pace,
     pub(super) joins: u64,
-    /// The place of the segment that [`write_laid`](Volume::write_laid) joins, for the length of that call.
-    pub(super) laid: Option<super::write::Behind>,
     /// Set when the device queue refused a Report, another reservation command or a metadata command as full; the tick's work step clears it ahead of its Report and reads it to end the call's submits.
     pub(super) queue_full: bool,
     /// Every accepted command's token and the owner it was bound to, in acceptance order, within the room reserved at attach; `bound_overflow` marks an acceptance past it.
@@ -904,7 +902,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             run_opened_us: None,
             pace,
             joins: 0,
-            laid: None,
             queue_full: false,
             #[cfg(test)]
             bound: written_room((

@@ -399,13 +399,6 @@ impl WriteCut {
     }
 }
 
-/// The page behind the last byte of an open run: the run's record and the page's first device byte.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Behind {
-    run: u32,
-    start: u64,
-}
-
 /// One member of a joined write command: the set its segment belongs to, the allocation incarnation that set writes,
 /// the number of units in its segment and the segment's first device byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -498,6 +491,37 @@ impl Ending {
             } => Self::Device,
             _ => Self::Failed,
         }
+    }
+}
+
+/// Counts the segment of `range` as the one member of `set` that a run takes and returns it. The first command or
+/// member of an interval with nothing outstanding installs the set's right first.
+#[inline(always)]
+fn seat<P: Platform>(
+    storage: &Storage<P>,
+    clients: &mut ClientWrites,
+    record: &mut WriteRecord<'_>,
+    set: WriteSet,
+    range: DeviceRange,
+) -> Member {
+    #[cfg(test)]
+    super::write_guard::check(storage, record.id, range);
+    // SAFETY: `begin_fill` asserted the set's slot is below this storage's `O`.
+    let slot_word = unsafe { storage.pool().slot_word(record.id.slot().0) };
+    if record.progress.outstanding_commands == 0
+        && !word::install(slot_word, record.id.incarnation(), 1)
+    {
+        panic!("a filling slot's count is nonzero or its word names another object");
+    }
+    let units = range.byte_len() / IO_UNIT as u32;
+    record.raise(clients);
+    record.progress.outstanding_units += units;
+    record.progress.submitted_units += units;
+    Member {
+        set,
+        incarnation: record.id.incarnation(),
+        units,
+        start: range.start(),
     }
 }
 
@@ -765,11 +789,23 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Acquires a buffer for the first fill segment. `units` counts the entire extent.
     pub(crate) fn acquire_fill_buffer(&self, units: u32) -> Result<Buffer<'a>, PoolExhausted> {
-        let kind = match PutClass::of(u64::from(units) * IO_UNIT as u64) {
+        self.table
+            .pools()
+            .acquire_unclaimed(self.fill_buffer_kind(units))
+    }
+
+    /// The free buffers that [`acquire_fill_buffer`](Self::acquire_fill_buffer) draws from for `units`.
+    pub(crate) fn free_fill_buffers(&self, units: u32) -> u32 {
+        self.table
+            .pools()
+            .left_unclaimed(self.fill_buffer_kind(units))
+    }
+
+    fn fill_buffer_kind(&self, units: u32) -> PoolKind {
+        match PutClass::of(u64::from(units) * IO_UNIT as u64) {
             PutClass::Small if self.stages_small() => PoolKind::ReceiveSmall,
             PutClass::Small | PutClass::Large => PoolKind::ReceiveWrite,
-        };
-        self.table.pools().acquire_unclaimed(kind)
+        }
     }
 
     fn stages_small(&self) -> bool {
@@ -845,6 +881,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Some(WriteSet { slot, generation })
     }
 
+    /// Takes back a set that [`begin_fill`](Self::begin_fill) returned and that no segment used.
+    pub(crate) fn unbegin_fill(&mut self, set: WriteSet) {
+        self.writes.take(set.slot, set.generation);
+    }
+
     /// Moves the set to the object's next extent, `locator`; commands of earlier extents stay counted until their terminals.
     pub(crate) fn next_extent(&mut self, set: WriteSet, locator: ExtentLocator) {
         if let Some(record) = self.writes.get_mut(set.slot, set.generation) {
@@ -882,60 +923,80 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_segment(set, buffer, offset_units, (true, places), None)
     }
 
-    /// The page behind the last byte of the open run that the one-unit segment of `set` joins at its end, for the
-    /// caller to lay the segment there ahead of [`write_laid`](Self::write_laid); `None` where that segment joins no
-    /// run or joins one ahead of its first byte. The page is no part of the run until the join.
-    pub(crate) fn page_behind_run(&mut self, set: WriteSet) -> Option<(Behind, &mut [u8])> {
-        let joined = joins(self.write_join, self.pages_out, 1);
-        let (small_join, cut) = (self.class_join(true), self.cut());
-        let record = self.writes.get_mut(set.slot, set.generation)?;
-        let len = cut.segment(record, 0);
-        if !joined || len as usize != IO_UNIT {
-            return None;
-        }
-        let range = self.descriptor.device_range(record.start_unit, 0, len)?;
-        let (members, bound) = (self.write_join as usize / IO_UNIT, self.write_join);
-        let alone = self.page_wait_us > 0;
-        let index = self.open_runs.iter().copied().find(|&index| {
-            let run = &self.runs[index as usize];
-            let bound = if run.small { small_join } else { bound };
-            run.accepts(
-                &range,
-                record.authority,
-                (members, bound, alone),
-                usize::MAX,
-            )
-        })?;
-        let run = &mut self.runs[index as usize];
-        if run.start + u64::from(run.len) != range.start() {
-            return None;
-        }
-        let at = run.len as usize;
-        let page = &mut run.buffer.as_mut()?.bytes_mut()[at..at + len as usize];
-        let start = range.start();
-        Some((Behind { run: index, start }, page))
-    }
-
-    /// [`write_at`](Self::write_at) for a segment whose bytes stand in the page that
-    /// [`page_behind_run`](Self::page_behind_run) lent out as `behind`; `buffer` returns to its pool with the join.
+    /// Joins the one-unit segment of `set` to the open run that it follows, with the bytes that `lay` writes to the page
+    /// behind that run, and returns whether it joined. The page is part of the run from the join on, so behind `Ok(false)`
+    /// and behind an `Err` of `lay` the volume and the set stand as they stood. `Ok(false)` where the segment follows no
+    /// open run and where [`write_at`](Self::write_at) would refuse it: the caller sends the segment from a buffer of its
+    /// own, and that call names the refusal.
     ///
-    /// # Errors
-    ///
-    /// As for [`write_at`](Self::write_at), and `Unaligned` where `behind` no longer follows its run.
-    pub(crate) fn write_laid(
+    /// The set is of an object of that one unit: a volume that joins pages alone sends the last page of a larger one by
+    /// itself.
+    #[inline(always)]
+    pub(crate) fn lay_behind_run<E>(
         &mut self,
         set: WriteSet,
-        buffer: Buffer<'a>,
-        behind: Behind,
-    ) -> Result<(), (Buffer<'a>, Refusal)> {
-        let run = &self.runs[behind.run as usize];
-        if run.state != RunState::Open || run.start + u64::from(run.len) != behind.start {
-            return Err((buffer, Refusal::Unaligned));
+        lay: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        if !joins(self.write_join, self.pages_out, 1) || self.open_runs.is_empty() {
+            return Ok(false);
         }
-        self.laid = Some(behind);
-        let written = self.write_segment(set, buffer, 0, (true, 1), None);
-        self.laid = None;
-        written
+        let (small_join, cut) = (self.class_join(true), self.cut());
+        let Some(record) = self.writes.get(set.slot, set.generation) else {
+            return Ok(false);
+        };
+        let (token, unit) = (record.authority, IO_UNIT as u32);
+        let range = (cut.segment(record, 0) == unit && record.flush_refusal.refusal().is_none())
+            .then(|| self.descriptor.device_range(record.start_unit, 0, unit))
+            .flatten();
+        let Some(range) = range else {
+            return Ok(false);
+        };
+        let fill = crate::failover::serving::Operation::Fill;
+        let admitted = Self::with_arm(&mut *self, |volume| {
+            volume.authority.admit_at_sample(fill, token).is_ok()
+        });
+        if self.closed || !admitted || !self.metadata.is_open() {
+            return Ok(false);
+        }
+        self.observe_unwound();
+        if self.lost || self.table.recorded_loss() {
+            return Ok(false);
+        }
+        let (members, join) = (self.write_join as usize / IO_UNIT, self.write_join);
+        let alone = self.page_wait_us > 0;
+        let behind = self.open_runs.iter().copied().find(|&index| {
+            let run = &self.runs[index as usize];
+            let bound = if run.small { small_join } else { join };
+            run.start + u64::from(run.len) == range.start()
+                && run.accepts(&range, token, (members, bound, alone), 0)
+        });
+        let Some(index) = behind else {
+            return Ok(false);
+        };
+        let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
+            unreachable!("looked up above")
+        };
+        // The right is installed ahead of the bytes, whose stores its exchange would wait for.
+        let member = seat(self.storage, &mut self.client_writes, record, set, range);
+        let run = &mut self.runs[index as usize];
+        let Some(held) = run.buffer.as_mut() else {
+            unreachable!("an open run holds its members' bytes")
+        };
+        if let Err(given_up) = lay(&mut held.bytes_mut()[run.len as usize..][..IO_UNIT]) {
+            record.lower(&mut self.client_writes, 1);
+            record.progress.outstanding_units -= member.units;
+            record.progress.submitted_units -= member.units;
+            if record.progress.outstanding_commands == 0 {
+                release_right(self.storage, record.id);
+            }
+            return Err(given_up);
+        }
+        self.joins += 1;
+        self.adjoining = true;
+        self.segment_end = range.end();
+        run.len += unit;
+        run.members.push(member);
+        Ok(true)
     }
 
     pub(crate) fn pairs_writes(&self) -> bool {
@@ -1340,18 +1401,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let runs = &self.runs;
         let capacity = buffer.capacity();
         let alone = self.page_wait_us > 0;
-        let laid = (self.laid).filter(|laid| laid.start == range.start());
-        let laid = laid.map(|laid| laid.run);
-        let joined = laid.or_else(|| {
-            self.open_runs.iter().copied().find(|&index| {
-                let run = &runs[index as usize];
-                run.accepts(
-                    &range,
-                    record.authority,
-                    (members, bound(run), alone),
-                    capacity,
-                )
-            })
+        let joined = self.open_runs.iter().copied().find(|&index| {
+            let run = &runs[index as usize];
+            run.accepts(
+                &range,
+                record.authority,
+                (members, bound(run), alone),
+                capacity,
+            )
         });
         if joined.is_none() && (room == 0 || self.idle_runs.is_empty()) {
             return Err((
@@ -1368,25 +1425,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if len as usize > buffer.capacity() {
             return Err((buffer, Refusal::SpanTooLong));
         }
-        #[cfg(test)]
-        super::write_guard::check(self.storage, record.id, range);
-        // SAFETY: `begin_fill` asserted the set's slot is below this storage's `O`.
-        let slot_word = unsafe { self.storage.pool().slot_word(record.id.slot().0) };
-        if record.progress.outstanding_commands == 0
-            && !word::install(slot_word, record.id.incarnation(), 1)
-        {
-            panic!("a filling slot's count is nonzero or its word names another object");
-        }
-        let units = len / IO_UNIT as u32;
-        record.raise(&mut self.client_writes);
-        record.progress.outstanding_units += units;
-        record.progress.submitted_units += units;
-        let mut member = Member {
-            set,
-            incarnation: record.id.incarnation(),
-            units,
-            start: range.start(),
-        };
+        let mut member = seat(self.storage, &mut self.client_writes, record, set, range);
         self.joins += u64::from(joined.is_some());
         self.adjoining = joined.is_some() || self.segment_end == range.start();
         self.segment_end = range.end();
@@ -1397,9 +1436,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
             let (at, len) = (run.len as usize, len as usize);
             if run.start + run.len as u64 == range.start() {
-                if laid.is_none() {
-                    held.bytes_mut()[at..at + len].copy_from_slice(&buffer.bytes()[..len]);
-                }
+                held.bytes_mut()[at..at + len].copy_from_slice(&buffer.bytes()[..len]);
             } else {
                 buffer.bytes_mut()[len..len + at].copy_from_slice(&held.bytes()[..at]);
                 run.buffer = Some(buffer);
