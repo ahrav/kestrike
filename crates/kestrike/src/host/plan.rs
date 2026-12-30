@@ -1478,7 +1478,8 @@ impl Plan {
             maintain_by_marks: AttachShape::facts(kind).maintain_by_marks,
             ..owner(config.endpoint, &requests, AttachShape::batch(kind))
         };
-        caps.put.ahead = AttachShape::facts(kind).put_ahead;
+        let facts = AttachShape::facts(kind);
+        (caps.put.ahead, caps.put.ahead_large) = (facts.put_ahead, facts.put_ahead_large);
         caps.put.window = window(AttachShape::grants_whole(kind));
         let caps = requests.counted(caps);
         let spare = form.spare(config.keys_max);

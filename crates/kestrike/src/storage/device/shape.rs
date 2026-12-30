@@ -293,6 +293,8 @@ pub(crate) struct KindFacts {
     /// The fragments of an upload that an owner takes ahead of its READY (`PutConfig::ahead`): none on a rotating
     /// drive, where one costs its writes their order by place.
     pub(crate) put_ahead: u32,
+    /// The plan states this value as `PutConfig::ahead_large`.
+    pub(crate) put_ahead_large: u32,
 }
 
 /// Where a kind's shape follows its grants.
@@ -788,6 +790,7 @@ impl AttachShape {
                 bodies_out: None,
                 read_count: false,
                 put_ahead: 1,
+                put_ahead_large: 0,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -813,6 +816,7 @@ impl AttachShape {
                 bodies_out: Some(7_300_000),
                 read_count: true,
                 put_ahead: 1,
+                put_ahead_large: 16,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -838,6 +842,7 @@ impl AttachShape {
                 bodies_out: None,
                 read_count: false,
                 put_ahead: 0,
+                put_ahead_large: 0,
             },
         }
     }

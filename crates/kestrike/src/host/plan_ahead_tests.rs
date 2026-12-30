@@ -262,12 +262,19 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
         object_bytes: 253_888,
         ..six_keys()
     };
-    let windows = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd].map(|kind| {
+    let words = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd].map(|kind| {
         let put = planned_on(&config, kind).expect("the kind plans").owner.put;
-        (put.ahead_large, put.window)
+        (put.ahead.min(1), put.ahead_large, put.window)
     });
-    assert_eq!(windows, [(0, 32), (0, 16), (0, 16)], "nvme, ebs and hdd");
+    assert_eq!(
+        words,
+        [(1, 16, 32), (1, 0, 16), (0, 0, 16)],
+        "nvme, ebs and hdd"
+    );
     let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let (stated, port) = (plan.owner.put, plan.dataplane());
+    let ahead = stated.puts * stated.ahead_large;
+    assert_eq!((ahead, port.receive - port.reserve), (368, 992));
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
@@ -275,7 +282,12 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
     WINDOW.set(Some(32));
     SLOTS.set(Some(4));
     SOURCES.set(Some(33));
-    for (len, fragments) in [(9_192, 2), (241_011, 30), (253_888, 32)] {
+    for (len, first, sent, fragments) in [
+        (9_192, 8_072, 2, 2),
+        (131_072, 8_016, 16, 17),
+        (241_011, 7_960, 16, 30),
+        (253_888, 7_956, 16, 32),
+    ] {
         let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
         let volume = Volume {
             store: created(shard, |shared| fresh_tests::store(shared, record.clone())),
@@ -283,7 +295,7 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
             registry: shared_table(Vec::new()),
         };
         let object = vec![0x5A_u8; len];
-        let (mut upload, mut ended) = (None, None);
+        let (mut upload, mut early, mut ended) = (None, None, None);
         let (mut begun, mut granted) = (None, 0);
         let script = &mut |round: &mut Round<'_, '_>| {
             let client = &mut round.clients[0];
@@ -291,25 +303,31 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
                 begun = (client.put(object_key(1), CacheVersion(0), round.now, 2_000_000)).ok();
                 upload = begun.map(|id| {
                     let taken = client.prepare(id, 0, len as u32, 60_000).is_ok();
+                    let ahead = client.put_receipt(id).map(|(_, _, grant)| grant);
+                    early = client.put_first(id).zip(ahead).filter(|_| taken);
                     (id, taken, 0)
                 });
                 return;
             }
             let receipt = begun.and_then(|id| client.put_receipt(id));
-            granted = match receipt {
-                Some((_, 0, grant)) => grant,
-                _ => granted,
-            };
+            granted = receipt.map_or(0, |(_, _, grant)| grant).max(granted);
             ended = put(client, &mut upload, (object_key(1), 0), &object, round.now).0;
             round.stop.store(ended.is_some(), Ordering::Relaxed);
         };
         let exit = single_reach_tenure(&plan, config.volume_bytes, &volume, script);
         assert_eq!(exit, Exit::Stopped);
-        assert_eq!(ended, Some(UploadOutcome::Published), "{len} bytes");
+        assert_eq!(
+            (early, ended),
+            (Some((first, sent)), Some(UploadOutcome::Published)),
+            "{len} bytes: the cut and the fragments that leave ahead of READY"
+        );
         assert_eq!(
             granted, fragments,
-            "{len} bytes: READY grants the whole body"
+            "{len} bytes: the owner grants the whole body"
         );
+        let report = PUTS.take().expect("the owner reports its PUTs");
+        let lost = (report.ahead_dropped, report.ahead_returned);
+        assert_eq!(lost, (0, 0), "{len} bytes: {report:?}");
     }
     WINDOW.set(None);
     SLOTS.set(None);

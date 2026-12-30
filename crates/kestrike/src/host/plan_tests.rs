@@ -3057,6 +3057,7 @@ impl AskedTwice {
     fn paced(mut plan: Plan) -> Plan {
         if ASKED_TWICE.get() {
             plan.owner.put.ahead = 0;
+            plan.owner.put.ahead_large = 0;
         }
         plan
     }
