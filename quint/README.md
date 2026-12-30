@@ -6443,8 +6443,12 @@ control.
 ## Binder model
 
 [binder.qnt](binder.qnt) models two binders, 0 and 1, that bind and release
-an NVMe controller, device 0, and an ENI, device 1. Each binder owns one
-state directory with one record. A step is one action of one binder:
+the device at address 0, an NVMe controller, and the device at address 1, an
+ENI. Each binder owns one state directory with one record. The device that
+stands at an address has a serial, the controller's serial or the ENI's ID,
+and a record holds the serial it bound at each address it names and
+whether it is of this boot or of an earlier one. A step is one action of one
+binder, or one of the host's two changes, `reboot` and `depart`:
 
 - A bind takes its owner lock (`bindOwner`), runs its first checks
   (`bindPreflight`), takes each requested device's lock (`bindDeviceLock`),
@@ -6472,10 +6476,42 @@ state directory with one record. A step is one action of one binder:
 - `crash` kills a binder between two steps, at any step after its owner
   lock. `liveOwnerRefusal` is a second call for an owner whose lock a live
   call holds.
+- `reboot` ends every call and frees every lock and guard. Every device
+  stands on its kernel driver with its override as found, and the ENI's
+  network is as the boot brings it up. Each record stays and is from then on
+  of an earlier boot. Another device may stand at each address.
+- A bind consults the other owner's record by its boot
+  (`Binder::check_unrecorded`, `Consult::Bind`). A record of this boot
+  refuses the bind where it names a requested address. An earlier record
+  refuses it where it names a requested device by its serial, and a bind
+  passes an earlier record that names its address with another serial.
+- A bind over the binder's own earlier record (`Binder::bind_earlier`)
+  passes `bindPreflight` where that record names the requested devices by
+  the serials that stand at their addresses; the model reads the record in
+  that step. `publish` writes the record of this boot over it. A rollback
+  of such a bind ends in `republish`, the write of the earlier record's mark
+  again, in the place of `unlink`.
+- `depart` is a function that leaves its address inside a boot, with another
+  device in its place on its kernel driver. A release of a record of this
+  boot passes each recorded device whose function left: `readRecord` takes
+  it out of the devices the release locks, asks about and restores, and the
+  release removes its record with nothing restored at that address
+  (`Released::Skipped`).
+- A release of the binder's own earlier record is the clear
+  (`Released::Cleared`): it locks each recorded address, consults, goes on
+  only with the device at each recorded address on its kernel driver, and
+  removes the record with no driver write. `releaseConsult` refuses a
+  release of a record of this boot where the other owner's record of this
+  boot names an address it restores, and a clear where that record names an
+  address of the earlier record with the serial it holds there. An earlier
+  record of the other owner refuses neither.
 
 The failure model is a `SIGKILL` of the binder's process while the kernel
-stays up: every completed record, sysfs and network write stays, and every
-lock and guard descriptor closes. What a process keeps of its own call ends
+stays up, and a reboot of the host. Behind a kill every completed record,
+sysfs and network write stays, and every lock and guard descriptor closes.
+Behind a reboot every completed record write and removal stays, and the
+driver, override and network state are the boot's.
+What a process keeps of its own call ends
 with the call, on a return and on a kill: its request, the devices its bind
 moved, its count modulo four of network commands and the names and writes of
 its release are empty outside a call. A fresh release recovers a surviving
@@ -6489,23 +6525,51 @@ both binders consult each other.
 
 | Property | Guarantee |
 |---|---|
-| `RecordBeforeDriverExit` | A device is off its kernel driver only while a present record names it. |
-| `OneLiveRecordPerVfioDevice` | A device on `vfio-pci` is named by exactly one present record. |
+| `RecordBeforeDriverExit` | A device is off its kernel driver only while a present record of this boot names it, at its address and by its serial. |
+| `OneLiveRecordPerVfioDevice` | A device on `vfio-pci` is named, at its address and by its serial, by exactly one present record, of this boot or an earlier one. |
 | `ReleaseRestoresOwnRecordOnly` | Every restore write of a release names a device that the release's own raw record decodes to. |
+| `WritesUnderOwnRecordOnly` | No bind, rollback or release writes a device at an address that the other binder's record of this boot names. |
+| `RollbackKeepsEarlierRecord` | A bind over its binder's earlier record returns from a rollback with that record present and of an earlier boot. |
 
-[The binder family](../crates/kestrike-tools/src/quint_check/binder.rs) declares 67 cases. `binder-safety` checks
-`safety`, the conjunction of the three properties, under the free
-scheduler: every action of either binder over every input, with no bound on
-the number of steps. The search is exhaustive for this instance: 152,323
-distinct states at depth 47, in 9 seconds with eight workers on a shared
-128-core development host and in 33 CPU seconds under a four-CPU quota, the
-limit of the CI runner service. Two binders are the fewest that reach
+A record names a device by its address and its serial. Two present records
+can name one address: an earlier record of one owner, and the record of
+this boot that the other owner wrote for another device that stands there
+now. `RecordBeforeDriverExit` holds in every reachable state, so it holds
+behind each kill: one between `publish` and the first driver write, one
+inside a move, and the one between `publish` and `republish` of a bind over
+an earlier record, where the record is of this boot, a later bind of this
+boot refuses at its first checks and a release restores what the record
+names. A release that passed a device removes its record with that device
+unrestored, and the property holds behind it on the premise below: the
+function that left took its driver state with it, and the device that
+stands at the address is on its kernel driver.
+
+[The binder family](../crates/kestrike-tools/src/quint_check/binder.rs) declares 81 cases. `binder-safety` checks
+`safety`, the conjunction of the five properties, under the free
+scheduler: every action of either binder and of the host over every input,
+with no bound on the number of steps. The search is exhaustive for this
+instance: 2,292,013 distinct states at depth 61 of the search with one worker,
+in 45 seconds and 348 CPU seconds with eight workers on a 32-vCPU Graviton4
+(Neoverse V2) host with nothing beside it, under Quint 0.33.0 and Apalache
+0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and Node.js
+v24.22.3. Ahead of the reboot the instance held 152,323 states, and its
+search took 9 seconds on that host. Two binders are the fewest that reach
 contention and a record of another owner; the controller and the ENI are the
 fewest devices that reach the per-device driver sequence and the network
-commands.
-Forty-five reach cases, each the inverted invariant of one action or one
-outcome, show the free scheduler takes each of the 31 actions and reaches
-each of the 14 outcomes. `binder-campaign` checks `safety` along the
+commands; two devices at an address are the fewest that reach an earlier
+record of an address whose device changed.
+Fifty-one reach cases, each the inverted invariant of one action or one
+outcome, show the free scheduler takes each of the 34 actions and reaches
+each of the 17 outcomes. Three more reach a step beside a record of an
+earlier boot: `binder-reach-bind-beside-an-earlier-record`, a bind at its
+return while the other binder's earlier record names an address it bound;
+`binder-reach-bind-over-an-earlier-record`, a bind over its binder's own
+earlier record at its return; and
+`binder-reach-release-beside-an-earlier-record`, a release of a record of
+this boot at its record's removal while the other binder's earlier record
+names an address it restored. A consultation that refuses every record of
+an address, the rule ahead of the reboot, reaches none of the three.
+`binder-campaign` checks `safety` along the
 225-action campaign the replay runs and requires its last action.
 
 `binder-rollback-only-moved` checks `RollbackOnlyMoved` over the same instance
@@ -6543,6 +6607,11 @@ its first driver write.
 | `release-skips-network` | `UnlinkOnlyAfterRestores`: a release that goes from its last driver write to its record's removal reaches the removal with the ENI's four network values unrestored. |
 | `release-keeps-override` | `UnlinkOnlyAfterRestores`: a release whose last driver write leaves the override reaches its record's removal with a recorded device's override still set. |
 | `release-skips-rebind` | `UnlinkOnlyAfterRestores`: a release whose bind write leaves the device driverless reaches its record's removal with a recorded device off its kernel driver. |
+| `consult-passes-earlier-record` | `OneLiveRecordPerVfioDevice`: a bind that passes every earlier record records and moves a device behind a reboot that the other binder's earlier record names by its serial. |
+| `consult-by-serial-alone` | `WritesUnderOwnRecordOnly`: a bind that judges a record of this boot by its serial passes the record of a function that left its address and writes the device that stands there. |
+| `bind-over-keeps-earlier-mark` | `RecordBeforeDriverExit`: a bind over an earlier record whose record write keeps the earlier mark takes its device off the kernel driver under a record of an earlier boot. |
+| `rollback-removes-earlier-record` | `RollbackKeepsEarlierRecord`: a rollback that removes its record whatever the bind ran over returns with the earlier record gone. |
+| `release-passes-standing-device` | `RecordBeforeDriverExit`: a release that passes every recorded device removes its record with a device that stands at its address off its kernel driver. |
 
 `crates/kestrike/src/bind/replay_fixtures` holds two traces, each with its
 recipe and the model's SHA-256: `campaign`, and `lock_gap_prefix`, the seven
@@ -6580,8 +6649,9 @@ not compared; the order of the children's steps stands for them. After every
 action each device on `vfio-pci` must also be named by exactly one owner's
 readable record.
 
-The campaign runs every action, reaches every outcome but a refused guard,
-and kills a binder six times: under the controller's lock before its record,
+The campaign runs every action but `republish`, `reboot` and `depart`,
+reaches every outcome of a bind and of a release of a record of this boot
+whose devices stand but a refused guard, and kills a binder six times: under the controller's lock before its record,
 after its record with both devices on their kernel drivers, after the first
 network command of a release, with the controller driverless, with the
 controller on `vfio-pci`, and binder 1 under the ENI's lock while the
@@ -6600,10 +6670,41 @@ device on `vfio-pci` fails the census. The `binder-replay` case regenerates
 the traces, requires the committed files to equal them and replays them. The
 replay shows agreement on these two schedules; it is no refinement proof.
 
-Outside the model: power loss, a third owner, a second ENI or volume, the
-steps inside one record write, the content of the two captures, which a
+Outside the model: power loss, a third owner, a second ENI or volume beside
+the two devices that can stand at each address, the steps inside one record
+write, the content of the two captures, which a
 `bindPreflight` or `secondCapture` input accepts or refuses whole, and the
 kernel's handling of each write, which the replay's fixture stands in for.
+
+What the model does not say of a boot's change:
+
+- A function that leaves its address takes its driver state with it, and
+  the device that stands there afterwards is on its kernel driver with its
+  override as found. The model takes this from the kernel's removal of the
+  function, and no run of this repository shows it.
+- A function leaves only while no call names its address, and once under one
+  record of this boot that names the address. A function that leaves under
+  a call meets the marks that the bind and the release compare ahead of
+  their writes, which are no step of this model.
+- A device stands at the one address of its kind, and one of two devices
+  stands there. A device that stands at another address behind a reboot,
+  which a bind over an earlier record takes by its serial, and a third
+  device at one address have no state.
+- A record is of the present format and of this instance. A release of a
+  record of an older format, which holds no marks, passes a device only
+  where no function stands at its address, and where the other owner's
+  earlier record names one of its addresses with another serial the binder
+  refuses it unless the release's own writes reach the recorded device
+  (`OtherRecord::Unheld`). A record of another instance refuses each call
+  that names one of its addresses.
+- A clear's refusals other than a device off its kernel driver, and a
+  rollback or a restore that fails and keeps the record of this boot
+  (`BindError::Unrestored`), have no step.
+- The replay's two schedules take no reboot, no departure and no bind over
+  an earlier record. The cases of `bind::earlier_boot_tests` and
+  `bind::attachment_change_tests` hold the binder on those roads, and no
+  trace of the model replays against it there.
+
 The ENI's network state is one bit for each of its MTU, link state, address
 and route and one for its resolved next hops. A restore's route read between
 its addresses and its routes is no step of the model, and neither are its
