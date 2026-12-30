@@ -933,14 +933,16 @@ fn a_start_with_no_room_for_the_tables_is_refused_beside_an_owner_whose_volume_c
         }
         let asked =
             |short| volume.admit_start(&next(short).start(), Some(sourced(&written, &layout)));
-        assert_eq!(asked(0), Ok(()), "{own:?}");
-        let refused = StartRefusal::SharedPages { lacks_bytes: 4_097 };
-        let expected = match own {
-            Own::NoTables | Own::Tables => Ok(()),
-            Own::Loaded | Own::Writes => Err(refused),
-        };
-        assert_eq!(asked(4_097), expected, "{own:?}");
-        assert_eq!(refused.stage(), "load");
+        assert_eq!(asked(None), Ok(()), "{own:?}");
+        for lacks_bytes in [4_097, 0] {
+            let refused = StartRefusal::SharedPages { lacks_bytes };
+            let expected = match own {
+                Own::NoTables | Own::Tables => Ok(()),
+                Own::Loaded | Own::Writes => Err(refused),
+            };
+            assert_eq!(asked(Some(lacks_bytes)), expected, "{own:?}");
+            assert_eq!(refused.stage(), "load");
+        }
     }
 }
 
