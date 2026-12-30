@@ -1303,7 +1303,7 @@ fn saved(((store, media), _): &Left, durable: u64) -> [Vec<(u8, bool)>; 2] {
     let inserts = records.iter().filter_map(|record| match record {
         SuffixRecord::Insert(entry) => Some(pair(entry)),
         SuffixRecord::Replace { new, .. } => Some(pair(new)),
-        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) => None,
+        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) | SuffixRecord::Short { .. } => None,
     });
     [rows.iter().map(pair).collect(), inserts.collect()]
 }

@@ -587,7 +587,10 @@ counts them in that order as far as the blocks' payload holds them, 8 bytes
 of it an extent, 96 a publication and 57 a removal, and adds 192 bytes a
 block and 10,924,584 bytes. A publication past the slots stands where a
 takeover's load left an expired entry out: the next tenure fills that slot
-again and writes no removal. A suffix whose standing records pass that count
+again and writes no removal. A removal that names its entry by allocation and
+session alone takes 9 or 17 bytes of the payload and no charge of its own: it
+holds 56 bytes until the replay ends and 16 from then on, so each log of such
+removals that an owner can write stays below the same count. A suffix whose standing records pass that count
 is no owner's, and the start refuses it `Entries` with the cause `Limit`.
 
 The start's allowance on 64 GiB with objects of 1,024 bytes under an
