@@ -89,7 +89,7 @@ fn both_tools_are_handed_the_words_of_their_commands_in_order() {
     assert_eq!(ran.words[0][3], ran.words[1][3], "one copy of the workload");
 }
 
-/// A whole run prints a line for each row of the table, in its order, and `RECORD` behind them as its last line, and exits 0. Its mark holds the boot's id when `fio-run` starts and leaves behind it. Two ids of one raw figure carry equal figures. The rate is the recorded one times 273,022 over 274,432, each figure rounded down, and `RECORD` states both forms. It states the digests of the recorded output and of the receipt that `fio-run` wrote.
+/// A whole run prints a line for each row of the table, in its order, and `RECORD` behind them as its last line, and exits 0. Its mark holds the boot's id when `fio-run` starts and leaves behind it. Two ids of one raw figure carry equal figures. The rate is the recorded one times 273,022 over 274,432, each figure rounded down, and `RECORD` states both forms. It states the digests of the recorded output and of the receipt that `fio-run` wrote. That receipt's device word and file name are a descriptor's name in the form that the tools' judge admits, as three lines of the judge's source state it.
 #[test]
 fn a_whole_run_prints_each_row_of_its_table_with_a_rate_in_body_bytes() {
     let ran = StandIn::WHOLE.ran(TABLE);
@@ -117,6 +117,12 @@ fn a_whole_run_prints_each_row_of_its_table_with_a_rate_in_body_bytes() {
     });
     assert_eq!(record["raw"]["rates"], rates);
     let receipt = ran.receipt.expect("a receipt");
+    let judge = include_str!("../../../../../../../kestrike-tools/src/tools/measure_judge.rs");
+    assert!(judge.contains(r#"const TABLE: &str = "/proc/self/fd";"#));
+    assert!(judge.contains(r#"word.strip_prefix(TABLE)?.strip_prefix("/0/")?"#));
+    assert!(judge.contains(r#"format!("--filename={word}")"#));
+    assert!(receipt.contains(r#""word": "/proc/self/fd/0/3""#));
+    assert!(receipt.contains(r#""--filename=/proc/self/fd/0/3""#));
     for (member, bytes) in [("output_sha256", OUTPUT), ("receipt_sha256", &receipt)] {
         assert_eq!(record["raw"][member], sha256_of(bytes.as_bytes()));
     }
